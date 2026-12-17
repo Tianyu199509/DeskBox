@@ -213,7 +213,7 @@ public partial class App
         bool useNeutralWhenExited)
     {
         DeskBoxDataPathService dataPaths = DeskBoxDataPathService.Current;
-        bool enabled = SettingsService?.Settings.Core.EnableShellContextMenu ?? true;
+        bool enabled = SettingsService?.Settings.Core.EnableShellContextMenu ?? !DistributionService.IsMicrosoftStore;
         bool elevatedAboveShell = DragDropPermissionService.IsCurrentProcessElevatedAboveShellCached();
         string channel = (DistributionService.IsMicrosoftStore || DistributionService.IsStorePackageIdentity)
             ? "Store"
@@ -305,7 +305,7 @@ public partial class App
         // so the transport that carried a command never decides whether it is served.
         if (ShellContextMenuCommandGate.ShouldReject(
                 action,
-                SettingsService?.Settings.Core.EnableShellContextMenu ?? true,
+                SettingsService?.Settings.Core.EnableShellContextMenu ?? !DistributionService.IsMicrosoftStore,
                 DragDropPermissionService.IsCurrentProcessElevatedAboveShellCached(),
                 out string rejectReason))
         {

@@ -15,22 +15,9 @@ using Windows.UI.Core;
 
 namespace DeskBox.Controls.Studio;
 
-/// <summary>
-/// Builds native WinUI 3 inline Plan Confirmation Cards for <c>kind="clarify"</c> Studio turns,
-/// combining checkable <see cref="StudioChatMessage.PlanChecklist"/> items, optional multi-dimension
-/// choice pills with preselected recommended defaults, a 1-line supplementary note box, and a
-/// 1-click "Build with Selected Plan" action that syncs to <c>brief.md</c>.
-/// </summary>
+/// <summary>Collect the user's choices and additional context. Execution planning stays with the agent.</summary>
 internal static class StudioClarifyCardBuilder
 {
-    internal static bool CanSubmitClarifyPlan(
-        bool isBusy,
-        int checklistCount,
-        int checkedChecklistCount,
-        string? supplementaryNote) =>
-        !isBusy &&
-        (checklistCount <= 0 || checkedChecklistCount > 0 || !string.IsNullOrWhiteSpace(supplementaryNote));
-
     private sealed class DraftQuestionSnapshot
     {
         public HashSet<int> SelectedOptionIndices { get; } = [];
@@ -41,7 +28,6 @@ internal static class StudioClarifyCardBuilder
     private sealed class DraftPlanSnapshot
     {
         public List<DraftQuestionSnapshot> Questions { get; } = [];
-        public HashSet<int>? CheckedChecklistIndices { get; set; }
         public string SupplementText { get; set; } = string.Empty;
     }
 
@@ -70,6 +56,9 @@ internal static class StudioClarifyCardBuilder
         Windows.UI.Color accent = StudioUiPrimitives.ResolveAccentColor(shell);
         bool isDark = StudioUiPrimitives.GetStudioExplicitTheme(shell) == ElementTheme.Dark;
 
+        if (StudioDiscussionTurn.HasOptions(message))
+            return BuildDirections(shell,message);
+
         // Compact receipt state once submitted, superseded, or bypassed by a newer user turn
         if (!string.IsNullOrWhiteSpace(message.SubmittedSummary) || message.IsSuperseded || isFollowedByNewerTurn)
         {
@@ -78,7 +67,7 @@ internal static class StudioClarifyCardBuilder
                 ? message.SubmittedSummary!
                 : (isFollowedByNewerTurn
                     ? loc.T("CustomWidget.Workshop.Clarify.ContinuedFollowUp")
-                    : BuildDefaultSummaryLine(message.ClarifyQuestions, message.PlanChecklist, cultureName, loc));
+                    : BuildDefaultSummaryLine(message.ClarifyQuestions, cultureName, loc));
 
             var receiptRow = new Grid { ColumnSpacing = 8 };
             receiptRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -117,27 +106,7 @@ internal static class StudioClarifyCardBuilder
         var rootStack = new StackPanel { Spacing = 10 };
         var states = new List<QuestionSelectionState>(message.ClarifyQuestions.Count);
         bool isBusy = shell.Session.IsAnyStudioJobRunning;
-        Action? refreshSubmitState = null;
         s_draftSelectionsByMessageId.TryGetValue(message.Id, out DraftPlanSnapshot? savedPlan);
-
-        var checkedChecklistIndices = new HashSet<int>();
-        if (savedPlan?.CheckedChecklistIndices is { } savedChecklist)
-        {
-            foreach (int idx in savedChecklist)
-            {
-                if (idx >= 0 && idx < message.PlanChecklist.Count)
-                {
-                    checkedChecklistIndices.Add(idx);
-                }
-            }
-        }
-        else
-        {
-            for (int i = 0; i < message.PlanChecklist.Count; i++)
-            {
-                checkedChecklistIndices.Add(i);
-            }
-        }
 
         string supplementNote = savedPlan?.SupplementText ?? string.Empty;
 
@@ -155,7 +124,6 @@ internal static class StudioClarifyCardBuilder
 
             var planSnap = new DraftPlanSnapshot
             {
-                CheckedChecklistIndices = [.. checkedChecklistIndices],
                 SupplementText = supplementNote
             };
             foreach (QuestionSelectionState s in states)
@@ -175,110 +143,6 @@ internal static class StudioClarifyCardBuilder
             s_draftSelectionsByMessageId[message.Id] = planSnap;
         }
 
-        // Section 1: Checkable PlanChecklist items
-        if (message.PlanChecklist.Count > 0)
-        {
-            var checklistGroup = new StackPanel { Spacing = 5 };
-            var checklistHeaderRow = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 6,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            checklistHeaderRow.Children.Add(new TextBlock
-            {
-                Text = loc.T("CustomWidget.Workshop.Clarify.PlanChecklistHeader"),
-                FontSize = 12,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = StudioUiPrimitives.ThemeBrush(shell, "TextFillColorPrimaryBrush"),
-                VerticalAlignment = VerticalAlignment.Center
-            });
-            checklistHeaderRow.Children.Add(new TextBlock
-            {
-                Text = loc.T("CustomWidget.Workshop.Clarify.ChecklistToggleHint"),
-                FontSize = 11,
-                Foreground = StudioUiPrimitives.ThemeBrush(shell, "TextFillColorTertiaryBrush"),
-                VerticalAlignment = VerticalAlignment.Center
-            });
-            checklistGroup.Children.Add(checklistHeaderRow);
-
-            var itemsStack = new StackPanel { Spacing = 4 };
-            for (int i = 0; i < message.PlanChecklist.Count; i++)
-            {
-                int capturedIdx = i;
-                string itemText = message.PlanChecklist[i];
-                var checkIcon = new FontIcon
-                {
-                    FontSize = 12.5,
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                var itemLabel = new TextBlock
-                {
-                    Text = itemText,
-                    FontSize = 12,
-                    TextWrapping = TextWrapping.Wrap,
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                var itemGrid = new Grid { ColumnSpacing = 8 };
-                itemGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                itemGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                itemGrid.Children.Add(checkIcon);
-                Grid.SetColumn(itemLabel, 1);
-                itemGrid.Children.Add(itemLabel);
-
-                var itemBtn = new Button
-                {
-                    HorizontalAlignment = HorizontalAlignment.Stretch,
-                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                    MinHeight = 30,
-                    Padding = new Thickness(9, 5, 9, 5),
-                    CornerRadius = new CornerRadius(6),
-                    IsEnabled = !isBusy,
-                    Content = itemGrid
-                };
-                AutomationProperties.SetName(itemBtn, itemText);
-
-                void RefreshChecklistRow()
-                {
-                    bool isChecked = checkedChecklistIndices.Contains(capturedIdx);
-                    checkIcon.Glyph = isChecked ? "\uE73A" : "\uE739";
-                    checkIcon.Foreground = StudioUiPrimitives.ThemeBrush(
-                        shell,
-                        isChecked ? "AccentTextFillColorPrimaryBrush" : "TextFillColorTertiaryBrush");
-                    itemLabel.Foreground = StudioUiPrimitives.ThemeBrush(
-                        shell,
-                        isChecked ? "TextFillColorPrimaryBrush" : "TextFillColorTertiaryBrush");
-                    itemBtn.Opacity = isChecked ? 1.0 : 0.72;
-                    itemBtn.BorderThickness = new Thickness(1);
-                    itemBtn.BorderBrush = isChecked
-                        ? new SolidColorBrush(Windows.UI.Color.FromArgb((byte)(isDark ? 96 : 76), accent.R, accent.G, accent.B))
-                        : StudioUiPrimitives.ThemeBrush(shell, "DividerStrokeColorDefaultBrush");
-                    itemBtn.Background = isChecked
-                        ? new SolidColorBrush(Windows.UI.Color.FromArgb((byte)(isDark ? 30 : 18), accent.R, accent.G, accent.B))
-                        : StudioUiPrimitives.ThemeBrush(shell, "SubtleFillColorTertiaryBrush");
-                }
-
-                itemBtn.Click += (_, _) =>
-                {
-                    if (!checkedChecklistIndices.Remove(capturedIdx))
-                    {
-                        checkedChecklistIndices.Add(capturedIdx);
-                    }
-
-                    PersistDraftSnapshot();
-                    RefreshChecklistRow();
-                    refreshSubmitState?.Invoke();
-                };
-
-                RefreshChecklistRow();
-                itemsStack.Children.Add(itemBtn);
-            }
-
-            checklistGroup.Children.Add(itemsStack);
-            rootStack.Children.Add(checklistGroup);
-        }
-
-        // Section 2: Optional ClarifyQuestions pills
         int questionOrdinal = 0;
         foreach (StudioClarifyQuestionSpec q in message.ClarifyQuestions)
         {
@@ -503,66 +367,27 @@ internal static class StudioClarifyCardBuilder
         {
             supplementNote = supplementBox.Text?.Trim() ?? string.Empty;
             PersistDraftSnapshot();
-            refreshSubmitState?.Invoke();
         };
         rootStack.Children.Add(supplementBox);
 
-        async Task SubmitConfirmedPlanAsync()
+        async Task SubmitAnswersAsync()
         {
-            if (shell.Session.IsAnyStudioJobRunning ||
-                !CanSubmitClarifyPlan(false, message.PlanChecklist.Count, checkedChecklistIndices.Count, supplementNote))
-            {
-                return;
-            }
-
-            var checkedItems = new List<string>(message.PlanChecklist.Count);
-            var uncheckedItems = new List<string>();
-            for (int i = 0; i < message.PlanChecklist.Count; i++)
-            {
-                string rawItem = message.PlanChecklist[i];
-                if (string.IsNullOrWhiteSpace(rawItem))
-                {
-                    continue;
-                }
-
-                if (checkedChecklistIndices.Contains(i))
-                {
-                    checkedItems.Add(rawItem.Trim());
-                }
-                else
-                {
-                    uncheckedItems.Add(rawItem.Trim());
-                }
-            }
+            if (shell.Session.IsAnyStudioJobRunning) return;
 
             (string composedPrompt, string receiptSummary) = ComposeConfirmedPlanPrompt(
                 states,
-                checkedItems,
                 supplementNote,
                 cultureName,
                 loc,
                 includeOptionValues: message.Kind == "proposal");
             s_draftSelectionsByMessageId.Remove(message.Id);
 
-            if (checkedItems.Count > 0 || uncheckedItems.Count > 0)
-            {
-                shell.Session.MergeTurnBriefUpdates(
-                    new StudioBriefUpdateSpec
-                    {
-                        AddConfirmed = checkedItems,
-                        AddRejected = uncheckedItems
-                    },
-                    newManifest: null,
-                    userPrompt: null, stampRevision: false);
-                shell.ChatPanel.RefreshBriefButtonChrome();
-            }
-
             MarkClarifyMessageSubmitted(shell, message.Id, receiptSummary);
-            await shell.Generation.BeginConfirmedPlanGenerationAsync(
+            await shell.Generation.BeginClarifiedGenerationAsync(
                 message,
                 composedPrompt,
                 receiptSummary,
-                checkedItems);
+                message.Kind == "proposal" ? [] : message.PlanChecklist);
         }
 
         supplementBox.PreviewKeyDown += (_, e) =>
@@ -578,12 +403,11 @@ internal static class StudioClarifyCardBuilder
                 if ((shift & CoreVirtualKeyStates.Down) == 0)
                 {
                     e.Handled = true;
-                    _ = StudioUiPrimitives.SafeInvokeAsync(shell, "SubmitClarifyPlanEnter", SubmitConfirmedPlanAsync);
+                    _ = StudioUiPrimitives.SafeInvokeAsync(shell, "SubmitClarificationEnter", SubmitAnswersAsync);
                 }
             }
         };
 
-        // Section 4: Footer bar (hint + primary "Build with Selected Plan" button)
         var footerGrid = new Grid
         {
             ColumnSpacing = 10,
@@ -592,9 +416,7 @@ internal static class StudioClarifyCardBuilder
         footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        string normalHintText = loc.T(states.Count > 0
-            ? "CustomWidget.Workshop.Clarify.PreselectedHint"
-            : "CustomWidget.Workshop.Clarify.ChecklistReadyHint");
+        string normalHintText = states.Count > 0 ? loc.T("CustomWidget.Workshop.Clarify.PreselectedHint") : "";
         var footerHint = new TextBlock
         {
             Text = normalHintText,
@@ -605,39 +427,18 @@ internal static class StudioClarifyCardBuilder
         };
         footerGrid.Children.Add(footerHint);
 
-        string submitText = loc.T("CustomWidget.Workshop.Clarify.SubmitPlanButton");
+        string submitText = loc.T("Common.Continue");
         var submitBtn = new Button
         {
             Height = 30,
             Padding = new Thickness(13, 0, 13, 0),
             CornerRadius = new CornerRadius(6),
             Style = StudioUiPrimitives.AccentButtonStyle(),
-            IsEnabled = CanSubmitClarifyPlan(isBusy, message.PlanChecklist.Count, checkedChecklistIndices.Count, supplementNote),
+            IsEnabled = !isBusy,
             Content = StudioUiPrimitives.CreateSmallIconLabel("\uE945", submitText)
         };
         AutomationProperties.SetName(submitBtn, submitText);
-        submitBtn.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(shell, "SubmitClarifyPlan", SubmitConfirmedPlanAsync);
-
-        refreshSubmitState = () =>
-        {
-            bool canSubmit = CanSubmitClarifyPlan(
-                isBusy,
-                message.PlanChecklist.Count,
-                checkedChecklistIndices.Count,
-                supplementNote);
-            submitBtn.IsEnabled = canSubmit;
-            if (!isBusy && !canSubmit)
-            {
-                footerHint.Text = loc.T("CustomWidget.Workshop.Clarify.SelectAtLeastOneHint");
-                footerHint.Foreground = StudioUiPrimitives.ThemeBrush(shell, "SystemFillColorCautionBrush");
-            }
-            else
-            {
-                footerHint.Text = normalHintText;
-                footerHint.Foreground = StudioUiPrimitives.ThemeBrush(shell, "TextFillColorTertiaryBrush");
-            }
-        };
-        refreshSubmitState();
+        submitBtn.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(shell, "SubmitClarification", SubmitAnswersAsync);
 
         Grid.SetColumn(submitBtn, 1);
         footerGrid.Children.Add(submitBtn);
@@ -713,11 +514,10 @@ internal static class StudioClarifyCardBuilder
         IReadOnlyList<QuestionSelectionState> states,
         string cultureName,
         LocalizationService? loc)
-        => ComposeConfirmedPlanPrompt(states, checkedChecklistItems: null, supplementaryNote: null, cultureName, loc);
+        => ComposeConfirmedPlanPrompt(states, supplementaryNote: null, cultureName, loc);
 
     internal static (string Prompt, string ReceiptSummary) ComposeConfirmedPlanPrompt(
         IReadOnlyList<QuestionSelectionState> states,
-        IReadOnlyList<string>? checkedChecklistItems,
         string? supplementaryNote,
         string cultureName,
         LocalizationService? loc,
@@ -732,23 +532,6 @@ internal static class StudioClarifyCardBuilder
         promptSb.AppendLine(TranslateClarify(loc, cultureName, "CustomWidget.Workshop.Clarify.ConfirmedPromptHeader"));
 
         var summaryParts = new List<string>(states.Count + 2);
-        if (checkedChecklistItems is { Count: > 0 })
-        {
-            foreach (string item in checkedChecklistItems)
-            {
-                if (!string.IsNullOrWhiteSpace(item))
-                {
-                    promptSb.Append("- [x] ").AppendLine(item.Trim());
-                }
-            }
-
-            summaryParts.Add(FormatClarify(
-                loc,
-                cultureName,
-                "CustomWidget.Workshop.Clarify.ChecklistConfirmedCountFormat",
-                checkedChecklistItems.Count));
-        }
-
         foreach (QuestionSelectionState st in states)
         {
             var chosenLabels = new List<string>(3);
@@ -810,20 +593,10 @@ internal static class StudioClarifyCardBuilder
 
     private static string BuildDefaultSummaryLine(
         IReadOnlyList<StudioClarifyQuestionSpec> questions,
-        IReadOnlyList<string> checklist,
         string cultureName,
         LocalizationService? loc)
     {
         var parts = new List<string>(questions.Count + 1);
-        if (checklist.Count > 0)
-        {
-            parts.Add(FormatClarify(
-                loc,
-                cultureName,
-                "CustomWidget.Workshop.Clarify.ChecklistConfirmedCountFormat",
-                checklist.Count));
-        }
-
         foreach (StudioClarifyQuestionSpec q in questions)
         {
             StudioClarifyOptionSpec? rec = q.Options.FirstOrDefault(static o => o.Recommended) ?? q.Options.FirstOrDefault();
@@ -851,6 +624,81 @@ internal static class StudioClarifyCardBuilder
         loc is not null
             ? loc.Format(key, arg0)
             : string.Format(System.Globalization.CultureInfo.CurrentCulture, LocalizationService.TranslateForCulture(cultureName, key), arg0);
+
+    private static UIElement BuildDirections(CustomWidgetStudioWindow shell, StudioChatMessage message)
+    {
+        var loc=shell.Localization;
+        var stack=new StackPanel { Spacing=8, HorizontalAlignment=HorizontalAlignment.Stretch };
+        var choices=new List<QuestionSelectionState>();
+        var make=new Button { Content=loc.T("CustomWidget.Workshop.Discussion.BuildSelected"),
+            IsEnabled=false, Style=StudioUiPrimitives.AccentButtonStyle() };
+        var discuss=new Button { Content=loc.T("CustomWidget.Workshop.Discussion.DiscussSelected"), IsEnabled=false };
+        bool available=!shell.Session.IsAnyStudioJobRunning && !message.IsSuperseded;
+        int number=0;
+        foreach (var group in message.ClarifyQuestions)
+        {
+            var state=new QuestionSelectionState { Spec=group };
+            choices.Add(state);
+            if (message.ClarifyQuestions.Count>1)
+                stack.Children.Add(new TextBlock { Text=group.Header,FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap });
+            for (int i=0;i<group.Options.Count;i++)
+            {
+                int index=i;
+                var option=group.Options[index];
+                string title=$"{++number}. {option.Label}";
+                var body=new StackPanel { Spacing=4 };
+                body.Children.Add(new TextBlock { Text=title, FontWeight=FontWeights.SemiBold, TextWrapping=TextWrapping.Wrap });
+                if (option.Value.Length>0 && option.Value!=option.Label)
+                    body.Children.Add(new TextBlock { Text=option.Value, TextWrapping=TextWrapping.Wrap,
+                        FontSize=13, Foreground=StudioUiPrimitives.ThemeBrush(shell,"TextFillColorSecondaryBrush") });
+                var pick=new CheckBox { Content=body, HorizontalAlignment=HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment=HorizontalAlignment.Stretch, IsEnabled=available, MinWidth=0 };
+                AutomationProperties.SetName(pick,title);
+                AutomationProperties.SetHelpText(pick,option.Value);
+                void Changed(object sender,RoutedEventArgs args)
+                {
+                    if (pick.IsChecked==true) state.SelectedOptionIndices.Add(index);
+                    else state.SelectedOptionIndices.Remove(index);
+                    discuss.IsEnabled=make.IsEnabled=available && choices.Any(s=>s.SelectedOptionIndices.Count>0);
+                }
+                pick.Checked+=Changed;
+                pick.Unchecked+=Changed;
+                stack.Children.Add(new Border { Child=pick, Padding=new Thickness(12,8,12,8),CornerRadius=new CornerRadius(6),
+                    BorderThickness=new Thickness(1),BorderBrush=StudioUiPrimitives.ThemeBrush(shell,"CardStrokeColorDefaultBrush"),
+                    Background=StudioUiPrimitives.ThemeBrush(shell,"CardBackgroundFillColorDefaultBrush") });
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(message.SubmittedSummary))
+            stack.Children.Add(new TextBlock { Text=message.SubmittedSummary,TextWrapping=TextWrapping.Wrap,FontSize=12 });
+        if (!message.IsSuperseded)
+        {
+            var actions=new CustomWidgetWrapPanel { HorizontalSpacing=8,VerticalSpacing=6 };
+            actions.Children.Add(discuss);
+            actions.Children.Add(make);
+            stack.Children.Add(actions);
+            discuss.Click+=(_,_) =>
+            {
+                if (shell.Session.IsAnyStudioJobRunning || shell.ChatPanel.RefineTextBox is not { } editor) return;
+                var selected=choices.SelectMany(q=>q.SelectedOptionIndices.Order().Select(i=>q.Spec.Options[i]));
+                string text=loc.Format("CustomWidget.Workshop.Discussion.DiscussPrompt",
+                    string.Join(" / ",selected.Select(o=>o.Label)));
+                editor.Text=string.IsNullOrWhiteSpace(editor.Text) ? text : editor.Text.TrimEnd()+"\n"+text;
+                editor.SelectionStart=editor.Text.Length;
+                editor.Focus(FocusState.Programmatic);
+            };
+            make.Click+=(_,_)=>_ = StudioUiPrimitives.SafeInvokeAsync(shell,"MakeProposal",async () =>
+            {
+                if (shell.Session.IsAnyStudioJobRunning || !shell.Session.ChatMessages.Any(m=>m.Id==message.Id && !m.IsSuperseded)) return;
+                var selected=choices.Where(s=>s.SelectedOptionIndices.Count>0).ToArray();
+                if (selected.Length==0) return;
+                var (prompt,summary)=ComposeConfirmedPlanPrompt(selected,"",loc.CurrentCultureName,loc,includeOptionValues:true);
+                MarkClarifyMessageSubmitted(shell,message.Id,summary);
+                await shell.Generation.BeginClarifiedGenerationAsync(message,prompt,summary,[]);
+            });
+        }
+        shell.HostBridge.Log($"[StudioAI] DiscussionView id={message.Id} options={number} chars={message.Text.Length}");
+        return stack;
+    }
 
     private static void MarkClarifyMessageSubmitted(
         CustomWidgetStudioWindow shell,

@@ -20,12 +20,63 @@ public sealed partial class AppearanceSettingsSection : UserControl
 
     public SettingsViewModel ViewModel { get; set; } = null!;
 
+    internal HyperlinkButton BorderManagementLink => ManageBorderOverrides;
+    internal CommunityToolkit.WinUI.Controls.SettingsExpander MaterialGroup => MaterialExpander;
+    internal Grid MaterialSamples => MaterialPreviewHost;
+    internal HyperlinkButton PreviewSwitch => MaterialPreviewToggle;
+
+    internal void ShowPreviewSource(string? label, string? action)
+    {
+        MaterialPreviewNote.Visibility = label is null ? Visibility.Collapsed : Visibility.Visible;
+        MaterialPreviewLabel.Text = label ?? string.Empty;
+        MaterialPreviewToggle.Content = action;
+        MaterialPreviewToggle.Visibility = action is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    internal void ShowBorderScope(LocalizationService strings, int overrides, bool customBackground)
+    {
+        ManageBorderOverrides.Visibility = overrides > 0 ? Visibility.Visible : Visibility.Collapsed;
+        string message = overrides > 0 ? strings.Format("Settings.BorderColor.Overrides", overrides)
+            : customBackground ? "" : strings.T("Settings.BorderColor.Description");
+        if (customBackground)
+            message = (message + " " + strings.T("Settings.BorderColor.Background")).TrimStart();
+        BorderColorCard.Description = message;
+    }
+
     public event EventHandler<SettingsSectionNavigationRequestedEventArgs>? NavigationRequested;
     public event EventHandler<RoutedEventArgs>? ChooseBackgroundImageRequested;
     public event EventHandler<RoutedEventArgs>? ClearPerWidgetBackgroundsRequested;
     public event EventHandler<RoutedEventArgs>? OpenSystemTransparencyRequested;
     public event EventHandler? SliderDragStarted;
     public event EventHandler? SliderDragCompleted;
+
+    private void MetricPair_SizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        if (sender is not Grid grid || grid.Children.Count != 2) return;
+        bool compact = args.NewSize.Width < 510;
+        Grid.SetColumnSpan((FrameworkElement)grid.Children[0], compact ? 2 : 1);
+        var second = (FrameworkElement)grid.Children[1];
+        Grid.SetColumn(second, compact ? 0 : 1);
+        Grid.SetColumnSpan(second, compact ? 2 : 1);
+        Grid.SetRow(second, compact ? 1 : 0);
+        grid.RowSpacing = compact && second.Visibility == Visibility.Visible ? 8 : 0;
+    }
+
+    private void UndoFileIcons_Click(object sender, RoutedEventArgs e) =>
+        (DataContext as AppearanceSettingsViewModel)?.UndoFileIcons();
+
+    private void UndoDensity_Click(object sender, RoutedEventArgs e) =>
+        (DataContext as AppearanceSettingsViewModel)?.UndoDensity();
+
+    public void ExpandDensitySection()
+    {
+        DensityExpander.IsExpanded = true;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (DensityExpander.IsLoaded)
+                DensityExpander.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0.05 });
+        });
+    }
 
     public void ExpandMaterialSection()
     {

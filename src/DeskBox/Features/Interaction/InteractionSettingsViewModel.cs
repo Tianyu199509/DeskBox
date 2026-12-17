@@ -299,6 +299,14 @@ public sealed partial class InteractionSettingsViewModel : ObservableObject
         _settings.SetEnableShellContextMenu(value);
     }
 
+    [ObservableProperty]
+    public partial bool GridSnap { get; set; }
+
+    partial void OnGridSnapChanged(bool value)
+    {
+        if (!_isSyncingPresentation) _settings.SetFileGridSnap(value);
+    }
+
     partial void OnSnapEnabledChanged(bool value)
     {
         if (_isSyncingPresentation)
@@ -386,6 +394,7 @@ public sealed partial class InteractionSettingsViewModel : ObservableObject
         {
             LayerMode = snapshot.LayerMode;
             ClickRaiseScope = snapshot.ClickRaiseScope;
+            GridSnap = snapshot.GridSnap;
             SnapEnabled = snapshot.SnapEnabled;
             SnapSpacing = snapshot.SnapSpacing;
             FileOpenMethod = snapshot.DoubleClickToOpen
@@ -472,6 +481,10 @@ public sealed partial class InteractionSettingsViewModel : ObservableObject
     public void SetAutoSwitchUpdateRoute(bool value) => _settings.SetAutoSwitchUpdateRoute(value);
     public void SetShowUpdateToastNotification(bool value) => _settings.SetShowUpdateToastNotification(value);
     public void SetSilentStartup(bool value) => _settings.SetSilentStartup(value);
+
+    public FileMenuPreferences ReadFileMenu() => _settings.ReadFileMenu();
+    public void SetFileMenu(FileMenuPreferences preferences) => _settings.SetFileMenu(preferences);
+    public string LocalizeMenu(string key) => _localize(key);
 
     public void SetFileItemSystemContextMenuEnabled(bool value) =>
         _settings.SetFileItemSystemContextMenuEnabled(value);

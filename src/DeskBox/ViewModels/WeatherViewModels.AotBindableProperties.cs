@@ -14,6 +14,7 @@ namespace DeskBox.ViewModels;
     nameof(ForecastHourTextSize),
     nameof(ForecastTempTextSize),
     nameof(HourlyCardWidth),
+    nameof(OverviewDayHeight),
     nameof(LoadingVisibility),
     nameof(PrecipitationText),
     nameof(TitleTextSize),

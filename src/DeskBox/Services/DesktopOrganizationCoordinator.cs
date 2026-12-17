@@ -12,7 +12,6 @@ public sealed class DesktopOrganizationCoordinator
     private readonly LocalizationService _localizationService;
     private readonly DesktopOrganizationScanner _scanner;
     private readonly DesktopOrganizationPlanner _planner;
-    private readonly DesktopOrganizationPlacementPlanner _placementPlanner = new();
     private readonly DesktopOrganizationTransaction _transaction;
 
     public DesktopOrganizationCoordinator(
@@ -238,14 +237,9 @@ public sealed class DesktopOrganizationCoordinator
             _widgetManager.SetDesktopOrganizationBusy(existingTargetIds, isBusy: false);
         }
 
-        var shownWidgetIds = new List<string>();
         try
         {
-            foreach (WidgetConfig widget in result.CreatedWidgets)
-            {
-                await _widgetManager.ShowWidgetAsync(widget.Id, reveal: true, autoRestoreOnReveal: false);
-                shownWidgetIds.Add(widget.Id);
-            }
+            await _widgetManager.RevealCreatedBatchAsync(result.CreatedWidgets);
 
             foreach (DesktopOrganizationTargetPlan target in plan.Targets.Where(target => !target.CreatesWidget))
             {
@@ -372,69 +366,24 @@ public sealed class DesktopOrganizationCoordinator
             return;
         }
 
-        DesktopOrganizationRect workArea;
-        double scale;
-        List<DesktopOrganizationRect> occupied;
-
         IReadOnlyList<WidgetScreenInfo> screens = WidgetScreenCatalog.Capture();
         WidgetScreenInfo? targetScreen = ResolveTargetPlacementScreen(screens);
-        if (targetScreen is not null)
+        if (targetScreen is null)
         {
-            workArea = new DesktopOrganizationRect(
-                targetScreen.WorkArea.X,
-                targetScreen.WorkArea.Y,
-                targetScreen.WorkArea.Width,
-                targetScreen.WorkArea.Height);
-            scale = targetScreen.EffectiveDpiScale;
-            IReadOnlyList<RectInt32> allWorkAreas = screens
-                .Select(screen => screen.WorkArea)
-                .ToList();
-            occupied = _settingsService.Settings.WidgetLayout.Widgets
-                .Where(widget => widget.IsVisible && !widget.IsDisabled)
-                .Select(widget => WidgetPositioningService.ResolveBounds(
-                    widget,
-                    targetScreen.WorkArea,
-                    allWorkAreas))
-                .Select(rect => new DesktopOrganizationRect(
-                    rect.X,
-                    rect.Y,
-                    rect.Width,
-                    rect.Height))
-                .Where(rect => rect.Intersects(workArea))
-                .ToList();
+            Win32Helper.NativeRect native = default;
+            if (!Win32Helper.SystemParametersInfo(SpiGetWorkArea, 0, ref native, 0)) return;
+            var area = new RectInt32(native.Left, native.Top, native.Right - native.Left, native.Bottom - native.Top);
+            targetScreen = new WidgetScreenInfo(1, "", "", area, area, true, Math.Max(1, Win32Helper.GetDpiForSystem() / 96d));
+            screens = [targetScreen];
         }
-        else
-        {
-            Win32Helper.NativeRect nativeWorkArea = default;
-            if (!Win32Helper.SystemParametersInfo(SpiGetWorkArea, 0, ref nativeWorkArea, 0))
-            {
-                return;
-            }
-
-            scale = Math.Max(1, Win32Helper.GetDpiForSystem() / 96d);
-            workArea = new DesktopOrganizationRect(
-                nativeWorkArea.Left,
-                nativeWorkArea.Top,
-                nativeWorkArea.Right - nativeWorkArea.Left,
-                nativeWorkArea.Bottom - nativeWorkArea.Top);
-            occupied = _settingsService.Settings.Widgets
-                .Where(widget => widget.IsVisible && !widget.IsDisabled)
-                .Select(widget => new DesktopOrganizationRect(
-                    widget.X,
-                    widget.Y,
-                    widget.Width * scale,
-                    widget.Height * scale))
-                .ToList();
-        }
-
-        if (!_placementPlanner.TryAssignBounds(
-                plan,
-                workArea,
-                occupied,
-                _settingsService.Settings.DefaultWidgetWidth * scale,
-                _settingsService.Settings.DefaultWidgetHeight * scale,
+        double scale = targetScreen.EffectiveDpiScale;
+        var shell = _settingsService.Settings.WidgetShell;
+        if (!DesktopOrganizationPlacementPlanner.TryAssignPhysicalBounds(
+                plan, targetScreen.WorkArea, _widgetManager.CollectPlacementObstacles(screens),
+                shell.DefaultWidgetWidth * scale, shell.DefaultWidgetHeight * scale,
                 DesktopOrganizationPlacementPlanner.DefaultEdgeMargin * scale,
-                DesktopOrganizationPlacementPlanner.DefaultGap * scale))
+                SettingsService.NormalizeWidgetSnapSpacing(shell.WidgetSnapSpacing) * scale,
+                WidgetPositioningService.ToPhysicalPixels(32, scale)))
         {
             throw new InvalidOperationException(
                 _localizationService.T("DesktopOrganization.Error.NoLayoutSpace"));

@@ -11,6 +11,9 @@
             <ResourceDictionary.MergedDictionaries>
                 <ResourceDictionary Source="ms-appx:///Styles/SettingsOverviewResources.xaml" />
             </ResourceDictionary.MergedDictionaries>
+            <DataTemplate x:Key="GalleryRowTemplate">
+                <Border Height="202" HorizontalAlignment="Stretch" />
+            </DataTemplate>
         </ResourceDictionary>
     </UserControl.Resources>
 
@@ -21,14 +24,37 @@
             IsOpen="False"
             Visibility="Collapsed" />
 
-        <StackPanel x:Name="StudioViewPanel" Spacing="6">
-            <StackPanel Margin="4,0,4,0" Spacing="2">
-                <TextBlock
-                    x:Name="MyWidgetsSectionHeaderText"
-                    Style="{StaticResource SettingsSubsectionTitleTextStyle}"
-                    AutomationProperties.HeadingLevel="Level2" />
-            </StackPanel>
-
+        <StackPanel x:Name="StudioViewPanel" Spacing="12">
+            <Grid x:Name="GalleryTools" ColumnSpacing="12" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="2*" MaxWidth="340" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <AutoSuggestBox
+                    x:Name="GalleryQuery"
+                    MaxWidth="340"
+                    HorizontalAlignment="Stretch"
+                    QueryIcon="Find"
+                    TextChanged="GalleryQuery_TextChanged"
+                    svc:Localized.PlaceholderKey="CustomWidget.MyWidgets.SearchPlaceholder"
+                    svc:Localized.AutomationNameKey="CustomWidget.MyWidgets.SearchPlaceholder" />
+                <DropDownButton
+                    x:Name="GalleryOptions"
+                    Grid.Column="1"
+                    MaxWidth="184"
+                    HorizontalAlignment="Right"
+                    svc:Localized.AutomationNameKey="CustomWidget.Gallery.Options">
+                    <Grid ColumnSpacing="6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon Glyph="&#xE71C;" FontSize="14" />
+                        <TextBlock x:Name="GalleryFilterLabel" Grid.Column="1" VerticalAlignment="Center"
+                            TextTrimming="CharacterEllipsis" />
+                    </Grid>
+                </DropDownButton>
+            </Grid>
             <toolkit:SettingsCard
                 x:Name="EmptyMyWidgetsCard"
                 HorizontalContentAlignment="Right"
@@ -44,9 +70,22 @@
                     svc:Localized.Key="CustomWidget.Settings.OpenStudio" />
             </toolkit:SettingsCard>
 
-            <StackPanel
-                x:Name="MyWidgetsListPanel"
-                Spacing="4" />
+            <StackPanel x:Name="GalleryNoMatch" Visibility="Collapsed" Spacing="12" Margin="0,24">
+                <TextBlock HorizontalAlignment="Center" TextWrapping="Wrap"
+                    svc:Localized.Key="CustomWidget.MyWidgets.SearchEmpty" />
+                <Button HorizontalAlignment="Center" Click="ClearGalleryFilter_Click"
+                    svc:Localized.Key="CustomWidget.Gallery.Reset" />
+            </StackPanel>
+            <Grid x:Name="MyWidgetsListPanel">
+                <ItemsRepeater x:Name="GalleryRows" ItemTemplate="{StaticResource GalleryRowTemplate}"
+                    VerticalCacheLength="1" HorizontalAlignment="Stretch">
+                    <ItemsRepeater.Layout>
+                        <StackLayout Orientation="Vertical" Spacing="12" />
+                    </ItemsRepeater.Layout>
+                </ItemsRepeater>
+                <Canvas x:Name="ThumbnailStage" IsHitTestVisible="False" Opacity="0"
+                    AutomationProperties.AccessibilityView="Raw" />
+            </Grid>
         </StackPanel>
 
         <!-- Drill-in Subview for Per-Widget Native Settings -->

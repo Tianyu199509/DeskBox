@@ -68,6 +68,7 @@ internal sealed partial class WidgetEditorPopoverWindow : Window
     private readonly AppWindow _appWindow;
     private readonly IntPtr _ownerWindowHandle;
     private readonly string? _cornerPreferenceOverride;
+    private readonly double? _formCornerRadius;
     private readonly Grid _hostRoot;
     private readonly Border _surfaceBorder;
     private readonly ScrollViewer _scrollViewer;
@@ -127,11 +128,13 @@ internal sealed partial class WidgetEditorPopoverWindow : Window
     public WidgetEditorPopoverWindow(
         IntPtr ownerWindowHandle,
         string? title = null,
-        string? cornerPreference = null)
+        string? cornerPreference = null,
+        double? formCornerRadius = null)
     {
         Title = string.IsNullOrWhiteSpace(title) ? "DeskBox Popover" : title;
         _ownerWindowHandle = ownerWindowHandle;
         _cornerPreferenceOverride = cornerPreference;
+        _formCornerRadius = formCornerRadius;
 
         WindowHandle = WindowNative.GetWindowHandle(this);
         WindowId windowId = Win32Interop.GetWindowIdFromWindow(WindowHandle);
@@ -154,7 +157,7 @@ internal sealed partial class WidgetEditorPopoverWindow : Window
         {
             CornerRadius = new CornerRadius(initialCorner),
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(14, 12, 14, 14),
+            Padding = formCornerRadius.HasValue ? new Thickness(0) : new Thickness(14, 12, 14, 14),
             Child = _scrollViewer
         };
 
@@ -189,6 +192,9 @@ internal sealed partial class WidgetEditorPopoverWindow : Window
         Activated += OnWindowActivated;
         Closed += OnWindowClosed;
     }
+
+    // A dense table needs a stable contrast even when the desktop behind it is bright.
+    internal bool UseOpaqueSurface { get; init; }
 
     internal event EventHandler? PopoverClosed;
 
@@ -600,7 +606,9 @@ internal sealed partial class WidgetEditorPopoverWindow : Window
         AttachOwnerAppWindowHandler();
         _content = content;
         _content.SizeChanged += Content_SizeChanged;
-        _scrollViewer.Content = content;
+        // The form scrolls its body independently of its title and actions.
+        if (_formCornerRadius.HasValue) _surfaceBorder.Child = content;
+        else _scrollViewer.Content = content;
         AttachImeCompositionTrackingRecursive(content);
 
         bool isDark = ResolveIsDarkTheme(anchor);
@@ -821,11 +829,24 @@ internal sealed partial class WidgetEditorPopoverWindow : Window
             App.Current?.WidgetManager?.NotifyTransientPopupDismissedFromWidget(_ownerWindowHandle);
         }
 
+        if (_formCornerRadius.HasValue && restoreOwnerForeground && ownedForeground &&
+            _triggerElement is Control { IsLoaded: true, IsEnabled: true } trigger)
+        {
+            var owner = _ownerWindowHandle;
+            trigger.DispatcherQueue.TryEnqueue(() =>
+            {
+                if (trigger.IsLoaded && Win32Helper.GetForegroundWindow() == owner &&
+                    !HasOpenPopoverForOwner(owner))
+                    trigger.Focus(FocusState.Programmatic);
+            });
+        }
+
         NotifyPopoverClosedOnce();
 
         ReleaseAndDisposeBackdrops();
         _wheelAndFocusGuard?.Dispose();
         _wheelAndFocusGuard = null;
+        if (_formCornerRadius.HasValue) _surfaceBorder.Child = null;
         _scrollViewer.Content = null;
         _content = null;
         _anchor = null;
@@ -1035,8 +1056,9 @@ internal sealed partial class WidgetEditorPopoverWindow : Window
         {
             maxWindowHeightDip = Math.Max(160, fullWorkHeightDip);
         }
-        double maxContentWidthDip = Math.Max(140, _maxWidthDip - chromeHorzDip);
-        double minContentWidthDip = Math.Max(120, _minWidthDip - chromeHorzDip);
+        double availableWidth = Math.Max(120, (workArea.Right - workArea.Left) / targetScale - 2 * ScreenMarginDip);
+        double maxContentWidthDip = Math.Max(120, Math.Min(_maxWidthDip, availableWidth) - chromeHorzDip);
+        double minContentWidthDip = Math.Min(maxContentWidthDip, Math.Max(120, _minWidthDip - chromeHorzDip));
 
         double contentWidthDip = minContentWidthDip;
         double contentHeightDip = 96;
@@ -1050,8 +1072,10 @@ internal sealed partial class WidgetEditorPopoverWindow : Window
                 ? Math.Clamp(explicitWidth, minContentWidthDip, maxContentWidthDip)
                 : maxContentWidthDip;
 
+            if (_formCornerRadius.HasValue)
+                _content.MaxHeight = Math.Max(48, maxWindowHeightDip - chromeVertDip);
             _content.Measure(new Size(probeWidth, double.PositiveInfinity));
-            contentWidthDip = explicitWidth > 0
+            contentWidthDip = _formCornerRadius.HasValue ? maxContentWidthDip : explicitWidth > 0
                 ? probeWidth
                 : Math.Clamp(Math.Ceiling(_content.DesiredSize.Width), minContentWidthDip, maxContentWidthDip);
 
@@ -1059,7 +1083,7 @@ internal sealed partial class WidgetEditorPopoverWindow : Window
             contentHeightDip = Math.Max(48, Math.Ceiling(_content.DesiredSize.Height));
         }
 
-        bool needsVerticalScroll = contentHeightDip + chromeVertDip > maxWindowHeightDip + 0.5;
+        bool needsVerticalScroll = !_formCornerRadius.HasValue && contentHeightDip + chromeVertDip > maxWindowHeightDip + 0.5;
         _scrollViewer.Padding = needsVerticalScroll
             ? new Thickness(0, 0, 10, 0)
             : new Thickness(0);
@@ -1245,6 +1269,10 @@ internal sealed partial class WidgetEditorPopoverWindow : Window
         {
             return;
         }
+
+        // A form's child combo or picker owns the first Escape.
+        if (_formCornerRadius.HasValue && _hostRoot.XamlRoot is { } root &&
+            VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Count != 0) return;
 
         // Allow focused text editors to process Escape first when needed;
         // unhandled Escape bubbles to HostRoot_KeyDown and closes the popover.
@@ -1775,6 +1803,7 @@ internal sealed partial class WidgetEditorPopoverWindow : Window
         ReleaseAndDisposeBackdrops();
         _wheelAndFocusGuard?.Dispose();
         _wheelAndFocusGuard = null;
+        if (_formCornerRadius.HasValue) _surfaceBorder.Child = null;
         _scrollViewer.Content = null;
         _content = null;
         _anchor = null;
@@ -1878,12 +1907,13 @@ internal sealed partial class WidgetEditorPopoverWindow : Window
             Win32Helper.SWP_NOACTIVATE |
             Win32Helper.SWP_FRAMECHANGED);
 
-        Win32Helper.DisableWindowFrameShadow(WindowHandle);
+        if (!_formCornerRadius.HasValue) Win32Helper.DisableWindowFrameShadow(WindowHandle);
         SetCloaked(true);
     }
 
     private double ResolveEffectivePopoverCornerRadius()
     {
+        if (_formCornerRadius is { } radius) return radius;
         string? configured = !string.IsNullOrWhiteSpace(_cornerPreferenceOverride)
             ? _cornerPreferenceOverride
             : DefaultCornerPreferenceProvider?.Invoke();
@@ -1904,9 +1934,15 @@ internal sealed partial class WidgetEditorPopoverWindow : Window
         return null;
     }
 
+    // Acrylic is a window backdrop. The workshop and systems without effects use a solid surface.
+    internal static SolidColorBrush FallbackSurface(bool isDark) =>
+        new(WindowsCompatibilityService.IsHighContrast
+            ? new UISettings().UIElementColor(UIElementType.Window)
+            : isDark ? Windows.UI.Color.FromArgb(255, 44, 44, 44) : Windows.UI.Color.FromArgb(255, 250, 250, 250));
+
     private void ApplyWindowAppearance(bool isDark)
     {
-        Win32Helper.DisableWindowFrameShadow(WindowHandle);
+        if (!_formCornerRadius.HasValue) Win32Helper.DisableWindowFrameShadow(WindowHandle);
         double cornerRadius = ResolveEffectivePopoverCornerRadius();
         _surfaceBorder.CornerRadius = new CornerRadius(cornerRadius);
 
@@ -1939,7 +1975,7 @@ internal sealed partial class WidgetEditorPopoverWindow : Window
 
         SystemBackdropElement? backdropEl = FindBackdropElement();
         bool materialActive = false;
-        if (transparentHostAttached &&
+        if (!UseOpaqueSurface && transparentHostAttached &&
             backdropEl is not null &&
             WindowsCompatibilityService.SupportsDesktopAcrylic)
         {
@@ -1993,7 +2029,7 @@ internal sealed partial class WidgetEditorPopoverWindow : Window
         }
         else
         {
-            _surfaceBorder.Background = new SolidColorBrush(isDark
+            _surfaceBorder.Background = _formCornerRadius.HasValue ? FallbackSurface(isDark) : new SolidColorBrush(isDark
                 ? Windows.UI.Color.FromArgb(248, 36, 36, 40)
                 : Windows.UI.Color.FromArgb(248, 250, 250, 252));
         }

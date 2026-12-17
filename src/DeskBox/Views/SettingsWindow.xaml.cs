@@ -38,8 +38,8 @@ public sealed partial class SettingsWindow : Window
         bool HasSettingsPage,
         bool HasToggle);
 
-    internal const int DefaultWindowWidth = 1000;
-    internal const int DefaultWindowHeight = 760;
+    internal const int DefaultWindowWidth = 1100;
+    internal const int DefaultWindowHeight = 800;
     internal const int MinWindowWidth = 500;
     internal const int MinWindowHeight = 400;
     private const int WindowWorkAreaMargin = 48;
@@ -99,7 +99,7 @@ public sealed partial class SettingsWindow : Window
         new Dictionary<string, SettingsSectionRoute>(StringComparer.Ordinal)
         {
             ["General"] = new("General", "Settings.Section.General", null, "General"),
-            ["AiSettings"] = new("AiSettings", "Settings.Nav.AiSettings", "General", "General"),
+            ["AiSettings"] = new("AiSettings", "Settings.Nav.AiSettings", "FeatureWidgets", "FeatureWidgets"),
             ["Appearance"] = new("Appearance", "Settings.Section.Appearance", null, "Appearance"),
             ["Interaction"] = new("Interaction", "Settings.Section.Interaction", null, "Interaction"),
             ["WidgetGroups"] = new("WidgetGroups", "Settings.Section.WidgetGroups", "Interaction", "Interaction"),
@@ -251,20 +251,7 @@ public sealed partial class SettingsWindow : Window
         LogConstructionCheckpoint("section-registry");
 
         SettingsRoot.DataContext = ViewModel;
-        // The General section stays on the shell (language and startup are
-        // host-lifeline surfaces, batch 50 adjudication); its inline
-        // performance preset combo resolves its {Binding} paths against the
-        // performance editor directly (the performance page heads itself
-        // with the same selector — both write the editor, in sync).
         PerformanceInlineCard.DataContext = _performanceSettingsViewModel;
-        PerformanceModeInlineComboBox.DataContext = _performanceSettingsViewModel;
-        foreach (FrameworkElement item in PerformanceInlineCard.Items.OfType<FrameworkElement>())
-        {
-            item.DataContext = _performanceSettingsViewModel;
-        }
-        // The expander's capsule keep-warm row only shows while capsule mode
-        // is active (later changes arrive via CapsuleSettingsViewModel_PropertyChanged).
-        _performanceSettingsViewModel.IsCapsuleModeActive = _capsuleSettingsViewModel.IsCapsuleActive;
         Bindings.Initialize();
         SettingsRoot.AddHandler(
             UIElement.PointerPressedEvent,
@@ -274,6 +261,8 @@ public sealed partial class SettingsWindow : Window
             UIElement.PointerReleasedEvent,
             _settingsRootPointerReleasedHandler,
             handledEventsToo: true);
+        SettingsRoot.AddHandler(UIElement.PointerCanceledEvent, _settingsRootPointerReleasedHandler, handledEventsToo: true);
+        SettingsRoot.AddHandler(UIElement.PointerCaptureLostEvent, _settingsRootPointerReleasedHandler, handledEventsToo: true);
         CollectResponsiveRows(SettingsRoot);
         SettingsRoot.Loaded += SettingsRoot_Loaded;
         SettingsRoot.KeyDown += SettingsRoot_KeyDown;
@@ -317,7 +306,6 @@ public sealed partial class SettingsWindow : Window
 
         ApplyTitleBarButtonColors();
         ApplyLocalizedText();
-        RefreshAiSettingsEntrySummary();
         RefreshManagedStoragePathWarning();
         LogConstructionCheckpoint("localized-content");
         SettingsNavigationView.SelectedItem = GeneralNavItem;
@@ -372,6 +360,7 @@ public sealed partial class SettingsWindow : Window
         bool wasShownOnce = _hasShownOnce;
         _appWindow.Show();
         EnsureFirstShowPlacementApplied();
+        SyncMaterialPreviews();
         UpdateTitleBarInsets();
         UpdateSearchSettingsActivity();
         UpdateBackupSettingsActivity();
@@ -485,6 +474,7 @@ public sealed partial class SettingsWindow : Window
         if (args.DidPresenterChange || args.DidPositionChange || args.DidSizeChange)
         {
             CaptureLiveWindowPlacement();
+            if (_materialGallery is not null) SyncMaterialPreviews(moved: true);
         }
     }
 
@@ -521,6 +511,7 @@ public sealed partial class SettingsWindow : Window
         }
 
         RefreshDisplaysEntrySummary();
+        SyncMaterialPreviews(invalidate: true);
 
         try
         {
@@ -627,6 +618,8 @@ public sealed partial class SettingsWindow : Window
         }
 
         args.Cancel = true;
+        ClearSearchExpansion();
+        ReleaseMaterialPreviews();
         _appWindow.Hide();
         UpdateSearchSettingsActivity();
         UpdateBackupSettingsActivity();
@@ -669,6 +662,7 @@ public sealed partial class SettingsWindow : Window
 
         PersistWindowPlacement();
         _isClosed = true;
+        ReleaseMaterialPreviews();
         // The app-scoped update service outlives this window; its download
         // event mirror must not keep the view model alive.
         ViewModel.DetachFromUpdateService();
@@ -694,6 +688,8 @@ public sealed partial class SettingsWindow : Window
         MaterialCapabilityAdvisor.SystemEffectsChanged -= OnSystemMaterialEffectsChanged;
         SettingsRoot.RemoveHandler(UIElement.PointerPressedEvent, _settingsRootPointerPressedHandler);
         SettingsRoot.RemoveHandler(UIElement.PointerReleasedEvent, _settingsRootPointerReleasedHandler);
+        SettingsRoot.RemoveHandler(UIElement.PointerCanceledEvent, _settingsRootPointerReleasedHandler);
+        SettingsRoot.RemoveHandler(UIElement.PointerCaptureLostEvent, _settingsRootPointerReleasedHandler);
         if (_cloudBackupCollectionChanged is not null)
             _backupSettingsViewModel.RemoteSnapshotItems.CollectionChanged -= _cloudBackupCollectionChanged;
 
@@ -719,7 +715,6 @@ public sealed partial class SettingsWindow : Window
             AppearanceDetailSection.Interaction = null;
             AppearanceDetailSection.ManagedStorage = null;
             AppearanceDetailSection.FileDisplay = null;
-            AppearanceDetailSection.Appearance = null;
             AppearanceDetailSection.AppActions = null;
         }
         foreach (FrameworkElement section in _settingsSectionElements.Values)
@@ -727,12 +722,13 @@ public sealed partial class SettingsWindow : Window
             section.Loaded -= DeferredSettingsSection_Loaded;
             if (section is CustomWidgetSettingsSection customWidgetSection)
             {
+                customWidgetSection.InstanceCountUpdated -= UpdateCustomWidgetsTabCount;
                 customWidgetSection.SubPageChanged -= OnCustomWidgetSubPageChanged;
                 customWidgetSection.NavigateToAiSettingsRequested -= OnNavigateToAiSettingsRequested;
             }
-            if (section is AiSettingsSection aiSettingsSection)
+            if (section is SearchSettingsSection searchSettingsSection)
             {
-                aiSettingsSection.AiConfigurationChanged -= AiSettingsSection_AiConfigurationChanged;
+                searchSettingsSection.NavigationRequested -= SettingsSection_NavigationRequested;
             }
             if (section is FileWidgetSettingsSection fileWidgetSection)
             {
@@ -743,11 +739,13 @@ public sealed partial class SettingsWindow : Window
                 fileWidgetSection.QuickAccessToggled -= AppearanceDetailSection_QuickAccessToggled;
                 fileWidgetSection.DesktopShortcutToggled -= AppearanceDetailSection_DesktopShortcutToggled;
                 fileWidgetSection.ManageOrphanFoldersRequested -= ManageOrphanFoldersButton_Click;
-                fileWidgetSection.SliderDragStarted -= AppearanceSection_SliderDragStarted;
-                fileWidgetSection.SliderDragCompleted -= AppearanceSection_SliderDragCompleted;
             }
             if (section is AppearanceSettingsSection appearanceSection)
             {
+                appearanceSection.BorderManagementLink.Click -= ManageBorderOverrides_Click;
+                appearanceSection.MaterialGroup.Expanded -= MaterialGroup_ExpansionChanged;
+                appearanceSection.MaterialGroup.Collapsed -= MaterialGroup_ExpansionChanged;
+                _settingsService.SettingsChanged -= QueueBorderScopeRefresh;
                 appearanceSection.NavigationRequested -= SettingsSection_NavigationRequested;
                 appearanceSection.ChooseBackgroundImageRequested -= AppearanceSection_ChooseBackgroundImageRequested;
                 appearanceSection.ClearPerWidgetBackgroundsRequested -= AppearanceSection_ClearPerWidgetBackgroundsRequested;
@@ -768,6 +766,7 @@ public sealed partial class SettingsWindow : Window
         }
         RemoveMinimumSizeHook();
         _themeService.AppearanceChanged -= OnAppearanceChanged;
+        ReleaseSearchGroups(collapse: false);
         _localizationService.LanguageChanged -= OnLanguageChanged;
         ViewModel.PropertyChanged -= ViewModel_PropertyChanged;
         _managedStorageSettingsViewModel.PropertyChanged -= ManagedStorageSettingsViewModel_PropertyChanged;
@@ -775,11 +774,6 @@ public sealed partial class SettingsWindow : Window
         _backupSettingsViewModel.PropertyChanged -= BackupSettingsViewModel_PropertyChanged;
         _hotkeyActions.RegistrationChanged -= OnGlobalHotkeyRegistrationChanged;
 
-        foreach (FrameworkElement item in PerformanceInlineCard.Items.OfType<FrameworkElement>())
-        {
-            item.DataContext = null;
-        }
-        PerformanceModeInlineComboBox.DataContext = null;
         PerformanceInlineCard.DataContext = null;
         Bindings?.StopTracking();
         Localized.UntrackTree(SettingsRoot);
@@ -856,6 +850,8 @@ public sealed partial class SettingsWindow : Window
             return;
         }
 
+        SettingsSearchBox.MaxWidth = Math.Clamp(GetWindowWidth() * .46, 200, 520);
+        ScheduleSearchHitTestUpdate();
         double scale = SettingsWindowPlacementStore.NormalizeDpiScale(GetCurrentDpiScale());
         bool titleBarSupported = AppWindowTitleBar.IsCustomizationSupported();
         int leftInsetPx = titleBarSupported ? _appWindow.TitleBar.LeftInset : 0;
@@ -977,10 +973,13 @@ public sealed partial class SettingsWindow : Window
         }
         if (CustomWidgetsToolbarPanel is not null)
         {
-            Grid.SetRow(CustomWidgetsToolbarPanel, isNarrow ? 1 : 0);
-            Grid.SetColumn(CustomWidgetsToolbarPanel, isNarrow ? 0 : 1);
-            Grid.SetColumnSpan(CustomWidgetsToolbarPanel, isNarrow ? 2 : 1);
-            CustomWidgetsToolbarPanel.HorizontalAlignment = isNarrow ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+            // Keep the tab strip and three commands readable when the settings pane narrows.
+            bool stackToolbar = isNarrow || availableContentWidth < 710;
+            Grid.SetRow(CustomWidgetsToolbarPanel, stackToolbar ? 1 : 0);
+            Grid.SetColumn(CustomWidgetsToolbarPanel, stackToolbar ? 0 : 1);
+            Grid.SetColumnSpan(CustomWidgetsToolbarPanel, stackToolbar ? 2 : 1);
+            CustomWidgetsToolbarPanel.HorizontalAlignment = stackToolbar ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+            CustomWidgetsToolbarPanel.Orientation = availableContentWidth < 450 ? Orientation.Vertical : Orientation.Horizontal;
         }
 
         foreach (var row in _settingRows)
@@ -1246,6 +1245,12 @@ public sealed partial class SettingsWindow : Window
         UIntPtr subclassId,
         UIntPtr refData)
     {
+        if (DeskBox.Services.DisplayAreaWatcherService.IsEnvironmentSettingChange(message, lParam))
+            DeskBox.Services.ProcessEnvironmentSyncService.ScheduleRefreshFromSettingChange();
+
+        if (_materialGallery is not null && WallpaperSample.IsWallpaperChange(message, wParam))
+            SyncMaterialPreviews(invalidate: true);
+
         if (message == WmGetMinMaxInfo && lParam != IntPtr.Zero)
         {
             return WindowShellState.ApplyMinTrackSizeWithWorkAreaClamp(

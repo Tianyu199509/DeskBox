@@ -12,11 +12,7 @@ using Windows.UI;
 
 namespace DeskBox.Helpers;
 
-/// <summary>
-/// Shared MCP Quick-Connect configuration panel (1-click Cursor/VS Code deep links,
-/// auto-setup prompt, client snippet selector, <c>--mcp</c> command line, live pipe self-test,
-/// and 8-tool reference flyout) shared between <c>AiSettingsSection</c> and <c>StudioChannelOnboardingController</c>.
-/// </summary>
+/// <summary>Shared client picker for Settings and the workshop. Configuration stays under client control.</summary>
 internal static class McpQuickConnectPanelBuilder
 {
     private static readonly (McpConfigFormat Format, string LabelKey)[] Formats =
@@ -29,26 +25,20 @@ internal static class McpQuickConnectPanelBuilder
         (McpConfigFormat.CliRegistration, "CustomWidget.AgentHub.Format.CliRegistration")
     ];
 
-    internal static void CopyTextToClipboard(string text)
+    internal static async Task<bool> CopyTextToClipboardAsync(string text)
     {
         try
         {
             var package = new DataPackage();
             package.SetText(text);
+            if (!await Platform.ClipboardAccess.TryWriteAsync(package)) return false;
             DeskBoxClipboardWriteScope.MarkText(text);
-            Clipboard.SetContent(package);
-            try
-            {
-                Clipboard.Flush();
-            }
-            catch (Exception ex)
-            {
-                App.Log($"[McpQuickConnect] Clipboard flush failed: {ex.Message}");
-            }
+            return true;
         }
         catch (Exception ex)
         {
-            App.Log($"[McpQuickConnect] Clipboard copy failed: {ex.Message}");
+            App.Log($"[McpQuickConnect] Clipboard copy failed hr=0x{ex.HResult:X8}");
+            return false;
         }
     }
 
@@ -68,91 +58,61 @@ internal static class McpQuickConnectPanelBuilder
         Func<string, string> translate,
         Func<string, object[], string> format,
         string cultureName,
-        McpConfigFormat initialFormat,
-        Action<McpConfigFormat>? onFormatSelected,
-        bool includeAutoSetupPromptCard,
+        string? initialClient,
+        Action<string> clientChanged,
         Action<bool, string>? onSelfTestBanner,
         CancellationToken cancellationToken)
     {
         var monoFont = new FontFamily("Cascadia Code, Consolas");
 
-        if (includeAutoSetupPromptCard)
+        string T(string key) => translate("CustomWidget.Connect." + key);
+        string? recent = DeskBoxAgentBridgeServer.LastMcpClient?.ClientName;
+        var clients = McpClientCatalog.Order(recent, McpClientCatalog.Detect());
+        var picker = new ComboBox { Header = T("Client"), HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var app in clients)
+            picker.Items.Add(new ComboBoxItem { Content = app.Id == "other" ? translate("Search.Tab.Other") : app.Name, Tag = app });
+        var next = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var status = new TextBlock
         {
-            var autoCard = new Border
-            {
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(14, 12, 14, 12),
-                BorderThickness = new Thickness(1),
-                Background = ResolveBrush(theme, "CardBackgroundFillColorDefaultBrush", Color.FromArgb(0x14, 0x80, 0x80, 0x80)),
-                BorderBrush = ResolveBrush(theme, "CardStrokeColorDefaultBrush", Color.FromArgb(0x28, 0x80, 0x80, 0x80))
-            };
-            var autoStack = new StackPanel { Spacing = 8 };
-            autoStack.Children.Add(new TextBlock
-            {
-                Text = translate("CustomWidget.Workshop.AgentMcp.AutoMethodTitle"),
-                FontSize = 13,
-                FontWeight = FontWeights.SemiBold,
-                TextWrapping = TextWrapping.Wrap
-            });
-            autoStack.Children.Add(new TextBlock
-            {
-                Text = translate("CustomWidget.Workshop.AgentMcp.AutoMethodDesc"),
-                FontSize = 12,
-                Foreground = ResolveBrush(theme, "TextFillColorSecondaryBrush", Colors.Gray),
-                TextWrapping = TextWrapping.Wrap
-            });
-
-            string autoLabel = translate("CustomWidget.AgentHub.Playbook.CopyCreate");
-            var copyAutoBtn = new Button
-            {
-                Height = 34,
-                Padding = new Thickness(14, 0, 14, 0),
-                CornerRadius = new CornerRadius(6),
-                Style = LookupStyle("AccentButtonStyle"),
-                Content = autoLabel
-            };
-            copyAutoBtn.Click += async (_, _) =>
-            {
-                string prompt = CustomWidgetAgentConnectorService.BuildMcpSetupPrompt(cultureName);
-                CopyTextToClipboard(prompt);
-                onSelfTestBanner?.Invoke(true, translate("CustomWidget.Workshop.AgentMcp.AutoPromptCopiedHint"));
-                await FlashCopiedButtonAsync(copyAutoBtn, autoLabel, translate("CustomWidget.Native.Dialog.CopiedButton"));
-            };
-            autoStack.Children.Add(copyAutoBtn);
-            autoCard.Child = autoStack;
-            container.Children.Add(autoCard);
-        }
-
-        // 1-Click IDE Deep Links + --mcp Command Row
-        var quickIdeBar = new WrapFlowPanel { HorizontalSpacing = 8, VerticalSpacing = 6 };
-        var cursorBtn = new Button
-        {
-            CornerRadius = new CornerRadius(6),
-            Content = translate("CustomWidget.Workshop.Composer.InstallCursorMcp")
+            TextWrapping = TextWrapping.Wrap, FontSize = 12,
+            Foreground = ResolveBrush(theme, "TextFillColorSecondaryBrush", Colors.Gray)
         };
-        cursorBtn.Click += async (_, _) =>
+        var actions = new WrapFlowPanel { HorizontalSpacing = 8, VerticalSpacing = 6 };
+        var primary = new Button { Style = LookupStyle("AccentButtonStyle") };
+        var guide = new Button { Content = translate("CustomWidget.AgentHub.OpenSetupDocsButton") };
+        var check = new Button { Content = T("Check") };
+        actions.Children.Add(primary);
+        actions.Children.Add(guide);
+        actions.Children.Add(check);
+#if DESKBOX_STORE
+        container.Children.Add(new TextBlock
         {
-            if (Uri.TryCreate(CustomWidgetAgentConnectorService.BuildCursorMcpDeepLink(), UriKind.Absolute, out Uri? uri))
+            Text = translate("Store.Mcp.Privacy"), TextWrapping = TextWrapping.Wrap, FontSize = 12
+        });
+#endif
+        container.Children.Add(picker);
+        container.Children.Add(next);
+        container.Children.Add(actions);
+        container.Children.Add(status);
+
+        var advanced = new StackPanel { Spacing = 10, Padding = new Thickness(0, 4, 0, 0) };
+        var manual = new Expander
+        {
+            Header = T("Manual"), HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch, Content = advanced
+        };
+        container.Children.Add(manual);
+        var copyAuto = new Button { Content = translate("CustomWidget.AgentHub.Playbook.CopyCreate") };
+        copyAuto.Click += async (_, _) =>
+        {
+            if (!await CopyTextToClipboardAsync(CustomWidgetAgentConnectorService.BuildMcpSetupPrompt(cultureName)))
             {
-                _ = await Windows.System.Launcher.LaunchUriAsync(uri);
+                onSelfTestBanner?.Invoke(false, translate("Widget.Error.ClipboardWrite"));
+                return;
             }
+            onSelfTestBanner?.Invoke(true, translate("CustomWidget.Workshop.AgentMcp.AutoPromptCopiedHint"));
         };
-        quickIdeBar.Children.Add(cursorBtn);
-
-        var vsCodeBtn = new Button
-        {
-            CornerRadius = new CornerRadius(6),
-            Content = translate("CustomWidget.Workshop.Composer.InstallVsCodeMcp")
-        };
-        vsCodeBtn.Click += async (_, _) =>
-        {
-            if (Uri.TryCreate(CustomWidgetAgentConnectorService.BuildVsCodeMcpDeepLink(), UriKind.Absolute, out Uri? uri))
-            {
-                _ = await Windows.System.Launcher.LaunchUriAsync(uri);
-            }
-        };
-        quickIdeBar.Children.Add(vsCodeBtn);
-        container.Children.Add(quickIdeBar);
+        advanced.Children.Add(copyAuto);
 
         string cmdLine = CustomWidgetAgentConnectorService.FormatMcpCommandLine();
         TextBox cmdBox = CreateMonospaceReadOnlyBox(cmdLine, monoFont, minHeight: 36, maxHeight: 56);
@@ -161,48 +121,34 @@ internal static class McpQuickConnectPanelBuilder
         {
             CornerRadius = new CornerRadius(6),
             VerticalAlignment = VerticalAlignment.Center,
-            Content = copyCfgText
+            Content = T("Command")
         };
         copyCmdBtn.Click += async (_, _) =>
         {
-            CopyTextToClipboard(cmdLine);
-            await FlashCopiedButtonAsync(copyCmdBtn, copyCfgText, translate("CustomWidget.Native.Dialog.CopiedButton"));
+            if (!await CopyTextToClipboardAsync(cmdLine))
+            {
+                onSelfTestBanner?.Invoke(false, translate("Widget.Error.ClipboardWrite"));
+                return;
+            }
+            await FlashCopiedButtonAsync(copyCmdBtn, T("Command"), translate("CustomWidget.Native.Dialog.CopiedButton"));
         };
-        container.Children.Add(CreateInlineHeaderWithAction(cmdBox, copyCmdBtn));
+        advanced.Children.Add(CreateInlineHeaderWithAction(cmdBox, copyCmdBtn));
 
         var formatCombo = new ComboBox
         {
-            MinWidth = 260,
-            HorizontalAlignment = HorizontalAlignment.Left
+            HorizontalAlignment = HorizontalAlignment.Stretch
         };
-        int selectedIdx = 0;
-        for (int i = 0; i < Formats.Length; i++)
+        foreach (var (formatId, key) in Formats)
+            formatCombo.Items.Add(new ComboBoxItem { Content = translate(key), Tag = formatId });
+        TextBox snippetBox = CreateMonospaceReadOnlyBox("", monoFont, minHeight: 88, maxHeight: 164);
+        McpClientOption Selected() => (McpClientOption)((ComboBoxItem)picker.SelectedItem).Tag;
+        void RefreshSnippet()
         {
-            formatCombo.Items.Add(new ComboBoxItem
-            {
-                Content = translate(Formats[i].LabelKey),
-                Tag = Formats[i].Format
-            });
-            if (Formats[i].Format == initialFormat)
-            {
-                selectedIdx = i;
-            }
+            if (formatCombo.SelectedItem is not ComboBoxItem { Tag: McpConfigFormat type }) return;
+            snippetBox.Text = type == Selected().Format ? McpClientCatalog.Snippet(Selected())
+                : CustomWidgetAgentConnectorService.BuildMcpSnippet(type);
         }
-        formatCombo.SelectedIndex = selectedIdx;
-
-        string currentSnippet = CustomWidgetAgentConnectorService.BuildMcpSnippet(Formats[selectedIdx].Format);
-        TextBox snippetBox = CreateMonospaceReadOnlyBox(currentSnippet, monoFont, minHeight: 88, maxHeight: 164);
-
-        formatCombo.SelectionChanged += (_, _) =>
-        {
-            if ((formatCombo.SelectedItem as ComboBoxItem)?.Tag is McpConfigFormat fmt)
-            {
-                onFormatSelected?.Invoke(fmt);
-                currentSnippet = CustomWidgetAgentConnectorService.BuildMcpSnippet(fmt);
-                snippetBox.Text = currentSnippet;
-            }
-        };
-
+        formatCombo.SelectionChanged += (_, _) => RefreshSnippet();
         var copySnippetBtn = new Button
         {
             CornerRadius = new CornerRadius(6),
@@ -210,66 +156,109 @@ internal static class McpQuickConnectPanelBuilder
         };
         copySnippetBtn.Click += async (_, _) =>
         {
-            CopyTextToClipboard(currentSnippet);
+            if (!await CopyTextToClipboardAsync(snippetBox.Text))
+            {
+                onSelfTestBanner?.Invoke(false, translate("Widget.Error.ClipboardWrite"));
+                return;
+            }
             onSelfTestBanner?.Invoke(true, translate("CustomWidget.AgentHub.CopyMcpSuccessHint"));
             await FlashCopiedButtonAsync(copySnippetBtn, copyCfgText, translate("CustomWidget.Native.Dialog.CopiedButton"));
         };
 
-        container.Children.Add(CreateInlineHeaderWithAction(formatCombo, copySnippetBtn));
-        container.Children.Add(snippetBox);
-
+        advanced.Children.Add(CreateInlineHeaderWithAction(formatCombo, copySnippetBtn));
+        advanced.Children.Add(snippetBox);
         var diagToolbar = new WrapFlowPanel { HorizontalSpacing = 8, VerticalSpacing = 6 };
-        var selfTestBtn = new Button
-        {
-            CornerRadius = new CornerRadius(6),
-            Content = translate("CustomWidget.AgentHub.SelfTestButton")
-        };
         var diagStatusText = new TextBlock
         {
-            FontSize = 12,
-            VerticalAlignment = VerticalAlignment.Center,
-            Foreground = ResolveBrush(theme, "TextFillColorSecondaryBrush", Colors.Gray)
+            FontSize = 12, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center
         };
-        selfTestBtn.Click += async (_, _) =>
+        string StatusText() => McpClientCatalog.Matches(Selected(), recent)
+            ? format("CustomWidget.Workshop.Composer.McpLastClientFormat", [recent!])
+            : T("Waiting");
+
+        picker.SelectionChanged += (_, _) =>
         {
-            selfTestBtn.IsEnabled = false;
+            if (picker.SelectedItem is null) return;
+            var client = Selected();
+            clientChanged(client.Id);
+            manual.IsExpanded = false;
+            bool guideOnly = client.Action == McpSetupAction.Guide;
+            guide.Visibility = manual.Visibility = check.Visibility = status.Visibility =
+                guideOnly ? Visibility.Collapsed : Visibility.Visible;
+            primary.Content = client.Action switch
+            {
+                McpSetupAction.Import => T("Install"),
+                McpSetupAction.CopyCommand => T("Command"),
+                McpSetupAction.Guide => translate("CustomWidget.AgentHub.OpenSetupDocsButton"),
+                _ => translate("CustomWidget.AgentHub.CopyMcpConfig")
+            };
+            next.Text = T(client.Id switch
+            {
+                "chatgpt" => "ChatGPT",
+                "workbuddy" => "WorkBuddy",
+                "claude" => "Claude",
+                "codex" => "Codex",
+                _ when client.Action == McpSetupAction.Import => "ImportHint",
+                _ when client.Action == McpSetupAction.CopyCommand => "CliHint",
+                _ => "CopyHint"
+            });
+            formatCombo.SelectedIndex = Array.FindIndex(Formats, f => f.Format == client.Format);
+            RefreshSnippet();
+            status.Text = StatusText();
+        };
+        picker.SelectedItem = picker.Items.OfType<ComboBoxItem>()
+            .FirstOrDefault(item => ((McpClientOption)item.Tag).Id == initialClient) ?? picker.Items[0];
+
+        async Task OpenGuideAsync()
+        {
             try
             {
-                AgentBridgeSelfTestResult res = await CustomWidgetAgentConnectorService.RunBridgeSelfTestAsync(
-                    cancellationToken: cancellationToken);
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    return;
-                }
-
-                bool healthy = res.McpProtocolOk && res.PipeOnline;
-                diagStatusText.Foreground = healthy
-                    ? ResolveBrush(theme, "SystemFillColorSuccessBrush", Color.FromArgb(0xFF, 0x10, 0x7C, 0x10))
-                    : ResolveBrush(theme, "SystemFillColorCautionBrush", Color.FromArgb(0xFF, 0x9D, 0x5D, 0x00));
-                diagStatusText.Text = healthy
-                    ? format("CustomWidget.AgentHub.BridgeReady", [res.McpToolCount])
-                    : (res.ErrorMessage ?? translate("CustomWidget.AgentHub.BridgeSubtitleOffline"));
-
-                onSelfTestBanner?.Invoke(
-                    healthy,
-                    healthy
-                        ? format("CustomWidget.AgentHub.SelfTestPassed", [res.McpToolCount, res.ElapsedMs])
-                        : (res.ErrorMessage ?? translate("CustomWidget.AgentHub.BridgeSubtitleOffline")));
+                if (await Windows.System.Launcher.LaunchUriAsync(
+                    new Uri(Selected().Guide ?? CustomWidgetAgentConnectorService.PublicGuideUrl))) return;
             }
-            catch (OperationCanceledException)
+            catch (Exception ex) { App.Log($"[MCP] Guide launch failed ({ex.GetType().Name})."); }
+            onSelfTestBanner?.Invoke(false, T("OpenFailed"));
+        }
+        guide.Click += async (_, _) => await OpenGuideAsync();
+        primary.Click += async (_, _) =>
+        {
+            var app = Selected();
+            if (app.Action == McpSetupAction.Guide) { await OpenGuideAsync(); return; }
+            bool install = app.Action == McpSetupAction.Import;
+            bool success = install
+                ? await CustomWidgetAgentConnectorService.TryLaunchMcpInstallDeepLinkAsync(app.Id)
+                : await CopyTextToClipboardAsync(McpClientCatalog.Snippet(app));
+            if (cancellationToken.IsCancellationRequested || Selected() != app) return;
+            if (!success)
             {
+                manual.IsExpanded = true;
+                status.Text = install ? T("OpenFailed") : translate("Widget.Error.ClipboardWrite");
+                return;
             }
+            status.Text = install ? T("Confirm") : translate("CustomWidget.AgentHub.CopyMcpSuccessHint");
+        };
+        check.Click += async (_, _) =>
+        {
+            check.IsEnabled = false;
+            try
+            {
+                var res = await CustomWidgetAgentConnectorService.RunBridgeSelfTestAsync(cancellationToken: cancellationToken);
+                if (cancellationToken.IsCancellationRequested) return;
+                recent = res.LastMcpClientName ?? DeskBoxAgentBridgeServer.LastMcpClient?.ClientName;
+                bool healthy = res.McpProtocolOk && res.PipeOnline;
+                status.Text = !healthy ? translate("CustomWidget.AgentHub.BridgeSubtitleOffline")
+                    : McpClientCatalog.Matches(Selected(), recent) ? StatusText() : T("Ready");
+                diagStatusText.Text = healthy ? format("CustomWidget.AgentHub.BridgeReady", [res.McpToolCount])
+                    : res.ErrorMessage ?? string.Empty;
+            }
+            catch (OperationCanceledException) { }
             catch (Exception ex)
             {
-                diagStatusText.Foreground = ResolveBrush(theme, "SystemFillColorCriticalBrush", Color.FromArgb(0xFF, 0xC4, 0x2B, 0x1C));
-                diagStatusText.Text = ex.Message;
+                App.Log($"[MCP] Self-test failed ({ex.GetType().Name}).");
+                status.Text = translate("CustomWidget.AgentHub.BridgeSubtitleOffline");
             }
-            finally
-            {
-                selfTestBtn.IsEnabled = true;
-            }
+            finally { check.IsEnabled = true; }
         };
-        diagToolbar.Children.Add(selfTestBtn);
 
         IReadOnlyList<DeskBoxAgentCliEntry.McpToolSummary> tools = DeskBoxAgentCliEntry.GetMcpToolSummaries();
         diagToolbar.Children.Add(new Button
@@ -279,7 +268,7 @@ internal static class McpQuickConnectPanelBuilder
             Flyout = BuildMcpToolsFlyout(tools, theme, translate, monoFont)
         });
         diagToolbar.Children.Add(diagStatusText);
-        container.Children.Add(diagToolbar);
+        advanced.Children.Add(diagToolbar);
     }
 
     private static Flyout BuildMcpToolsFlyout(

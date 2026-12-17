@@ -157,7 +157,7 @@ public sealed class WidgetDangerActionStyleTests
             "src/DeskBox/Views/ContentWidgetWindow.Commands.cs"));
         string confirmation = ExtractSection(
             contentMenus,
-            "private async Task ShowDeleteManagedFolderConfirmationAsync()",
+            "private async Task ShowDeleteManagedFolderConfirmationAsync(ManagedFolderCloseTarget folder)",
             "private static Task<int?> CountTopLevelFolderEntriesAsync(");
 
         Assert.Contains(

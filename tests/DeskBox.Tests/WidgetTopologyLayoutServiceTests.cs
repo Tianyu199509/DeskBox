@@ -20,6 +20,392 @@ public sealed class WidgetTopologyLayoutServiceTests
     }
 
     [Fact]
+    public void ReEnumeratedPhysicalScreen_ReusesLayoutAfterVirtualScreenAndRestoresBindings()
+    {
+        const string oldPath = @"\\?\DISPLAY#TCL2702#old#{guid}";
+        const string newPath = @"\\?\DISPLAY#TCL2702#new#{guid}";
+        var original = Monitor(oldPath, @"\\.\DISPLAY1", true, 0, 0, 3840, 2080, 2);
+        original.HardwareId = "model-and-serial";
+        var widget = CreateWidget();
+        widget.Width = 1100;
+        widget.ScreenBindingMode = WidgetScreenBindingMode.Pinned;
+        widget.BoundScreenId = widget.PositionMonitorStableId = oldPath;
+        var settings = new AppSettings { Widgets = [widget], WidgetDefaultBoundScreenId = oldPath };
+        var service = new WidgetTopologyLayoutService();
+        var first = WidgetTopologyLayoutService.CreateSnapshotForTest(original);
+        service.Activate(settings, first);
+        widget.LastUserPlacementTopologyKey = first.Key;
+        var saved = settings.WidgetTopologyLayouts[first.Key];
+
+        var temporary = WidgetTopologyLayoutService.CreateSnapshotForTest(
+            Monitor("virtual", @"\\.\DISPLAY9", true, 0, 0, 800, 600, 1));
+        service.Activate(settings, temporary);
+        Assert.NotEqual(first.Key, settings.ActiveWidgetTopologyKey);
+        var restored = Monitor(newPath, @"\\.\DISPLAY2", true, 0, 0, 3840, 2080, 2);
+        restored.HardwareId = original.HardwareId;
+        var next = WidgetTopologyLayoutService.CreateSnapshotForTest(restored);
+        Assert.True(service.Activate(settings, next));
+
+        Assert.Equal(2, settings.WidgetTopologyLayouts.Count);
+        Assert.Same(saved, settings.WidgetTopologyLayouts[next.Key]);
+        Assert.False(settings.WidgetTopologyLayouts.ContainsKey(first.Key));
+        Assert.Equal(next.Key, widget.LastUserPlacementTopologyKey);
+        Assert.Equal(newPath, settings.WidgetDefaultBoundScreenId);
+        Assert.Equal(newPath, widget.BoundScreenId);
+        Assert.Equal(newPath, widget.PositionMonitorStableId);
+        Assert.Equal(1100, widget.Width);
+        Assert.Equal(500, widget.Height);
+    }
+
+    [Fact]
+    public void MultipleHistoricalPaths_ReuseTheMostRecentVerifiedPanel()
+    {
+        var settings = new AppSettings();
+        var service = new WidgetTopologyLayoutService();
+        var first = Monitor("oldest", "display1", true, 0, 0, 3840, 2160, 2);
+        var second = Monitor("latest", "display2", true, 0, 0, 3840, 2160, 2);
+        var current = Monitor("new", "display3", true, 0, 0, 3840, 2160, 2);
+        first.HardwareId = second.HardwareId = current.HardwareId = "same-panel";
+        var oldest = WidgetTopologyLayoutService.CreateSnapshotForTest(first);
+        var latest = WidgetTopologyLayoutService.CreateSnapshotForTest(second);
+        var next = WidgetTopologyLayoutService.CreateSnapshotForTest(current);
+        settings.WidgetTopologyLayouts[oldest.Key] = new() { Monitors = [first], LastUsedAtUtc = DateTimeOffset.UnixEpoch };
+        var previous = new WidgetTopologyLayoutProfile { Monitors = [second] };
+        settings.WidgetTopologyLayouts[latest.Key] = previous;
+        settings.ActiveWidgetTopologyKey = latest.Key;
+
+        Assert.True(service.Activate(settings, next));
+        Assert.Equal(2, settings.WidgetTopologyLayouts.Count);
+        Assert.Same(previous, settings.WidgetTopologyLayouts[next.Key]);
+        Assert.Equal(next.Key, settings.ActiveWidgetTopologyKey);
+        Assert.True(settings.WidgetTopologyLayouts.ContainsKey(oldest.Key));
+    }
+
+    [Fact]
+    public void EdidFingerprint_RequiresValidSerialAndDistinguishesIdenticalModels()
+    {
+        byte[] edid = new byte[128];
+        new byte[] { 0, 255, 255, 255, 255, 255, 255, 0, 0x10, 0xac, 0x71, 0x20 }.CopyTo(edid, 0);
+        void SetChecksum() => edid[127] = unchecked((byte)-edid.Take(127).Sum(value => (int)value));
+
+        SetChecksum();
+        Assert.Null(Platform.MonitorHardwareIdentity.FromEdid(edid));
+        edid[12] = 1;
+        SetChecksum();
+        string? first = Platform.MonitorHardwareIdentity.FromEdid(edid);
+        Assert.NotNull(first);
+        edid[12] = 2;
+        Assert.Null(Platform.MonitorHardwareIdentity.FromEdid(edid));
+        SetChecksum();
+        Assert.NotEqual(first, Platform.MonitorHardwareIdentity.FromEdid(edid));
+        edid[12] = 0;
+        edid[57] = 0xff;
+        "ABC-123\n"u8.CopyTo(edid.AsSpan(59));
+        SetChecksum();
+        Assert.NotNull(Platform.MonitorHardwareIdentity.FromEdid(edid));
+    }
+
+    [Fact]
+    public void DuplicateSerial_LeavesIndependentScreensAndBindingsAlone()
+    {
+        var first = Monitor("original", "display1", true, 0, 0, 1920, 1080, 1);
+        var left = Monitor("left", "display2", true, 0, 0, 1920, 1080, 1);
+        var right = Monitor("right", "display3", false, 1920, 0, 1920, 1080, 1);
+        first.HardwareId = left.HardwareId = right.HardwareId = "duplicate";
+        var settings = new AppSettings { WidgetDefaultBoundScreenId = first.StableId };
+        var service = new WidgetTopologyLayoutService();
+        var initial = WidgetTopologyLayoutService.CreateSnapshotForTest(first);
+        service.Activate(settings, initial);
+        service.Activate(settings, WidgetTopologyLayoutService.CreateSnapshotForTest(left, right));
+
+        Assert.Equal(2, settings.WidgetTopologyLayouts.Count);
+        Assert.True(settings.WidgetTopologyLayouts.ContainsKey(initial.Key));
+        Assert.Equal("original", settings.WidgetDefaultBoundScreenId);
+    }
+
+    [Fact]
+    public void WinDisc_UsesCcdOrSkipsTransientTopologyWrites()
+    {
+        var selected = Platform.Win32Helper.SelectPreferredMonitorStableId(
+            [(Platform.Win32Helper.DisplayDeviceActiveFlag, "WinDisc", "temporary")],
+            () => "actual-monitor", @"\\.\DISPLAY1");
+        Assert.Equal("actual-monitor", selected);
+        var transient = Platform.Win32Helper.SelectPreferredMonitorStableId(
+            [(Platform.Win32Helper.DisplayDeviceActiveFlag, "WinDisc", "temporary")],
+            () => null, @"\\.\DISPLAY1");
+        var widget = CreateWidget();
+        var settings = new AppSettings { Widgets = [widget] };
+        var service = new WidgetTopologyLayoutService();
+        var real = WidgetTopologyLayoutService.CreateSnapshotForTest(Monitor("real", "display1", true, 0, 0, 3840, 2080, 2));
+        service.Activate(settings, real);
+        var disconnected = WidgetTopologyLayoutService.CreateSnapshotForTest(
+            Monitor(transient, "display1", true, 0, 0, 3840, 2080, 2));
+
+        Assert.False(service.Activate(settings, disconnected));
+        Assert.False(service.Recalibrate(settings, disconnected));
+        Assert.False(service.CaptureSurface(settings, widget, disconnected));
+        Assert.Equal(real.Key, settings.ActiveWidgetTopologyKey);
+        Assert.Single(settings.WidgetTopologyLayouts);
+    }
+
+    private const string PanelA = @"\\?\DISPLAY#TCL2702#5&3942a121&0&UID8449#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}";
+    private const string PanelB = @"\\?\DISPLAY#TCL2702#5&3942a121&0&UID8451#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}";
+    private const string VirtualScreen = @"\\?\DISPLAY#MTT1337#1&28a6823a&0&UID256#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}";
+
+    private static WidgetDisplayTopologySnapshot SinglePanel(string path, string? hardwareId = null)
+    {
+        var monitor = Monitor(path, @"\\.\DISPLAY1", true, 0, 0, 3840, 2052, 2.25);
+        monitor.HardwareId = hardwareId;
+        return WidgetTopologyLayoutService.CreateSnapshotForTest(monitor);
+    }
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData(null, "newly-readable-serial")]
+    [InlineData("same-serial", "same-serial")]
+    public void ReEnumeratedPanel_RecoversItsOwnEditsAfterNewerVirtualScreenPlacement(
+        string? oldFingerprint, string? newFingerprint)
+    {
+        var widget = CreateRowWidget("left", WidgetPositionAnchors.LeftTop, 64, 738, 374);
+        widget.X = 144;
+        widget.Y = 90;
+        var settings = new AppSettings { Widgets = [widget] };
+        var service = new WidgetTopologyLayoutService();
+        var original = SinglePanel(PanelA, oldFingerprint);
+        var remote = WidgetTopologyLayoutService.CreateSnapshotForTest(
+            Monitor(VirtualScreen, @"\\.\DISPLAY9", true, 0, 0, 3440, 1368, 1.5));
+        var returned = SinglePanel(PanelB, newFingerprint);
+
+        void Place(WidgetDisplayTopologySnapshot topology, double margin, double width, double height)
+        {
+            widget.X = margin * topology.Monitors[0].DpiScale;
+            widget.PositionMarginX = margin;
+            widget.Width = width;
+            widget.Height = height;
+            widget.LastUserPlacementTopologyKey = topology.Key;
+            widget.LastUserPlacementUtc = DateTimeOffset.UtcNow;
+            Assert.True(service.CaptureSurface(settings, widget, topology));
+            var entry = settings.WidgetTopologyLayouts[topology.Key].Surfaces[widget.Id];
+            entry.IsAuthoritative = true;
+            entry.AuthoredAtUtc = widget.LastUserPlacementUtc;
+        }
+
+        service.Activate(settings, original);
+        var saved = settings.WidgetTopologyLayouts[original.Key];
+        service.Activate(settings, remote);
+        service.Activate(settings, original);
+        Place(original, 180, 622, 325);
+        service.Activate(settings, remote);
+        Place(remote, 464, 444, 333);
+        service.Activate(settings, returned);
+
+        Assert.Equal((405d, 90d, 622d, 325d), (widget.X, widget.Y, widget.Width, widget.Height));
+        Assert.Equal(2, settings.WidgetTopologyLayouts.Count);
+        Assert.Same(saved, settings.WidgetTopologyLayouts[returned.Key]);
+        Assert.Equal(PanelB, widget.PositionMonitorStableId);
+        Assert.Equal(newFingerprint ?? oldFingerprint, saved.Monitors.Single().HardwareId);
+        service.Activate(settings, remote);
+        Assert.Equal((696d, 444d, 333d), (widget.X, widget.Width, widget.Height));
+        service.Activate(settings, returned);
+        Assert.Equal(405d, widget.X);
+        Assert.Equal(2, settings.WidgetTopologyLayouts.Count);
+    }
+
+    [Fact]
+    public void Upgrade_AdoptsWholeActiveProfileAndKeepsPlacementLineage()
+    {
+        const string legacyKey = "v4-0123456789ABCDEF01234567";
+        var widget = CreateWidget();
+        var settings = new AppSettings { Widgets = [widget] };
+        var service = new WidgetTopologyLayoutService();
+        var panel = SinglePanel(PanelA);
+        service.Activate(settings, panel);
+        var original = settings.WidgetTopologyLayouts[panel.Key];
+        settings.WidgetTopologyLayouts.Remove(panel.Key);
+        settings.WidgetTopologyLayouts[legacyKey] = original;
+        settings.ActiveWidgetTopologyKey = widget.LastUserPlacementTopologyKey = legacyKey;
+        service.Activate(settings, panel);
+
+        Assert.Same(original, Assert.Single(settings.WidgetTopologyLayouts).Value);
+        Assert.Equal(panel.Key, settings.ActiveWidgetTopologyKey);
+        Assert.Equal(panel.Key, widget.LastUserPlacementTopologyKey);
+        Assert.True(service.CaptureSurface(settings, widget, panel));
+    }
+
+    [Fact]
+    public void SameModel_ConflictingSerialOrAmbiguousHistoryNeverTransfersHome()
+    {
+        var first = SinglePanel(PanelA, "serial-A");
+        var replacement = SinglePanel(PanelB, "serial-B");
+        var settings = new AppSettings { WidgetDefaultBoundScreenId = PanelA };
+        var service = new WidgetTopologyLayoutService();
+        service.Activate(settings, first);
+        service.Activate(settings, replacement);
+        Assert.Equal(2, settings.WidgetTopologyLayouts.Count);
+        Assert.Equal(PanelA, settings.WidgetDefaultBoundScreenId);
+
+        var unknown = SinglePanel(PanelB.Replace("8451", "8511"));
+        service.Activate(settings, unknown);
+        Assert.Equal(3, settings.WidgetTopologyLayouts.Count);
+        Assert.Equal(PanelA, settings.WidgetDefaultBoundScreenId);
+    }
+
+    [Fact]
+    public void SameModelPair_RemainsSeparateWhenOneMonitorDisconnects()
+    {
+        var pair = WidgetTopologyLayoutService.CreateSnapshotForTest(
+            Monitor(PanelA, "first", true, 0, 0, 1920, 1080, 1),
+            Monitor(PanelB, "second", false, 1920, 0, 1920, 1080, 1));
+        var settings = new AppSettings { WidgetDefaultBoundScreenId = PanelA };
+        var service = new WidgetTopologyLayoutService();
+        service.Activate(settings, SinglePanel(PanelA));
+        service.Activate(settings, pair);
+        service.Activate(settings, SinglePanel(PanelB.Replace("8451", "8666")));
+        Assert.Equal(3, settings.WidgetTopologyLayouts.Count);
+        Assert.Equal(PanelA, settings.WidgetDefaultBoundScreenId);
+        Assert.Equal(new[] { PanelA, PanelB }, settings.WidgetTopologyLayouts[pair.Key].Monitors.Select(m => m.StableId));
+    }
+
+    [Fact]
+    public void BrokenPlaceholderBinding_IsClearedButAnOfflinePhysicalHomeSurvives()
+    {
+        var invalid = CreateWidget();
+        invalid.ScreenBindingMode = WidgetScreenBindingMode.Pinned;
+        invalid.BoundScreenId = invalid.DisconnectCollapsedForScreenId = "WinDisc";
+        invalid.BoundScreenLabel = "placeholder";
+        var offline = CreateRowWidget("offline", WidgetPositionAnchors.LeftTop, 42);
+        offline.ScreenBindingMode = WidgetScreenBindingMode.Pinned;
+        offline.BoundScreenId = offline.DisconnectCollapsedForScreenId = VirtualScreen;
+        var settings = new AppSettings { Widgets = [invalid, offline], WidgetDefaultBoundScreenId = "WinDisc" };
+        new WidgetTopologyLayoutService().Activate(settings, SinglePanel(PanelA));
+
+        Assert.Null(settings.WidgetDefaultBoundScreenId);
+        Assert.Null(invalid.BoundScreenId);
+        Assert.Null(invalid.BoundScreenLabel);
+        Assert.Null(invalid.DisconnectCollapsedForScreenId);
+        Assert.Equal(WidgetScreenBindingMode.Unbound, invalid.ScreenBindingMode);
+        Assert.Equal(VirtualScreen, offline.BoundScreenId);
+        Assert.Equal(VirtualScreen, offline.DisconnectCollapsedForScreenId);
+        Assert.Equal(WidgetScreenBindingMode.Pinned, offline.ScreenBindingMode);
+    }
+
+    [Fact]
+    public void RemovedInstanceWithoutProfile_MigratesOnlyWhenItsReplacementAppears()
+    {
+        string oldVirtual = VirtualScreen.Replace("UID256", "UID999");
+        var widget = CreateWidget();
+        widget.ScreenBindingMode = WidgetScreenBindingMode.Pinned;
+        widget.BoundScreenId = widget.DisconnectCollapsedForScreenId = oldVirtual;
+        var settings = new AppSettings { Widgets = [widget], WidgetDefaultBoundScreenId = oldVirtual };
+        var service = new WidgetTopologyLayoutService();
+        var panel = SinglePanel(PanelA);
+        var remote = SinglePanel(VirtualScreen);
+        service.Activate(settings, panel);
+        Assert.Equal(oldVirtual, widget.BoundScreenId);
+        service.Activate(settings, remote);
+        Assert.Equal(VirtualScreen, widget.BoundScreenId);
+        Assert.Equal(VirtualScreen, widget.DisconnectCollapsedForScreenId);
+        Assert.Equal(VirtualScreen, settings.WidgetDefaultBoundScreenId);
+        Assert.Equal(WidgetScreenBindingMode.Pinned, widget.ScreenBindingMode);
+        Assert.Equal(VirtualScreen, settings.WidgetTopologyLayouts[panel.Key].Surfaces[widget.Id].BoundScreenId);
+    }
+
+    [Fact]
+    public void ModelMatch_PrefersActiveLayoutToMoreRecentInactivePathAndStaysIdempotent()
+    {
+        var current = SinglePanel(PanelB);
+        var active = SinglePanel(PanelA);
+        var recent = SinglePanel(PanelA.Replace("8449", "9999"));
+        var chosen = new WidgetTopologyLayoutProfile
+        {
+            Monitors = active.Monitors.ToList(),
+            LastUsedAtUtc = DateTimeOffset.UnixEpoch
+        };
+        var settings = new AppSettings { ActiveWidgetTopologyKey = active.Key };
+        settings.WidgetTopologyLayouts[active.Key] = chosen;
+        settings.WidgetTopologyLayouts[recent.Key] = new() { Monitors = recent.Monitors.ToList() };
+        var service = new WidgetTopologyLayoutService();
+
+        Assert.True(service.Activate(settings, current));
+        Assert.Same(chosen, settings.WidgetTopologyLayouts[current.Key]);
+        Assert.True(settings.WidgetTopologyLayouts.ContainsKey(recent.Key));
+        Assert.False(service.Activate(settings, current));
+        Assert.Equal(2, settings.WidgetTopologyLayouts.Count);
+    }
+
+    [Fact]
+    public void MissingSerial_DoesNotCombineSimultaneousIdenticalMonitors()
+    {
+        var settings = new AppSettings { WidgetDefaultBoundScreenId = PanelA };
+        var service = new WidgetTopologyLayoutService();
+        var original = SinglePanel(PanelA);
+        var two = WidgetTopologyLayoutService.CreateSnapshotForTest(
+            Monitor(PanelB, "second", true, 0, 0, 1920, 1080, 1),
+            Monitor(PanelB.Replace("8451", "8001"), "third", false, 1920, 0, 1920, 1080, 1));
+        service.Activate(settings, original);
+        service.Activate(settings, two);
+        Assert.Equal(PanelA, settings.WidgetDefaultBoundScreenId);
+        Assert.True(settings.WidgetTopologyLayouts.ContainsKey(original.Key));
+        Assert.Equal(2, settings.WidgetTopologyLayouts[two.Key].Monitors.Count);
+    }
+
+    [Theory]
+    [InlineData(@"\\?\DISPLAY#TCL2702#instance#{guid}", "TCL2702")]
+    [InlineData(@"\\?\display#del402b#port#{guid}", "DEL402B")]
+    [InlineData(@"\\?\DISPLAY#Default_Monitor#instance#{guid}", null)]
+    [InlineData(@"\\?\DISPLAY#TCL2702##{guid}", null)]
+    [InlineData(@"\\.\DISPLAY1", null)]
+    [InlineData("WinDisc", null)]
+    public void ModelFallback_RequiresAMonitorInterface(string id, string? expected)
+    {
+        Assert.Equal(expected, Platform.MonitorHardwareIdentity.ModelOf(id));
+    }
+
+    [Fact]
+    public void MultiScreenUpgrade_RemapsBothPathsAndGroupAsOneLayout()
+    {
+        const string key = "v4-legacy-dual";
+        string oldSecond = PanelA.Replace("TCL2702", "DEL402B");
+        string newSecond = PanelB.Replace("TCL2702", "DEL402B");
+        var first = Monitor(PanelA, "a", true, 0, 0, 1920, 1080, 1);
+        var second = Monitor(oldSecond, "b", false, 1920, 0, 1920, 1080, 1);
+        first.HardwareId = "serial";
+        var before = new WidgetTopologyLayoutProfile { Monitors = [first, second] };
+        var group = new WidgetGroupConfig
+        {
+            SurfaceId = "shared",
+            MemberIds = ["left", "right"],
+            ActiveMemberId = "left",
+            ScreenBindingMode = WidgetScreenBindingMode.Pinned,
+            BoundScreenId = oldSecond,
+            LastUserPlacementTopologyKey = key,
+            DisconnectCollapsedForScreenId = oldSecond,
+            CompactPlacement = new() { PositionMonitorStableId = oldSecond }
+        };
+        var settings = new AppSettings
+        {
+            Widgets = [new() { Id = "left" }, new() { Id = "right" }],
+            WidgetGroups = [group],
+            ActiveWidgetTopologyKey = key,
+            WidgetDefaultBoundScreenId = PanelA
+        };
+        settings.WidgetTopologyLayouts[key] = before;
+        var nextFirst = Monitor(PanelB, "a", true, 0, 0, 1920, 1080, 1);
+        nextFirst.HardwareId = "serial";
+        var current = WidgetTopologyLayoutService.CreateSnapshotForTest(
+            Monitor(newSecond, "b", false, 1920, 0, 1920, 1080, 1), nextFirst);
+
+        new WidgetTopologyLayoutService().Activate(settings, current);
+
+        Assert.Same(before, Assert.Single(settings.WidgetTopologyLayouts).Value);
+        Assert.Equal(current.Key, group.LastUserPlacementTopologyKey);
+        Assert.Equal(PanelB, settings.WidgetDefaultBoundScreenId);
+        Assert.Equal(newSecond, group.BoundScreenId);
+        Assert.Equal(newSecond, group.CompactPlacement!.PositionMonitorStableId);
+        Assert.Equal(newSecond, group.DisconnectCollapsedForScreenId);
+    }
+
+    [Fact]
     public void FirstActivation_CapturesExistingGeometryWithoutChangingIt()
     {
         var widget = CreateWidget();

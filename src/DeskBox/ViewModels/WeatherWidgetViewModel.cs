@@ -33,12 +33,10 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
     private bool _pendingForceRefresh;
     private bool _pendingUserTriggeredRefresh;
     private int _refreshRequestVersion;
+    private CancellationTokenSource? _activePlaceRequest;
 
     // Cached location settings for change detection
-    private bool _lastWeatherAutoLocation;
-    private double _lastWeatherLatitude;
-    private double _lastWeatherLongitude;
-    private string _lastWeatherCityName = string.Empty;
+    private (string Id, double Lat, double Lon, string Name) _lastLocation;
     private double _lastAvailableWidth = 300;
     private double _lastAvailableHeight = 200;
     private double _systemTextScaleFactor =
@@ -64,7 +62,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
     private string _temperatureUnit = SettingsService.WeatherTemperatureUnitCelsius;
     private string _windSpeedUnit = SettingsService.WeatherWindSpeedUnitKmh;
     private string _skin = SettingsService.WeatherSkinStandard;
-    private string _iconStyle = SettingsService.WeatherIconStyleFluent;
+    private string _iconStyle = WeatherOptionKinds.DefaultIconStyle;
     private bool _showForecast = true;
     private bool _showSunrise = true;
     private bool _showUvIndex = true;
@@ -77,7 +75,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
     // Current weather display values
     private string _currentTemperatureText = "--\u00B0";
     private string _currentDescription = string.Empty;
-    private string _currentIconGlyph = "\uE706";
+    private string _currentIconGlyph = "\uE9CE";
     // Materialized lazily by the CurrentIcon getter: constructing an
     // SvgImageSource needs a live XAML runtime, which headless test hosts
     // do not have (the old eager field initializer made every view-model
@@ -100,11 +98,11 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
     private bool _isDay = true;
     private bool _hasData;
     private bool _hasAttemptedRefresh;
-    private int _currentWeatherCode;
+    private int _currentWeatherCode = WeatherCodeMapper.UnknownCode;
     private WeatherCodeMapper.WeatherCondition _currentCondition = WeatherCodeMapper.WeatherCondition.Unknown;
 
     // Layout
-    private string _layoutMode = "Expanded"; // Mini, Compact, Expanded
+    private string _layoutMode = "Expanded"; // Mini, Compact, Wide, Expanded
 
     // View switch button
     private string _viewSwitchTooltip = string.Empty;
@@ -118,9 +116,11 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         Microsoft.UI.Dispatching.DispatcherQueue? dispatcherQueue = null)
     {
         _config = config;
+        PreferredLayout = WeatherWidgetViewModeSettings.ReadLayout(config);
         _weatherService = weatherService;
         _localizationService = localizationService;
         _settingsService = settingsService;
+        Places = settingsService is null ? null : new WeatherPlaceBook(settingsService);
         _dispatcherQueue = dispatcherQueue ?? TryGetCurrentDispatcherQueue();
         _hasViewModeOverride =
             WeatherWidgetViewModeSettings.TryGetWeekView(
@@ -128,13 +128,13 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
                 out bool persistedWeekView);
         IsWeekView = _hasViewModeOverride
             ? persistedWeekView
-            : settingsService?.Settings.WeatherDefaultView ==
+            : settingsService?.Settings.Weather.WeatherDefaultView ==
               SettingsService.WeatherDefaultViewWeek;
 
         if (_settingsService is not null)
         {
-            ApplyWeatherSettings(_settingsService.Settings);
-            CacheLocationSettings(_settingsService.Settings);
+            ApplyAppearance();
+            CacheLocationSettings(_settingsService.Settings.Weather);
             _settingsService.SettingsChanged += OnSettingsChanged;
         }
 
@@ -143,7 +143,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         if (_dispatcherQueue is not null)
         {
             _refreshTimer = _dispatcherQueue.CreateTimer();
-            _refreshTimer.IsRepeating = true;
+            _refreshTimer.IsRepeating = false;
             _refreshTimer.Tick += RefreshTimer_Tick;
             UpdateRefreshInterval();
         }
@@ -326,8 +326,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
     public Visibility LocationFallbackVisibility =>
         _isUsingFallbackLocation ? Visibility.Visible : Visibility.Collapsed;
 
-    public string LocationFallbackTooltip =>
-        _localizationService.T("Weather.LocationFallback");
+    public string LocationFallbackTooltip => LocationSourceText;
 
     public bool IsDay
     {
@@ -386,8 +385,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
             if (SetProperty(ref _isWeekView, value))
             {
                 UpdateViewSwitchButton();
-                OnPropertyChanged(nameof(ForecastVisibility));
-                OnPropertyChanged(nameof(WeekForecastVisibility));
+                NotifyWeatherPage();
             }
         }
     }
@@ -408,7 +406,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
 
     public bool IsMiniLayout => _layoutMode == "Mini";
     public bool IsCompactLayout => _layoutMode == "Compact";
-    public bool IsExpandedLayout => _layoutMode == "Expanded";
+    public bool IsExpandedLayout => _layoutMode is "Expanded" or "Wide";
 
     public string ViewSwitchText => _isWeekView
         ? _localizationService.T("Weather.View.Today")
@@ -439,6 +437,8 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
                 OnPropertyChanged(nameof(BodyTextSize));
                 OnPropertyChanged(nameof(CaptionTextSize));
                 OnPropertyChanged(nameof(TemperatureTextSize));
+                OnPropertyChanged(nameof(HeroTextSize));
+                OnPropertyChanged(nameof(ConditionTextSize));
                 OnPropertyChanged(nameof(ForecastHourTextSize));
                 OnPropertyChanged(nameof(ForecastTempTextSize));
                 OnPropertyChanged(nameof(WeekDayLabelTextSize));
@@ -454,9 +454,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
     }
 
     // The appearance text-size setting is the baseline for every weather label.
-    // Keep the semantic ramp restrained so weather does not introduce its own
-    // oversized typography. Windows accessibility scaling is still applied by
-    // XAML on top of these logical font sizes.
+    // XAML applies the Windows accessibility scale to these logical sizes.
     public double TitleTextSize =>
         Math.Min(SettingsService.MaxTextSize + 1, TextSize + 1);
     public double BodyTextSize => TextSize;
@@ -464,22 +462,30 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         Math.Max(SettingsService.MinTextSize - 1, TextSize - 1);
     public double TemperatureTextSize => _layoutMode switch
     {
-        "Mini" => Math.Min(24, TextSize + 10),
+        "Mini" => Math.Min(32, TextSize + 17),
         "Compact" => Math.Min(30, TextSize + 16),
         _ => Math.Min(32, TextSize + 18)
     };
 
     // Condition-icon size scales with layout
-    public double CurrentEmojiSize => _layoutMode == "Mini" ? 30 : _layoutMode == "Compact" ? 36 : 48;
-    public double ForecastEmojiSize => _layoutMode == "Expanded" ? 18 : 15;
-    public double ForecastHourTextSize => CaptionTextSize;
-    public double ForecastTempTextSize => BodyTextSize;
-    public double WeekDayLabelTextSize => BodyTextSize;
+    public double CurrentEmojiSize => IsMiniLayout ? 38 : HeroIconSize;
+    public double ForecastEmojiSize => IsExpandedLayout ? 23 : 18;
+    public double ForecastHourTextSize => BodyTextSize;
+    public double ForecastTempTextSize => TitleTextSize;
+    public double WeekDayLabelTextSize => TitleTextSize;
     public double WeekEmojiSize => _layoutMode == "Expanded" ? 18 : 16;
     public double WeekTempMaxSize => WeekDayLabelTextSize;
     public double WeekTempMinSize => WeekDayLabelTextSize;
-    public double HourlyCardWidth => Math.Ceiling(
-        56 + (32 * (EffectiveTypographyScale - 1)));
+    public double HourlyCardWidth
+    {
+        get
+        {
+            double available = Math.Max(0, _lastAvailableWidth - 28);
+            double minimum = 52 * EffectiveTypographyScale;
+            int columns = Math.Clamp((int)(available / minimum), 1, 24);
+            return Math.Max(minimum, Math.Floor(available / columns));
+        }
+    }
 
     // Mini layout supplementary info — multiple chips for richer display
     public string MiniHumidityText => _humidityText;
@@ -494,9 +500,9 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
     public Color RichBackdropBottomColor { get; private set; } = Color.FromArgb(0xFF, 0x3C, 0x76, 0x94);
 
     // Visibility helpers for settings-driven content
-    public Visibility ForecastVisibility => _showForecast && !_isWeekView ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility WeekForecastVisibility => _showForecast && _isWeekView ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility SunriseVisibility => _showSunrise && _layoutMode == "Expanded" ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility ForecastVisibility => !IsDetailsView && (IsWideLayout || !_isWeekView) ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility WeekForecastVisibility => !IsWideLayout && !IsDetailsView && _isWeekView ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility SunriseVisibility => _showSunrise && IsExpandedLayout ? Visibility.Visible : Visibility.Collapsed;
     public Visibility UvIndexVisibility => _showUvIndex ? Visibility.Visible : Visibility.Collapsed;
     public Visibility PrecipitationVisibility => _showPrecipitation ? Visibility.Visible : Visibility.Collapsed;
     public Visibility HumidityVisibility => _showHumidity ? Visibility.Visible : Visibility.Collapsed;
@@ -507,6 +513,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         (_layoutMode switch
         {
             "Compact" =>
+                CompactHoursVisibility != Visibility.Visible &&
                 _lastAvailableWidth >= CompactMetricsMinimumWidth &&
                 _lastAvailableHeight >= CompactMetricsMinimumHeight,
             "Expanded" =>
@@ -516,7 +523,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         })
             ? Visibility.Visible
             : Visibility.Collapsed;
-    public Visibility ViewSwitchVisibility => _showForecast ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility ViewSwitchVisibility => _showForecast && !IsWideLayout ? Visibility.Visible : Visibility.Collapsed;
     public Visibility MiniLayoutVisibility => _layoutMode == "Mini" ? Visibility.Visible : Visibility.Collapsed;
     public Visibility MiniHeaderVisibility =>
         _lastAvailableHeight >= MiniHeaderMinimumHeight
@@ -535,55 +542,16 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
             ? Visibility.Visible
             : Visibility.Collapsed;
     public Visibility CompactLayoutVisibility => _layoutMode == "Compact" ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility ExpandedLayoutVisibility => _layoutMode == "Expanded" ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility ExpandedLayoutVisibility => IsExpandedLayout ? Visibility.Visible : Visibility.Collapsed;
 
-    // Expanded layout: progressive visibility based on available height
-    public Visibility ExpandedSunriseVisibility =>
-        _layoutMode == "Expanded" &&
-        _showSunrise &&
-        _lastAvailableHeight >= ExpandedSunriseMinimumHeight
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-
+    private bool _hasHourlyPrecipitation;
     public Visibility ExpandedHourlyPrecipVisibility =>
-        _layoutMode == "Expanded" &&
-        _lastAvailableHeight >= ExpandedHourlyPrecipMinimumHeight
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        IsExpandedLayout && _showPrecipitation &&
+        _hasHourlyPrecipitation
+            ? Visibility.Visible : Visibility.Collapsed;
 
-    /// <summary>
-    /// Keeps the hourly section from drawing a second adjacent divider when
-    /// the primary metric band is the last visible information block above it.
-    /// If the metric band is hidden, the hourly divider remains the only visual
-    /// boundary before the forecast.
-    /// </summary>
-    public Visibility ExpandedHourlyDividerVisibility =>
-        PrimaryMetricsVisibility == Visibility.Visible &&
-        ExpandedSecondaryMetricsVisibility == Visibility.Collapsed &&
-        ExpandedSunriseVisibility == Visibility.Collapsed
-            ? Visibility.Collapsed
-            : Visibility.Visible;
-
-    public double ExpandedHourlyCardHeight
-    {
-        get
-        {
-            double baseHeight = _lastAvailableHeight >= 360
-                ? 100
-                : _lastAvailableHeight >= 310
-                    ? 88
-                    : 80;
-            return Math.Ceiling(
-                baseHeight + (52 * (EffectiveTypographyScale - 1)));
-        }
-    }
-
-    public Visibility ExpandedSecondaryMetricsVisibility =>
-        _layoutMode == "Expanded" &&
-        _lastAvailableHeight >= ExpandedSecondaryMetricsMinimumHeight &&
-        (_showUvIndex || _showPressure)
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+    public double ExpandedHourlyCardHeight =>
+        Math.Ceiling(84 + 52 * (EffectiveTypographyScale - 1));
 
     private double EffectiveTypographyScale => ResolveTypographyScale(
         TextSize,
@@ -602,7 +570,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         300 + (170 * (EffectiveTypographyScale - 1));
 
     private double MiniDescriptionMinimumWidth =>
-        185 + (80 * (EffectiveTypographyScale - 1));
+        145 + (80 * (EffectiveTypographyScale - 1));
 
     private double MiniHeaderMinimumHeight =>
         104 + (48 * (EffectiveTypographyScale - 1));
@@ -612,23 +580,6 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
 
     private double MiniDetailsMinimumHeight =>
         118 + (48 * (EffectiveTypographyScale - 1));
-
-    private double ExpandedHourlyPrecipMinimumHeight =>
-        310 + (120 * (EffectiveTypographyScale - 1));
-
-    private double ExpandedSunriseMinimumHeight =>
-        // Keep the sunrise/sunset track while an expanded widget is being
-        // shortened to remove the spare space above the hourly forecast.
-        // It is more useful than the smaller supplementary metrics, so it is
-        // retained until the compact hourly card and the essential rows need
-        // the space. The scale term keeps this safe for larger system text.
-        280 + (130 * (EffectiveTypographyScale - 1));
-
-    private double ExpandedSecondaryMetricsMinimumHeight =>
-        // Release the smaller supplementary row first while the widget is
-        // being shortened. This keeps the more useful sunrise/sunset track
-        // stable as the hourly forecast consumes the remaining height.
-        300 + (120 * (EffectiveTypographyScale - 1));
 
     private void UpdateHourlyForecastTypography()
     {
@@ -644,7 +595,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
     public CornerRadius WidgetCornerRadius => new(
         WidgetCompactBoundsCalculator.ResolveOuterCornerRadius(
             WindowsCompatibilityService.ResolveEffectiveWidgetCornerPreference(
-                _settingsService?.Settings.WidgetCornerPreference)));
+                _settingsService?.Settings.WidgetShell.WidgetCornerPreference)));
 
     /// <summary>
     /// Selects the foreground theme that provides the stronger worst-case
@@ -706,7 +657,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
 
     public string LoadingText => _localizationService.T("Weather.Loading");
     public string ErrorTitle => _localizationService.T("Weather.Error.Title");
-    public string ErrorBody => _localizationService.T("Weather.Error.Body");
+    public string ErrorBody => _localizationService.T(_locationUnavailable ? "Weather.Location.Choose" : "Weather.Error.Body");
     public string ErrorRetryText => _localizationService.T("Weather.Error.Retry");
     public string HumidityLabel => _localizationService.T("Weather.Metric.Humidity");
     public string WindLabel => _localizationService.T("Weather.Metric.Wind");
@@ -784,6 +735,8 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         }
 
         _isDisposed = true;
+        _activePlaceRequest?.Cancel();
+        StopNetworkWatch();
         if (_refreshTimer is not null)
         {
             _refreshTimer.Stop();
@@ -794,6 +747,12 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         {
             _refreshStatusTimer.Stop();
             _refreshStatusTimer.Tick -= RefreshStatusTimer_Tick;
+        }
+
+        if (_forecastClock is not null)
+        {
+            _forecastClock.Stop();
+            _forecastClock.Tick -= ForecastClock_Tick;
         }
 
         _localizationService.LanguageChanged -= OnLanguageChanged;
@@ -807,25 +766,25 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
 
     // ─── Private Methods ───────────────────────────────────────
 
-    private void ApplyWeatherSettings(AppSettings settings)
+    private void ApplyWeatherSettings(WeatherSettingsSlice weather)
     {
         bool changed = false;
 
-        if (_temperatureUnit != settings.WeatherTemperatureUnit)
+        if (_temperatureUnit != weather.WeatherTemperatureUnit)
         {
-            _temperatureUnit = settings.WeatherTemperatureUnit;
+            _temperatureUnit = weather.WeatherTemperatureUnit;
             changed = true;
         }
 
-        if (_windSpeedUnit != settings.WeatherWindSpeedUnit)
+        if (_windSpeedUnit != weather.WeatherWindSpeedUnit)
         {
-            _windSpeedUnit = settings.WeatherWindSpeedUnit;
+            _windSpeedUnit = weather.WeatherWindSpeedUnit;
             changed = true;
         }
 
-        if (_skin != settings.WeatherSkin)
+        if (_skin != weather.WeatherSkin)
         {
-            _skin = settings.WeatherSkin;
+            _skin = weather.WeatherSkin;
             OnPropertyChanged(nameof(UsesRichSkin));
             OnPropertyChanged(nameof(RichSkinVisibility));
             OnPropertyChanged(nameof(RainAnimationVisibility));
@@ -836,9 +795,9 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
             UpdateRichSkinColors();
         }
 
-        if (_iconStyle != settings.WeatherIconStyle)
+        if (_iconStyle != weather.WeatherIconStyle)
         {
-            _iconStyle = WeatherOptionKinds.NormalizeIconStyle(settings.WeatherIconStyle);
+            _iconStyle = WeatherOptionKinds.NormalizeIconStyle(weather.WeatherIconStyle);
             changed = true;
             OnPropertyChanged(nameof(CurrentIcon));
             if (_weatherData?.Current is not null)
@@ -850,21 +809,21 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
 
         OnPropertyChanged(nameof(WidgetCornerRadius));
 
-        _showForecast = settings.WeatherShowForecast;
-        _showSunrise = settings.WeatherShowSunrise;
-        _showUvIndex = settings.WeatherShowUvIndex;
-        _showPrecipitation = settings.WeatherShowPrecipitation;
-        _showHumidity = settings.WeatherShowHumidity;
-        _showWind = settings.WeatherShowWind;
-        _showPressure = settings.WeatherShowPressure;
-        if (_settingsService is not null)
-        {
-            TextSize = SettingsService.NormalizeTextSize(_settingsService.Settings.TextSize);
-        }
+        bool wasDetails = IsDetailsView;
+        changed |= _showForecast != weather.WeatherShowForecast ||
+            _showPrecipitation != weather.WeatherShowPrecipitation ||
+            _showUvIndex != weather.WeatherShowUvIndex;
+        _showForecast = weather.WeatherShowForecast;
+        _showSunrise = weather.WeatherShowSunrise;
+        _showUvIndex = weather.WeatherShowUvIndex;
+        _showPrecipitation = weather.WeatherShowPrecipitation;
+        _showHumidity = weather.WeatherShowHumidity;
+        _showWind = weather.WeatherShowWind;
+        _showPressure = weather.WeatherShowPressure;
 
         if (!_hasViewModeOverride)
         {
-            IsWeekView = settings.WeatherDefaultView == SettingsService.WeatherDefaultViewWeek;
+            IsWeekView = weather.WeatherDefaultView == SettingsService.WeatherDefaultViewWeek;
             UpdateViewSwitchButton();
         }
 
@@ -884,8 +843,22 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         OnPropertyChanged(nameof(WindVisibility));
         OnPropertyChanged(nameof(PressureVisibility));
         OnPropertyChanged(nameof(PrimaryMetricsVisibility));
-        OnPropertyChanged(nameof(ExpandedSecondaryMetricsVisibility));
-        OnPropertyChanged(nameof(ExpandedHourlyDividerVisibility));
+        OnPropertyChanged(nameof(CompactHoursVisibility));
+        if (!HasMetrics || !_showForecast)
+        {
+            _inspectingDetails = false;
+        }
+        if (wasDetails != IsDetailsView)
+        {
+            NotifyWeatherPage();
+        }
+        OnPropertyChanged(nameof(ForecastAlignment));
+        OnPropertyChanged(nameof(OverviewDaysVisibility));
+        OnPropertyChanged(nameof(DetailsTabVisibility));
+        OnPropertyChanged(nameof(SelectedPageLabel));
+        OnPropertyChanged(nameof(DaylightTrackVisibility));
+        OnPropertyChanged(nameof(ExpandedHourlyPrecipVisibility));
+        OnPropertyChanged(nameof(OutlookVisibility));
         OnPropertyChanged(nameof(ViewSwitchVisibility));
     }
 
@@ -896,11 +869,10 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
             return;
         }
 
-        int minutes = Math.Clamp(
-            _settingsService.Settings.WeatherRefreshIntervalMinutes,
-            SettingsService.WeatherRefreshMinMinutes,
-            SettingsService.WeatherRefreshMaxMinutes);
-        _refreshTimer.Interval = TimeSpan.FromMinutes(minutes);
+        if (_consecutiveRefreshFailures == 0 && _automaticRefreshNotBeforeUtc != default &&
+            _weatherData is { IsStale: false, FetchedAtUtc: var fetchedAt } && fetchedAt != default)
+            _automaticRefreshNotBeforeUtc = fetchedAt + GetConfiguredRefreshInterval();
+        ScheduleRefresh();
     }
 
     private void UpdateViewSwitchButton()
@@ -919,6 +891,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
             return;
         }
 
+        CheckForDelayedWake();
         _ = RefreshAsync();
     }
 
@@ -940,32 +913,41 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         // Detect location change and auto-refresh
         if (_settingsService is not null)
         {
-            var s = _settingsService.Settings;
-            bool locationChanged = s.WeatherAutoLocation != _lastWeatherAutoLocation ||
-                (!s.WeatherAutoLocation && (
-                    Math.Abs(s.WeatherLatitude - _lastWeatherLatitude) > 0.0001 ||
-                    Math.Abs(s.WeatherLongitude - _lastWeatherLongitude) > 0.0001 ||
-                    !string.Equals(s.WeatherCityName, _lastWeatherCityName, StringComparison.Ordinal)));
-
-            CacheLocationSettings(s);
-
-            if (locationChanged && _isWindowRevealCompleted)
+            WeatherSettingsSlice weather = _settingsService.Settings.Weather;
+            if (_config.Metadata?.GetValueOrDefault(WeatherPlaceBook.SelectionKey) is { } id &&
+                id != WeatherPlaceBook.Automatic && Places?.Find(id) is null)
             {
-                _locationInitialized = false;
-                _locationResolvedAtUtc = default;
-                _locationRetryNotBeforeUtc = default;
-                _automaticRefreshNotBeforeUtc = default;
-                _ = RefreshAsync(forceRefresh: true);
+                _config.Metadata.Remove(WeatherPlaceBook.SelectionKey);
+                _settingsService.UpdateWidget(_config, notifySubscribers: false);
             }
+
+            var previous = _lastLocation;
+            bool sourceChanged = _lastWeatherSource != weather.WeatherDataSource;
+            CacheLocationSettings(weather);
+            if (sourceChanged || previous.Id != _lastLocation.Id ||
+                previous.Lat != _lastLocation.Lat || previous.Lon != _lastLocation.Lon)
+            {
+                _ = ReloadPlaceAsync();
+            }
+            else if (previous.Name != _lastLocation.Name) UpdatePlaceName();
         }
     }
 
-    private void CacheLocationSettings(AppSettings settings)
+    private void CacheLocationSettings(WeatherSettingsSlice weather)
     {
-        _lastWeatherAutoLocation = settings.WeatherAutoLocation;
-        _lastWeatherLatitude = settings.WeatherLatitude;
-        _lastWeatherLongitude = settings.WeatherLongitude;
-        _lastWeatherCityName = settings.WeatherCityName;
+        _lastLocation = ActivePlace is { } place
+            ? (place.Id, place.Latitude, place.Longitude, PlaceName(place))
+            : AutoLocate ? (WeatherPlaceBook.Automatic, 0, 0, "")
+            : ("", weather.WeatherLatitude, weather.WeatherLongitude, weather.WeatherCityName);
+        _lastWeatherSource = weather.WeatherDataSource;
+    }
+
+    private void UpdatePlaceName()
+    {
+        if (ActivePlace is not { } place) return;
+        _locationName = PlaceName(place);
+        LocationDisplay = _locationName;
+        if (_weatherData is not null) _weatherData.LocationName = _locationName;
     }
 
     private void OnLanguageChanged()
@@ -982,6 +964,7 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         }
 
         OnPropertyChanged(nameof(DisplayName));
+        UpdatePlaceName();
         OnPropertyChanged(nameof(LoadingText));
         OnPropertyChanged(nameof(RefreshTooltip));
         OnPropertyChanged(nameof(LocationFallbackTooltip));
@@ -997,6 +980,15 @@ public sealed partial class WeatherWidgetViewModel : ObservableObject, IDisposab
         OnPropertyChanged(nameof(SunsetLabel));
         OnPropertyChanged(nameof(TodayViewText));
         OnPropertyChanged(nameof(WeekViewText));
+        OnPropertyChanged(nameof(LocationSourceText));
+        OnPropertyChanged(nameof(CitySettingsLabel));
+        OnPropertyChanged(nameof(LocationLabel));
+        OnPropertyChanged(nameof(SourceLabel));
+        OnPropertyChanged(nameof(UpdatedLabel));
+        OnPropertyChanged(nameof(ObservedLabel));
+        OnPropertyChanged(nameof(DetailsLabel));
+        OnPropertyChanged(nameof(SelectedPageLabel));
+        OnPropertyChanged(nameof(PeakPrecipitationLabel));
         OnPropertyChanged(nameof(DayViewText));
         OnPropertyChanged(nameof(WeekViewShortText));
         UpdateViewSwitchButton();

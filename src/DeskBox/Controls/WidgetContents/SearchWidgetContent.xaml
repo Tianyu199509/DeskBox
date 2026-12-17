@@ -346,9 +346,13 @@
                 CornerRadius="8">
                 <Grid>
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="*" />
+                        <RowDefinition Height="*" MinHeight="32" />
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
+                    <ScrollViewer x:Name="TodoScheduleHost" Grid.Row="1" Height="28" Margin="6,0,6,5"
+                    Visibility="Collapsed" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Hidden"
+                    VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled" />
 
                     <Grid
                         Grid.Row="0"
@@ -504,6 +508,12 @@
                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </Border>
 
+                            <Button x:Name="CompactScheduleButton" Visibility="Collapsed"
+                                    Click="CompactScheduleButton_Click"
+                                    Style="{StaticResource SearchSubtleIconButtonStyle}">
+                                <FontIcon x:Name="CompactScheduleIcon" FontSize="13" Glyph="&#xE823;" />
+                            </Button>
+
                             <Button
                                 x:Name="ClearInputButton"
                                 Style="{StaticResource SearchSubtleIconButtonStyle}"
@@ -532,7 +542,7 @@
                     <!-- Soft bottom focus hint -->
                     <Border
                         x:Name="SearchInputFocusUnderline"
-                        Grid.Row="1"
+                        Grid.Row="2"
                         Height="1.5"
                         Margin="10,0"
                         Opacity="0.55"
@@ -758,6 +768,37 @@
                 </Border>
             </Grid>
 
+            <Grid
+                x:Name="InlineResultsHost"
+                Grid.Row="1"
+                Grid.RowSpan="2"
+                Visibility="Collapsed">
+                <ListView
+                    x:Name="InlineList"
+                    SelectionMode="Single"
+                    IsItemClickEnabled="True"
+                    AllowFocusOnInteraction="False"
+                    ItemClick="InlineList_ItemClick"
+                    ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem">
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            <Setter Property="Padding" Value="10,0" />
+                            <Setter Property="MinHeight" Value="32" />
+                            <Setter Property="Margin" Value="0" />
+                        </Style>
+                    </ListView.ItemContainerStyle>
+                </ListView>
+                <TextBlock
+                    x:Name="InlineStatus"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    AutomationProperties.LiveSetting="Polite"
+                    FontSize="13"
+                    TextTrimming="CharacterEllipsis" />
+            </Grid>
+
             <!-- Row 3: 1-line Minimal Footer (L3 & L4 only) -->
             <Grid
                 x:Name="FooterGrid"
@@ -768,7 +809,15 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
+                <TextBlock
+                    x:Name="InlineCount"
+                    VerticalAlignment="Center"
+                    FontSize="12"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    TextTrimming="CharacterEllipsis"
+                    Visibility="Collapsed" />
                 <StackPanel
+                    x:Name="ConnectionStatus"
                     Grid.Column="0"
                     Orientation="Horizontal"
                     Spacing="6"

@@ -354,32 +354,22 @@ public sealed class NativeDropVisualContractTests
     public void FileAndStackDrag_GenerateThePackageVisualOnlyAfterTheSynchronousPayload()
     {
         string surface = ReadRepositoryFile("src/DeskBox/Controls/WidgetContents/FileSurfaceContent.xaml.cs");
-        string stack = ReadRepositoryFile("src/DeskBox/Controls/WidgetContents/FileSurfaceContent.Win10ShellDrag.cs");
         string handler = MethodBody(surface, "private async void Items_DragStarting(");
 
         // Common path: the whole payload is built before the handler yields.
-        int syncGate = handler.IndexOf("if (TryConfirmDragSourcesWithoutWaiting(paths))", StringComparison.Ordinal);
+        int syncGate = handler.IndexOf("if (availability.IsCompletedSuccessfully && availability.Result)", StringComparison.Ordinal);
         int firstAwait = handler.IndexOf("await ", StringComparison.Ordinal);
         Assert.InRange(syncGate, 0, firstAwait - 1);
         string syncBranch = handler[syncGate..firstAwait];
         Assert.Contains("setPreviewFromPackage: true", syncBranch, StringComparison.Ordinal);
         Assert.Contains("return;", syncBranch, StringComparison.Ordinal);
 
-        // SetContentFromDataPackage renders the package at the call, so it must
-        // follow TryPrepare inside both payload builders (1.6.2 ordering).
-        foreach ((string source, string declaration) in new[]
-                 {
-                     (surface, "private void PrepareSelectedFileDrag("),
-                     (stack, "private void PrepareCollapsedStackXamlDrag("),
-                 })
-        {
-            string body = MethodBody(source, declaration);
-            int prepare = body.IndexOf("FileItemDragPackage.TryPrepare(", StringComparison.Ordinal);
-            int preview = body.IndexOf("e.DragUI.SetContentFromDataPackage()", StringComparison.Ordinal);
-            Assert.True(prepare >= 0, declaration);
-            Assert.True(preview > prepare, declaration);
-            Assert.Contains("if (setPreviewFromPackage)", body[prepare..preview], StringComparison.Ordinal);
-        }
+        string body = MethodBody(surface, "private void PrepareDragPayload(");
+        int prepare = body.IndexOf("FileItemDragPackage.TryPrepare(", StringComparison.Ordinal);
+        int preview = body.IndexOf("e.DragUI.SetContentFromDataPackage()", StringComparison.Ordinal);
+        Assert.True(prepare >= 0 && preview > prepare);
+        Assert.Contains("StackReorderKeyProperty", body, StringComparison.Ordinal);
+        Assert.Contains("if (setPreviewFromPackage)", body[prepare..preview], StringComparison.Ordinal);
 
         // Slow path: DragUI is frozen after the first await, so only the
         // already-displayed icon may be chosen, and only before awaiting.
@@ -416,24 +406,14 @@ public sealed class NativeDropVisualContractTests
     }
 
     [Fact]
-    public void LocalSourceFallback_ConfirmsOnlyExistingLocalPaths()
+    public void PressAndDragShareOneOffThreadAvailabilityCheck()
     {
-        string directory = Path.Combine(Path.GetTempPath(), "DeskBoxDragProbe-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(directory);
-        try
-        {
-            string file = Path.Combine(directory, "item.txt");
-            File.WriteAllText(file, "x");
-
-            Assert.True(FileSurfaceContent.AreConfirmedLocalSourcesPresent([file, directory]));
-            Assert.False(FileSurfaceContent.AreConfirmedLocalSourcesPresent([file, Path.Combine(directory, "missing.txt")]));
-            Assert.False(FileSurfaceContent.AreConfirmedLocalSourcesPresent([@"\\server\share\item.txt"]));
-            Assert.False(FileSurfaceContent.AreConfirmedLocalSourcesPresent([]));
-        }
-        finally
-        {
-            Directory.Delete(directory, recursive: true);
-        }
+        string hints = ReadRepositoryFile("src/DeskBox/Controls/WidgetContents/FileSurfaceContent.DragHints.cs");
+        string take = MethodBody(hints, "private Task<bool> TakeDragAvailability(");
+        Assert.Contains("press.Check", take);
+        Assert.Contains("IsSameDragPathSet", take);
+        Assert.DoesNotContain("File.Exists(", take);
+        Assert.DoesNotContain("GetAttributes(", take);
     }
 
     [Theory]

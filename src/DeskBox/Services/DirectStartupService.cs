@@ -20,6 +20,8 @@ public sealed partial class DirectStartupService : IStartupService
     private readonly Func<string, string?> _shortcutTargetReader;
     private readonly Action<string> _shortcutDelete;
     private readonly Action<string> _log;
+    private readonly bool _readOnly;
+    private readonly Func<bool>? _savedPreference;
     private readonly Func<bool> _runEntryApprovedProvider;
     private readonly Func<bool> _shortcutApprovedProvider;
 
@@ -53,6 +55,45 @@ public sealed partial class DirectStartupService : IStartupService
             IsStartupFolderShortcutApproved,
             $"DeskBox_StartupReg_Mutex_{DeskBoxDataPathService.Current.InstanceScope}")
     {
+        _savedPreference = settingsService is null ? null : () => settingsService.Settings.Core.AutoStart;
+        if (settingsService is not null)
+        {
+            _preferenceProvider = () => settingsService.Settings.Core.AutoStartPreference;
+            _preferenceWriter = preference => DeskBox.Platform.UiDispatch.RunOrDefer(() =>
+            {
+                settingsService.Settings.Core.AutoStartPreference = preference;
+                settingsService.SaveDebounced();
+            });
+        }
+        _readOnly = DeskBoxDataPathService.Current.IsDevelopmentRoot;
+#if DEBUG || DESKBOX_AOT_SMOKE_HARNESS || DESKBOX_PGO_INSTRUMENTATION
+        _readOnly = true;
+#endif
+    }
+
+    internal bool IsReadOnly => _readOnly;
+
+    // Per-user -> all-users migration may invoke an old uninstaller that
+    // removes both Run and its opt-out. The new installer records this decision
+    // separately, scoped to the destination directory.
+    internal bool HasMigratedOptOut(bool clear = false)
+    {
+        if (_readOnly || _crossProcessMutexName is null) return false;
+        try
+        {
+            using RegistryKey? key = RegistryStartupRunEntryStore.OpenCurrentUserKey(
+                @"Software\DeskBox\DirectInstall", writable: clear);
+            if (key?.GetValue("StartupOptOutDir") is not string dir ||
+                !DirectStartupTaskBackend.PathsEqual(dir, Path.GetDirectoryName(GetExecutablePath())))
+                return false;
+            if (clear) key.DeleteValue("StartupOptOutDir", throwOnMissingValue: false);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log($"Cannot inspect migrated startup preference: {ex.Message}");
+            return !clear;
+        }
     }
 
     internal DirectStartupService(
@@ -68,7 +109,10 @@ public sealed partial class DirectStartupService : IStartupService
         Action<StartupMode>? modeWriter = null,
         string? legacyCommonShortcutPath = null,
         Func<bool>? shortcutApprovedProvider = null,
-        string? crossProcessMutexName = null)
+        string? crossProcessMutexName = null,
+        Func<bool>? savedPreference = null,
+        Func<StartupPreference>? preferenceProvider = null,
+        Action<StartupPreference>? preferenceWriter = null)
     {
         _taskBackend = taskBackend;
         _runEntryStore = runEntryStore;
@@ -88,6 +132,9 @@ public sealed partial class DirectStartupService : IStartupService
         _modeProvider = modeProvider;
         _modeWriter = modeWriter;
         _crossProcessMutexName = crossProcessMutexName;
+        _savedPreference = savedPreference;
+        _preferenceProvider = preferenceProvider;
+        _preferenceWriter = preferenceWriter;
     }
 
     private T ExecuteSerialized<T>(Func<T> action)
@@ -115,14 +162,9 @@ public sealed partial class DirectStartupService : IStartupService
 
                 if (!acquired)
                 {
-                    Log("Timed out waiting for cross-process startup registration mutex; continuing serialized locally.");
+                    throw new TimeoutException("Another instance is updating startup registration.");
                 }
 
-                return action();
-            }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
-            {
-                Log($"Cross-process startup mutex unavailable ({ex.Message}); continuing serialized locally.");
                 return action();
             }
             finally
@@ -147,66 +189,29 @@ public sealed partial class DirectStartupService : IStartupService
     public StartupOperationResult GetStatus() =>
         ExecuteSerialized(GetStatusCore);
 
+    private StartupRegistrationState GetStateCore() => GetStatusCore().State;
+
     private StartupOperationResult GetStatusCore()
-    {
-        StartupRegistrationState state = GetStateCore();
-        if (state != StartupRegistrationState.Enabled)
-        {
-            return new StartupOperationResult(state);
-        }
-
-        string? executablePath = GetExecutablePath();
-        StartupMode? activeMode = GetActiveMode(executablePath);
-        return new StartupOperationResult(
-            state,
-            EffectiveMode: activeMode,
-            UsedFallback: activeMode == StartupMode.Standard);
-    }
-
-    private StartupRegistrationState GetStateCore()
     {
         try
         {
-            string? executablePath = GetExecutablePath();
-            if (executablePath is null)
-                return StartupRegistrationState.BlockedOrFailed;
-
-            string? runValue = _runEntryStore.Read();
-            bool ownsRun = IsCommandOwnedBy(runValue, executablePath);
-            bool ownsUserShortcut = IsLegacyShortcutOwnedBy(_legacyShortcutPath, executablePath);
-            bool ownsCommonShortcut = IsLegacyShortcutOwnedBy(_legacyCommonShortcutPath, executablePath);
-
-            // An existing Windows Startup apps opt-out (Run or Startup folder)
-            // must survive migration and never be bypassed.
-            if ((ownsRun && !_runEntryApprovedProvider()) ||
-                (ownsUserShortcut && !_shortcutApprovedProvider()))
+            string? path = GetExecutablePath();
+            if (_readOnly || path is null) return new(StartupRegistrationState.BlockedOrFailed);
+            Inspection view = Inspect(path);
+            StartupOperationResult status = view.Status();
+            return status with
             {
-                return StartupRegistrationState.DisabledByUser;
-            }
-
-            DirectStartupTaskRegistration? task = _taskBackend.Read();
-            if (task?.IsOwnedBy(executablePath) == true)
-            {
-                return task.Enabled
-                    ? StartupRegistrationState.Enabled
-                    : StartupRegistrationState.DisabledByTaskScheduler;
-            }
-
-            // A fallback or pre-migration standard registration remains usable.
-            if (ownsRun || ownsUserShortcut || ownsCommonShortcut)
-                return StartupRegistrationState.Enabled;
-
-            if (_taskBackend.ReadFailed)
-                return StartupRegistrationState.BlockedOrFailed;
-
-            return (!string.IsNullOrWhiteSpace(runValue) && !IsSameInstallCompanionCommand(runValue, executablePath)) ||
-                   (task is not null && !IsSameInstallCompanionTask(task, executablePath))
-                ? StartupRegistrationState.PathMismatch
-                : StartupRegistrationState.NotRegistered;
+                Preference = Preference,
+                RegisteredExecutable = status.IsEnabled ? path : null,
+                LastTaskResult = view.Task?.LastResult,
+                LastTaskRunLocal = view.Task?.LastRunLocal,
+                UsedFallback = _usedFallback && status.EffectiveMode == StartupMode.Standard
+            };
         }
-        catch
+        catch (Exception ex)
         {
-            return StartupRegistrationState.BlockedOrFailed;
+            Log($"Startup inspection failed: {ex.Message}");
+            return new(StartupRegistrationState.BlockedOrFailed, ex.Message);
         }
     }
 
@@ -231,55 +236,49 @@ public sealed partial class DirectStartupService : IStartupService
         }
     }
 
-    public StartupOperationResult Enable()
-    {
-        (StartupOperationResult result, StartupMode? modeToPersist) =
-            ExecuteSerialized(EnableCoreWithDeferredMode);
-        if (modeToPersist is { } mode)
-        {
-            PersistModeOutsideLock(mode);
-        }
+    public StartupOperationResult Enable() => EnableForPath(null);
 
-        return result;
-    }
-
-    private (StartupOperationResult Result, StartupMode? ModeToPersist) EnableCoreWithDeferredMode()
-    {
-        StartupOperationResult result = EnableCore(out StartupMode? modeToPersist);
-        return (result, modeToPersist);
-    }
-
-    private StartupOperationResult EnableCore(out StartupMode? modeToPersist)
+    private StartupOperationResult EnableCore(out StartupMode? modeToPersist, string? confirmedPath = null,
+        Inspection? inspected = null, StartupPreference? requested = null)
     {
         modeToPersist = null;
         try
         {
-            string? executablePath = GetExecutablePath();
-            if (executablePath is null)
-                return new(StartupRegistrationState.BlockedOrFailed,
-                    "Cannot enable startup: the executable path is unavailable.");
+            string? executablePath = inspected?.Executable ?? GetExecutablePath();
+            if (_readOnly || executablePath is null)
+                return new(StartupRegistrationState.BlockedOrFailed);
 
-            string? currentRun = _runEntryStore.Read();
-            bool ownsRun = IsCommandOwnedBy(currentRun, executablePath) ||
-                IsSameInstallCompanionCommand(currentRun, executablePath);
-            bool ownsUserShortcut = IsLegacyShortcutOwnedBy(_legacyShortcutPath, executablePath);
-            if ((ownsRun && !_runEntryApprovedProvider()) ||
-                (ownsUserShortcut && !_shortcutApprovedProvider()))
+            Inspection view = inspected ?? Inspect(executablePath);
+            if (confirmedPath is not null && !view.MaySwitch(confirmedPath))
+                return new(StartupRegistrationState.PathMismatch, "The confirmed startup target is no longer eligible.");
+            if (view.RunBlocked || view.ShortcutBlocked)
             {
+                if (view.RunTarget == StartupTarget.OtherInstallation)
+                    return new(StartupRegistrationState.DisabledByUser);
                 string cleanupError = RemoveOwnedAlternativeRegistrations(
-                    executablePath,
-                    preserveRun: ownsRun,
-                    preserveUserShortcut: ownsUserShortcut);
+                    executablePath, preserveRun: view.RunBlocked, preserveUserShortcut: view.ShortcutBlocked);
                 return new(StartupRegistrationState.DisabledByUser, cleanupError);
             }
+            if (view.ReadFailed)
+                return new(StartupRegistrationState.BlockedOrFailed, _taskBackend.LastError);
+            if (view.HasConflict && confirmedPath is null)
+                return new(StartupRegistrationState.PathMismatch, "The startup target differs from this installation.");
 
-            // Unified Scheme A policy: always prefer the fast least-privilege
-            // logon task via direct COM, and transparently fall back to the
-            // verified standard Run entry if Task Scheduler is blocked or denied.
-            StartupOperationResult result = EnableTaskAndRemoveLegacyEntries(executablePath);
+            // Windows can retain an opt-out after the old Run value is removed.
+            // Re-create a visible disabled Run for the user to approve in Windows
+            // instead of silently bypassing that choice with a fresh task.
+            bool orphanedOptOut = view.RunTarget == StartupTarget.None && view.Task is null &&
+                !view.AnyShortcut && !_runEntryApprovedProvider();
+            StartupPreference choice = requested ?? Preference;
+            bool useRun = choice == StartupPreference.Compatible ||
+                (choice == StartupPreference.Automatic && view.HasSingleStandardEntry);
+            StartupOperationResult result = orphanedOptOut || useRun
+                ? EnableStandardAndRemoveAlternatives(view, confirmedPath)
+                : EnableTaskAndRemoveLegacyEntries(view, allowFallback: choice == StartupPreference.Automatic);
             if (result.IsEnabled)
             {
                 StartupMode effectiveMode = result.EffectiveMode ?? StartupMode.ScheduledTask;
+                _usedFallback = result.UsedFallback;
                 _selectedMode = effectiveMode;
                 modeToPersist = effectiveMode;
             }
@@ -293,27 +292,21 @@ public sealed partial class DirectStartupService : IStartupService
         }
     }
 
-    private StartupOperationResult EnableTaskAndRemoveLegacyEntries(string executablePath)
+    private StartupOperationResult EnableTaskAndRemoveLegacyEntries(Inspection view, bool allowFallback)
     {
-        string? existingRun = _runEntryStore.Read();
-        if (!string.IsNullOrWhiteSpace(existingRun) &&
-            !IsCommandOwnedBy(existingRun, executablePath) &&
-            !IsSameInstallCompanionCommand(existingRun, executablePath) &&
-            CommandTargetExists(existingRun))
-            return new(StartupRegistrationState.PathMismatch,
-                "The Run entry belongs to another DeskBox installation.");
+        string executablePath = view.Executable;
+        string? existingRun = view.Run;
+        DirectStartupTaskRegistration? existingTask = view.Task;
+        bool alreadyPreferred = existingTask is not null &&
+            _taskBackend.IsPreferred(existingTask, executablePath) && !view.LegacyTwin;
 
-        DirectStartupTaskRegistration? existingTask = _taskBackend.Read();
-        if (existingTask is not null && !existingTask.IsOwnedBy(executablePath) &&
-            !IsSameInstallCompanionTask(existingTask, executablePath) &&
-            File.Exists(existingTask.ExecutablePath))
-            return new(StartupRegistrationState.PathMismatch,
-                "The startup task belongs to another DeskBox installation.");
-
-        if (!TryEnableScheduledTask(executablePath))
+        if (!alreadyPreferred && !_taskBackend.TryRegisterChecked(executablePath, existingTask))
         {
             string taskError = _taskBackend.LastError;
-            StartupOperationResult fallback = EnableStandardAndRemoveAlternatives(executablePath);
+            Log($"Failed to register the preferred startup task: {taskError}");
+            // Do not replace the other installation's Run if switching its task failed.
+            if (!allowFallback || view.HasConflict) return new(StartupRegistrationState.BlockedOrFailed, taskError);
+            StartupOperationResult fallback = EnableStandardAndRemoveAlternatives(view);
             return fallback with
             {
                 ErrorMessage = CombineErrors(taskError, fallback.ErrorMessage),
@@ -328,30 +321,26 @@ public sealed partial class DirectStartupService : IStartupService
             if (!DeleteAllLegacyStartupShortcutsIfOwnedBy(executablePath, out string shortcutError))
                 throw new IOException(shortcutError);
 
-            if (!string.IsNullOrWhiteSpace(existingRun) &&
-                !IsCommandOwnedBy(existingRun, executablePath) &&
-                !IsSameInstallCompanionCommand(existingRun, executablePath) &&
-                !CommandTargetExists(existingRun) &&
-                string.Equals(_runEntryStore.Read(), existingRun, StringComparison.Ordinal))
+            if (!string.IsNullOrWhiteSpace(existingRun))
             {
+                if (!string.Equals(_runEntryStore.Read(), existingRun, StringComparison.Ordinal))
+                    throw new IOException("The Run entry changed during registration.");
                 _runEntryStore.Delete();
-                if (string.Equals(_runEntryStore.Read(), existingRun, StringComparison.Ordinal))
-                    throw new IOException("The obsolete Run entry still exists after removal.");
-            }
-            else
-            {
-                DeleteLegacyRunEntryIfOwnedBy(executablePath);
+                if (_runEntryStore.Read() is not null)
+                    throw new IOException("The Run entry still exists after removal.");
+                Log("Removed and verified the previous Run entry");
             }
         }
         catch (Exception ex)
         {
             // If an old launch path cannot be removed, roll back the new task
             // instead of deliberately leaving two active registrations.
-            string rollbackError = (existingTask is null
+            string rollbackError = (alreadyPreferred || (existingTask is null
                 ? _taskBackend.TryDelete(executablePath)
-                : _taskBackend.TryRestore(existingTask))
+                : _taskBackend.TryRestore(existingTask)))
                 ? string.Empty : _taskBackend.LastError;
-            rollbackError = CombineErrors(rollbackError, RestoreRunValue(existingRun));
+            if (_runEntryStore.Read() is null)
+                rollbackError = CombineErrors(rollbackError, RestoreRunValue(existingRun));
             return new(StartupRegistrationState.BlockedOrFailed,
                 CombineErrors(ex.Message, rollbackError));
         }
@@ -365,6 +354,7 @@ public sealed partial class DirectStartupService : IStartupService
 
     private StartupOperationResult DisableCore()
     {
+        if (_readOnly) return new(StartupRegistrationState.BlockedOrFailed);
         try
         {
             string? executablePath = GetExecutablePath();
@@ -405,8 +395,8 @@ public sealed partial class DirectStartupService : IStartupService
                 failures.Add(shortcutError);
             }
 
-            Log("Startup disabled");
             StartupRegistrationState state = GetStateCore();
+            Log($"Startup disable completed state={state} failures={failures.Count}");
             return new StartupOperationResult(state, string.Join("; ", failures));
         }
         catch (Exception ex)
@@ -426,131 +416,80 @@ public sealed partial class DirectStartupService : IStartupService
     /// </summary>
     internal void TryMigrateLegacyRegistration()
     {
-        StartupMode? modeToPersist = ExecuteSerialized(TryMigrateLegacyRegistrationCore);
-        if (modeToPersist is { } mode)
+        if (_readOnly) return;
+        try
         {
-            PersistModeOutsideLock(mode);
+            StartupMode? mode = ExecuteSerialized(TryMigrateLegacyRegistrationCore);
+            if (mode.HasValue) PersistModeOutsideLock(mode.Value);
+        }
+        catch (Exception ex)
+        {
+            Log($"Startup migration failed: {ex.Message}");
         }
     }
 
     private StartupMode? TryMigrateLegacyRegistrationCore()
     {
-        try
+        string? path = GetExecutablePath();
+        if (path is null) return null;
+        Inspection view = Inspect(path);
+        Log($"Startup migration inspection: task={view.TaskTarget} taskEnabled={view.Task?.Enabled} " +
+            $"lastTaskResult={view.Task?.LastResult:X8} lastTaskRunLocal={view.Task?.LastRunLocal:yyyy-MM-ddTHH:mm:ss} " +
+            $"legacy={view.LegacyTarget} run={view.RunTarget} shortcut={view.AnyShortcut} " +
+            $"state={view.Status().State} readFailed={view.ReadFailed}");
+        if (view.ReadFailed)
         {
-            string? executablePath = GetExecutablePath();
-            if (executablePath is null)
-                return null;
-
-            DirectStartupTaskRegistration? task = _taskBackend.Read();
-            bool ownsTask = task?.IsOwnedBy(executablePath) == true;
-            bool isCompanionTask = task is not null && IsSameInstallCompanionTask(task, executablePath);
-            bool hasLegacyTaskTwin = _taskBackend.HasCurrentUserLegacyTask(executablePath);
-            string? runValue = _runEntryStore.Read();
-            bool ownsRun = IsCommandOwnedBy(runValue, executablePath);
-            bool isCompanionRun = IsSameInstallCompanionCommand(runValue, executablePath);
-            bool ownsUserShortcut = IsLegacyShortcutOwnedBy(_legacyShortcutPath, executablePath);
-            bool ownsCommonShortcut = IsLegacyShortcutOwnedBy(_legacyCommonShortcutPath, executablePath);
-            bool ownsAnyShortcut = ownsUserShortcut || ownsCommonShortcut;
-
-            Log($"Startup migration inspection: executable='{executablePath}' " +
-                $"runTarget='{ExtractExecutablePath(runValue) ?? "none"}' " +
-                $"ownsTask={ownsTask} hasLegacyTaskTwin={hasLegacyTaskTwin} " +
-                $"ownsRun={ownsRun} ownsUserShortcut={ownsUserShortcut} ownsCommonShortcut={ownsCommonShortcut} " +
-                $"process64Bit={Environment.Is64BitProcess}");
-
-            if (!ownsTask && !ownsRun && !ownsAnyShortcut && !hasLegacyTaskTwin &&
-                !isCompanionTask && !isCompanionRun)
-            {
-                return null;
-            }
-
-            // Respect Windows Startup apps opt-out on Run or Startup folder.
-            bool runDisabledByWindows = (ownsRun || isCompanionRun) && !_runEntryApprovedProvider();
-            bool shortcutDisabledByWindows = ownsUserShortcut && !_shortcutApprovedProvider();
-            if (runDisabledByWindows || shortcutDisabledByWindows)
-            {
-                string error = RemoveOwnedAlternativeRegistrations(
-                    executablePath,
-                    preserveRun: runDisabledByWindows,
-                    preserveUserShortcut: shortcutDisabledByWindows);
-                Log(CombineErrors("Preserved Windows-disabled startup registration.", error));
-                return null;
-            }
-
-            if ((ownsTask || isCompanionTask) && !task!.Enabled)
-            {
-                // Keep a disabled scheduled task disabled; older owned paths must not bypass it.
-                DeleteLegacyRunEntryIfOwnedBy(executablePath);
-                DeleteAllLegacyStartupShortcutsIfOwnedBy(executablePath);
-                Log("Preserved task disabled by the user.");
-                return null;
-            }
-
-            // Already cleanly on the single preferred SID-scoped logon task.
-            if (ownsTask &&
-                _taskBackend.IsPreferred(task!, executablePath) &&
-                !hasLegacyTaskTwin &&
-                !ownsRun &&
-                !isCompanionRun &&
-                !ownsAnyShortcut)
-            {
-                _selectedMode = StartupMode.ScheduledTask;
-                return StartupMode.ScheduledTask;
-            }
-
-            // If Task Scheduler cannot even be queried right now, keep an existing
-            // working Run entry untouched instead of failing or duplicating.
-            if (_taskBackend.ReadFailed && ownsRun && !ownsAnyShortcut)
-            {
-                Log($"Task Scheduler read failed ({_taskBackend.LastError}); preserving existing Run registration.");
-                _selectedMode = StartupMode.Standard;
-                return StartupMode.Standard;
-            }
-
-            StartupOperationResult result = EnableCore(out StartupMode? modeToPersist);
-            Log(result.State == StartupRegistrationState.Enabled
-                ? $"Startup registration reconciled using {result.EffectiveMode} (fallback={result.UsedFallback})"
-                : $"Startup migration deferred; previous registration preserved: {result.ErrorMessage}");
-            return modeToPersist;
-        }
-        catch (Exception ex)
-        {
-            Log($"Startup migration failed: {ex.Message}");
+            Log($"Startup scheduler inspection failed: {_taskBackend.LastError}");
             return null;
         }
-    }
 
-    private bool TryEnableScheduledTask(string executablePath)
-    {
-        DirectStartupTaskRegistration? existing = _taskBackend.Read();
-        if (existing is not null && !existing.IsOwnedBy(executablePath))
+        if (view.RunBlocked || view.ShortcutBlocked)
         {
-            if (!IsSameInstallCompanionTask(existing, executablePath) && File.Exists(existing.ExecutablePath))
-            {
-                Log(
-                    $"Preserved startup task owned by another installation: " +
-                    $"'{existing.ExecutablePath}'");
-                return false;
-            }
+            if (view.RunTarget == StartupTarget.OtherInstallation) return null;
+            string error = RemoveOwnedAlternativeRegistrations(path, view.RunBlocked, view.ShortcutBlocked);
+            Log(CombineErrors("Preserved Windows-disabled startup registration.", error));
+            return null;
+        }
+        if (view.DisabledTask)
+        {
+            if (view.Task is { } sid && view.Legacy is { } legacy && sid.Enabled != legacy.Enabled &&
+                !view.TaskTarget.IsConflict() && !view.LegacyTarget.IsConflict() &&
+                !_taskBackend.TryDeleteEnabledTwin(sid.Enabled ? sid : legacy, sid.Enabled ? legacy : sid))
+                Log("Could not remove the enabled twin of a disabled startup task.");
+            DeleteLegacyRunEntryIfOwnedBy(path);
+            DeleteAllLegacyStartupShortcutsIfOwnedBy(path);
+            Log("Preserved task disabled by the user.");
+            return null;
+        }
+        if (view.HasConflict || (view.HasMissingTarget && HasMigratedOptOut())) return null;
 
-            Log(
-                $"Taking over the orphaned startup task pointing at a missing " +
-                $"target: '{existing.ExecutablePath}'");
+        // Only a known DeskBox registration can carry an upgrade intent. A
+        // completely absent entry may be an external opt-out. Leave it absent.
+        bool owned = view.TaskTarget.IsOwned() || view.RunTarget.IsOwned() ||
+            view.LegacyTarget.IsOwned() || view.AnyShortcut;
+        if (!owned && (!view.HasMissingTarget || _savedPreference?.Invoke() == false))
+            return null;
+
+        if (Preference != StartupPreference.Fast && view.HasSingleStandardEntry &&
+            view.IsHealthyRun)
+        {
+            _selectedMode = StartupMode.Standard;
+            return StartupMode.Standard;
+        }
+        if (Preference != StartupPreference.Compatible &&
+            view.Task is not null && _taskBackend.IsPreferred(view.Task, path) &&
+            !view.LegacyTwin && view.RunTarget == StartupTarget.None && !view.AnyShortcut &&
+            !view.HasMissingTarget)
+        {
+            _selectedMode = StartupMode.ScheduledTask;
+            return StartupMode.ScheduledTask;
         }
 
-        if (existing is not null &&
-            _taskBackend.IsPreferred(existing, executablePath) &&
-            !_taskBackend.HasCurrentUserLegacyTask(executablePath))
-        {
-            return true;
-        }
-
-        bool registered = _taskBackend.TryRegister(executablePath);
-        if (!registered)
-        {
-            Log($"Failed to register the preferred startup task: {_taskBackend.LastError}");
-        }
-        return registered;
+        StartupOperationResult result = EnableCore(out StartupMode? selected, inspected: view);
+        Log(result.IsEnabled
+            ? $"Startup registration reconciled using {result.EffectiveMode} (fallback={result.UsedFallback})"
+            : $"Startup migration deferred: {result.State} {result.ErrorMessage}");
+        return selected;
     }
 
     /// <summary>
@@ -580,9 +519,9 @@ public sealed partial class DirectStartupService : IStartupService
                 writable: false);
             return IsStartupApprovedByteEnabled(key?.GetValue(valueName) as byte[]);
         }
-        catch
+        catch (Exception ex)
         {
-            return true;
+            throw new IOException("Unable to verify Windows startup approval.", ex);
         }
     }
 
@@ -602,12 +541,6 @@ public sealed partial class DirectStartupService : IStartupService
         {
             return null;
         }
-    }
-
-    private static bool CommandTargetExists(string commandLine)
-    {
-        string? target = ExtractExecutablePath(commandLine);
-        return !string.IsNullOrWhiteSpace(target) && File.Exists(target);
     }
 
     private string RemoveOwnedAlternativeRegistrations(
@@ -686,25 +619,27 @@ public sealed partial class DirectStartupService : IStartupService
         }
     }
 
-    private bool IsLegacyShortcutOwnedBy(string? shortcutPath, string executablePath)
-    {
-        if (string.IsNullOrWhiteSpace(shortcutPath) ||
-            !File.Exists(shortcutPath))
-        {
-            return false;
-        }
+    private StartupTarget ReadShortcutTarget(string? shortcutPath, string executablePath) =>
+        ReadShortcutTarget(shortcutPath, executablePath, out _);
 
+    private StartupTarget ReadShortcutTarget(string? shortcutPath, string executablePath, out string? storedPath)
+    {
+        storedPath = null;
+        if (string.IsNullOrWhiteSpace(shortcutPath) || !File.Exists(shortcutPath))
+            return StartupTarget.None;
         try
         {
-            string? target = _shortcutTargetReader(shortcutPath);
-            return DirectStartupTaskBackend.PathsEqual(target, executablePath) ||
-                   AppExecutablePath.IsSameInstallCompanionExecutable(target, executablePath);
+            storedPath = _shortcutTargetReader(shortcutPath);
+            return ClassifyEntry(storedPath, executablePath);
         }
         catch
         {
-            return false;
+            return StartupTarget.Unknown;
         }
     }
+
+    private bool IsLegacyShortcutOwnedBy(string? shortcutPath, string executablePath) =>
+        ReadShortcutTarget(shortcutPath, executablePath).IsOwned();
 
     private void DeleteAllLegacyStartupShortcutsIfOwnedBy(string executablePath) =>
         _ = DeleteAllLegacyStartupShortcutsIfOwnedBy(executablePath, out _);
@@ -734,8 +669,9 @@ public sealed partial class DirectStartupService : IStartupService
         out string error)
     {
         error = string.Empty;
-        if (!IsLegacyShortcutOwnedBy(shortcutPath, executablePath) ||
-            string.IsNullOrWhiteSpace(shortcutPath))
+        StartupTarget target = ReadShortcutTarget(shortcutPath, executablePath);
+        if (string.IsNullOrWhiteSpace(shortcutPath) ||
+            !(target.IsOwned() || (target == StartupTarget.Missing && shortcutPath == _legacyShortcutPath)))
         {
             return true;
         }
@@ -799,6 +735,10 @@ public sealed partial class DirectStartupService : IStartupService
             int closingQuote = trimmed.IndexOf('"', 1);
             return closingQuote > 1 ? trimmed[1..closingQuote] : null;
         }
+
+        int extension = trimmed.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+        if (extension >= 0 && (extension + 4 == trimmed.Length || char.IsWhiteSpace(trimmed[extension + 4])))
+            return trimmed[..(extension + 4)];
 
         int separator = trimmed.IndexOfAny([' ', '\t']);
         return separator < 0 ? trimmed : trimmed[..separator];

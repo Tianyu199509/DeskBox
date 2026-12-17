@@ -15,10 +15,10 @@ namespace DeskBox.Tests;
 public sealed class SettingsEntryRowHitAreaContractTests
 {
     [Theory]
-    [InlineData("src/DeskBox/Views/SettingsWindow.xaml", 9)]
+    [InlineData("src/DeskBox/Views/SettingsWindow.xaml", 8)]
     [InlineData("src/DeskBox/Views/SettingsSections/AppearanceSettingsSection.xaml", 0)]
     [InlineData("src/DeskBox/Views/SettingsSections/CapsuleModeSettingsSection.xaml", 0)]
-    [InlineData("src/DeskBox/Views/SettingsSections/FileWidgetSettingsSection.xaml", 2)]
+    [InlineData("src/DeskBox/Views/SettingsSections/FileWidgetSettingsSection.xaml", 3)]
     [InlineData("src/DeskBox/Views/SettingsSections/DesktopOrganizationSettingsSection.xaml", 1)]
     public void EntryRows_AreClickableNativeSettingsCards(string path, int expectedCount)
     {
@@ -87,18 +87,90 @@ public sealed class SettingsEntryRowHitAreaContractTests
     }
 
     [Fact]
-    public void FeatureWidgetRow_IsANativeSettingsCard()
+    public void WidgetSettings_UseNativeRowsForBuiltInsAndKeepCustomCardsNavigable()
     {
-        string code = ReadRepositoryFile(
-            "src/DeskBox/Views/SettingsWindow.LocalizationAndWidgets.cs");
+        string builtIn = ReadRepositoryFile("src/DeskBox/Views/SettingsWindow.LocalizationAndWidgets.cs");
+        string custom = ReadRepositoryFile("src/DeskBox/Views/SettingsSections/CustomWidgetSettingsSection.xaml.cs");
+        string shell = ReadRepositoryFile("src/DeskBox/Views/SettingsSections/SettingsWidgetGalleryCard.cs");
+        Assert.Contains("new SettingsCard", builtIn);
+        Assert.Contains("FeatureWidgetList.Children.Add(row.Card)", builtIn);
+        Assert.DoesNotContain("BuiltInWidgetPreview", builtIn);
+        Assert.DoesNotContain("SettingsWidgetGalleryCard", builtIn);
+        string gallery = ReadRepositoryFile("src/DeskBox/Views/SettingsSections/CustomWidgetSettingsSection.Gallery.cs");
+        Assert.Contains("GalleryRows.ElementPrepared", gallery);
+        Assert.Contains("new SettingsWidgetGalleryCard(", gallery);
+        Assert.Contains("card.Open.Click +=", gallery);
+        Assert.DoesNotContain("MyWidgetsListPanel.Children.Clear()", custom);
+        foreach (string source in new[] { builtIn, shell })
+        {
+            Assert.Contains("WidgetVisibilitySwitch.Create(", source);
+            Assert.Contains("WidgetVisibilitySwitch.SetLabel(", source);
+            Assert.DoesNotContain("Glyph = \"\\uE76C\"", source, StringComparison.Ordinal);
+        }
+        Assert.Contains("Grid.SetRowSpan(Open, 2)", shell);
+        Assert.Contains("Root.Children.Add(Open)", shell);
+        Assert.Contains("footer.Children.Add(Toggle)", shell);
+        Assert.Contains("footer.Children.Add(More)", shell);
+        Assert.Contains("card.More.Flyout = menu;", gallery);
+        Assert.Contains("card.Root.ContextFlyout = menu;", gallery);
+        Assert.DoesNotContain("card.Open.BorderBrush", gallery);
+        Assert.Contains("IsEnabled = isEnabled", custom);
+        Assert.DoesNotContain("ToggleLabel", builtIn);
+        Assert.Contains("AutomationProperties.SetName(Open, title)", shell, StringComparison.Ordinal);
+        Assert.Contains("entry.HasSettingsPage && !string.IsNullOrWhiteSpace(entry.SettingsSectionTag)", builtIn);
+        Assert.Contains("card.Click += FeatureWidgetSettingsButton_Click;", builtIn);
+        Assert.Contains("OpenWidgetDetailAsync(widgetId)", custom);
+        Assert.Contains("LocateCustomWidgetAsync(widgetId)", custom);
+        Assert.Contains("PopulateCardMenu(menu, widgetId, item.Name", gallery);
+        Assert.Contains("OpenWidgetStudioWindowAsync(widgetId, null)", custom);
+    }
 
-        Assert.Contains("new SettingsCard", code, StringComparison.Ordinal);
-        Assert.Contains("IsClickEnabled = entry.HasSettingsPage", code, StringComparison.Ordinal);
-        Assert.Contains("card.Click += FeatureWidgetSettingsButton_Click;", code, StringComparison.Ordinal);
-        // The hand-built row scaffolding and manual duplicate chevron must not come back.
-        Assert.DoesNotContain("Grid.SetColumnSpan", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("Glyph = \"\\uE76C\"", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("DrillDownRowStyle", code, StringComparison.Ordinal);
+    [Fact]
+    public void SettingsGallery_UsesIsolatedSnapshotsAndNeverBindsTheLiveWidget()
+    {
+        string preview = ReadRepositoryFile("src/DeskBox/Views/SettingsSections/SettingsWidgetThumbnail.cs");
+        Assert.Contains("PreviewRuntime = new WidgetPreviewRuntime()", preview);
+        Assert.Contains("IsUntrustedStagePreview = true", preview);
+        Assert.Contains("AllowPreviewHostStandIns = false", preview);
+        Assert.Contains("isPreviewOnly: true", preview);
+        Assert.Contains("logicJs: null", preview);
+        Assert.Contains("renderer.ReleaseResources()", preview);
+        Assert.Contains("new RenderTargetBitmap()", preview);
+        Assert.Contains("ResolveStaticThumbnailSurfaceColor", preview);
+        Assert.Contains("StudioGalleryThumbnailCache.FrameSize(", preview);
+        Assert.Contains("Unwatch(Target.Path, CachePublished)", preview);
+        Assert.Contains("stage.Children.Add(box);", preview);
+        Assert.DoesNotContain("well.Child = box", preview);
+        Assert.Contains("ReferenceEquals(_card.Picture.Source, source)", preview);
+        Assert.DoesNotContain("LayerFillColorDefaultBrush", preview);
+        Assert.DoesNotContain("WriteCachedThumbnailPngAtomicallyAsync", preview);
+        Assert.DoesNotContain("CustomWidgetDataStore.ForWidget", preview);
+    }
+
+    [Fact]
+    public void WidgetVisibilitySwitch_CentersTheNativeTrackInsideItsTouchTarget()
+    {
+        string control = ReadRepositoryFile("src/DeskBox/Views/SettingsSections/WidgetVisibilitySwitch.cs");
+        string card = ReadRepositoryFile("src/DeskBox/Views/SettingsSections/SettingsWidgetGalleryCard.cs");
+        Assert.Contains("toggle.Resources[\"ToggleSwitchPreContentMargin\"] = 6d", control);
+        Assert.Contains("toggle.Resources[\"ToggleSwitchPostContentMargin\"] = 6d", control);
+        Assert.Contains("VerticalAlignment = VerticalAlignment.Center", control);
+        Assert.DoesNotContain("toggle.MinHeight", card);
+    }
+
+    [Fact]
+    public void CustomWidgetMenuDelete_UsesTheExistingConfirmationForTheSameInstance()
+    {
+        string code = ReadRepositoryFile("src/DeskBox/Views/SettingsSections/CustomWidgetSettingsSection.xaml.cs");
+        Assert.DoesNotContain("deleteBtn.Click", code);
+        Assert.Contains("WidgetDangerActionStyle.Apply(deleteItem);", code);
+        Assert.Contains("deleteItem.Click += async (_, _) => await ConfirmAndDeleteWidgetAsync(widgetId, widgetName)", code);
+        int confirmation = code.IndexOf("private async Task ConfirmAndDeleteWidgetAsync(", StringComparison.Ordinal);
+        Assert.True(confirmation >= 0);
+        string handler = code[confirmation..];
+        Assert.Contains("defaultButton: ContentDialogButton.Close", handler);
+        int primary = handler.IndexOf("await dialog.ShowAsync() == ContentDialogResult.Primary", StringComparison.Ordinal);
+        Assert.True(primary >= 0 && handler.IndexOf("RemoveCustomWidgetAsync(widgetId)", StringComparison.Ordinal) > primary);
     }
 
     [Fact]
@@ -164,7 +236,7 @@ public sealed class SettingsEntryRowHitAreaContractTests
             navigation,
             StringComparison.Ordinal);
         Assert.Contains(
-            "\"FileStorageSettings\" or \"FileDisplaySettings\" or \"ManagedStorage\" or \"DesktopOrganizationSettings\" => \"AppearanceDetail\"",
+            "\"FileStorageSettings\" or \"FileMenuSettings\" or \"FileDisplaySettings\" or \"ManagedStorage\" or \"DesktopOrganizationSettings\" => \"AppearanceDetail\"",
             navigation,
             StringComparison.Ordinal);
     }

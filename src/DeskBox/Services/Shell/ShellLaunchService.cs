@@ -1,6 +1,7 @@
 using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.Platform;
+using System.Diagnostics;
 
 namespace DeskBox.Services;
 
@@ -17,7 +18,7 @@ public enum EmptyRecycleBinResult
 /// Unified, UI-thread-isolated Shell launch facade for DeskBox.
 /// Centralizes STA worker pooling, modal dialog owner-HWND validation,
 /// unpackaged <c>IInitializeWithWindow</c> binding with <c>SHOpenWithDialog</c>
-/// fallback, child environment scrubbing, working-directory safety, and
+/// fallback, isolated child environments, working-directory safety, and
 /// Explorer reveal across all UI surfaces.
 /// </summary>
 public static class ShellLaunchService
@@ -58,6 +59,57 @@ public static class ShellLaunchService
         {
             return IntPtr.Zero;
         }
+    }
+
+    internal static async Task<bool> TryInvokeRecommendedAppAsync(string path, string name, string label)
+    {
+        try
+        {
+            var result = await LaunchRunner.RunAsync(
+                () => ShellOpenWithHelper.TryInvokeRecommendedApp(path, name, label),
+                CancellationToken.None).ConfigureAwait(false);
+            return result.Started && result.Value;
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[OpenWith] Launch failed hr={ex.HResult:X8}");
+            return false;
+        }
+    }
+
+    private static string TerminalPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "wt.exe");
+
+    internal static bool CanOpenTerminal(string directory) =>
+        Path.IsPathFullyQualified(directory) && !directory.StartsWith(@"\\", StringComparison.Ordinal) &&
+        Path.IsPathFullyQualified(TerminalPath) && File.Exists(TerminalPath);
+
+    internal static async Task OpenTerminalAsync(string directory)
+    {
+        var environment = await ProcessEnvironmentSyncService.GetAsync().ConfigureAwait(false);
+        var result = await LaunchRunner.RunAsync(() =>
+        {
+            if (!CanOpenTerminal(directory) || !Directory.Exists(directory))
+                throw new DirectoryNotFoundException(directory);
+
+            // The selected directory is never part of Terminal's command line.
+            var info = new ProcessStartInfo(TerminalPath) { WorkingDirectory = directory, UseShellExecute = false };
+            info.ArgumentList.Add("-d");
+            info.ArgumentList.Add(".");
+            environment.Apply(info);
+            using var terminal = Process.Start(info);
+            return terminal is not null;
+        }, CancellationToken.None).ConfigureAwait(false);
+        if (!result.Started || !result.Value)
+            throw new InvalidOperationException("Windows Terminal could not be started.");
+    }
+
+    // Already validated by the caller. Preserve percent-encoded URI components.
+    internal static async Task<bool> OpenProtocolAsync(string uri)
+    {
+        var result = await LaunchRunner.RunAsync(
+            () => Win32Helper.OpenFile(IntPtr.Zero, uri), CancellationToken.None).ConfigureAwait(false);
+        return result.Started && result.Value;
     }
 
     public static async Task<FileService.OpenItemResult> OpenPathAsync(
@@ -200,8 +252,6 @@ public static class ShellLaunchService
                     DisplayApplicationPicker = true
                 };
                 WinRT.Interop.InitializeWithWindow.Initialize(options, visibleOwner);
-                using IDisposable? childScope =
-                    ProcessEnvironmentSyncService.AcquireChildLaunchContaminationScope();
                 bool launched = await Windows.System.Launcher.LaunchFileAsync(
                     file,
                     options);
@@ -236,8 +286,6 @@ public static class ShellLaunchService
         StaOperationResult<bool> operation = await ModalShellRunner.RunAsync(
             () =>
             {
-                using IDisposable? childScope =
-                    ProcessEnvironmentSyncService.AcquireChildLaunchContaminationScope();
                 _ = Win32Helper.AllowSetForegroundWindow(uint.MaxValue);
                 return ShellOpenWithHelper.ShowChooseAppDialog(visibleOwner, filePath);
             },
@@ -260,8 +308,6 @@ public static class ShellLaunchService
         StaOperationResult<bool> operation = await ModalShellRunner.RunAsync(
             () =>
             {
-                using IDisposable? childScope =
-                    ProcessEnvironmentSyncService.AcquireChildLaunchContaminationScope();
                 _ = Win32Helper.AllowSetForegroundWindow(uint.MaxValue);
                 return ShellContextMenuHelper.ShowProperties(visibleOwner, filePath);
             },
@@ -290,8 +336,6 @@ public static class ShellLaunchService
             await ModalShellRunner.RunAsync(
                 () =>
                 {
-                    using IDisposable? childScope =
-                        ProcessEnvironmentSyncService.AcquireChildLaunchContaminationScope();
                     _ = Win32Helper.AllowSetForegroundWindow(uint.MaxValue);
                     return ShellRecycleBinInterop.EmptyAllBinsWithOutcome(visibleOwner);
                 },

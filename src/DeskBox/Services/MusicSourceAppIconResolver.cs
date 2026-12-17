@@ -1,12 +1,9 @@
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
-using System.Runtime.InteropServices.WindowsRuntime;
 using DeskBox.Helpers;
 using DeskBox.Platform;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.Win32;
-using Windows.ApplicationModel;
-using Windows.Storage.Streams;
 
 namespace DeskBox.Services;
 
@@ -127,7 +124,7 @@ internal static class MusicSourceAppIconResolver
         string sourceAppUserModelId,
         string? sourceDisplayName)
     {
-        byte[]? appInfoBytes = await TryLoadFromAppInfoAsync(sourceAppUserModelId);
+        byte[]? appInfoBytes = await IconHelper.LoadPackagedAppLogoAsync(sourceAppUserModelId);
         if (appInfoBytes is { Length: > 0 })
         {
             return appInfoBytes;
@@ -144,34 +141,6 @@ internal static class MusicSourceAppIconResolver
         }
 
         return null;
-    }
-
-    private static async Task<byte[]?> TryLoadFromAppInfoAsync(string sourceAppUserModelId)
-    {
-        try
-        {
-            AppInfo? appInfo = AppInfo.GetFromAppUserModelId(sourceAppUserModelId);
-            AppDisplayInfo? displayInfo = appInfo?.DisplayInfo;
-            if (displayInfo is null)
-            {
-                return null;
-            }
-
-            RandomAccessStreamReference logoRef = displayInfo.GetLogo(new Windows.Foundation.Size(48, 48));
-            using IRandomAccessStreamWithContentType stream = await logoRef.OpenReadAsync();
-            if (stream.Size == 0 || stream.Size > 2 * 1024 * 1024)
-            {
-                return null;
-            }
-
-            byte[] buffer = new byte[(int)stream.Size];
-            await stream.ReadAsync(buffer.AsBuffer(), (uint)buffer.Length, InputStreamOptions.None);
-            return buffer.Length > 0 ? buffer : null;
-        }
-        catch
-        {
-            return null;
-        }
     }
 
     internal static string? TryResolveExecutablePath(

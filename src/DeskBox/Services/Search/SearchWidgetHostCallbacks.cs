@@ -18,6 +18,12 @@ public sealed record SearchWidgetHostCallbacks(
     Func<string, Task>? ExecuteSearchAction = null,
     Func<SearchRecommendationItem, Task>? OpenRecommendation = null,
     Action<string>? OpenSettings = null,
-    Action<string>? CopyText = null,
+    Func<string, bool>? CopyText = null,
     Action<bool>? SetPrivacyMaskPreference = null,
-    Action<Action>? UiDispatch = null);
+    Action<Action>? UiDispatch = null,
+    Func<string, CancellationToken, Task<SearchResponse>>? SearchInline = null,
+    Func<SearchResultItem, Task>? OpenResult = null,
+    Func<IReadOnlyList<SearchResultItem>, CancellationToken, Task>? LoadResultIcons = null)
+{
+    internal Func<Helpers.TodoSchedule, bool, Task>? SaveScheduledTodo { get; init; }
+}

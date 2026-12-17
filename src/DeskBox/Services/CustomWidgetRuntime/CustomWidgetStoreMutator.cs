@@ -129,6 +129,8 @@ internal static class CustomWidgetStoreMutator
 
         string resolvedIdField = string.IsNullOrWhiteSpace(idField) ? "id" : idField.Trim();
         int effectiveMaxItems = ResolveEffectiveMaxItems(manifest, colName, maxItemsOverride);
+        // A push into an already oversized collection must never trim its existing history.
+        if (list.Count > effectiveMaxItems) return changed;
 
         if (jsonRecords is { Count: > 0 })
         {
@@ -259,7 +261,7 @@ internal static class CustomWidgetStoreMutator
         if (manifest is not null &&
             manifest.Collections.TryGetValue(collectionName, out CustomWidgetCollectionSchema? schema))
         {
-            return Math.Clamp(schema.MaxItems, 1, 500);
+            return schema.MaxItems;
         }
 
         return 200;

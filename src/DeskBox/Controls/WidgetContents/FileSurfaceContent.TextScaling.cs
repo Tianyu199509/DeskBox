@@ -89,6 +89,18 @@ public sealed partial class FileSurfaceContent
 
         ViewModel.UpdateSystemTextScaleFactor(
             WindowsCompatibilityService.ResolveSystemTextScaleFactor());
+        RequestFolderPath();
+    }
+
+    internal FileGridResize? CaptureGridResize(Windows.Graphics.RectInt32 bounds)
+    {
+        if (_isDisposed || ViewModel.IsListMode || ItemsGrid.Visibility != Visibility.Visible ||
+            ItemsGrid.XamlRoot is not { } root) return null;
+        var viewer = GetRenderWindowScrollViewer(ItemsGrid);
+        return FileGridResize.Capture(bounds,
+            viewer?.ViewportWidth > 0 ? viewer.ViewportWidth : ItemsGrid.ActualWidth,
+            viewer?.ViewportHeight > 0 ? viewer.ViewportHeight : ItemsGrid.ActualHeight,
+            ViewModel.IconCellWidth, ViewModel.IconCellHeight, root.RasterizationScale);
     }
 
     private void ApplyUniformIconCellSize()

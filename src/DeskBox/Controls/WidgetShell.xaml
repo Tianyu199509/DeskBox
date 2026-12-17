@@ -139,6 +139,9 @@
                         Visibility="Collapsed" />
                 </StackPanel>
 
+                <!-- The star column already excludes the configured hover actions. -->
+                <Grid x:Name="TitleNavigationHost" Grid.Column="0" />
+
                 <controls:WidgetGroupTitleSwitcher
                     x:Name="GroupTitleSwitcher"
                     x:Load="False"

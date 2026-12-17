@@ -15,7 +15,7 @@ public sealed class StorageSplitAndCustomDataRootTests : IDisposable
         $"StorageSplit-{Guid.NewGuid():N}");
 
     [Fact]
-    public void StoreV2Migration_MovesLegacyDeskBoxAppdataToDotDeskbox_EvenWhenDotDeskboxPreexistsWithLog_AndCleansEmptyDeskBoxShell()
+    public void StoreV2Migration_CopiesLegacyAppdataWhenTargetHasBootLog_AndRetainsRollbackCopy()
     {
         string fakeLocalAppData = Directory.CreateDirectory(Path.Combine(_sandbox, "LocalAppData")).FullName;
         string fakeUserProfile = Directory.CreateDirectory(Path.Combine(_sandbox, "UserProfile")).FullName;
@@ -66,13 +66,12 @@ public sealed class StorageSplitAndCustomDataRootTests : IDisposable
         string rebasedTodo = File.ReadAllText(Path.Combine(newStoreRoot, "data", "widgets", "todo-1", "todo.json"), Encoding.UTF8);
         Assert.Contains(migratedAttach.Replace("\\", "\\\\", StringComparison.Ordinal), rebasedTodo, StringComparison.OrdinalIgnoreCase);
 
-        // Legacy .appdata and empty %USERPROFILE%\DeskBox shell (since file storage points to D:\DeskBox) must be retired.
-        Assert.False(Directory.Exists(legacyAppData));
-        Assert.False(Directory.Exists(legacyDeskBoxDir));
+        Assert.Equal("# Plan", File.ReadAllText(legacyAttach));
+        Assert.True(File.Exists(Path.Combine(legacyRecovery, "snap.zip")));
     }
 
     [Fact]
-    public void StoreV2Migration_PreservesNonEmptyUserDeskBoxFolderWhenRetiringLegacyAppdata()
+    public void StoreV2Migration_PreservesUserFilesAndLegacyAppdata()
     {
         string fakeLocalAppData = Directory.CreateDirectory(Path.Combine(_sandbox, "LocalAppData2")).FullName;
         string fakeUserProfile = Directory.CreateDirectory(Path.Combine(_sandbox, "UserProfile2")).FullName;
@@ -94,7 +93,7 @@ public sealed class StorageSplitAndCustomDataRootTests : IDisposable
             userProfilePath: fakeUserProfile);
 
         Assert.True(File.Exists(Path.Combine(fakeUserProfile, ".deskbox", "data", "settings.json")));
-        Assert.False(Directory.Exists(Path.Combine(userDeskBoxDir, ".appdata")));
+        Assert.True(File.Exists(Path.Combine(legacyAppData, "settings.json")));
         Assert.True(File.Exists(Path.Combine(userWorkFolder, "contract.docx")));
     }
 

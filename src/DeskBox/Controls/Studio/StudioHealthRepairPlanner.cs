@@ -92,6 +92,21 @@ internal static class StudioHealthRepairPlanner
     /// repaired by the locale batch (not by an LLM edit turn) and would otherwise keep the loop from converging.
     /// Validation warnings are only included when they belong to the revision currently on stage.
     /// </summary>
+    // The live analyzer may repeat a parser finding. Prefer the current revision's
+    // diagnostic and keep separate targets, even when their display text is identical.
+    internal static IEnumerable<CustomWidgetHealthIssue> WithoutDiagnosticCopies(
+        IEnumerable<CustomWidgetHealthIssue> health, IReadOnlyList<CustomWidgetValidationDiagnostic>? diagnostics)
+    {
+        foreach (var issue in health)
+        {
+            if (issue.Code=="ScriptSampleDataZeroEffect") continue;
+            if (diagnostics?.Any(d => d.Message==issue.Message &&
+                (issue.Code=="manifest.hint" || d.Code==issue.Code) &&
+                (string.IsNullOrEmpty(issue.Path) || d.Path==issue.Path))==true) continue;
+            yield return issue;
+        }
+    }
+
     internal static List<StudioRepairIssueItem> CollectIssues(
         CustomWidgetHealthReport? healthReport,
         IReadOnlyList<CustomWidgetValidationDiagnostic>? diagnostics,
@@ -99,10 +114,11 @@ internal static class StudioHealthRepairPlanner
     {
         var items = new List<StudioRepairIssueItem>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        var healthIssues = WithoutDiagnosticCopies(healthReport?.Issues ?? [], diagnosticsBelongToCurrentRevision ? diagnostics : null);
 
         if (healthReport is { HasIssues: true })
         {
-            foreach (CustomWidgetHealthIssue issue in healthReport.Issues)
+            foreach (CustomWidgetHealthIssue issue in healthIssues)
             {
                 if (string.Equals(issue.Code, I18nIncompleteCode, StringComparison.OrdinalIgnoreCase) ||
                     string.IsNullOrWhiteSpace(issue.Message))
@@ -110,7 +126,7 @@ internal static class StudioHealthRepairPlanner
                     continue;
                 }
 
-                string dedupeKey = "h|" + issue.Code + "|" + issue.Message;
+                string dedupeKey = "h|" + issue.Code + "|" + issue.Path + "|" + issue.Message;
                 if (!seen.Add(dedupeKey))
                 {
                     continue;
@@ -130,7 +146,9 @@ internal static class StudioHealthRepairPlanner
         {
             foreach (CustomWidgetValidationDiagnostic diag in diagnostics)
             {
-                if (string.IsNullOrWhiteSpace(diag.Message))
+                // A nonempty sample can intentionally produce zero. This hint still reaches
+                // the model through compiler diagnostics, but alone cannot justify a repair.
+                if ((!diag.IsError && diag.Code=="ScriptSampleDataZeroEffect") || string.IsNullOrWhiteSpace(diag.Message))
                 {
                     continue;
                 }
@@ -155,7 +173,7 @@ internal static class StudioHealthRepairPlanner
         return items;
     }
 
-    /// <summary>Groups issues by code; blocking groups first, then larger groups, then by code for stability.</summary>
+    /// <summary>Groups issues    /// <summary>Groups issues by code; blocking groups first, then larger groups, then by code for stability.</summary>
     internal static IReadOnlyList<StudioRepairIssueGroup> GroupIssues(IEnumerable<StudioRepairIssueItem> items)
     {
         return items
@@ -166,6 +184,10 @@ internal static class StudioHealthRepairPlanner
             .ThenBy(static g => g.Code, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
+
+    internal static bool IsVisualSuggestion(StudioRepairIssueItem issue) =>
+        !issue.IsBlocking && issue.IsWarning && issue.Code is
+            "visual.alignment" or "visual.hierarchy" or "visual.unused_space" or "visual.primary_actions";
 
     internal static bool HasBlockingIssues(IEnumerable<StudioRepairIssueItem> items) =>
         items.Any(static i => i.IsBlocking);

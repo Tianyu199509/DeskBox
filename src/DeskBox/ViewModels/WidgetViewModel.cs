@@ -15,7 +15,6 @@ namespace DeskBox.ViewModels;
 public sealed partial class WidgetViewModel : ObservableObject, IDisposable
 {
     private const int IconHydrationBatchSize = 8;
-    private const int IconHydrationRetryCount = 4;
     /// <summary>Collapsed stack tiles preview exactly four member icons
     /// (PreviewOne..Four), so those members count as displayed.</summary>
     private const int StackPreviewMemberKeepCount = 4;
@@ -230,7 +229,10 @@ public sealed partial class WidgetViewModel : ObservableObject, IDisposable
     }
 
     public Visibility ListItemDetailVisibility =>
-        ShowListItemDetails ? Visibility.Visible : Visibility.Collapsed;
+        (DisplayMode == ExplorerView.Tiles ||
+         (DisplayMode == ExplorerView.Details && !ShowDetailSize) ||
+         (DisplayMode == ExplorerView.List && ShowListItemDetails && !Config.Metadata.ContainsKey("ExplorerView")))
+            ? Visibility.Visible : Visibility.Collapsed;
 
     public bool ShowFileItemPathTooltips
     {
@@ -446,6 +448,7 @@ public sealed partial class WidgetViewModel : ObservableObject, IDisposable
                 ref _itemHydrationCancellation,
                 null));
         CleanupStacks();
+        StopFolderEntryWatcher();
         if (_folderWatcher is not null)
         {
             _folderWatcher.FolderChanged -= OnFolderChanged;

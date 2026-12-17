@@ -103,7 +103,7 @@ public sealed class SettingsCopyAndHierarchyTests
 
         int accentColor = appearanceXaml.IndexOf("Settings.Accent.Source.Title", StringComparison.Ordinal);
         int material = appearanceXaml.IndexOf("Settings.Material.Title", StringComparison.Ordinal);
-        Assert.True(accentColor >= 0 && material > accentColor);
+        Assert.True(material >= 0 && accentColor > material);
 
         Assert.DoesNotContain("[\"CapsuleMode\"]", routes, StringComparison.Ordinal);
         Assert.Contains(
@@ -246,9 +246,24 @@ public sealed class SettingsCopyAndHierarchyTests
             ["Settings.QuickCapture.Format.Title"] = "编辑格式",
             ["Settings.QuickCapture.Format.Description"] = "影响编辑器语法与显示样式",
             ["Settings.Accent.Source.Title"] = "主题色来源",
-            ["Settings.OpenMethod.Title"] = "打开方式",
-            ["Settings.ShowDesktopBehavior.Title"] = "按 Win+D 后",
-            ["Settings.WidgetLayerMode.Title"] = "格子层级",
+            ["Settings.OpenMethod.Title"] = "打开项目的方式",
+            ["Settings.ShowDesktopBehavior.Title"] = "显示桌面时",
+            ["Settings.WidgetLayerMode.Title"] = "格子窗口层级",
+            ["Settings.WidgetLayerMode.Description"] = "设置格子与其他窗口的前后顺序。",
+            ["DesktopOrganization.Settings.StartAction"] = "预览整理",
+            ["DesktopOrganization.Layout.Execute"] = "移动 {0} 个项目",
+            ["Settings.Theme.Title"] = "颜色与图标",
+            ["Settings.Material.Title"] = "格子背景",
+            ["Settings.MaterialIntensity.Title"] = "材质强度",
+            ["Settings.DragBehavior.Group.Title"] = "默认拖放操作",
+            ["Settings.ManagedPath.Title"] = "默认收纳文件夹",
+            ["Settings.Clipboard.Enable.Title"] = "在桌面上显示剪贴板格子",
+            ["Clipboard.Settings.ClearAndReset"] = "清空并重置",
+            ["Clipboard.Recording.StillOnNotice"] = "仍在记录剪贴板历史。",
+            ["QuickCapture.Empty.PinnedTitle"] = "暂无固定的随记",
+            ["Todo.Empty.Today"] = "今天没有到期的待办",
+            ["Clipboard.Empty.NoMatchTitle"] = "未找到匹配项",
+            ["Music.EmptyTitle"] = "暂无播放内容",
             ["Settings.WidgetLayerMode.Dynamic"] = "动态层级",
             ["Settings.WidgetLayerMode.DesktopPinned"] = "桌面固定层",
             ["Settings.WidgetLayerMode.QuickReveal"] = "快捷唤起层",
@@ -261,15 +276,15 @@ public sealed class SettingsCopyAndHierarchyTests
             ["Settings.AttachmentHealth.Title"] = "检查附件",
             ["Settings.RuntimeHealth.Title"] = "后台服务状态",
             ["Settings.RuntimeHealth.Resync"] = "重新同步",
-            ["Settings.DataBackup.Description"] = "备份设置、格子、随记、待办和附件副本，不含文件格子中的文件",
-            ["Settings.Restore.Description"] = "恢复默认设置，保留语言、开机启动、格子开关和已有内容",
+            ["Settings.DataBackup.Description"] = "备份设置和应用数据，不包含文件格子中的原文件。",
+            ["Settings.Restore.Description"] = "保留显示语言、开机启动、格子开关和已有内容。",
             ["Settings.Restore.Tooltip"] = "恢复默认设置，不会删除已有内容",
             ["Settings.Todo.Group.FooterActions.Description"] = "选择底部显示的剩余待办数量和清除已完成按钮",
             ["Settings.Todo.FooterDisplay.Title"] = "显示内容",
             ["Settings.Todo.ShowFooterStats.Title"] = "剩余待办数量",
             ["Settings.Todo.ShowClearCompleted.Title"] = "清除已完成按钮",
-            ["Settings.Onboarding.Description"] = "重新查看格子创建、文件收纳、功能格子、外观和快捷键说明",
-            ["Settings.Weather.LocationMode.Title"] = "位置来源",
+            ["Settings.Onboarding.Description"] = "了解如何创建格子、收纳文件和使用快捷键。",
+            ["Settings.Weather.LocationMode.Title"] = "天气位置来源",
             ["Settings.FileStacks.Title"] = "文件叠放",
             ["Settings.FileStacks.Auto.Title"] = "自动叠放",
             ["Settings.FileStacks.Status.Manual"] = "仅手动叠放",
@@ -296,12 +311,12 @@ public sealed class SettingsCopyAndHierarchyTests
     }
 
     [Fact]
-    public void AppearanceSummary_UsesTitleIconSelector()
+    public void WindowInteraction_UsesTitleIconSelector()
     {
         string root = FindRepositoryRoot();
         string appearanceXaml = File.ReadAllText(Path.Combine(
             root,
-            "src/DeskBox/Views/SettingsSections/AppearanceSettingsSection.xaml"));
+            "src/DeskBox/Views/SettingsWindow.xaml"));
 
         Assert.DoesNotContain(
             "svc:Localized.HeaderKey=\"Settings.Group.AppVisual.Title\"",
@@ -329,8 +344,6 @@ public sealed class SettingsCopyAndHierarchyTests
             root,
             "src/DeskBox/Views/SettingsWindow.LocalizationAndWidgets.cs"));
 
-        // The colorful kind icon rides in the composed header (WidgetTitleIcon
-        // is a UserControl and cannot fill the native HeaderIcon slot).
         Assert.Contains("new WidgetTitleIcon", source, StringComparison.Ordinal);
         Assert.Contains(
             "IconKind = WidgetTitleIconKindNames.FromWidgetKind(entry.Kind)",
@@ -338,8 +351,16 @@ public sealed class SettingsCopyAndHierarchyTests
             StringComparison.Ordinal);
         Assert.Contains("Mode = WidgetTitleIconModeNames.Color", source, StringComparison.Ordinal);
         Assert.Contains("IconSize = 16", source, StringComparison.Ordinal);
-        Assert.Contains("card.Header = headerPanel;", source, StringComparison.Ordinal);
-        Assert.Contains("new SettingsCard", source, StringComparison.Ordinal);
+        Assert.Contains("header.Children.Add(icon)", source);
+        Assert.Contains("card.Header = header", source);
+        Assert.Contains("card.Content = toggle", source);
+        string shell = File.ReadAllText(Path.Combine(root, "src/DeskBox/Views/SettingsSections/SettingsWidgetGalleryCard.cs"));
+        Assert.DoesNotContain("meta.Children.Add(icon)", shell);
+        Assert.DoesNotContain("_description", shell);
+        Assert.DoesNotContain("Emoji", shell);
+        Assert.Contains("TextTrimming.CharacterEllipsis", shell);
+        string gallery = File.ReadAllText(Path.Combine(root,"src/DeskBox/Views/SettingsSections/CustomWidgetSettingsSection.xaml"));
+        Assert.Contains("StackLayout Orientation=\"Vertical\" Spacing=\"12\"", gallery);
     }
 
     [Fact]
@@ -445,9 +466,9 @@ public sealed class SettingsCopyAndHierarchyTests
             "x:Name=\"DesktopOrganizationPart\"",
             "svc:Localized.HeaderKey=\"Settings.ManagedPath.Title\"",
             "svc:Localized.HeaderKey=\"Settings.DragBehavior.Group.Title\"",
-            "Tag=\"FileStackSettings\"",
+            "svc:Localized.HeaderKey=\"Settings.FileMenu.Title\"",
             "svc:Localized.HeaderKey=\"Settings.AppearanceDetail.Title\"",
-            "svc:Localized.HeaderKey=\"Settings.FileWidget.OpenAndMenu.Title\"",
+            "Tag=\"FileStackSettings\"",
             "svc:Localized.HeaderKey=\"Settings.OpenMethod.Title\"",
             "FeatureWidgets.FolderOpenBehavior",
             "Interaction.FileItemContextMenuEnabled");
@@ -460,14 +481,14 @@ public sealed class SettingsCopyAndHierarchyTests
         AssertInOrder(
             interaction,
             "svc:Localized.HeaderKey=\"Settings.GlobalHotkey.Title\"",
+            "svc:Localized.HeaderKey=\"Settings.DesktopDoubleClick.Title\"",
             "svc:Localized.HeaderKey=\"Settings.WidgetLayerMode.Title\"",
             "svc:Localized.HeaderKey=\"Settings.ShowDesktopBehavior.Title\"",
-            "svc:Localized.HeaderKey=\"Settings.DesktopDoubleClick.Title\"",
             "x:Name=\"CapsuleModeEntryCard\"",
-            "Tag=\"WidgetGroups\"",
-            "Tag=\"Displays\"",
             "svc:Localized.HeaderKey=\"Settings.ResizeSnap.Title\"",
-            "svc:Localized.HeaderKey=\"Settings.Interaction.Hover.Title\"");
+            "svc:Localized.HeaderKey=\"Settings.Interaction.Hover.Title\"",
+            "Tag=\"WidgetGroups\"",
+            "Tag=\"Displays\"");
 
         string maintenance = SliceSection(
             windowXaml,
@@ -501,11 +522,7 @@ public sealed class SettingsCopyAndHierarchyTests
             generalSection,
             StringComparison.Ordinal);
         int performance = windowXaml.IndexOf(
-            "svc:Localized.HeaderKey=\"Settings.Performance.Title\"",
-            generalSection,
-            StringComparison.Ordinal);
-        int aiSettings = windowXaml.IndexOf(
-            "Tag=\"AiSettings\"",
+            "svc:Localized.HeaderKey=\"Settings.Performance.Mode.Title\"",
             generalSection,
             StringComparison.Ordinal);
         int onboarding = windowXaml.IndexOf(
@@ -517,8 +534,9 @@ public sealed class SettingsCopyAndHierarchyTests
         Assert.True(generalSection < language);
         Assert.True(language < autoStart);
         Assert.True(autoStart < performance);
-        Assert.True(performance < aiSettings);
-        Assert.True(aiSettings < onboarding);
+        Assert.DoesNotContain("Tag=\"AiSettings\"", SliceSection(windowXaml,
+            "x:Name=\"FeatureWidgetsSection\"", "</DataTemplate>"), StringComparison.Ordinal);
+        Assert.True(performance < onboarding);
         Assert.DoesNotContain("InteractionHotkeySettings", windowXaml, StringComparison.Ordinal);
         // Two occurrences are expected: the expander HeaderKey plus the combo box
         // AutomationNameKey, which deliberately reuses the same header key so

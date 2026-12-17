@@ -4,6 +4,30 @@ namespace DeskBox.Services;
 
 internal static class WeatherWidgetViewModeSettings
 {
+    private const string LayoutKey = "Weather.Layout";
+    internal const string Automatic = Contracts.WeatherOptionKinds.LayoutAutomatic;
+
+    internal static string NormalizeLayout(string? value) => value is
+        "Mini" or "Compact" or "Wide" or "Expanded" ? value : Automatic;
+
+    internal static string ReadLayout(WidgetConfig config) =>
+        config.Metadata is not null && config.Metadata.TryGetValue(LayoutKey, out string? value)
+            ? NormalizeLayout(value)
+            : Automatic;
+
+    internal static void WriteLayout(WidgetConfig config, string layout)
+    {
+        config.Metadata ??= [];
+        if (NormalizeLayout(layout) == Automatic)
+        {
+            config.Metadata.Remove(LayoutKey);
+        }
+        else
+        {
+            config.Metadata[LayoutKey] = layout;
+        }
+    }
+
     internal const string MetadataKey = "Weather.ViewMode";
     internal const string DayValue = "Day";
     internal const string WeekValue = "Week";

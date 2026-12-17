@@ -19,6 +19,13 @@ using Windows.UI.Text;
 
 namespace DeskBox.Controls.WidgetContents;
 
+internal static class WidgetControlNumber
+{
+    internal static string Format(double value,double step) => step<=0 || step>=1
+        ? Math.Round(value).ToString(CultureInfo.InvariantCulture)
+        : value.ToString("0.##",CultureInfo.InvariantCulture);
+}
+
 public sealed record CustomWidgetPickedNode(
     string NodePath,
     string NodeType,
@@ -36,6 +43,7 @@ public sealed partial class CustomWidgetNativeRenderer
         string trimmed = nodeType.Trim();
         (string Key, string Fallback)? mapped = trimmed.ToLowerInvariant() switch
         {
+            "component" => ("CustomWidget.ApiDocs.Category.Components", "Component"),
             "grid" => ("CustomWidget.Workshop.NodeType.Grid", "Grid"),
             "stack" => ("CustomWidget.Workshop.NodeType.Stack", "Stack"),
             "card" => ("CustomWidget.Workshop.NodeType.Card", "Card"),
@@ -103,15 +111,17 @@ public sealed partial class CustomWidgetNativeRenderer
         string NodePath,
         string NodeType,
         string DisplayLabel,
+        string? ItemId,
         bool IsRoot,
         Border HighlightBorder);
 
     private readonly Dictionary<DependencyObject, InspectableNodeEntry> _inspectableNodes = [];
     private bool _isNodeSelectionEnabled;
     private string? _selectedNodePath;
-    private string? _hoveredNodePath;
-    private Border? _inspectorHoverTagPill;
-    private TextBlock? _inspectorHoverTagText;
+    private string? _pickedVisualPath;
+    private string? _pickedItemId;
+    private InspectableNodeEntry? _selectedEntry;
+    private InspectableNodeEntry? _hoveredEntry;
 
     public bool IsNodeSelectionEnabled
     {
@@ -122,7 +132,7 @@ public sealed partial class CustomWidgetNativeRenderer
     public string? SelectedNodePath
     {
         get => _selectedNodePath;
-        set => _selectedNodePath = string.IsNullOrWhiteSpace(value) ? null : value;
+        set => UpdateSelectedNodePath(value);
     }
 
     public event Action<CustomWidgetPickedNode>? NodePicked;
@@ -130,115 +140,53 @@ public sealed partial class CustomWidgetNativeRenderer
     internal bool UpdateSelectedNodePath(string? nextPath)
     {
         string? normalized = string.IsNullOrWhiteSpace(nextPath) ? null : nextPath;
-        _selectedNodePath = normalized;
-
-        if (_inspectableNodes.Count > 0)
+        // The editor writes back the logical path immediately after a click. Retain the
+        // clicked occurrence even when several rows share the same template path.
+        if (!string.Equals(normalized, _selectedNodePath, StringComparison.Ordinal))
         {
-            UpdateInspectionHighlights();
-            return false;
+            _selectedNodePath = normalized;
+            _pickedVisualPath = null;
+            _pickedItemId = null;
+            _selectedEntry = null;
         }
-
-        return normalized is not null;
+        UpdateInspectionHighlights();
+        return normalized is not null && !_isNodeSelectionEnabled && _selectedEntry is null;
     }
 
     private void ResetInspectionState()
     {
         _inspectableNodes.Clear();
-        _hoveredNodePath = null;
-        _inspectorHoverTagPill = null;
-        _inspectorHoverTagText = null;
+        _hoveredEntry = null;
+        _selectedEntry = null;
+    }
+
+    private void ForgetInspectionHost(DependencyObject host)
+    {
+        if (!_inspectableNodes.Remove(host, out var entry)) return;
+        if (ReferenceEquals(entry, _hoveredEntry)) _hoveredEntry = null;
+        if (ReferenceEquals(entry, _selectedEntry)) _selectedEntry = null;
+    }
+
+    private void SetInspectionHover(InspectableNodeEntry? entry)
+    {
+        if (ReferenceEquals(_hoveredEntry, entry)) return;
+        var previous = _hoveredEntry;
+        _hoveredEntry = entry;
+        if (previous is not null) ApplyNodeHighlightVisual(previous);
+        if (entry is not null) ApplyNodeHighlightVisual(entry);
     }
 
     private void AttachRootInspectionHandlers(Grid rootStack)
     {
-        if (_inspectableNodes.Count > 0)
-        {
-            UpdateInspectionHighlights();
-        }
-
-        if (!_isNodeSelectionEnabled)
-        {
-            return;
-        }
-
-        Color accentColor = IsDark
-            ? Color.FromArgb(245, 96, 165, 250)
-            : Color.FromArgb(245, 37, 99, 235);
-        _inspectorHoverTagText = new TextBlock
-        {
-            FontSize = 11,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = GetOrCreateSolidBrush(accentColor),
-            MaxLines = 1,
-            TextTrimming = TextTrimming.CharacterEllipsis
-        };
-        _inspectorHoverTagPill = new Border
-        {
-            CornerRadius = CornerSmall,
-            Padding = new Thickness(7, 2, 7, 2),
-            Margin = new Thickness(8, 6, 8, 6),
-            MaxWidth = 240,
-            HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Background = GetOrCreateSolidBrush(
-                IsDark ? Color.FromArgb(236, 22, 26, 34) : Color.FromArgb(242, 255, 255, 255)),
-            BorderThickness = new Thickness(1),
-            BorderBrush = GetOrCreateSolidBrush(accentColor),
-            Visibility = Visibility.Collapsed,
-            IsHitTestVisible = false,
-            Child = _inspectorHoverTagText
-        };
-        Canvas.SetZIndex(_inspectorHoverTagPill, 24);
-        rootStack.Children.Add(_inspectorHoverTagPill);
+        if (!_isNodeSelectionEnabled) return;
 
         rootStack.PointerMoved += (_, e) =>
         {
-            if (!_isNodeSelectionEnabled)
-            {
-                return;
-            }
-
-            InspectableNodeEntry? hit = ResolveDeepestInspectableNode(e.OriginalSource as DependencyObject);
-            string? nextHover = hit?.NodePath;
-            if (!string.Equals(_hoveredNodePath, nextHover, StringComparison.Ordinal))
-            {
-                _hoveredNodePath = nextHover;
-                UpdateInspectionHighlights();
-            }
-
-            if (_inspectorHoverTagPill is not null && _inspectorHoverTagText is not null)
-            {
-                if (hit is null)
-                {
-                    _inspectorHoverTagPill.Visibility = Visibility.Collapsed;
-                }
-                else
-                {
-                    _inspectorHoverTagText.Text = FormatPickedNodeTag(hit.NodeType, hit.DisplayLabel);
-                    Point pt = e.GetCurrentPoint(rootStack).Position;
-                    double rootHeight = rootStack.ActualHeight;
-                    _inspectorHoverTagPill.VerticalAlignment =
-                        rootHeight > 80 && pt.Y > rootHeight - 44
-                            ? VerticalAlignment.Top
-                            : VerticalAlignment.Bottom;
-                    _inspectorHoverTagPill.Visibility = Visibility.Visible;
-                }
-            }
+            if (_isNodeSelectionEnabled)
+                SetInspectionHover(ResolveDeepestInspectableNode(e.OriginalSource as DependencyObject));
         };
-
-        rootStack.PointerExited += (_, _) =>
-        {
-            if (_hoveredNodePath is not null)
-            {
-                _hoveredNodePath = null;
-                UpdateInspectionHighlights();
-            }
-
-            if (_inspectorHoverTagPill is not null)
-            {
-                _inspectorHoverTagPill.Visibility = Visibility.Collapsed;
-            }
-        };
+        rootStack.PointerExited += (_, _) => SetInspectionHover(null);
+        rootStack.PointerCanceled += (_, _) => SetInspectionHover(null);
 
         rootStack.AddHandler(
             UIElement.PointerPressedEvent,
@@ -257,11 +205,21 @@ public sealed partial class CustomWidgetNativeRenderer
                 }
 
                 e.Handled = true;
-                _selectedNodePath = hit.NodePath;
-                UpdateInspectionHighlights();
-                NodePicked?.Invoke(new CustomWidgetPickedNode(hit.NodePath, hit.NodeType, hit.DisplayLabel));
+                PickInspectionNode(hit);
             }),
             handledEventsToo: true);
+    }
+
+    private void PickInspectionNode(InspectableNodeEntry hit)
+    {
+        var source = _viewModel.Manifest.ComponentOrigins?.GetValueOrDefault(hit.NodePath.TrimStart('#'));
+        _selectedNodePath = source is null ? hit.NodePath : "#" + source.InstanceId;
+        _pickedVisualPath = hit.NodePath;
+        _pickedItemId = hit.ItemId;
+        _selectedEntry = hit;
+        UpdateInspectionHighlights();
+        NodePicked?.Invoke(new CustomWidgetPickedNode(_selectedNodePath,
+            source is null ? hit.NodeType : "Component", hit.DisplayLabel));
     }
 
     private InspectableNodeEntry? ResolveDeepestInspectableNode(DependencyObject? source)
@@ -300,48 +258,33 @@ public sealed partial class CustomWidgetNativeRenderer
 
     private void UpdateInspectionHighlights()
     {
-        foreach (InspectableNodeEntry entry in _inspectableNodes.Values)
+        foreach (var entry in _inspectableNodes.Values)
         {
+            RestoreInspectionSelection(entry);
             ApplyNodeHighlightVisual(entry);
         }
     }
 
+    private void RestoreInspectionSelection(InspectableNodeEntry entry)
+    {
+        if (_selectedEntry is null && _selectedNodePath is not null &&
+            string.Equals(_pickedVisualPath ?? _selectedNodePath, entry.NodePath, StringComparison.Ordinal) &&
+            (_pickedItemId is null || string.Equals(_pickedItemId, entry.ItemId, StringComparison.Ordinal)))
+            _selectedEntry = entry;
+    }
+
     private void ApplyNodeHighlightVisual(InspectableNodeEntry entry)
     {
-        bool isSelected = !string.IsNullOrWhiteSpace(_selectedNodePath) &&
-                          string.Equals(_selectedNodePath, entry.NodePath, StringComparison.Ordinal);
-        bool isHovered = _isNodeSelectionEnabled &&
-                         !string.IsNullOrWhiteSpace(_hoveredNodePath) &&
-                         string.Equals(_hoveredNodePath, entry.NodePath, StringComparison.Ordinal);
+        bool selected = ReferenceEquals(_selectedEntry, entry);
+        bool hovered = _isNodeSelectionEnabled && ReferenceEquals(_hoveredEntry, entry);
+        var border = entry.HighlightBorder;
+        border.Visibility = selected || hovered ? Visibility.Visible : Visibility.Collapsed;
+        if (!selected && !hovered) return;
 
-        if (!isSelected && !isHovered)
-        {
-            Brush transparent = GetOrCreateSolidBrush(Colors.Transparent);
-            entry.HighlightBorder.BorderBrush = transparent;
-            entry.HighlightBorder.Background = transparent;
-            entry.HighlightBorder.BorderThickness = new Thickness(0);
-            return;
-        }
-
-        Color accentColor = IsDark
-            ? Color.FromArgb(245, 96, 165, 250)
-            : Color.FromArgb(245, 37, 99, 235);
-
-        if (isSelected)
-        {
-            entry.HighlightBorder.BorderBrush = GetOrCreateSolidBrush(accentColor);
-            entry.HighlightBorder.BorderThickness = new Thickness(2);
-            entry.HighlightBorder.Background = GetOrCreateSolidBrush(
-                Color.FromArgb((byte)(IsDark ? 34 : 24), accentColor.R, accentColor.G, accentColor.B));
-        }
-        else
-        {
-            entry.HighlightBorder.BorderBrush = GetOrCreateSolidBrush(
-                Color.FromArgb(200, accentColor.R, accentColor.G, accentColor.B));
-            entry.HighlightBorder.BorderThickness = new Thickness(1.5);
-            entry.HighlightBorder.Background = GetOrCreateSolidBrush(
-                Color.FromArgb((byte)(IsDark ? 20 : 14), accentColor.R, accentColor.G, accentColor.B));
-        }
+        var fallback = IsDark ? Colors.White : Colors.Black;
+        border.BorderBrush = GetBrush(selected ? "AccentFillColorDefaultBrush" : "ControlStrongStrokeColorDefaultBrush", fallback);
+        border.BorderThickness = new Thickness(selected ? 2 : 1);
+        border.Background = hovered && !selected ? GetBrush("SubtleFillColorSecondaryBrush", Colors.Transparent) : null;
     }
 
     private FrameworkElement WrapForNodeInspection(
@@ -351,7 +294,7 @@ public sealed partial class CustomWidgetNativeRenderer
         bool isRoot)
     {
         bool isSelected = !string.IsNullOrWhiteSpace(_selectedNodePath) &&
-                          string.Equals(_selectedNodePath, spec.NodePath, StringComparison.Ordinal);
+                          string.Equals(_pickedVisualPath ?? _selectedNodePath, spec.NodePath, StringComparison.Ordinal);
 
         if (!_isNodeSelectionEnabled && !isSelected)
         {
@@ -381,6 +324,10 @@ public sealed partial class CustomWidgetNativeRenderer
         if (_isNodeSelectionEnabled)
         {
             host.Background = GetOrCreateSolidBrush(Colors.Transparent);
+            string hint = FormatPickedNodeTag(spec.Type, summary, _viewModel.LocalizationServiceInternal);
+            AutomationProperties.SetName(host, hint);
+            ToolTipService.SetToolTip(host, hint);
+            ToolTipService.SetPlacement(host, Microsoft.UI.Xaml.Controls.Primitives.PlacementMode.Mouse);
 
             bool hasInspectableChildren =
                 spec.Children.Count > 0 ||
@@ -402,9 +349,11 @@ public sealed partial class CustomWidgetNativeRenderer
             spec.NodePath,
             spec.Type,
             summary,
+            ctx.CurrentItem?.Id,
             isRoot,
             highlightOverlay);
         _inspectableNodes[host] = entry;
+        RestoreInspectionSelection(entry);
         ApplyNodeHighlightVisual(entry);
 
         return host;
@@ -418,15 +367,11 @@ public sealed partial class CustomWidgetNativeRenderer
                      ?? spec.Text
                      ?? spec.Placeholder
                      ?? spec.EmptyState?.Title
-                     ?? spec.Bind
-                     ?? spec.Collection
-                     ?? spec.Items
-                     ?? spec.Id
                      ?? string.Empty;
         string resolved = CustomWidgetExpressionEvaluator.Interpolate(raw, ctx).Trim();
         if (string.IsNullOrWhiteSpace(resolved))
         {
-            return spec.Type;
+            return string.Empty;
         }
 
         return resolved.Length > 24 ? resolved[..24] + "…" : resolved;
@@ -445,7 +390,7 @@ public sealed partial class CustomWidgetNativeRenderer
         {
             PlaceholderText = CustomWidgetExpressionEvaluator.Interpolate(spec.Placeholder, ctx),
             FontSize = CaptionFontSize,
-            MinHeight = 30,
+            MinHeight = _popoverDepth > 0 ? 32 : 30,
             CornerRadius = CornerSmall,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Center
@@ -614,6 +559,13 @@ public sealed partial class CustomWidgetNativeRenderer
             TextTrimming = TextTrimming.CharacterEllipsis
         };
         combo.MinWidth = 110;
+        if (_popoverDepth > 0)
+        {
+            combo.MaxWidth = 176;
+            labelTb.TextWrapping = TextWrapping.Wrap;
+            labelTb.MaxLines = 2;
+            ToolTipService.SetToolTip(labelTb, label);
+        }
         Grid.SetColumn(combo, 1);
         row.Children.Add(labelTb);
         row.Children.Add(combo);
@@ -836,7 +788,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 }
 
                 string boolStr = nextValue ? "true" : "false";
-                CustomWidgetEvaluationContext evCtx = capturedCtx.WithEventValue(boolStr);
+                CustomWidgetEvaluationContext evCtx = capturedCtx.WithControlValue(spec.Type, boolStr);
                 if (!string.IsNullOrWhiteSpace(bindKey))
                 {
                     await _viewModel.ExecuteActionsAsync(
@@ -924,11 +876,7 @@ public sealed partial class CustomWidgetNativeRenderer
         string unit = CustomWidgetExpressionEvaluator.Interpolate(spec.Unit, ctx);
         string title = CustomWidgetExpressionEvaluator.Interpolate(rawTitle, ctx);
 
-        string FormatNumber(double v) =>
-            step >= 1
-                ? Math.Round(v).ToString(CultureInfo.InvariantCulture)
-                : v.ToString("0.##", CultureInfo.InvariantCulture);
-
+        string FormatNumber(double v) => WidgetControlNumber.Format(v,step);
         string FormatDisplay(double v) => $"{FormatNumber(v)}{unit}";
 
         var valueTb = new TextBlock
@@ -953,6 +901,8 @@ public sealed partial class CustomWidgetNativeRenderer
         AutomationProperties.SetName(slider, string.IsNullOrWhiteSpace(title) ? "Slider" : title);
         MarkInteractiveElement(slider);
 
+        NumberBox? precise = null;
+        bool syncingNumber = false;
         bool isUserDragging = false;
         bool isProgrammaticSync = false;
         string lastCommittedFormatted = FormatNumber(current);
@@ -967,7 +917,7 @@ public sealed partial class CustomWidgetNativeRenderer
             }
             lastCommittedFormatted = formattedNumber;
 
-            CustomWidgetEvaluationContext evCtx = capturedCtx.WithEventValue(formattedNumber);
+            CustomWidgetEvaluationContext evCtx = capturedCtx.WithControlValue(spec.Type, formattedNumber);
             if (!string.IsNullOrWhiteSpace(bindKey))
             {
                 await _viewModel.ExecuteActionsAsync(
@@ -1006,6 +956,12 @@ public sealed partial class CustomWidgetNativeRenderer
         slider.ValueChanged += (_, e) =>
         {
             valueTb.Text = FormatDisplay(e.NewValue);
+            if (precise is not null && !syncingNumber)
+            {
+                syncingNumber = true;
+                try { precise.Value = e.NewValue; }
+                finally { syncingNumber = false; }
+            }
             if (isProgrammaticSync)
             {
                 return;
@@ -1066,7 +1022,8 @@ public sealed partial class CustomWidgetNativeRenderer
                 titleTb.Text = CustomWidgetExpressionEvaluator.Interpolate(rawTitle, liveCtx);
             }
 
-            if (!isUserDragging && !_activeInteractions.Contains(slider))
+            if (!isUserDragging && !_activeInteractions.Contains(slider) &&
+                (precise is null || !_activeInteractions.Contains(precise)))
             {
                 string liveRaw = !string.IsNullOrWhiteSpace(bindKey)
                     ? CustomWidgetExpressionEvaluator.EvaluateExpression(bindKey, liveCtx)
@@ -1108,8 +1065,43 @@ public sealed partial class CustomWidgetNativeRenderer
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.Children.Add(titleTb);
-        Grid.SetColumn(valueTb, 1);
-        header.Children.Add(valueTb);
+        FrameworkElement readout = valueTb;
+        if (_popoverDepth > 0 && !string.IsNullOrWhiteSpace(bindKey) && spec.Width is not < 190)
+        {
+            var input = new NumberBox
+            {
+                Minimum = min, Maximum = max, SmallChange = step, LargeChange = step * 5,
+                Value = current, Width = 86, MinWidth = 0,
+                SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Hidden
+            };
+            precise = input;
+            MarkInteractiveElement(input);
+            AttachHostKeyboardInputActivation(input);
+            AutomationProperties.SetName(input, title + " " + unit.Trim());
+            input.GotFocus += (_, _) => BeginInteractiveSession(input);
+            input.LostFocus += (_, _) => EndInteractiveSession(input);
+            input.Unloaded += (_, _) => EndInteractiveSession(input);
+            input.ValueChanged += (_, args) =>
+            {
+                if (syncingNumber || isProgrammaticSync) return;
+                double value = WidgetPopoverLayout.Snap(args.NewValue, min, max, step, slider.Value);
+                syncingNumber = true;
+                try
+                {
+                    input.Value = value;
+                    slider.Value = value;
+                }
+                finally { syncingNumber = false; }
+                FireAndForgetSafeUi(() => CommitSliderValueAsync(value));
+            };
+            var inline = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            inline.Children.Add(input);
+            if (!string.IsNullOrWhiteSpace(unit))
+                inline.Children.Add(new TextBlock { Text = unit.Trim(), VerticalAlignment = VerticalAlignment.Center });
+            readout = inline;
+        }
+        Grid.SetColumn(readout, 1);
+        header.Children.Add(readout);
         stack.Children.Add(header);
         stack.Children.Add(slider);
         return stack;
@@ -1139,7 +1131,9 @@ public sealed partial class CustomWidgetNativeRenderer
             LargeChange = step * 5,
             Value = initial,
             PlaceholderText = CustomWidgetExpressionEvaluator.Interpolate(spec.Placeholder, ctx),
-            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
+            MinWidth = 0,
+            SpinButtonPlacementMode = spec.Flex > 0 || spec.Width is < 112
+                ? NumberBoxSpinButtonPlacementMode.Compact : NumberBoxSpinButtonPlacementMode.Inline,
             CornerRadius = CornerSmall,
             FontSize = BodyFontSize,
             VerticalAlignment = VerticalAlignment.Center
@@ -1167,10 +1161,8 @@ public sealed partial class CustomWidgetNativeRenderer
             try
             {
                 EndInteractiveSession(box);
-                string formatted = step >= 1
-                    ? Math.Round(e.NewValue).ToString(CultureInfo.InvariantCulture)
-                    : e.NewValue.ToString("0.##", CultureInfo.InvariantCulture);
-                CustomWidgetEvaluationContext evCtx = capturedCtx.WithEventValue(formatted);
+                string formatted = WidgetControlNumber.Format(e.NewValue,step);
+                CustomWidgetEvaluationContext evCtx = capturedCtx.WithControlValue(spec.Type, formatted);
                 if (!string.IsNullOrWhiteSpace(bindKey))
                 {
                     await _viewModel.ExecuteActionsAsync(
@@ -1219,8 +1211,10 @@ public sealed partial class CustomWidgetNativeRenderer
             }
         });
 
-        if (string.IsNullOrWhiteSpace(title))
+        if (string.IsNullOrWhiteSpace(title)) return box;
+        if (spec.Flex > 0 || spec.Width is < 160)
         {
+            box.Header = title;
             return box;
         }
 
@@ -2771,27 +2765,8 @@ public sealed partial class CustomWidgetNativeRenderer
             ? CustomWidgetExpressionEvaluator.EvaluateExpression(bindKey, ctx).Trim()
             : CustomWidgetExpressionEvaluator.Interpolate(spec.Value, ctx).Trim();
 
-        int activeIndex = 0;
-        var tabKeys = new List<string>(spec.Children.Count);
-        for (int i = 0; i < spec.Children.Count; i++)
-        {
-            CustomWidgetNodeSpec child = spec.Children[i];
-            string key = !string.IsNullOrWhiteSpace(child.Id)
-                ? child.Id!
-                : !string.IsNullOrWhiteSpace(child.Value)
-                    ? child.Value!
-                    : i < spec.Options.Count && !string.IsNullOrWhiteSpace(spec.Options[i].Value)
-                        ? spec.Options[i].Value
-                        : i.ToString(CultureInfo.InvariantCulture);
-            tabKeys.Add(key);
-
-            if (!string.IsNullOrWhiteSpace(initialBound) &&
-                (string.Equals(initialBound, key, StringComparison.OrdinalIgnoreCase) ||
-                 string.Equals(initialBound, i.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)))
-            {
-                activeIndex = i;
-            }
-        }
+        int activeIndex = Math.Max(0,WidgetTabKeys.Find(spec,initialBound));
+        var tabKeys = Enumerable.Range(0,spec.Children.Count).Select(i=>WidgetTabKeys.Key(spec,i)).ToList();
 
         void TrackPreviewTab()
         {
@@ -2831,7 +2806,7 @@ public sealed partial class CustomWidgetNativeRenderer
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center
                 };
-                FrameworkElement tabIconEl = CreateInlineIconElement(string.IsNullOrWhiteSpace(tabIcon) ? "\uE71D" : tabIcon, 12);
+                FrameworkElement tabIconEl = CreateInlineIconElement(string.IsNullOrWhiteSpace(tabIcon) ? "\uE71D" : tabIcon, Design.IconSize(12));
                 tabIconEl.Visibility = string.IsNullOrWhiteSpace(tabIcon) ? Visibility.Collapsed : Visibility.Visible;
                 row.Children.Add(tabIconEl);
                 if (hasDynamicTabIcon && rawTabIcon is not null)
@@ -2950,16 +2925,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 return;
             }
 
-            int nextIdx = -1;
-            for (int k = 0; k < tabKeys.Count; k++)
-            {
-                if (string.Equals(liveBound, tabKeys[k], StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(liveBound, k.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal))
-                {
-                    nextIdx = k;
-                    break;
-                }
-            }
+            int nextIdx = WidgetTabKeys.Find(spec,liveBound);
 
             if (nextIdx >= 0 && nextIdx != activeIndex)
             {
@@ -2998,6 +2964,26 @@ public sealed partial class CustomWidgetNativeRenderer
                 ? ResolveEffectiveRootSafePadding(spec.Padding)
                 : ParseThickness(spec.Padding)
         };
+        // A vertical StackPanel gives the pane infinite height. A nested tab page
+        // then overpaints the footer of a finite parent. Keep the header fixed
+        // and give only the page a scrollable viewport. Auto-sized tabs still
+        // measure their natural height under an unconstrained parent.
+        if (hasAnyPaneContent && !isRoot)
+        {
+            var bounded = new Grid { Padding=rootStack.Padding, RowSpacing=rootStack.Spacing };
+            bounded.RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });
+            bounded.RowDefinitions.Add(new RowDefinition { Height=new GridLength(1,GridUnitType.Star) });
+            bounded.Children.Add(tabHeaderBorder);
+            var viewport = new ScrollViewer
+            {
+                VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
+                Content=panesHost
+            };
+            Grid.SetRow(viewport,1);
+            bounded.Children.Add(viewport);
+            return bounded;
+        }
         rootStack.Children.Add(tabHeaderBorder);
         if (hasAnyPaneContent)
         {

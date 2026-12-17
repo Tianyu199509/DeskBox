@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 1,
+  "id": "deskbox.ledger",
+  "name": "${$i18n.widgetName}",
+  "defaultSize": {
+    "width": 360,
+    "height": 380
+  },
+  "collections": {
+    "bills": {
+      "maxItems": 1000
+    }
+  },
+  "root": "body",
+  "elements": {
+    "ledger": {
+      "type": "Table",
+      "collection": "bills",
+      "searchable": true,
+      "allowImport": true,
+      "allowAdd": true,
+      "pageSize": 5,
+      "columns": [
+        {
+          "key": "name",
+          "header": "${$i18n.name}",
+          "editable": true,
+          "priority": 10,
+          "width": "2*"
+        },
+        {
+          "key": "day",
+          "header": "${$i18n.day}",
+          "type": "date",
+          "editable": true,
+          "priority": 1
+        },
+        {
+          "key": "amount",
+          "header": "${$i18n.amount}",
+          "type": "currency",
+          "editable": true,
+          "align": "right",
+          "priority": 9,
+          "aggregate": "sum"
+        }
+      ]
+    },
+    "hint": {
+      "type": "Text",
+      "when": "${$settings.showHint}",
+      "text": "${$i18n.widgetDescription}",
+      "style": "caption",
+      "wrap": true
+    },
+    "body": {
+      "type": "Stack",
+      "spacing": 8,
+      "children": [
+        "hint",
+        "ledger"
+      ],
+      "padding": "12"
+    }
+  },
+  "version": "1.0.0",
+  "author": "DeskBox",
+  "origin": "official",
+  "icon": "🧾",
+  "description": "${$i18n.widgetDescription}",
+  "settings": [
+    {
+      "key": "showHint",
+      "type": "toggle",
+      "label": "${$i18n.hint}",
+      "default": false
+    }
+  ],
+  "capsule": {
+    "glyph": "🧾",
+    "title": "${$i18n.widgetName}",
+    "summary": "${$i18n.widgetDescription}"
+  },
+  "minAppVersion": "1.6.4",
+  "requiredFeatures": [
+    "table.aggregate",
+    "table.columns",
+    "table.edit",
+    "table.tools"
+  ]
+}

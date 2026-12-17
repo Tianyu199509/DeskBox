@@ -667,6 +667,9 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
             }
         }
 
+        if (e.PropertyName is nameof(TodoWidgetViewModel.DetailSchedule) or nameof(TodoWidgetViewModel.SelectedDetailItem))
+            RefreshDetailSchedule();
+
         if (e.PropertyName == nameof(TodoWidgetViewModel.SelectedDetailItem))
         {
             _titleAutosaveTimer.Stop();
@@ -1024,6 +1027,11 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
             return;
         }
 
+        if (NeedsDetailTimeChoice())
+        {
+            RefreshFilterButtons();
+            return;
+        }
         _isChangingTodoFilter = true;
         try
         {
@@ -1189,6 +1197,7 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
             return;
         }
 
+        if (NeedsDetailTimeChoice()) return;
         _isClosingDetail = true;
         try
         {
@@ -1278,6 +1287,8 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
         }
 
         _titleAutosaveTimer.Stop();
+        if (ViewModel.DetailSchedule is { Creating: true } && DetailTitleTextBox is not null)
+            return (await FlushDetailTitleAsync()) is not null;
         if (ViewModel.IsCreatingDetailItem || DetailTitleTextBox is null)
         {
             return true;
@@ -1298,9 +1309,9 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
         }
 
         string trimmed = (DetailTitleTextBox.Text ?? string.Empty).Trim();
-        if (ViewModel.IsCreatingDetailItem)
+        if (ViewModel.DetailSchedule is { Creating: true })
         {
-            if (string.IsNullOrWhiteSpace(trimmed))
+            if (ViewModel.DetailSchedule.IsUnresolved || string.IsNullOrWhiteSpace(trimmed))
             {
                 _titleAutosaveTimer.Stop();
                 return;
@@ -1322,7 +1333,8 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
         _titleAutosaveTimer.Stop();
         try
         {
-            await FlushDetailTitleAsync(finalizeBlankDraft: false, closeDetailOnFinalize: false);
+            if (DetailTitleTextBox is null || ImeCompositionGuard.IsActivelyComposing(DetailTitleTextBox)) return;
+            await FlushDetailTitleAsync(finalizeBlankDraft: false, closeDetailOnFinalize: false, keepEditing: true);
         }
         catch (Exception ex)
         {
@@ -1332,7 +1344,8 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
 
     private async Task<TodoItemViewModel?> FlushDetailTitleAsync(
         bool finalizeBlankDraft = false,
-        bool closeDetailOnFinalize = false)
+        bool closeDetailOnFinalize = false,
+        bool keepEditing = false)
     {
         _titleAutosaveTimer.Stop();
         if (_isDisposed || ViewModel?.SelectedDetailItem is not { } currentItem)
@@ -1353,16 +1366,15 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
             string currentText = DetailTitleTextBox?.Text ?? item.EditText ?? string.Empty;
             string trimmed = currentText.Trim();
 
-            if (ViewModel.IsCreatingDetailItem)
+            if (ViewModel.DetailSchedule is { Creating: true })
             {
                 if (string.IsNullOrWhiteSpace(trimmed) && !finalizeBlankDraft)
                 {
                     return null;
                 }
 
-                TodoItemViewModel? finalized = await ViewModel.FinalizeDetailAsync(
-                    currentText,
-                    closeDetail: closeDetailOnFinalize);
+                TodoItemViewModel? finalized = await ViewModel.SaveNewDetailTitleAsync(
+                    currentText, closeDetailOnFinalize, keepEditing);
                 if (finalized is not null)
                 {
                     ApplyMasterDetailVisibility();
@@ -1403,7 +1415,11 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
 
     private async void DetailTitleTextBox_LostFocus(object sender, RoutedEventArgs e)
     {
-        await FlushDetailTitleAsync(finalizeBlankDraft: false, closeDetailOnFinalize: false);
+        if (_isDisposed || _applyingSchedule || ViewModel?.DetailSchedule is not { } session ||
+            session.IsUnresolved || ImeCompositionGuard.IsActivelyComposing(DetailTitleTextBox)) return;
+        // Focus can shift to a chip, a transient XAML popup, or another window.
+        // Checkpoint now but keep the title session until a deliberate transition.
+        await FlushDetailTitleAsync(keepEditing: session.Creating);
     }
 
     private async void DetailTitleTextBox_KeyDown(object sender, KeyRoutedEventArgs e)
@@ -1468,9 +1484,10 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
 
             if (vm.SelectedDetailItem is { } detailItem)
             {
-                if (vm.IsCreatingDetailItem)
+                if (vm.DetailSchedule is { Creating: true })
                 {
-                    _ = vm.FinalizeDetailAsync(DetailTitleTextBox?.Text, closeDetail: false);
+                    _ = vm.SaveNewDetailTitleAsync(DetailTitleTextBox?.Text, closeDetail: false,
+                        keepEditing: false, allowUnresolvedText: true);
                 }
                 else if (DetailTitleTextBox is not null &&
                          !string.IsNullOrWhiteSpace(DetailTitleTextBox.Text) &&
@@ -1537,9 +1554,16 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
         LostFocus -= TodoWidgetContent_LostFocus;
         if (DetailTitleTextBox is not null)
         {
+            DetailTitleTextBox.TextCompositionEnded -= DetailTitleCompositionEnded;
             DetailTitleTextBox.RemoveHandler(
                 UIElement.PreviewKeyDownEvent,
                 _detailTitlePreviewKeyDownHandler);
+        }
+        if (_inlineEditorBlurSubscribed && TodoInlineEditor is not null)
+        {
+            TodoEditTextBox.LostFocus -= TodoEditTextBox_LostFocus;
+            TodoEditTextBox.TextChanged -= InlineTitleChanged;
+            TodoEditTextBox.TextCompositionEnded -= InlineTitleCompositionEnded;
         }
         ActualThemeChanged -= TodoWidgetContent_ActualThemeChanged;
         _titleAutosaveTimer.Stop();

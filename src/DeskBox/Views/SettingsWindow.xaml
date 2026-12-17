@@ -176,6 +176,54 @@
                     svc:Localized.Key="Settings.WindowTitle" />
             </Grid>
         </Grid>
+        <AutoSuggestBox svc:Localized.AutomationNameKey="Settings.Search.Placeholder"
+            x:Name="SettingsSearchBox"
+            Grid.Row="0"
+            Margin="144,0,144,0"
+            MaxWidth="520"
+            CornerRadius="16"
+            SizeChanged="SettingsSearchBox_SizeChanged"
+            VerticalAlignment="Center"
+            QueryIcon="Find"
+            GotFocus="SettingsSearchBox_GotFocus"
+            QuerySubmitted="SettingsSearchBox_QuerySubmitted"
+            TextChanged="SettingsSearchBox_TextChanged">
+            <!-- Use an even outline on the title bar. WinUI still draws focus and high contrast. -->
+            <AutoSuggestBox.Resources>
+                <ResourceDictionary>
+                    <ResourceDictionary.ThemeDictionaries>
+                        <ResourceDictionary x:Key="Light">
+                            <StaticResource x:Key="TextControlBorderBrush" ResourceKey="ControlStrokeColorDefaultBrush" />
+                            <StaticResource x:Key="TextControlBorderBrushPointerOver" ResourceKey="ControlStrokeColorDefaultBrush" />
+                        </ResourceDictionary>
+                        <ResourceDictionary x:Key="Dark">
+                            <StaticResource x:Key="TextControlBorderBrush" ResourceKey="ControlStrokeColorDefaultBrush" />
+                            <StaticResource x:Key="TextControlBorderBrushPointerOver" ResourceKey="ControlStrokeColorDefaultBrush" />
+                        </ResourceDictionary>
+                    </ResourceDictionary.ThemeDictionaries>
+                </ResourceDictionary>
+            </AutoSuggestBox.Resources>
+            <AutoSuggestBox.ItemTemplate>
+                <DataTemplate>
+                    <StackPanel Padding="8,6" Spacing="2">
+                        <TextBlock
+                            FontWeight="SemiBold"
+                            MaxLines="1"
+                            Text="{Binding Title}"
+                            TextTrimming="CharacterEllipsis" />
+                        <!-- Collapses for the single-line "no results" sentinel,
+                             which carries no breadcrumb. -->
+                        <TextBlock
+                            FontSize="12"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            MaxLines="1"
+                            Text="{Binding Breadcrumb}"
+                            TextTrimming="CharacterEllipsis"
+                            Visibility="{Binding HasBreadcrumb, Converter={StaticResource SettingsBoolToVisibilityConverter}}" />
+                    </StackPanel>
+                </DataTemplate>
+            </AutoSuggestBox.ItemTemplate>
+        </AutoSuggestBox>
 
         <!-- Top window banners (save failure + dual-channel coexistence notice)
              hosted in their own Auto flow row below AppTitleBar so they push
@@ -220,36 +268,6 @@
             BackRequested="SettingsNavigationView_BackRequested"
             ItemInvoked="SettingsNavigationView_ItemInvoked"
             SelectionChanged="SettingsNavigationView_SelectionChanged">
-            <NavigationView.AutoSuggestBox>
-                <AutoSuggestBox svc:Localized.AutomationNameKey="Settings.Search.Placeholder"
-                    x:Name="SettingsSearchBox"
-                    VerticalAlignment="Center"
-                    QueryIcon="Find"
-                    GotFocus="SettingsSearchBox_GotFocus"
-                    QuerySubmitted="SettingsSearchBox_QuerySubmitted"
-                    TextChanged="SettingsSearchBox_TextChanged">
-                    <AutoSuggestBox.ItemTemplate>
-                        <DataTemplate>
-                            <StackPanel Padding="8,6" Spacing="2">
-                                <TextBlock
-                                    FontWeight="SemiBold"
-                                    MaxLines="1"
-                                    Text="{Binding Title}"
-                                    TextTrimming="CharacterEllipsis" />
-                                <!-- Collapses for the single-line "no results" sentinel,
-                                     which carries no breadcrumb. -->
-                                <TextBlock
-                                    FontSize="12"
-                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                    MaxLines="1"
-                                    Text="{Binding Breadcrumb}"
-                                    TextTrimming="CharacterEllipsis"
-                                    Visibility="{Binding HasBreadcrumb, Converter={StaticResource SettingsBoolToVisibilityConverter}}" />
-                            </StackPanel>
-                        </DataTemplate>
-                    </AutoSuggestBox.ItemTemplate>
-                </AutoSuggestBox>
-            </NavigationView.AutoSuggestBox>
             <NavigationView.MenuItems>
                 <NavigationViewItem
                     x:Name="GeneralNavItem"
@@ -620,9 +638,7 @@
                             ChangeStoragePathRequested="ChangeManagedStoragePathButton_Click"
                             QuickAccessToggled="AppearanceDetailSection_QuickAccessToggled"
                             DesktopShortcutToggled="AppearanceDetailSection_DesktopShortcutToggled"
-                            ManageOrphanFoldersRequested="ManageOrphanFoldersButton_Click"
-                            SliderDragStarted="AppearanceSection_SliderDragStarted"
-                            SliderDragCompleted="AppearanceSection_SliderDragCompleted" />
+                            ManageOrphanFoldersRequested="ManageOrphanFoldersButton_Click" />
                     </DataTemplate>
                     <DataTemplate x:Key="DisplaysSectionTemplate" x:DataType="viewModels:SettingsViewModel">
                         <sections:DisplaySettingsSection x:Name="DisplaysSection" Visibility="Collapsed" />
@@ -943,7 +959,22 @@
                                     Message="{Binding HotkeyWarningText}"
                                     Severity="Warning"
                                     Title="{Binding HotkeyText}" />
-
+                                <toolkit:SettingsCard
+                                    HorizontalContentAlignment="Right"
+                                    svc:Localized.DescriptionKey="Settings.DesktopDoubleClick.Description"
+                                    svc:Localized.HeaderKey="Settings.DesktopDoubleClick.Title"
+                                    svc:InfoTip.TitleKey="Settings.DesktopDoubleClick.InfoTip.Title"
+                                    svc:InfoTip.BodyKey="Settings.DesktopDoubleClick.InfoTip.Description">
+                                    <toolkit:SettingsCard.HeaderIcon>
+                                        <FontIcon Glyph="&#xE962;" />
+                                    </toolkit:SettingsCard.HeaderIcon>
+                                    <ToggleSwitch svc:Localized.AutomationNameKey="Settings.DesktopDoubleClick.Title"
+                                        x:Name="DesktopDoubleClickToggle"
+                                        MinWidth="0"
+                                        OffContent=""
+                                        OnContent=""
+                                        Toggled="DesktopDoubleClickToggle_Toggled" />
+                                </toolkit:SettingsCard>
                                 <toolkit:SettingsExpander
                                     HorizontalContentAlignment="Stretch"
                                     IsExpanded="False"
@@ -962,7 +993,7 @@
                                     <toolkit:SettingsExpander.Items>
                                         <toolkit:SettingsCard
                                             HorizontalContentAlignment="Right"
-                                            IsEnabled="{Binding IsDynamicLayerMode}"
+                                            Visibility="{Binding IsDynamicLayerMode, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
                                             svc:Localized.DescriptionKey="Settings.ClickRaiseScope.Description"
                                             svc:Localized.HeaderKey="Settings.ClickRaiseScope.Title">
                                             <ComboBox svc:Localized.AutomationNameKey="Settings.ClickRaiseScope.Title"
@@ -983,43 +1014,8 @@
                                                 controls:SettingsComboBox.Value="{Binding ShowDesktopBehavior, Mode=TwoWay}" />
                                         </toolkit:SettingsCard>
 
-                                        <toolkit:SettingsCard
-                                            HorizontalContentAlignment="Right"
-                                            svc:Localized.DescriptionKey="Settings.DesktopDoubleClick.Description"
-                                            svc:Localized.HeaderKey="Settings.DesktopDoubleClick.Title"
-                                            svc:InfoTip.TitleKey="Settings.DesktopDoubleClick.InfoTip.Title"
-                                            svc:InfoTip.BodyKey="Settings.DesktopDoubleClick.InfoTip.Description">
-                                            <ToggleSwitch svc:Localized.AutomationNameKey="Settings.DesktopDoubleClick.Title"
-                                                x:Name="DesktopDoubleClickToggle"
-                                                MinWidth="0"
-                                                OffContent=""
-                                                OnContent=""
-                                                Toggled="DesktopDoubleClickToggle_Toggled" />
-                                        </toolkit:SettingsCard>
                                     </toolkit:SettingsExpander.Items>
                                 </toolkit:SettingsExpander>
-
-                                <toolkit:SettingsCard
-                                    HorizontalContentAlignment="Right"
-                                    svc:Localized.DescriptionKey="Settings.ShellContextMenu.Description"
-                                    svc:Localized.HeaderKey="Settings.ShellContextMenu.Title">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xE8B7;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <ToggleSwitch
-                                        svc:Localized.AutomationNameKey="Settings.ShellContextMenu.Title"
-                                        MinWidth="0"
-                                        OffContent=""
-                                        OnContent=""
-                                        IsOn="{Binding ShellContextMenuEnabled, Mode=TwoWay}" />
-                                </toolkit:SettingsCard>
-                            </StackPanel>
-
-                            <StackPanel Style="{StaticResource SettingsSubsectionHeaderStyle}">
-                                <TextBlock Style="{StaticResource SettingsSubsectionTitleTextStyle}" AutomationProperties.HeadingLevel="Level2" svc:Localized.Key="Settings.Interaction.Group.Layout" />
-                            </StackPanel>
-
-                            <StackPanel Spacing="4">
                                 <toolkit:SettingsCard
                                     x:Name="CapsuleModeEntryCard"
                                     Click="CapsuleModeEntryCard_Click"
@@ -1037,45 +1033,22 @@
                                         SelectionChanged="CapsuleModeEntryComboBox_SelectionChanged"
                                         svc:Localized.AutomationNameKey="Settings.CollapseBehavior.Title" />
                                 </toolkit:SettingsCard>
-
-                                <toolkit:SettingsCard
-                                    Click="NestedSettingsButton_Click"
-                                    Description="{x:Bind WidgetGroupsEntrySummary, Mode=OneWay}"
-                                    HorizontalContentAlignment="Right"
-                                    IsClickEnabled="True"
-                                    Tag="WidgetGroups"
-                                    svc:Localized.HeaderKey="Settings.Section.WidgetGroups">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xE8A1;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <ComboBox
-                                        x:Name="WidgetGroupsEntryComboBox"
-                                        MinWidth="{StaticResource SettingsControlMinWidth}"
-                                        MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                                        ItemsSource="{Binding AvailableNavigationStyleOptions}"
-                                        controls:SettingsComboBox.Value="{Binding DefaultNavigationStyle, Mode=TwoWay}"
-                                        svc:Localized.AutomationNameKey="Settings.WidgetGroupNavigation.Title" />
-                                </toolkit:SettingsCard>
-
-                                <toolkit:SettingsCard
-                                    x:Name="DisplaysEntryCard"
-                                    Click="NestedSettingsButton_Click"
-                                    HorizontalContentAlignment="Right"
-                                    IsClickEnabled="True"
-                                    Tag="Displays"
-                                    svc:Localized.DescriptionKey="Settings.Displays.Description"
-                                    svc:Localized.HeaderKey="Settings.Displays.Title">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xE7F4;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                </toolkit:SettingsCard>
                             </StackPanel>
 
                             <StackPanel Style="{StaticResource SettingsSubsectionHeaderStyle}">
                                 <TextBlock Style="{StaticResource SettingsSubsectionTitleTextStyle}" AutomationProperties.HeadingLevel="Level2" svc:Localized.Key="Settings.Interaction.Group.WindowBehavior" />
                             </StackPanel>
-
                             <StackPanel Spacing="4">
+                                <toolkit:SettingsCard
+                                    HorizontalContentAlignment="Right"
+                                    svc:Localized.HeaderKey="Settings.GridSnap.Title"
+                                    svc:Localized.DescriptionKey="Settings.GridSnap.Description">
+                                    <toolkit:SettingsCard.HeaderIcon>
+                                        <FontIcon Glyph="&#xE80A;" />
+                                    </toolkit:SettingsCard.HeaderIcon>
+                                    <ToggleSwitch svc:Localized.AutomationNameKey="Settings.GridSnap.Title"
+                                        IsOn="{Binding GridSnap, Mode=TwoWay}" MinWidth="0" />
+                                </toolkit:SettingsCard>
                                 <toolkit:SettingsExpander
                                     HorizontalContentAlignment="Stretch"
                                     IsExpanded="False"
@@ -1114,20 +1087,63 @@
                                         </toolkit:SettingsCard>
                                     </toolkit:SettingsExpander.Items>
                                 </toolkit:SettingsExpander>
-
                                 <toolkit:SettingsExpander
-                                    Description="{Binding HoverButtonActionsSummary}"
                                     HorizontalContentAlignment="Stretch"
                                     IsExpanded="False"
                                     svc:Localized.HeaderKey="Settings.Interaction.Hover.Title">
                                     <toolkit:SettingsExpander.HeaderIcon>
                                         <FontIcon Glyph="&#xE7C9;" />
                                     </toolkit:SettingsExpander.HeaderIcon>
-                                    <ToggleSwitch svc:Localized.AutomationNameKey="Settings.Interaction.Hover.Title"
-                                        MinWidth="0"
-                                        IsOn="{x:Bind ShowHoverButtons, Mode=TwoWay}"
-                                        OffContent=""
-                                        OnContent="" />
+                                    <ComboBox x:Name="TitleAlignmentCard"
+                                        HorizontalAlignment="Right"
+                                        svc:Localized.AutomationNameKey="Settings.Caption.Alignment"
+                                        MinWidth="{StaticResource SettingsControlMinWidth}"
+                                        MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                        ItemsSource="{Binding TitleAlignments}"
+                                        controls:SettingsComboBox.Value="{Binding TitleAlignment, Mode=TwoWay}" />
+                                    <toolkit:SettingsExpander.Items>
+                                        <toolkit:SettingsCard x:Name="TitleIconSettingsCard"
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.DescriptionKey="Settings.WidgetTitleIcon.Description"
+                                            svc:Localized.HeaderKey="Settings.WidgetTitleIcon.Title">
+                                            <ComboBox svc:Localized.AutomationNameKey="Settings.WidgetTitleIcon.Title"
+                                                MinWidth="{StaticResource SettingsControlMinWidth}"
+                                                MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                                ItemsSource="{Binding AvailableTitleIconModeOptions}"
+                                                controls:SettingsComboBox.Value="{Binding TitleIconMode, Mode=TwoWay}" />
+                                        </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard x:Name="TitleFontCard"
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.HeaderKey="Settings.Caption.Font">
+                                            <ComboBox svc:Localized.AutomationNameKey="Settings.Caption.Font"
+                                                MinWidth="{StaticResource SettingsControlMinWidth}"
+                                                MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                                ItemsSource="{Binding TitleFonts}"
+                                                controls:SettingsComboBox.Value="{Binding TitleFont, Mode=TwoWay}" />
+                                        </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard x:Name="TitleAlphaCard"
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.HeaderKey="Settings.Caption.Opacity">
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <TextBlock Style="{StaticResource SliderSettingValueTextStyle}" Text="{Binding TitleAlphaText}" />
+                                                <Slider svc:Localized.AutomationNameKey="Settings.Caption.Opacity"
+                                                    Style="{StaticResource InlineMetricSliderStyle}"
+                                                    Minimum="0" Maximum="100" StepFrequency="1"
+                                                    Value="{Binding TitleAlpha, Mode=TwoWay}" />
+                                            </StackPanel>
+                                        </toolkit:SettingsCard>
+                                    </toolkit:SettingsExpander.Items>
+                                </toolkit:SettingsExpander>
+                                <toolkit:SettingsExpander
+                                    HorizontalContentAlignment="Stretch"
+                                    IsExpanded="False"
+                                    Description="{Binding HoverButtonActionsSummary}"
+                                    svc:Localized.HeaderKey="Settings.ShowHoverButtons.Title">
+                                    <toolkit:SettingsExpander.HeaderIcon>
+                                        <FontIcon Glyph="&#xE765;" />
+                                    </toolkit:SettingsExpander.HeaderIcon>
+                                    <ToggleSwitch svc:Localized.AutomationNameKey="Settings.ShowHoverButtons.Title"
+                                        MinWidth="0" IsOn="{x:Bind ShowHoverButtons, Mode=TwoWay}" />
                                     <toolkit:SettingsExpander.Items>
                                         <toolkit:SettingsCard
                                             ContentAlignment="Vertical"
@@ -1175,6 +1191,55 @@
                                         </toolkit:SettingsCard>
                                     </toolkit:SettingsExpander.Items>
                                 </toolkit:SettingsExpander>
+                                <toolkit:SettingsCard
+                                    HorizontalContentAlignment="Right"
+                                    svc:Localized.DescriptionKey="Settings.ShellContextMenu.Description"
+                                    svc:Localized.HeaderKey="Settings.ShellContextMenu.Title">
+                                    <toolkit:SettingsCard.HeaderIcon>
+                                        <FontIcon Glyph="&#xE8B7;" />
+                                    </toolkit:SettingsCard.HeaderIcon>
+                                    <ToggleSwitch
+                                        svc:Localized.AutomationNameKey="Settings.ShellContextMenu.Title"
+                                        MinWidth="0"
+                                        OffContent=""
+                                        OnContent=""
+                                        IsOn="{Binding ShellContextMenuEnabled, Mode=TwoWay}" />
+                                </toolkit:SettingsCard>
+                            </StackPanel>
+                            <StackPanel Style="{StaticResource SettingsSubsectionHeaderStyle}">
+                                <TextBlock Style="{StaticResource SettingsSubsectionTitleTextStyle}" AutomationProperties.HeadingLevel="Level2" svc:Localized.Key="Settings.Interaction.Group.Layout" />
+                            </StackPanel>
+                            <StackPanel Spacing="4">
+                                <toolkit:SettingsCard
+                                    Click="NestedSettingsButton_Click"
+                                    Description="{x:Bind WidgetGroupsEntrySummary, Mode=OneWay}"
+                                    HorizontalContentAlignment="Right"
+                                    IsClickEnabled="True"
+                                    Tag="WidgetGroups"
+                                    svc:Localized.HeaderKey="Settings.Section.WidgetGroups">
+                                    <toolkit:SettingsCard.HeaderIcon>
+                                        <FontIcon Glyph="&#xE8A1;" />
+                                    </toolkit:SettingsCard.HeaderIcon>
+                                    <ComboBox
+                                        x:Name="WidgetGroupsEntryComboBox"
+                                        MinWidth="{StaticResource SettingsControlMinWidth}"
+                                        MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                        ItemsSource="{Binding AvailableNavigationStyleOptions}"
+                                        controls:SettingsComboBox.Value="{Binding DefaultNavigationStyle, Mode=TwoWay}"
+                                        svc:Localized.AutomationNameKey="Settings.WidgetGroupNavigation.Title" />
+                                </toolkit:SettingsCard>
+                                <toolkit:SettingsCard
+                                    x:Name="DisplaysEntryCard"
+                                    Click="NestedSettingsButton_Click"
+                                    HorizontalContentAlignment="Right"
+                                    IsClickEnabled="True"
+                                    Tag="Displays"
+                                    svc:Localized.DescriptionKey="Settings.Displays.Description"
+                                    svc:Localized.HeaderKey="Settings.Displays.Title">
+                                    <toolkit:SettingsCard.HeaderIcon>
+                                        <FontIcon Glyph="&#xE7F4;" />
+                                    </toolkit:SettingsCard.HeaderIcon>
+                                </toolkit:SettingsCard>
                             </StackPanel>
                             </StackPanel>
 
@@ -1202,7 +1267,7 @@
 
                                 <Grid
                                     x:Name="FeatureWidgetsHubBarGrid"
-                                    Margin="0,2,0,0"
+                                    MinHeight="32"
                                     ColumnSpacing="8"
                                     RowSpacing="8">
                                     <Grid.RowDefinitions>
@@ -1239,10 +1304,27 @@
                                         VerticalAlignment="Center"
                                         Visibility="Collapsed">
                                         <Button
-                                            Height="34"
-                                            MinHeight="34"
+                                            Height="32"
+                                            MinHeight="32"
                                             Padding="12,0"
-                                            CornerRadius="6"
+                                            CornerRadius="4"
+                                            VerticalAlignment="Center"
+                                            Style="{StaticResource SubtleButtonStyle}"
+                                            Click="CustomWidgetsApiConfigButton_Click"
+                                            svc:Localized.AutomationNameKey="Settings.Nav.AiSettings">
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <FontIcon FontSize="13" Glyph="&#xE8D7;" />
+                                                <TextBlock
+                                                    VerticalAlignment="Center"
+                                                    svc:Localized.Key="Settings.Nav.AiSettings" />
+                                            </StackPanel>
+                                        </Button>
+
+                                        <Button
+                                            Height="32"
+                                            MinHeight="32"
+                                            Padding="12,0"
+                                            CornerRadius="4"
                                             VerticalAlignment="Center"
                                             Click="CustomWidgetsImportButton_Click"
                                             svc:Localized.AutomationNameKey="CustomWidget.Settings.ImportPackageShort">
@@ -1256,19 +1338,19 @@
 
                                         <Button
                                             x:Name="QuickCreateButton"
-                                            Height="34"
-                                            MinHeight="34"
+                                            Height="32"
+                                            MinHeight="32"
                                             Padding="14,0"
-                                            CornerRadius="6"
+                                            CornerRadius="4"
                                             VerticalAlignment="Center"
                                             Click="CustomWidgetsQuickCreateButton_Click"
                                             Style="{StaticResource AccentButtonStyle}"
-                                            svc:Localized.AutomationNameKey="CustomWidget.Settings.OpenStudio">
+                                            svc:Localized.AutomationNameKey="CustomWidget.Gallery.Studio">
                                             <StackPanel Orientation="Horizontal" Spacing="6">
-                                                <FontIcon FontSize="13" Glyph="&#xE945;" />
+                                                <FontIcon FontSize="13" Glyph="&#xE710;" />
                                                 <TextBlock
                                                     VerticalAlignment="Center"
-                                                    svc:Localized.Key="CustomWidget.Settings.OpenStudio" />
+                                                    svc:Localized.Key="CustomWidget.Gallery.Studio" />
                                             </StackPanel>
                                         </Button>
                                     </StackPanel>
@@ -1281,7 +1363,7 @@
                                     Spacing="4" />
                             </StackPanel>
 
-                            <StackPanel x:Name="CustomWidgetHostPanel" Margin="0,6,0,0" />
+                            <StackPanel x:Name="CustomWidgetHostPanel" Spacing="0" />
                         </StackPanel>
                     </DataTemplate>
                     <DataTemplate x:Key="QuickCaptureSettingsSectionTemplate" x:DataType="quickCapture:QuickCaptureSettingsViewModel">
@@ -1407,7 +1489,7 @@
                                         </toolkit:SettingsCard>
 
                                         <toolkit:SettingsCard
-                                            IsEnabled="{x:Bind ShowWideOptions, Mode=OneWay}"
+                                            Visibility="{Binding ShowWideOptions, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
                                             HorizontalContentAlignment="Right"
                                             svc:Localized.DescriptionKey="Settings.QuickCapture.WideOpen.Description"
                                             svc:Localized.HeaderKey="Settings.QuickCapture.WideOpen.Title">
@@ -1830,7 +1912,7 @@
                                         </toolkit:SettingsCard>
 
                                         <toolkit:SettingsCard
-                                            IsEnabled="{x:Bind ShowWideOptions, Mode=OneWay}"
+                                            Visibility="{Binding ShowWideOptions, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
                                             HorizontalContentAlignment="Right"
                                             svc:Localized.DescriptionKey="Settings.Todo.AutoSelectFirst.Description"
                                             svc:Localized.HeaderKey="Settings.Todo.AutoSelectFirst.Title">
@@ -2032,6 +2114,51 @@
                                                 ClockIdentifier="24HourClock"
                                                 Time="{x:Bind AllDayReminderTimeOfDay, Mode=TwoWay}"
                                                 svc:Localized.AutomationNameKey="Settings.Todo.AllDayReminder.Time" />
+                                        </toolkit:SettingsCard>
+                                    </toolkit:SettingsExpander.Items>
+                                </toolkit:SettingsExpander>
+
+                                <toolkit:SettingsExpander
+                                    Margin="0,12,0,0"
+                                    IsExpanded="False"
+                                    HorizontalContentAlignment="Stretch"
+                                    svc:Localized.HeaderKey="Settings.Todo.Recognition">
+                                    <toolkit:SettingsExpander.HeaderIcon>
+                                        <FontIcon Glyph="&#xE823;" />
+                                    </toolkit:SettingsExpander.HeaderIcon>
+                                    <ToggleSwitch MinWidth="0" OnContent="" OffContent=""
+                                        svc:Localized.AutomationNameKey="Settings.Todo.Recognition"
+                                        IsOn="{Binding RecognizeTime, Mode=TwoWay}" />
+                                    <toolkit:SettingsExpander.Items>
+                                        <toolkit:SettingsCard IsEnabled="{Binding RecognizeTime}"
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.HeaderKey="Settings.Todo.Morning">
+                                            <TimePicker Time="{x:Bind MorningTime, Mode=TwoWay}"
+                                                svc:Localized.AutomationNameKey="Settings.Todo.Morning" />
+                                        </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard IsEnabled="{Binding RecognizeTime}"
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.HeaderKey="Settings.Todo.Noon">
+                                            <TimePicker Time="{x:Bind NoonTime, Mode=TwoWay}"
+                                                svc:Localized.AutomationNameKey="Settings.Todo.Noon" />
+                                        </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard IsEnabled="{Binding RecognizeTime}"
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.HeaderKey="Settings.Todo.Afternoon">
+                                            <TimePicker Time="{x:Bind AfternoonTime, Mode=TwoWay}"
+                                                svc:Localized.AutomationNameKey="Settings.Todo.Afternoon" />
+                                        </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard IsEnabled="{Binding RecognizeTime}"
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.HeaderKey="Settings.Todo.Evening">
+                                            <TimePicker Time="{x:Bind EveningTime, Mode=TwoWay}"
+                                                svc:Localized.AutomationNameKey="Settings.Todo.Evening" />
+                                        </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard IsEnabled="{Binding RecognizeTime}"
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.HeaderKey="Settings.Todo.Bedtime">
+                                            <TimePicker Time="{x:Bind BedtimeTime, Mode=TwoWay}"
+                                                svc:Localized.AutomationNameKey="Settings.Todo.Bedtime" />
                                         </toolkit:SettingsCard>
                                     </toolkit:SettingsExpander.Items>
                                 </toolkit:SettingsExpander>
@@ -2258,19 +2385,6 @@
                                         IsOn="{Binding UseArtworkBackdrop, Mode=TwoWay}" />
                                 </toolkit:SettingsCard>
 
-                                <toolkit:SettingsCard
-                                    HorizontalContentAlignment="Right"
-                                    svc:Localized.DescriptionKey="Settings.Music.CoverHoverMotion.Description"
-                                    svc:Localized.HeaderKey="Settings.Music.CoverHoverMotion.Title">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xE7F8;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <ToggleSwitch svc:Localized.AutomationNameKey="Settings.Music.CoverHoverMotion.Title"
-                                        OnContent=""
-                                        OffContent=""
-                                        MinWidth="0"
-                                        IsOn="{Binding EnableCoverHoverMotion, Mode=TwoWay}" />
-                                </toolkit:SettingsCard>
                             </StackPanel>
 
                             <toolkit:SettingsCard
@@ -2329,6 +2443,18 @@
                                         MaxWidth="{StaticResource SettingsControlMaxWidth}"
                                         ItemsSource="{Binding AvailableLocationModeOptions}"
                                         controls:SettingsComboBox.Value="{Binding SelectedLocationMode, Mode=TwoWay}" />
+                                </toolkit:SettingsCard>
+
+                                <toolkit:SettingsCard
+                                    HorizontalContentAlignment="Right"
+                                    svc:Localized.HeaderKey="Weather.Places.Title"
+                                    svc:Localized.DescriptionKey="Weather.Places.Description">
+                                    <toolkit:SettingsCard.HeaderIcon>
+                                        <FontIcon Glyph="&#xE728;" />
+                                    </toolkit:SettingsCard.HeaderIcon>
+                                    <StackPanel Spacing="4" Loaded="WeatherPlacesActions_Loaded" HorizontalAlignment="Right">
+                                        <Button svc:Localized.Key="Weather.Places.Manage" Click="WeatherPlaces_Click" />
+                                    </StackPanel>
                                 </toolkit:SettingsCard>
 
                                 <toolkit:SettingsCard
@@ -2516,13 +2642,14 @@
                         <sections:CustomWidgetSettingsSection x:Name="CustomWidgetSettingsSection" Visibility="Collapsed" />
                     </DataTemplate>
                     <DataTemplate x:Key="AiSettingsSectionTemplate" x:DataType="viewModels:SettingsViewModel">
-                        <sections:AiSettingsSection x:Name="AiSettingsSection" Visibility="Collapsed" AiConfigurationChanged="AiSettingsSection_AiConfigurationChanged" />
+                        <sections:AiSettingsSection x:Name="AiSettingsSection" Visibility="Collapsed" />
                     </DataTemplate>
                     <DataTemplate x:Key="ClipboardSettingsSectionTemplate" x:DataType="viewModels:SettingsViewModel">
                         <sections:ClipboardSettingsSection x:Name="ClipboardSettingsSection" Visibility="Collapsed" ResetClipboardRequested="OnFeatureSubPageWidgetReset" />
                     </DataTemplate>
                     <DataTemplate x:Key="SearchSettingsSectionTemplate" x:DataType="viewModels:SettingsViewModel">
-                        <sections:SearchSettingsSection x:Name="SearchSettingsSection" Visibility="Collapsed" />
+                        <sections:SearchSettingsSection x:Name="SearchSettingsSection" Visibility="Collapsed"
+                            NavigationRequested="SettingsSection_NavigationRequested" />
                     </DataTemplate>
                     <DataTemplate x:Key="MaintenanceSectionTemplate" x:DataType="viewModels:SettingsViewModel">
                         <StackPanel
@@ -2717,11 +2844,11 @@
                                             <FontIcon Glyph="&#xE74E;" />
                                         </toolkit:SettingsCard.HeaderIcon>
                                         <controls:WrapFlowPanel HorizontalAlignment="Right" HorizontalSpacing="8" VerticalSpacing="8">
-                                            <Button x:Name="ExportDataBackupButton" Click="ExportDataBackupButton_Click" Style="{StaticResource ActionButtonStyle}" svc:Localized.ToolTipKey="Settings.DataBackup.Tooltip">
-                                                <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon FontSize="16" Glyph="&#xE74E;" /><TextBlock svc:Localized.Key="Settings.DataBackup.Export" /></StackPanel>
-                                            </Button>
-                                            <Button x:Name="RestoreDataBackupButton" Click="RestoreDataBackupButton_Click" Style="{StaticResource ActionButtonStyle}" svc:Localized.ToolTipKey="Settings.DataBackup.RestoreTooltip">
+                                            <Button x:Name="RestoreDataBackupButton" Click="RestoreDataBackupButton_Click" svc:Localized.AutomationNameKey="Settings.DataBackup.Restore" Style="{StaticResource ActionButtonStyle}" svc:Localized.ToolTipKey="Settings.DataBackup.RestoreTooltip">
                                                 <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon FontSize="16" Glyph="&#xE777;" /><TextBlock svc:Localized.Key="Settings.DataBackup.Restore" /></StackPanel>
+                                            </Button>
+                                            <Button x:Name="ExportDataBackupButton" Click="ExportDataBackupButton_Click" svc:Localized.AutomationNameKey="Settings.DataBackup.Export" Style="{StaticResource ActionButtonStyle}" svc:Localized.ToolTipKey="Settings.DataBackup.Tooltip">
+                                                <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon FontSize="16" Glyph="&#xE74E;" /><TextBlock svc:Localized.Key="Settings.DataBackup.Export" /></StackPanel>
                                             </Button>
                                         </controls:WrapFlowPanel>
                                     </toolkit:SettingsCard>
@@ -2772,11 +2899,12 @@
                                         </toolkit:SettingsCard.HeaderIcon>
                                         <Button
                                             Click="RestoreDefaultSettingsButton_Click"
+                                            svc:Localized.AutomationNameKey="Common.Reset"
                                             Style="{StaticResource DangerActionButtonStyle}"
                                             svc:Localized.ToolTipKey="Settings.Restore.Tooltip">
                                             <StackPanel Orientation="Horizontal" Spacing="8">
                                                 <FontIcon Glyph="&#xE72C;" FontSize="16" />
-                                                <TextBlock svc:Localized.Key="Common.Restore" />
+                                                <TextBlock svc:Localized.Key="Common.Reset" />
                                             </StackPanel>
                                         </Button>
                                     </toolkit:SettingsCard>
@@ -3615,7 +3743,7 @@
                     <StackPanel Margin="0,8,0,0" Spacing="4">
                         <toolkit:SettingsCard
                             HorizontalContentAlignment="Right"
-                            svc:Localized.DescriptionKey="Settings.Language.Description"
+
                             svc:Localized.HeaderKey="Settings.Language.Title">
                             <toolkit:SettingsCard.HeaderIcon>
                                 <FontIcon Glyph="&#xE774;" />
@@ -3627,37 +3755,97 @@
                                 controls:SettingsComboBox.Value="{Binding SelectedLanguage, Mode=TwoWay}" />
                         </toolkit:SettingsCard>
 
-                        <toolkit:SettingsCard
-                            HorizontalContentAlignment="Right"
+                        <toolkit:SettingsExpander
+                            HorizontalContentAlignment="Stretch"
+                            IsExpanded="False"
                             svc:Localized.DescriptionKey="Settings.AutoStart.Description"
                             svc:Localized.HeaderKey="Settings.AutoStart.Title">
-                            <toolkit:SettingsCard.HeaderIcon>
+                            <toolkit:SettingsExpander.HeaderIcon>
                                 <FontIcon Glyph="&#xE7C1;" />
-                            </toolkit:SettingsCard.HeaderIcon>
-                            <ToggleSwitch svc:Localized.AutomationNameKey="Settings.AutoStart.Title"
-                                OnContent=""
-                                OffContent=""
-                                MinWidth="0"
-                                IsOn="{Binding AutoStart, Mode=TwoWay}" />
-                        </toolkit:SettingsCard>
-
-                        <toolkit:SettingsCard
-                            Header="{Binding AutoStartStatusText}"
-                            HorizontalContentAlignment="Right"
-                            Visibility="{Binding AutoStartStatusVisibility}">
-                            <toolkit:SettingsCard.HeaderIcon>
-                                <FontIcon Glyph="&#xE7BA;" />
-                            </toolkit:SettingsCard.HeaderIcon>
-                            <Button
-                                Click="OpenStartupAppsSettingsButton_Click"
-                                Style="{StaticResource ActionButtonStyle}"
-                                Visibility="{Binding AutoStartSystemSettingsVisibility}">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <FontIcon FontSize="16" Glyph="&#xE713;" />
-                                    <TextBlock svc:Localized.Key="Settings.AutoStart.OpenSystemSettings" />
-                                </StackPanel>
-                            </Button>
-                        </toolkit:SettingsCard>
+                            </toolkit:SettingsExpander.HeaderIcon>
+                            <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Spacing="12">
+                                <FontIcon
+                                    Glyph="&#xE8BD;" FontSize="16"
+                                    AutomationProperties.Name="{Binding AutoStartStatusText}"
+                                    ToolTipService.ToolTip="{Binding AutoStartStatusText}"
+                                    Visibility="{Binding AutoStartStatusVisibility}" />
+                                <ToggleSwitch svc:Localized.AutomationNameKey="Settings.AutoStart.Title"
+                                    OnContent=""
+                                    OffContent=""
+                                    MinWidth="0"
+                                    IsOn="{Binding AutoStart, Mode=TwoWay}" />
+                            </StackPanel>
+                            <toolkit:SettingsExpander.Items>
+                                <toolkit:SettingsCard
+                                    HorizontalContentAlignment="Right"
+                                    Visibility="{Binding AutoStartStatusVisibility}">
+                                    <toolkit:SettingsCard.Header>
+                                        <TextBlock Text="{Binding AutoStartStatusText}" TextWrapping="Wrap" />
+                                    </toolkit:SettingsCard.Header>
+                                    <controls:WrapFlowPanel HorizontalSpacing="8" VerticalSpacing="8">
+                                        <Button
+                                            Click="OpenStartupAppsSettingsButton_Click"
+                                            Style="{StaticResource ActionButtonStyle}"
+                                            Visibility="{Binding AutoStartSystemSettingsVisibility}">
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <FontIcon FontSize="16" Glyph="&#xE713;" />
+                                                <TextBlock svc:Localized.Key="Settings.AutoStart.OpenSystemSettings" />
+                                            </StackPanel>
+                                        </Button>
+                                        <Button
+                                            Click="SwitchStartupInstallation_Click"
+                                            Style="{StaticResource ActionButtonStyle}"
+                                            Visibility="{Binding AutoStartSwitchVisibility}">
+                                            <TextBlock svc:Localized.Key="Settings.AutoStart.Switch" />
+                                        </Button>
+                                    </controls:WrapFlowPanel>
+                                </toolkit:SettingsCard>
+                                <toolkit:SettingsCard
+                                    HorizontalContentAlignment="Right"
+                                    Visibility="{Binding StartupPreferenceVisibility}"
+                                    svc:Localized.HeaderKey="Settings.AutoStart.Mode.Title"
+                                    svc:Localized.DescriptionKey="Settings.AutoStart.MethodHelp">
+                                    <ComboBox
+                                        MinWidth="{StaticResource SettingsControlMinWidth}"
+                                        MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                        IsEnabled="{Binding CanChooseStartupPreference}"
+                                        SelectedIndex="{Binding StartupPreferenceIndex, Mode=TwoWay}"
+                                        svc:Localized.AutomationNameKey="Settings.AutoStart.Mode.Title">
+                                        <ComboBoxItem>
+                                            <TextBlock svc:Localized.Key="Settings.AutoStart.Automatic" />
+                                        </ComboBoxItem>
+                                        <ComboBoxItem>
+                                            <TextBlock svc:Localized.Key="Settings.AutoStart.Fast" />
+                                        </ComboBoxItem>
+                                        <ComboBoxItem>
+                                            <TextBlock svc:Localized.Key="Settings.AutoStart.Compatible" />
+                                        </ComboBoxItem>
+                                    </ComboBox>
+                                </toolkit:SettingsCard>
+                                <toolkit:SettingsCard
+                                    HorizontalContentAlignment="Right"
+                                    svc:Localized.HeaderKey="Settings.AutoStart.Health">
+                                    <toolkit:SettingsCard.Description>
+                                        <StackPanel Spacing="4">
+                                            <TextBlock Text="{Binding StartupHealthSummary}"
+                                                Style="{StaticResource SettingValueTextStyle}" />
+                                            <TextBlock Text="{Binding StartupHealthDetails}"
+                                                Style="{StaticResource SettingDescriptionTextStyle}"
+                                                TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                                        </StackPanel>
+                                    </toolkit:SettingsCard.Description>
+                                    <controls:WrapFlowPanel HorizontalSpacing="8" VerticalSpacing="8">
+                                        <Button Style="{StaticResource ActionButtonStyle}" Click="RefreshStartupStatus_Click">
+                                            <TextBlock svc:Localized.Key="Common.Refresh" />
+                                        </Button>
+                                        <Button Style="{StaticResource ActionButtonStyle}" Click="RepairStartup_Click"
+                                            Visibility="{Binding StartupRepairVisibility}">
+                                            <TextBlock svc:Localized.Key="Settings.AutoStart.Repair" />
+                                        </Button>
+                                    </controls:WrapFlowPanel>
+                                </toolkit:SettingsCard>
+                            </toolkit:SettingsExpander.Items>
+                        </toolkit:SettingsExpander>
 
                         <toolkit:SettingsCard
                             HorizontalContentAlignment="Right"
@@ -3673,136 +3861,26 @@
                                 IsOn="{Binding SilentStartup, Mode=TwoWay}" />
                         </toolkit:SettingsCard>
 
-                        <toolkit:SettingsExpander
-                            x:Name="PerformanceInlineCard"
-                            HorizontalContentAlignment="Stretch"
-                            IsExpanded="False"
-                            svc:Localized.DescriptionKey="Settings.Performance.Description"
-                            svc:Localized.HeaderKey="Settings.Performance.Title">
-                            <toolkit:SettingsExpander.HeaderIcon>
-                                <FontIcon Glyph="&#xEC4A;" />
-                            </toolkit:SettingsExpander.HeaderIcon>
-                            <ComboBox svc:Localized.AutomationNameKey="Settings.Performance.Title"
-                                x:Name="PerformanceModeInlineComboBox"
-                                HorizontalAlignment="Right"
-                                MinWidth="{StaticResource SettingsControlMinWidth}"
-                                MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                                ItemsSource="{Binding AvailablePerformanceModeOptions}"
-                                controls:SettingsComboBox.Value="{Binding SelectedPerformanceMode, Mode=TwoWay}" />
-                            <toolkit:SettingsExpander.Items>
-                                <toolkit:SettingsCard
-                                    HorizontalContentAlignment="Right"
-                                    svc:Localized.DescriptionKey="Settings.Performance.KeepWarmCache.Description"
-                                    svc:Localized.HeaderKey="Settings.Performance.KeepWarmCache.Title">
-                                    <ToggleSwitch svc:Localized.AutomationNameKey="Settings.Performance.KeepWarmCache.Title"
-                                        MinWidth="0"
-                                        OffContent=""
-                                        OnContent=""
-                                        IsOn="{Binding KeepWarmCacheWhenHidden, Mode=TwoWay}" />
-                                </toolkit:SettingsCard>
-
-                                <toolkit:SettingsCard
-                                    HorizontalContentAlignment="Right"
-                                    Visibility="{Binding IsCapsuleModeActive, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
-                                    svc:Localized.DescriptionKey="Settings.Capsule.KeepWarm.Description"
-                                    svc:Localized.HeaderKey="Settings.Capsule.KeepWarm.Title"
-                                    svc:InfoTip.TitleKey="Settings.Performance.KeepCapsuleContentWarm.InfoTip.Title"
-                                    svc:InfoTip.BodyKey="Settings.Performance.KeepCapsuleContentWarm.InfoTip.Description">
-                                    <ToggleSwitch svc:Localized.AutomationNameKey="Settings.Capsule.KeepWarm.Title"
-                                        MinWidth="0"
-                                        OffContent=""
-                                        OnContent=""
-                                        IsOn="{Binding KeepCapsuleContentWarm, Mode=TwoWay}" />
-                                </toolkit:SettingsCard>
-
-                                <toolkit:SettingsCard
-                                    HorizontalContentAlignment="Right"
-                                    svc:Localized.DescriptionKey="Settings.Performance.CacheBudget.Description"
-                                    svc:Localized.HeaderKey="Settings.Performance.CacheBudget.Title">
-                                    <ComboBox svc:Localized.AutomationNameKey="Settings.Performance.CacheBudget.Title"
-                                        MinWidth="{StaticResource SettingsControlMinWidth}"
-                                        MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                                        ItemsSource="{Binding AvailablePerformanceCacheBudgetOptions}"
-                                        controls:SettingsComboBox.Value="{Binding SelectedPerformanceCacheBudget, Mode=TwoWay}" />
-                                </toolkit:SettingsCard>
-
-                                <toolkit:SettingsCard
-                                    HorizontalContentAlignment="Right"
-                                    svc:Localized.DescriptionKey="Settings.Performance.VisibleIdleCleanup.Description"
-                                    svc:Localized.HeaderKey="Settings.Performance.VisibleIdleCleanup.Title">
-                                    <ComboBox svc:Localized.AutomationNameKey="Settings.Performance.VisibleIdleCleanup.Title"
-                                        MinWidth="{StaticResource SettingsControlMinWidth}"
-                                        MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                                        ItemsSource="{Binding AvailableVisibleIdleCacheCleanupDelayOptions}"
-                                        controls:SettingsComboBox.Value="{Binding SelectedVisibleIdleCacheCleanupDelaySeconds, Mode=TwoWay}" />
-                                </toolkit:SettingsCard>
-
-                                <toolkit:SettingsCard
-                                    AutomationProperties.AutomationId="IdleWorkingSetTrimCard"
-                                    HorizontalContentAlignment="Right"
-                                    svc:Localized.DescriptionKey="Settings.Performance.IdleWorkingSetTrim.Description"
-                                    svc:Localized.HeaderKey="Settings.Performance.IdleWorkingSetTrim.Title"
-                                    svc:InfoTip.TitleKey="Settings.Performance.IdleWorkingSetTrim.InfoTip.Title"
-                                    svc:InfoTip.BodyKey="Settings.Performance.IdleWorkingSetTrim.InfoTip.Description">
-                                    <ComboBox svc:Localized.AutomationNameKey="Settings.Performance.IdleWorkingSetTrim.Title"
-                                        AutomationProperties.AutomationId="IdleWorkingSetTrimDelayCombo"
-                                        MinWidth="{StaticResource SettingsControlMinWidth}"
-                                        MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                                        ItemsSource="{Binding AvailableIdleWorkingSetTrimDelayOptions}"
-                                        controls:SettingsComboBox.Value="{Binding SelectedIdleWorkingSetTrimDelaySeconds, Mode=TwoWay}" />
-                                </toolkit:SettingsCard>
-
-                                <toolkit:SettingsCard
-                                    ContentAlignment="Vertical"
-                                    HorizontalContentAlignment="Stretch"
-                                    svc:Localized.DescriptionKey="Settings.Performance.DecorativeAnimations.Description"
-                                    svc:Localized.HeaderKey="Settings.Performance.DecorativeAnimations.Title">
-                                    <controls:WrapFlowPanel HorizontalSpacing="16" VerticalSpacing="6">
-                                        <CheckBox
-                                            MinWidth="0"
-                                            IsChecked="{Binding AllowTextMarquee, Mode=TwoWay}"
-                                            svc:Localized.AutomationNameKey="Settings.Performance.DecorativeAnimation.TextMarquee">
-                                            <TextBlock svc:Localized.Key="Settings.Performance.DecorativeAnimation.TextMarquee" />
-                                        </CheckBox>
-                                        <CheckBox
-                                            MinWidth="0"
-                                            IsChecked="{Binding AllowVinylRotation, Mode=TwoWay}"
-                                            svc:Localized.AutomationNameKey="Settings.Performance.DecorativeAnimation.VinylRotation">
-                                            <TextBlock svc:Localized.Key="Settings.Performance.DecorativeAnimation.VinylRotation" />
-                                        </CheckBox>
-                                        <CheckBox
-                                            MinWidth="0"
-                                            IsChecked="{Binding AllowGlanceRotation, Mode=TwoWay}"
-                                            svc:Localized.AutomationNameKey="Settings.Performance.DecorativeAnimation.GlanceRotation">
-                                            <TextBlock svc:Localized.Key="Settings.Performance.DecorativeAnimation.GlanceRotation" />
-                                        </CheckBox>
-                                        <CheckBox
-                                            MinWidth="0"
-                                            IsChecked="{Binding AllowCompactAmbient, Mode=TwoWay}"
-                                            svc:Localized.AutomationNameKey="Settings.Performance.DecorativeAnimation.CompactAmbient">
-                                            <TextBlock svc:Localized.Key="Settings.Performance.DecorativeAnimation.CompactAmbient" />
-                                        </CheckBox>
-                                    </controls:WrapFlowPanel>
-                                </toolkit:SettingsCard>
-                            </toolkit:SettingsExpander.Items>
-                        </toolkit:SettingsExpander>
-
                         <toolkit:SettingsCard
-                            x:Name="AiSettingsEntryCard"
-                            Click="NestedSettingsButton_Click"
+                            x:Name="PerformanceInlineCard"
                             HorizontalContentAlignment="Right"
-                            IsClickEnabled="True"
-                            Tag="AiSettings"
-                            svc:Localized.HeaderKey="Settings.Nav.AiSettings">
+                            svc:Localized.DescriptionKey="Settings.Performance.Description"
+                            svc:Localized.HeaderKey="Settings.Performance.Mode.Title">
                             <toolkit:SettingsCard.HeaderIcon>
-                                <FontIcon Glyph="&#xE945;" />
+                                <FontIcon Glyph="&#xEC4A;" />
                             </toolkit:SettingsCard.HeaderIcon>
-                            <ComboBox
-                                x:Name="AiSettingsEntryComboBox"
-                                MinWidth="{StaticResource SettingsControlMinWidth}"
-                                MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                                SelectionChanged="AiSettingsEntryComboBox_SelectionChanged"
-                                svc:Localized.AutomationNameKey="CustomWidget.Studio.Direct.ProviderTitle" />
+                            <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
+                                <HyperlinkButton Click="UndoMode_Click"
+                                    Visibility="{Binding CanUndoMode, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                                    svc:Localized.Key="Common.Undo" />
+                                <ComboBox svc:Localized.AutomationNameKey="Settings.Performance.Mode.Title"
+                                    x:Name="PerformanceModeInlineComboBox"
+                                    HorizontalAlignment="Right"
+                                    MinWidth="{StaticResource SettingsControlMinWidth}"
+                                    MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                    ItemsSource="{Binding AvailablePerformanceModeOptions}"
+                                    controls:SettingsComboBox.Value="{Binding SelectedPerformanceMode, Mode=TwoWay}" />
+                            </StackPanel>
                         </toolkit:SettingsCard>
 
                         <toolkit:SettingsCard
@@ -3814,11 +3892,12 @@
                             </toolkit:SettingsCard.HeaderIcon>
                             <Button
                                 Click="ShowOnboardingButton_Click"
+                                svc:Localized.AutomationNameKey="Settings.Onboarding.View"
                                 Style="{StaticResource ActionButtonStyle}"
                                 svc:Localized.ToolTipKey="Settings.Onboarding.Tooltip">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <FontIcon FontSize="16" Glyph="&#xE82D;" />
-                                    <TextBlock svc:Localized.Key="Common.View" />
+                                    <TextBlock svc:Localized.Key="Settings.Onboarding.View" />
                                 </StackPanel>
                             </Button>
                         </toolkit:SettingsCard>
@@ -3828,10 +3907,10 @@
                             IsClickEnabled="True" IsActionIconVisible="False"
                             HorizontalContentAlignment="Right"
                             Visibility="{Binding StoreSupportCardVisibility}"
-                            svc:Localized.DescriptionKey="Settings.About.StoreSupportDescription"
+
                             svc:Localized.HeaderKey="Settings.About.StoreSupportTitle">
                             <toolkit:SettingsCard.HeaderIcon>
-                                <ImageIcon Source="ms-appx:///Assets/SupportIcons/heart-color.svg" />
+                                <ImageIcon Source="{x:Bind SupportHeartIcon}" />
                             </toolkit:SettingsCard.HeaderIcon>
                             <Button Click="ShowStoreSupportDialogButton_Click" FontWeight="Normal"
                                 Style="{ThemeResource AccentButtonStyle}" Padding="14,5"
@@ -3986,12 +4065,12 @@
                             <Button x:Name="WechatSupportOption" Click="ShowSupportQr_Click"
                                 Padding="5" CornerRadius="22" Style="{ThemeResource SubtleButtonStyle}"
                                 svc:Localized.AutomationNameKey="Settings.Dialog.SupportWechat" svc:Localized.ToolTipKey="Settings.Dialog.SupportWechat">
-                                <Image Width="32" Height="32" Source="ms-appx:///Assets/SupportIcons/wechat.svg" />
+                                <Image Width="32" Height="32" Source="{x:Bind SupportWechatIcon}" />
                             </Button>
                             <Button x:Name="AlipaySupportOption" Click="ShowSupportQr_Click"
                                 Padding="5" CornerRadius="22" Style="{ThemeResource SubtleButtonStyle}"
                                 svc:Localized.AutomationNameKey="Settings.Dialog.SupportAlipay" svc:Localized.ToolTipKey="Settings.Dialog.SupportAlipay">
-                                <Image Width="32" Height="32" Source="ms-appx:///Assets/SupportIcons/alipay.svg" />
+                                <Image Width="32" Height="32" Source="{x:Bind SupportAlipayIcon}" />
                             </Button>
                         </StackPanel>
                     </StackPanel>

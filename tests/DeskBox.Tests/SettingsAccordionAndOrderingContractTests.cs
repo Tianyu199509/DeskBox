@@ -15,23 +15,39 @@ public sealed class SettingsAccordionAndOrderingContractTests
 
     // ---------------------------------------------------------------- A. 常规页
 
-    // Spec A1: 「开机自动启动」is a single flat SettingsCard (the legacy
-    // Standard vs ScheduledTask mode picker was retired under Scheme A).
     [Fact]
-    public void General_AutoStart_IsASingleFlatCardWithoutModePicker()
+    public void General_AutoStart_KeepsMethodAndRepairInHeaderGroup()
     {
         string general = GeneralSectionSlice();
+        Match? expander = FindOpeningTag(
+            general, "toolkit:SettingsExpander", "HeaderKey=\"Settings.AutoStart.Title\"");
+        Assert.NotNull(expander);
+        Assert.Contains("IsExpanded=\"False\"", expander.Value, StringComparison.Ordinal);
+        Assert.Contains("HorizontalContentAlignment=\"Stretch\"", expander.Value, StringComparison.Ordinal);
 
-        Match? card = FindOpeningTag(
-            general, "toolkit:SettingsCard", "HeaderKey=\"Settings.AutoStart.Title\"");
-        Assert.NotNull(card);
-        Assert.Null(FindOpeningTag(
-            general, "toolkit:SettingsExpander", "HeaderKey=\"Settings.AutoStart.Title\""));
-        Assert.DoesNotContain("HeaderKey=\"Settings.AutoStart.Mode.Title\"", general, StringComparison.Ordinal);
+        string startup = Slice(general, "HeaderKey=\"Settings.AutoStart.Title\"", "</toolkit:SettingsExpander>");
+        AssertAscending(startup, "Startup controls",
+            "HeaderKey=\"Settings.AutoStart.Title\"",
+            "IsOn=\"{Binding AutoStart, Mode=TwoWay}\"",
+            "<toolkit:SettingsExpander.Items>",
+            "Click=\"OpenStartupAppsSettingsButton_Click\"",
+            "Click=\"SwitchStartupInstallation_Click\"",
+            "HeaderKey=\"Settings.AutoStart.Mode.Title\"",
+            "HeaderKey=\"Settings.AutoStart.Health\"",
+            "<toolkit:SettingsCard.Description>",
+            "Text=\"{Binding StartupHealthSummary}\"",
+            "Text=\"{Binding StartupHealthDetails}\"",
+            "</toolkit:SettingsCard.Description>",
+            "Click=\"RefreshStartupStatus_Click\"",
+            "Click=\"RepairStartup_Click\"",
+            "</toolkit:SettingsExpander.Items>");
+        Assert.Contains("Visibility=\"{Binding StartupPreferenceVisibility}\"", startup, StringComparison.Ordinal);
+        Assert.Contains("Visibility=\"{Binding StartupRepairVisibility}\"", startup, StringComparison.Ordinal);
+        Assert.Equal(0, CountOpeningTags(startup, "toolkit:SettingsExpander"));
     }
 
     // Spec A2: pinned GeneralSection order
-    // Language < AutoStart < SilentStartup < Performance < Nav.AiSettings < Onboarding.
+    // Silent startup also applies when opening the app by hand.
     [Fact]
     public void General_Cards_FollowThePinnedOrder()
     {
@@ -41,10 +57,9 @@ public sealed class SettingsAccordionAndOrderingContractTests
             "HeaderKey=\"Settings.Language.Title\"",
             "HeaderKey=\"Settings.AutoStart.Title\"",
             "HeaderKey=\"Settings.SilentStartup.Title\"",
-            "HeaderKey=\"Settings.Performance.Title\"",
-            "HeaderKey=\"Settings.Nav.AiSettings\"",
+            "HeaderKey=\"Settings.Performance.Mode.Title\"",
             "HeaderKey=\"Settings.Onboarding.Title\"");
-        Assert.DoesNotContain("HeaderKey=\"Settings.AutoStart.Mode.Title\"", general, StringComparison.Ordinal);
+        Assert.Contains("StartupHealthDetails", general, StringComparison.Ordinal);
         Assert.DoesNotContain("HeaderKey=\"Settings.AttachmentStorageMode.Title\"", general, StringComparison.Ordinal);
         Assert.DoesNotContain("HeaderKey=\"Settings.Displays.Title\"", general, StringComparison.Ordinal);
     }
@@ -245,6 +260,7 @@ public sealed class SettingsAccordionAndOrderingContractTests
             appearanceXaml, "toolkit:SettingsExpander", "HeaderKey=\"Settings.Material.Title\"");
         Assert.NotNull(materialExpander);
         Assert.Contains("x:Name=\"MaterialExpander\"", materialExpander.Value, StringComparison.Ordinal);
+        Assert.Contains("IsExpanded=\"True\"", materialExpander.Value, StringComparison.Ordinal);
 
         Assert.NotNull(FindOpeningTag(
             appearanceXaml, "toolkit:SettingsCard", "HeaderKey=\"Settings.WidgetForeground.Title\""));
@@ -295,9 +311,11 @@ public sealed class SettingsAccordionAndOrderingContractTests
             "HeaderKey=\"Settings.Density.Title\"",
             "HeaderKey=\"Settings.Density.Scale.Title\"",
             "HeaderKey=\"Settings.TextSize.Title\"",
-            "HeaderKey=\"Settings.WidgetForeground.Title\"",
-            "HeaderKey=\"Settings.WidgetForeground.CustomColor.Title\"",
-            "HeaderKey=\"Settings.TextShadow.Title\"");
+            "HeaderKey=\"Settings.IconSize.Title\"",
+            "HeaderKey=\"Settings.HorizontalSpacing.Title\"",
+            "HeaderKey=\"Settings.VerticalSpacing.Title\"",
+            "HeaderKey=\"Settings.FileNameLines.Title\"",
+            "HeaderKey=\"Settings.FileNameWidth.Title\"");
     }
 
     // ------------------------------------------------------------ F. 文件显示
@@ -325,21 +343,21 @@ public sealed class SettingsAccordionAndOrderingContractTests
             "ShowFileExtensions card declaration.");
     }
 
-    // Spec F2: FileNameWidth/FileNameLines live in FileWidgetSettingsSection.xaml
-    // rather than AppearanceSettingsSection.xaml.
+    // One edit surface owns the values changed by a density preset.
     [Fact]
-    public void FileDisplay_ReceivesTheFileNameCardsFromDensity()
+    public void FileDisplay_LinksToTheDensityPageForFileNameSizing()
     {
         string display = ReadRepositoryFile(
             "src/DeskBox/Views/SettingsSections/FileWidgetSettingsSection.xaml");
         string density = ReadRepositoryFile(
             "src/DeskBox/Views/SettingsSections/AppearanceSettingsSection.xaml");
 
-        Assert.Contains("HeaderKey=\"Settings.FileNameWidth.Title\"", display, StringComparison.Ordinal);
-        Assert.Contains("HeaderKey=\"Settings.FileNameLines.Title\"", display, StringComparison.Ordinal);
-
-        Assert.DoesNotContain("HeaderKey=\"Settings.FileNameWidth.Title\"", density, StringComparison.Ordinal);
-        Assert.DoesNotContain("HeaderKey=\"Settings.FileNameLines.Title\"", density, StringComparison.Ordinal);
+        Assert.Contains("Tag=\"AppearanceDensitySettings\"", display, StringComparison.Ordinal);
+        foreach (string key in new[] { "Settings.FileNameWidth.Title", "Settings.FileNameLines.Title" })
+        {
+            Assert.Contains(key, density, StringComparison.Ordinal);
+            Assert.DoesNotContain(key, display, StringComparison.Ordinal);
+        }
     }
 
     // ------------------------------------------------------------- G. 本地与云备份（数据与重置）
@@ -445,10 +463,7 @@ public sealed class SettingsAccordionAndOrderingContractTests
 
     // ------------------------------------------------------------- I. 交互页排序
 
-    // Spec I: Invocation (GlobalHotkey + WidgetLayerMode expander [ClickRaiseScope,
-    // ShowDesktopBehavior, DesktopDoubleClick]) <
-    // Layout (CapsuleModeSection + WidgetGroups + Displays) <
-    // WindowBehavior (ResizeSnap + Interaction.Hover).
+    // Invocation shortcuts share one level. Window behavior precedes layout and displays.
     [Fact]
     public void Interaction_Section_FollowsThePinnedOrder()
     {
@@ -459,20 +474,22 @@ public sealed class SettingsAccordionAndOrderingContractTests
         Assert.NotNull(layerExpander);
         AssertInsideExpander(slice, layerExpander, "HeaderKey=\"Settings.ClickRaiseScope.Title\"", "WidgetLayerMode");
         AssertInsideExpander(slice, layerExpander, "HeaderKey=\"Settings.ShowDesktopBehavior.Title\"", "WidgetLayerMode");
-        AssertInsideExpander(slice, layerExpander, "HeaderKey=\"Settings.DesktopDoubleClick.Title\"", "WidgetLayerMode");
+        Assert.DoesNotContain("Settings.DesktopDoubleClick.Title", Slice(slice, "HeaderKey=\"Settings.WidgetLayerMode.Title\"", "</toolkit:SettingsExpander>"), StringComparison.Ordinal);
 
         AssertAscending(slice, "Interaction ordering",
             "HeaderKey=\"Settings.GlobalHotkey.Title\"",
+            "HeaderKey=\"Settings.DesktopDoubleClick.Title\"",
             "HeaderKey=\"Settings.WidgetLayerMode.Title\"",
             "HeaderKey=\"Settings.ClickRaiseScope.Title\"",
             "HeaderKey=\"Settings.ShowDesktopBehavior.Title\"",
-            "HeaderKey=\"Settings.DesktopDoubleClick.Title\"",
             "x:Name=\"CapsuleModeEntryCard\"",
-            "HeaderKey=\"Settings.Section.WidgetGroups\"",
-            "HeaderKey=\"Settings.Displays.Title\"",
             "HeaderKey=\"Settings.ResizeSnap.Title\"",
             "HeaderKey=\"Settings.WidgetSnap.Spacing.Title\"",
-            "HeaderKey=\"Settings.Interaction.Hover.Title\"");
+            "HeaderKey=\"Settings.Interaction.Hover.Title\"",
+            "HeaderKey=\"Settings.WidgetTitleIcon.Title\"",
+            "HeaderKey=\"Settings.ShellContextMenu.Title\"",
+            "HeaderKey=\"Settings.Section.WidgetGroups\"",
+            "HeaderKey=\"Settings.Displays.Title\"");
 
         Assert.DoesNotContain("HeaderKey=\"Settings.OpenMethod.Title\"", slice, StringComparison.Ordinal);
         Assert.Contains(
@@ -483,11 +500,9 @@ public sealed class SettingsAccordionAndOrderingContractTests
 
     // -------------------------------------------------------------- J. 格子标题图标（精简后独立卡片）
 
-    // Spec J: Redundant per-widget chrome & preset window-size controls are removed from
-    // Appearance settings (configured directly on each widget); TitleIcon is promoted to a
-    // standalone top-level SettingsCard without the AppVisual expander wrapper.
+    // The widget title icon belongs to title bar settings.
     [Fact]
-    public void AppearanceWindow_DefaultSizeCards_AreMergedAndTitleIconLeads()
+    public void WindowTitleIcon_LivesWithOtherTitleBarOptions()
     {
         string slice = ReadRepositoryFile(
             "src/DeskBox/Views/SettingsSections/AppearanceSettingsSection.xaml");
@@ -499,13 +514,13 @@ public sealed class SettingsAccordionAndOrderingContractTests
         Assert.DoesNotContain("HeaderKey=\"Settings.Group.AppVisual.Title\"", slice, StringComparison.Ordinal);
 
         Match? titleIconCard = FindOpeningTag(
-            slice, "toolkit:SettingsCard", "HeaderKey=\"Settings.WidgetTitleIcon.Title\"");
+            InteractionSlice(), "toolkit:SettingsCard", "HeaderKey=\"Settings.WidgetTitleIcon.Title\"");
         Assert.NotNull(titleIconCard);
     }
 
     // ---------------------------------------------------------------- K. 词典
 
-    // Spec K (zh-CN): ScheduledTask mentions 较快, Standard stops recommending,
+    // The mode summary names the Windows mechanism without promising speed.
     // density description mentions 自定义, presets title mentions 预设.
     [Fact]
     public void Dictionary_ZhCN_AutoStartDensityAndPresetWording()
@@ -513,7 +528,7 @@ public sealed class SettingsAccordionAndOrderingContractTests
         string json = ReadRepositoryFile("src/DeskBox/Strings/zh-CN.json");
 
         Assert.Matches(new Regex(
-            "\"Settings\\.AutoStart\\.Mode\\.ScheduledTask\"\\s*:\\s*\"[^\"]*较快",
+            "\"Settings\\.AutoStart\\.Mode\\.ScheduledTask\"\\s*:\\s*\"计划任务\"",
             RegexOptions.CultureInvariant), json);
         Assert.DoesNotMatch(new Regex(
             "\"Settings\\.AutoStart\\.Mode\\.Standard\"\\s*:\\s*\"[^\"]*推荐",
@@ -526,14 +541,14 @@ public sealed class SettingsAccordionAndOrderingContractTests
             RegexOptions.CultureInvariant), json);
     }
 
-    // Spec K (en-US): ScheduledTask says "faster", Standard drops "recommended".
+    // Only automatic mode is recommended.
     [Fact]
     public void Dictionary_EnUS_AutoStartWording()
     {
         string json = ReadRepositoryFile("src/DeskBox/Strings/en-US.json");
 
         Assert.Matches(new Regex(
-            "\"Settings\\.AutoStart\\.Mode\\.ScheduledTask\"\\s*:\\s*\"[^\"]*faster",
+            "\"Settings\\.AutoStart\\.Mode\\.ScheduledTask\"\\s*:\\s*\"Task Scheduler\"",
             RegexOptions.CultureInvariant), json);
         Assert.DoesNotMatch(new Regex(
             "\"Settings\\.AutoStart\\.Mode\\.Standard\"\\s*:\\s*\"[^\"]*recommended",
@@ -542,9 +557,7 @@ public sealed class SettingsAccordionAndOrderingContractTests
 
     // ------------------------------------------------------------ L. 其他 Section
 
-    // Spec L1: ThemeExpander (TrayIcon < WidgetTitleIcon < Accent < Accent.CustomPalette,
-    // without nested Accent expander) < Material < CornerAndBorder < Density < Group.Animation,
-    // while WidgetGroups lives in Interaction.
+    // Colors, material, borders, sizing and motion stay on one appearance page.
     [Fact]
     public void AppearanceSection_FollowsThePinnedOrder()
     {
@@ -562,18 +575,21 @@ public sealed class SettingsAccordionAndOrderingContractTests
             xaml, "toolkit:SettingsCard", "HeaderKey=\"Settings.Accent.CustomPalette.Title\""));
 
         AssertInsideExpander(xaml, themeExpander, "HeaderKey=\"Settings.TrayIcon.Title\"", "Theme");
-        AssertInsideExpander(xaml, themeExpander, "HeaderKey=\"Settings.WidgetTitleIcon.Title\"", "Theme");
+        AssertInsideExpander(xaml, themeExpander, "HeaderKey=\"Settings.TextShadow.Title\"", "Theme");
         AssertInsideExpander(xaml, themeExpander, "HeaderKey=\"Settings.Accent.Title\"", "Theme");
         AssertInsideExpander(xaml, themeExpander, "HeaderKey=\"Settings.Accent.CustomPalette.Title\"", "Theme");
 
         AssertAscending(xaml, "AppearanceSection top-to-bottom ordering",
+            "HeaderKey=\"Settings.Material.Title\"",
+            "x:Name=\"MaterialPreviewHost\"",
             "HeaderKey=\"Settings.Theme.Title\"",
-            "HeaderKey=\"Settings.TrayIcon.Title\"",
-            "HeaderKey=\"Settings.WidgetTitleIcon.Title\"",
             "HeaderKey=\"Settings.Accent.Title\"",
             "AutomationNameKey=\"Settings.Accent.Source.Title\"",
             "HeaderKey=\"Settings.Accent.CustomPalette.Title\"",
-            "HeaderKey=\"Settings.Material.Title\"",
+            "HeaderKey=\"Settings.WidgetForeground.Title\"",
+            "HeaderKey=\"Settings.WidgetForeground.CustomColor.Title\"",
+            "HeaderKey=\"Settings.TextShadow.Title\"",
+            "HeaderKey=\"Settings.TrayIcon.Title\"",
             "HeaderKey=\"Settings.CornerAndBorder.Title\"",
             "AutomationNameKey=\"Settings.Corner.Title\"",
             "HeaderKey=\"Settings.Density.Title\"",
@@ -583,26 +599,22 @@ public sealed class SettingsAccordionAndOrderingContractTests
     }
 
     [Fact]
-    public void FileWidgetSection_OpenAndContextMenu_AreGroupedInOneExpander()
+    public void FileWidgetSection_OpeningAndMenuPreferencesShareOnePage()
     {
-        string xaml = ReadRepositoryFile(
-            "src/DeskBox/Views/SettingsSections/FileWidgetSettingsSection.xaml");
-
-        Match? expander = FindOpeningTag(
-            xaml, "toolkit:SettingsExpander", "HeaderKey=\"Settings.FileWidget.OpenAndMenu.Title\"");
-        Assert.NotNull(expander);
-        Assert.Contains(
-            "DescriptionKey=\"Settings.FileWidget.OpenAndMenu.Description\"",
-            expander.Value,
-            StringComparison.Ordinal);
-
-        AssertInsideExpander(xaml, expander, "HeaderKey=\"Settings.OpenMethod.Title\"", "FileOpenAndMenu");
-        AssertInsideExpander(xaml, expander, "HeaderKey=\"Settings.FileWidget.FolderOpenBehavior.Title\"", "FileOpenAndMenu");
-        AssertInsideExpander(xaml, expander, "HeaderKey=\"Settings.FileItemContextMenu.Title\"", "FileOpenAndMenu");
+        string xaml = ReadRepositoryFile("src/DeskBox/Views/SettingsSections/FileWidgetSettingsSection.xaml");
+        AssertAscending(xaml, "Open and context menu",
+            "x:Name=\"FileMenuEntryCard\"",
+            "x:Name=\"FileMenuSubPagePanel\"",
+            "HeaderKey=\"Settings.OpenMethod.Title\"",
+            "HeaderKey=\"Settings.FileWidget.FolderOpenBehavior.Title\"",
+            "HeaderKey=\"Settings.FileItemContextMenu.Title\"");
+        int menuPage = xaml.IndexOf("x:Name=\"FileMenuSubPagePanel\"", StringComparison.Ordinal);
+        Assert.Contains("HeaderKey=\"Settings.FileItemContextMenu.Title\"", xaml[menuPage..], StringComparison.Ordinal);
+        Assert.Contains("CanReorderItems=\"True\"", xaml[menuPage..], StringComparison.Ordinal);
     }
 
     [Fact]
-    public void SearchSection_FollowsThePinnedOrderWithoutNestingRecommendationsOrWebFallback()
+    public void SearchSection_GroupsHomeAndScopeAndKeepsWebFallbackIndependent()
     {
         string xaml = ReadRepositoryFile(
             "src/DeskBox/Views/SettingsSections/SearchSettingsSection.xaml");
@@ -621,12 +633,13 @@ public sealed class SettingsAccordionAndOrderingContractTests
 
         AssertAscending(xaml, "SearchSection ordering",
             "HeaderKey=\"Settings.Search.Hotkey.Title\"",
+            "HeaderKey=\"Settings.Search.DesktopEntry.Title\"",
             "HeaderKey=\"Settings.Search.Recommendations.Title\"",
+            "HeaderKey=\"Settings.Search.LocalScope.Title\"",
+            "HeaderKey=\"Settings.Search.ResultsView.Title\"",
             "HeaderKey=\"Settings.Search.Everything.Title\"",
             "HeaderKey=\"Settings.Search.Scope.WebFallback\"",
-            "HeaderKey=\"Settings.Search.LocalScope.Title\"",
-            "HeaderKey=\"Settings.Search.QuickCreate.Title\"",
-            "HeaderKey=\"Settings.Search.ResultsView.Title\"");
+            "HeaderKey=\"Settings.Search.QuickCreate.Title\"");
     }
 
     [Fact]
@@ -661,21 +674,16 @@ public sealed class SettingsAccordionAndOrderingContractTests
             StringComparison.Ordinal);
     }
 
-    // Spec L3: the glance section exposes a 切换-related SettingsExpander
-    // (Glance.Transition.Title = 切换动效).
+    // Clock, background, rotation and calendar settings each have a named group.
     [Fact]
-    public void GlanceSection_KeepsTransitionInsideTheAdvancedGroup()
+    public void GlanceSection_DistributesClockAndBackgroundOptions()
     {
-        string xaml = ReadRepositoryFile(
-            "src/DeskBox/Views/SettingsSections/GlanceWidgetSettingsSection.xaml");
-
-        Assert.NotNull(FindOpeningTag(
-            xaml, "toolkit:SettingsExpander", "HeaderKey=\"Settings.Glance.Group.Advanced\""));
-        Assert.NotNull(FindOpeningTag(
-            xaml, "toolkit:SettingsCard", "HeaderKey=\"Glance.Transition.Title\""));
-        Assert.True(
-            xaml.IndexOf("HeaderKey=\"Settings.Glance.Group.Advanced\"", StringComparison.Ordinal) <
-            xaml.IndexOf("HeaderKey=\"Glance.Transition.Title\"", StringComparison.Ordinal));
+        string xaml = ReadRepositoryFile("src/DeskBox/Views/SettingsSections/GlanceWidgetSettingsSection.xaml");
+        Assert.DoesNotContain("Settings.Glance.Group.Advanced", xaml, StringComparison.Ordinal);
+        var group = FindOpeningTag(xaml, "toolkit:SettingsExpander", "HeaderKey=\"Settings.Glance.Group.Rotation\"");
+        Assert.NotNull(group);
+        AssertInsideExpander(xaml, group, "HeaderKey=\"Glance.Transition.Title\"", "Rotation");
+        AssertInsideExpander(xaml, group, "HeaderKey=\"Glance.Speed.Title\"", "Rotation");
     }
 
     // Spec L4: DesktopOrganization overview presents two flat top-level cards (OrganizeNowCard
@@ -762,11 +770,23 @@ public sealed class SettingsAccordionAndOrderingContractTests
     }
 
     [Fact]
-    public void Round2_SubPagesWithAtMostThreeExpanders_ExpandAllByDefault()
+    public void AiSettings_OnlyModelServiceIsExpandedInitially()
+    {
+        var doc = System.Xml.Linq.XDocument.Parse(ReadRepositoryFile("src/DeskBox/Views/SettingsSections/AiSettingsSection.xaml"));
+        System.Xml.Linq.XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var groups = doc.Descendants().Where(el => el.Name.LocalName == "SettingsExpander").ToArray();
+        Assert.Equal(["AiKeyExpander", "AiAdvancedParametersExpander", "AgentHubHostPanel"],
+            groups.Select(el => (string?)el.Attribute(x + "Name")).ToArray());
+        Assert.Equal(["True", "False", "False"], groups.Select(el => (string?)el.Attribute("IsExpanded")).ToArray());
+        Assert.Contains(groups[1].Descendants(), el => (string?)el.Attribute(x + "Name") == "AiInlineThinkingComboBox");
+        Assert.Contains(groups[1].Descendants(), el => (string?)el.Attribute(x + "Name") == "AiInlineVisionSupportComboBox");
+    }
+
+    [Fact]
+    public void FileAndBackupSubpages_ExpandAllByDefault()
     {
         (string FilePath, string? PanelName)[] subPages =
         [
-            ("src/DeskBox/Views/SettingsSections/AiSettingsSection.xaml", null),
             ("src/DeskBox/Views/SettingsSections/FileWidgetSettingsSection.xaml", "FileDisplaySubPagePanel"),
             (SettingsWindowXaml, "CloudBackupSubPagePanel"),
         ];
@@ -825,7 +845,8 @@ public sealed class SettingsAccordionAndOrderingContractTests
         string fileWidgetXaml = ReadRepositoryFile("src/DeskBox/Views/SettingsSections/FileWidgetSettingsSection.xaml");
 
         string general = GeneralSectionSlice();
-        Assert.Contains("x:Name=\"AiSettingsEntryComboBox\"", general, StringComparison.Ordinal);
+        Assert.DoesNotContain("x:Name=\"AiSettingsEntryComboBox\"", general, StringComparison.Ordinal);
+        Assert.DoesNotContain("x:Name=\"AiSettingsEntryComboBox\"", Slice(windowXaml, "x:Name=\"FeatureWidgetsSection\"", "</DataTemplate>"), StringComparison.Ordinal);
 
         string interaction = InteractionSlice();
         Assert.Contains("x:Name=\"WidgetGroupsEntryComboBox\"", interaction, StringComparison.Ordinal);

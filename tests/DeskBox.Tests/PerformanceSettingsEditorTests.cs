@@ -50,6 +50,39 @@ public sealed class PerformanceSettingsEditorTests : IDisposable
     }
 
     [Fact]
+    public async Task ResponsivePreset_PreservesCustomValuesUntilChosenAndCanUndo()
+    {
+        var (service, _, _, editor) = CreateEditor(_root, settings =>
+        {
+            var p = settings.Settings.Performance;
+            p.PerformanceMode = PerformanceOptionKinds.ModeCustom;
+            p.HiddenCacheCleanupDelaySeconds = 60;
+            p.HiddenCacheCleanupScope = PerformanceOptionKinds.HiddenCacheCleanupScopeAllRecreatable;
+            p.PerformanceCacheBudget = PerformanceOptionKinds.CacheBudgetSmall;
+            p.KeepCapsuleContentWarm = false;
+        });
+        var prefs = service.Settings.Performance;
+        Assert.False(editor.CanUndoMode);
+        Assert.Equal(60, prefs.HiddenCacheCleanupDelaySeconds);
+        editor.SelectedPerformanceMode = PerformanceOptionKinds.ModeResponsive;
+        Assert.True(editor.CanUndoMode);
+        Assert.Equal(PerformanceOptionKinds.CacheBudgetLarge, prefs.PerformanceCacheBudget);
+        Assert.Equal(300, prefs.HiddenCacheCleanupDelaySeconds);
+        Assert.True(prefs.KeepCapsuleContentWarm);
+        Assert.True(await service.SaveCheckedAsync());
+        var reopened = new SettingsService(_root);
+        await reopened.LoadAsync();
+        Assert.Equal(PerformanceOptionKinds.ModeResponsive, reopened.Settings.Performance.PerformanceMode);
+        editor.UndoMode();
+        Assert.False(editor.CanUndoMode);
+        Assert.Equal(PerformanceOptionKinds.ModeCustom, prefs.PerformanceMode);
+        Assert.Equal(60, prefs.HiddenCacheCleanupDelaySeconds);
+        Assert.Equal(PerformanceOptionKinds.HiddenCacheCleanupScopeAllRecreatable, prefs.HiddenCacheCleanupScope);
+        Assert.Equal(PerformanceOptionKinds.CacheBudgetSmall, prefs.PerformanceCacheBudget);
+        Assert.False(prefs.KeepCapsuleContentWarm);
+    }
+
+    [Fact]
     public void Constructor_ProjectsThePolicyResolvedSnapshot()
     {
         (_, _, _, PerformanceSettingsViewModel editor) = CreateEditor(
@@ -78,7 +111,8 @@ public sealed class PerformanceSettingsEditorTests : IDisposable
         Assert.True(editor.KeepCapsuleContentWarm);
         // The custom mode is only offered while selected.
         SettingsOption[] modes = [.. editor.AvailablePerformanceModeOptions];
-        Assert.Equal(2, modes.Length);
+        Assert.Equal(3, modes.Length);
+        Assert.Contains(modes, option => Equals(option.Value, PerformanceOptionKinds.ModeResponsive));
     }
 
     [Fact]
@@ -122,7 +156,7 @@ public sealed class PerformanceSettingsEditorTests : IDisposable
 
         Assert.Equal(PerformanceOptionKinds.ModeCustom, editor.SelectedPerformanceMode);
         SettingsOption[] modes = [.. editor.AvailablePerformanceModeOptions];
-        Assert.Equal(3, modes.Length);
+        Assert.Equal(4, modes.Length);
         Assert.Equal(
             PerformanceOptionKinds.CleanupAfter5Minutes,
             settings.Settings.Performance.HiddenCacheCleanupDelaySeconds);

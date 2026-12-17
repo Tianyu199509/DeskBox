@@ -11,6 +11,7 @@ public sealed record CustomWidgetWorkspaceValidationResult(
     IReadOnlyList<CustomWidgetValidationDiagnostic> Diagnostics,
     CustomWidgetCompiledScript? CompiledScript)
 {
+    internal IReadOnlyDictionary<string, string>? InitialCanvasBounds { get; init; }
     public CustomWidgetManifest? Manifest => ManifestParseResult.Manifest;
 
     public bool IsValid => Manifest is not null && !Diagnostics.Any(static d => d.IsError);
@@ -57,7 +58,7 @@ public static partial class CustomWidgetScriptValidator
             logicJs,
             locales,
             runOnInitDryRun,
-            sampleDataJson);
+            sampleDataJson, strictAuthoring);
         return strictAuthoring
             ? result with { Diagnostics = CustomWidgetStrictAuthoringRules.PromoteToErrors(result.Diagnostics) }
             : result;
@@ -68,7 +69,7 @@ public static partial class CustomWidgetScriptValidator
         string? logicJs,
         CustomWidgetLocaleCatalog? locales,
         bool runOnInitDryRun,
-        string? sampleDataJson)
+        string? sampleDataJson, bool inspectDraft)
     {
         CustomWidgetParseResult parseResult = CustomWidgetManifestParser.ValidateWithRuntimeHints(
             manifestJson,
@@ -84,6 +85,8 @@ public static partial class CustomWidgetScriptValidator
             return new CustomWidgetWorkspaceValidationResult(parseResult, diagnostics, null);
         }
 
+        if (inspectDraft) manifest.FormulaPlan.CheckAuthoring(diagnostics);
+        diagnostics.AddRange(CustomWidgetTableValidation.Check(manifest, sampleDataJson));
         ValidatePopoverTargets(manifest, logicJs, diagnostics);
 
         if (locales is not { HasAnyLocale: true } &&
@@ -158,7 +161,8 @@ public static partial class CustomWidgetScriptValidator
             string lineSuffix = line > 0 ? $":{line}" : string.Empty;
             diagnostics.Add(new CustomWidgetValidationDiagnostic(
                 $"logic.js{lineSuffix}",
-                $"logic.js syntax error{(line > 0 ? $" at line {line}" : string.Empty)}: {compileRes.ErrorMessage}",
+                $"logic.js syntax error{(line > 0 ? $" at line {line}" : string.Empty)}: {compileRes.ErrorMessage}" +
+                    DescribeDuplicateDeclarations(logicJs!, compileRes.ErrorMessage),
                 IsError: true,
                 Code: "ScriptSyntaxError"));
             return new CustomWidgetWorkspaceValidationResult(parseResult, diagnostics, null);
@@ -208,11 +212,13 @@ public static partial class CustomWidgetScriptValidator
         ValidateScriptApiSemantics(logicJs!, diagnostics);
         ValidateScriptActionArgsAlignment(manifest, compiled, logicJs!, diagnostics);
 
+        IReadOnlyDictionary<string, string>? canvasBounds = null;
         if (runOnInitDryRun)
         {
             if (compiled.ExportedFunctions.Contains("onInit"))
             {
-                RunOnInitDryRun(manifest, locales, compiled, logicJs!, sampleDataJson, diagnostics);
+                RunOnInitDryRun(manifest, locales, compiled, logicJs!, sampleDataJson, diagnostics,
+                    inspectDraft, out canvasBounds);
             }
             else if (scriptRunCalls.Count > 0)
             {
@@ -220,7 +226,8 @@ public static partial class CustomWidgetScriptValidator
             }
         }
 
-        return new CustomWidgetWorkspaceValidationResult(parseResult, diagnostics, compiled);
+        return new CustomWidgetWorkspaceValidationResult(parseResult, diagnostics, compiled)
+            { InitialCanvasBounds = canvasBounds };
     }
 
     public static IReadOnlyList<CustomWidgetValidationDiagnostic> ValidateRawLocaleDirectoryFiles(
@@ -355,8 +362,10 @@ public static partial class CustomWidgetScriptValidator
         CustomWidgetCompiledScript compiled,
         string logicJs,
         string? sampleDataJson,
-        List<CustomWidgetValidationDiagnostic> diagnostics)
+        List<CustomWidgetValidationDiagnostic> diagnostics,
+        bool inspectDraft, out IReadOnlyDictionary<string, string>? canvasBounds)
     {
+        canvasBounds = null;
         var state = new Dictionary<string, string>(manifest.State, StringComparer.Ordinal);
         var stateJson = new Dictionary<string, JsonElement>(manifest.StateJson, StringComparer.Ordinal);
         var settings = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -411,6 +420,17 @@ public static partial class CustomWidgetScriptValidator
                 IsError: true,
                 Code: "ScriptOnInitRuntimeError"));
             return;
+        }
+
+        if (inspectDraft)
+        {
+            if (passA.Computed.Count > 0)
+                canvasBounds = StudioCanvasLayout.Measure(manifest, passA.Computed);
+            CheckEmptyCollectionBindings(manifest, passA, logicJs, diagnostics);
+            foreach (var key in passA.Computed.Keys.Where(manifest.FormulaPlan.Contains))
+                diagnostics.Add(new("$.computed."+key,
+                    $"A formula overwrites the script output '{key}' after onInit. Keep one source of truth per key. Remove the shadowing formula or rename the script output and update the binding.",
+                    true, "computed.shadowed_output"));
         }
 
         // Pass B: Hydrated String-Coerced Store (catches item.field numeric assumptions on collection strings)
@@ -535,6 +555,7 @@ public static partial class CustomWidgetScriptValidator
             CultureName = "zh-CN"
         };
 
+        evalCtx = effectiveManifest.FormulaPlan.Apply(evalCtx);
         ValidateDynamicGridAndItemsGridDryRun(effectiveManifest, evalCtx, diagnostics);
         ScanDirtyEvaluatedInterpolations(effectiveManifest, evalCtx, diagnostics);
 
@@ -563,6 +584,7 @@ public static partial class CustomWidgetScriptValidator
             I18n = i18nTable,
             CultureName = "zh-CN"
         };
+        coldCtx = effectiveManifest.FormulaPlan.Apply(coldCtx);
         ValidateColdStartLoadingAndSampleCoherence(
             effectiveManifest,
             coldCtx,
@@ -623,7 +645,7 @@ public static partial class CustomWidgetScriptValidator
                             : "(none)";
                         diagnostics.Add(new CustomWidgetValidationDiagnostic(
                             "logic.js",
-                            $"Popover target '{target}' is not declared in root \"popovers\" (registered popovers: {availableList}). Declare popovers at top-level `\"popovers\": [{{ \"id\": \"{target}\", \"title\": \"...\", \"children\": [...] }}]` (or as a map), not inside `view.children`.",
+                            $"Popover target '{target}' is not declared in root \"popovers\" (registered popovers: {availableList}). Use an object: `\"popovers\": {{ \"{target}\": {{ \"root\": \"bodyId\" }} }}`. Define bodyId in elements. Omit unused popovers.",
                             IsError: true,
                             Code: "UnknownPopoverTarget"));
                     }
@@ -671,6 +693,7 @@ public static partial class CustomWidgetScriptValidator
             CultureName = "zh-CN"
         };
 
+        evalCtx = effectiveManifest.FormulaPlan.Apply(evalCtx);
         ValidateDynamicGridAndItemsGridDryRun(effectiveManifest, evalCtx, diagnostics);
         ScanDirtyEvaluatedInterpolations(effectiveManifest, evalCtx, diagnostics);
 
@@ -688,6 +711,7 @@ public static partial class CustomWidgetScriptValidator
             I18n = evalCtx.I18n,
             CultureName = "zh-CN"
         };
+        coldCtx = effectiveManifest.FormulaPlan.Apply(coldCtx);
         ValidateColdStartLoadingAndSampleCoherence(
             effectiveManifest,
             coldCtx,
@@ -863,9 +887,9 @@ public static partial class CustomWidgetScriptValidator
         IReadOnlyDictionary<string, string> i18nTable,
         List<CustomWidgetValidationDiagnostic> diagnostics)
     {
-        var probes = new List<(CustomWidgetActionSpec Action, string Path, string? EnclosingItemsSource)>();
+        var probes = new List<(CustomWidgetActionSpec Action, string Path, string? EnclosingItemsSource, string? Control)>();
 
-        void CollectFromActions(IReadOnlyList<CustomWidgetActionSpec>? actions, string path, string? itemsSource)
+        void CollectFromActions(IReadOnlyList<CustomWidgetActionSpec>? actions, string path, string? itemsSource, string? control = null)
         {
             if (actions is null || actions.Count == 0)
             {
@@ -879,12 +903,12 @@ public static partial class CustomWidgetScriptValidator
                 if (string.Equals(act.Type, "script.run", StringComparison.OrdinalIgnoreCase) &&
                     !string.IsNullOrWhiteSpace(act.Fn))
                 {
-                    probes.Add((act, actPath, itemsSource));
+                    probes.Add((act, actPath, itemsSource, control));
                 }
 
                 if (act.Then is { Count: > 0 })
                 {
-                    CollectFromActions(act.Then, $"{actPath}.then", itemsSource);
+                    CollectFromActions(act.Then, $"{actPath}.then", itemsSource, control);
                 }
             }
         }
@@ -902,9 +926,10 @@ public static partial class CustomWidgetScriptValidator
                     ? node.Collection
                     : activeItemsSource;
 
-            CollectFromActions(node.OnClick, $"{nodePath}.onClick", activeItemsSource);
-            CollectFromActions(node.OnSubmit, $"{nodePath}.onSubmit", activeItemsSource);
-            CollectFromActions(node.OnChange, $"{nodePath}.onChange", activeItemsSource);
+            CollectFromActions(node.OnClick, $"{nodePath}.onClick", activeItemsSource,
+                node.Type == "Toggle" ? node.Type : null);
+            CollectFromActions(node.OnSubmit, $"{nodePath}.onSubmit", activeItemsSource, node.Type);
+            CollectFromActions(node.OnChange, $"{nodePath}.onChange", activeItemsSource, node.Type);
             CollectFromActions(node.OnDropActions, $"{nodePath}.onDrop", activeItemsSource);
             CollectFromActions(node.OnRowClick, $"{nodePath}.onRowClick", rowItemsSource);
             CollectFromActions(node.OnItemClick, $"{nodePath}.onItemClick", rowItemsSource);
@@ -962,7 +987,7 @@ public static partial class CustomWidgetScriptValidator
         const int MaxHandlerProbes = 16;
         const uint HandlerProbeTimeoutMs = 120;
 
-        foreach ((CustomWidgetActionSpec action, string actionPath, string? itemsSource) in probes)
+        foreach ((CustomWidgetActionSpec action, string actionPath, string? itemsSource, string? control) in probes)
         {
             if (executed >= MaxHandlerProbes)
             {
@@ -1051,7 +1076,7 @@ public static partial class CustomWidgetScriptValidator
                     ArgsJson = action.ArgsJson,
                     Event = new CustomWidgetScriptEventPayload(
                         Arg: evalArg,
-                        Value: "1",
+                        Value: control is "Toggle" or "CheckBox" && manifest.Script?.TypedEvents == true ? "true" : "1",
                         Item: sampleItem?.Clone(),
                         Id: sampleItem?.Id ?? "item-1",
                         X: 10,
@@ -1063,7 +1088,11 @@ public static partial class CustomWidgetScriptValidator
                         NormY: 0.5,
                         IsPressed: false,
                         Text: "sample",
-                        ArgsJson: action.ArgsJson),
+                        ArgsJson: action.ArgsJson)
+                    {
+                        ValueKind = manifest.Script?.TypedEvents != true ? null :
+                            control is null ? JsonValueKind.Undefined : CustomWidgetEvaluationContext.ControlValueKind(control, "true")
+                    },
                     CultureName = "zh-CN",
                     CallKind = CustomWidgetScriptCallKind.UiEvent,
                     AllowCopy = true,
@@ -1565,7 +1594,10 @@ public static partial class CustomWidgetScriptValidator
         }
     }
 
-    private static bool ManifestReferencesComputed(
+    internal static string MaskFormulaText(string expression) =>
+        MaskJsCommentsAndStringsPreservingLines(expression, maskStrings:true);
+
+    internal static bool ManifestReferencesComputed(
         CustomWidgetManifest manifest,
         List<(string ActionType, string Fn, string PropName, string Path)> scriptRunCalls,
         ISet<string>? computedKeys = null)
@@ -1584,15 +1616,16 @@ public static partial class CustomWidgetScriptValidator
                 return;
             }
 
-            usesComputed = true;
-            if (computedKeys is not null)
+            foreach (Match match in ComputedKeyRegex().Matches(expr!))
             {
-                foreach (Match match in ComputedKeyRegex().Matches(expr!))
-                {
-                    computedKeys.Add(match.Groups[1].Value);
-                }
+                string name = match.Groups[1].Value;
+                if (manifest.FormulaPlan.Contains(name)) continue;
+                usesComputed = true;
+                computedKeys?.Add(name);
             }
         }
+
+        foreach (var expression in manifest.FormulaPlan.Formulas) CheckExpr(expression);
 
         void CheckMenuExprs(IReadOnlyList<CustomWidgetMenuItemSpec>? items)
         {
@@ -1613,6 +1646,7 @@ public static partial class CustomWidgetScriptValidator
         foreach (CustomWidgetNodeSpec node in manifest.EnumerateAllNodes())
         {
             CheckExpr(node.When);
+            CheckExpr(node.EnabledWhen);
             CheckExpr(node.Columns);
             CheckExpr(node.Rows);
             CheckExpr(node.Text);
@@ -2020,7 +2054,7 @@ public static partial class CustomWidgetScriptValidator
         {
             diagnostics.Add(new CustomWidgetValidationDiagnostic(
                 path,
-                $"Popover target '{targetId}' is not declared in root \"popovers\" (registered popovers: {availableList}). Declare popovers at top-level `\"popovers\": {{ \"{targetId}\": {{ \"view\": {{ ... }} }} }}` or `\"popovers\": [{{ \"id\": \"{targetId}\", \"title\": \"...\", \"children\": [...] }}]`, not inside `view.children`.",
+                $"Popover target '{targetId}' is not declared in root \"popovers\" (registered popovers: {availableList}). Use an object: `\"popovers\": {{ \"{targetId}\": {{ \"root\": \"bodyId\" }} }}`. Define bodyId in elements. Omit unused popovers.",
                 IsError: true,
                 Code: "UnknownPopoverTarget"));
         }
@@ -2228,6 +2262,7 @@ public static partial class CustomWidgetScriptValidator
         string logicJs,
         List<CustomWidgetValidationDiagnostic> diagnostics)
     {
+        var scalarByFn = new Dictionary<string,string>(StringComparer.Ordinal);
         var suppliedByFn = new Dictionary<string, (HashSet<string> Keys, string FirstPath)>(StringComparer.Ordinal);
 
         void CollectFromActions(IReadOnlyList<CustomWidgetActionSpec>? actions, string path)
@@ -2246,6 +2281,7 @@ public static partial class CustomWidgetScriptValidator
                 {
                     string fn = act.Fn.Trim();
                     bool hasNamed = (act.Args is { Count: > 0 }) || (act.ArgsJson is { Count: > 0 });
+                    if (!hasNamed && act.Arg is not null) scalarByFn.TryAdd(fn,actPath+".arg");
                     if (hasNamed)
                     {
                         if (!suppliedByFn.TryGetValue(fn, out var entry))
@@ -2346,13 +2382,21 @@ public static partial class CustomWidgetScriptValidator
             CollectFromActions(pa.OnClick, "$.capsule.primaryAction.onClick");
         }
 
-        if (suppliedByFn.Count == 0)
-        {
-            return;
-        }
+        if (suppliedByFn.Count == 0 && scalarByFn.Count == 0) return;
 
         string codeOnly = MaskJsCommentsAndStringsPreservingLines(logicJs, maskStrings: true);
         string commentsMasked = MaskJsCommentsAndStringsPreservingLines(logicJs, maskStrings: false);
+
+        foreach (var (fn,path) in scalarByFn)
+        {
+            if(suppliedByFn.ContainsKey(fn) || !compiled.ExportedFunctions.Contains(fn) ||
+               !TryExtractJsFunctionBodySlice(codeOnly,codeOnly,fn,out var body,out _) ||
+               !body.Contains("ctx.args",StringComparison.Ordinal) || (body.Contains("event.arg",StringComparison.Ordinal) || body.Contains("event?.arg",StringComparison.Ordinal)) ||
+               body.Contains("event.value",StringComparison.Ordinal) || body.Contains("event?.value",StringComparison.Ordinal)) continue;
+            diagnostics.Add(new CustomWidgetValidationDiagnostic(path,
+                $"'{fn}' receives a scalar arg but reads structured ctx.args. "+CustomWidgetScriptEngine.ActionContract,
+                IsError:false,Code:CustomWidgetStrictAuthoringRules.ScriptActionArgsKeyMismatch));
+        }
 
         HashSet<string> allFileReadKeys = ExtractReadArgsKeysFromSlice(commentsMasked);
 

@@ -280,13 +280,43 @@ public sealed partial class SettingsWindow
                 continue;
             }
 
+            // Keep actions searchable after moving them into their parent card.
+            string description = string.IsNullOrWhiteSpace(entry.DescriptionKey)
+                ? string.Empty
+                : _localizationService.T(entry.DescriptionKey);
+            if (entry.HeaderKey == "Settings.DataBackup.Manual.Title")
+            {
+                description += " " + _localizationService.T("Settings.DataBackup.Restore") +
+                    " " + _localizationService.T("Settings.DataBackup.Export");
+            }
+            else if (entry.HeaderKey == "Settings.Interaction.Hover.Title")
+            {
+                description = _localizationService.T("Settings.Caption.Title") +
+                    " " + _localizationService.T("Settings.Caption.Alignment") +
+                    " " + string.Join(" ", _appearanceSettingsViewModel.TitleAlignments
+                        .Select(option => option.DisplayName));
+            }
+            else if (entry.HeaderKey == "Settings.FileIcons.Title")
+            {
+                description += " " + string.Join(" ", _appearanceSettingsViewModel.FilePresets
+                    .Select(option => option.DisplayName));
+            }
+            else if (entry.HeaderKey == "Settings.Density.Title")
+            {
+                description = string.Join(" ", _appearanceSettingsViewModel.AvailableLayoutDensityOptions
+                    .Select(option => option.DisplayName));
+            }
+            else if (entry.HeaderKey == "Settings.Material.Title")
+            {
+                description = string.Join(" ", _appearanceSettingsViewModel.AvailableMaterialTypeOptions
+                    .Select(option => option.DisplayName));
+            }
+
             yield return new SettingsSearchResult(
                 destinationTag,
                 _localizationService.T(entry.HeaderKey),
                 BuildSettingsRouteBreadcrumb(route),
-                string.IsNullOrWhiteSpace(entry.DescriptionKey)
-                    ? string.Empty
-                    : _localizationService.T(entry.DescriptionKey),
+                description,
                 entry.SectionTag,
                 entry.HeaderKey);
         }
@@ -319,8 +349,9 @@ public sealed partial class SettingsWindow
             .Select(result => new
             {
                 Result = result,
-                Score = SettingsSearchMatcher.GetScore(
+                Score = SettingsSearchMatcher.GetSettingScore(
                     query,
+                    result.TargetHeaderKey,
                     result.Title,
                     result.Breadcrumb,
                     result.Description)
@@ -386,16 +417,17 @@ public sealed partial class SettingsWindow
 
     private void ScheduleSettingsSearchTarget(SettingsSearchResult result)
     {
+        ClearSearchExpansion();
         if (result.TargetSectionTag is not string targetSectionTag ||
             result.TargetHeaderKey is not string targetHeaderKey)
         {
             return;
         }
 
-        int navigationGeneration = _settingsNavigationGeneration;
+        int searchGeneration = _settingsSearchGeneration;
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            if (_isClosed || navigationGeneration != _settingsNavigationGeneration ||
+            if (_isClosed || searchGeneration != _settingsSearchGeneration ||
                 !_settingsSectionElements.TryGetValue(targetSectionTag, out FrameworkElement? section))
             {
                 return;
@@ -407,7 +439,7 @@ public sealed partial class SettingsWindow
                 onLoaded = (_, _) =>
                 {
                     section.Loaded -= onLoaded;
-                    if (_isClosed || navigationGeneration != _settingsNavigationGeneration)
+                    if (_isClosed || searchGeneration != _settingsSearchGeneration)
                     {
                         return;
                     }
@@ -416,7 +448,7 @@ public sealed partial class SettingsWindow
                         section,
                         targetSectionTag,
                         targetHeaderKey,
-                        navigationGeneration);
+                        searchGeneration);
                 };
                 section.Loaded += onLoaded;
                 return;
@@ -426,7 +458,7 @@ public sealed partial class SettingsWindow
                 section,
                 targetSectionTag,
                 targetHeaderKey,
-                navigationGeneration);
+                searchGeneration);
         });
     }
 
@@ -434,7 +466,7 @@ public sealed partial class SettingsWindow
         FrameworkElement section,
         string targetSectionTag,
         string targetHeaderKey,
-        int navigationGeneration)
+        int searchGeneration)
     {
         section.UpdateLayout();
         FrameworkElement? target = FindSettingsSearchTargetWithLocation(
@@ -454,7 +486,7 @@ public sealed partial class SettingsWindow
 
         if (owningExpander is not null)
         {
-            owningExpander.IsExpanded = true;
+            ExpandForSettingsSearch(owningExpander);
             owningExpander.StartBringIntoView(new BringIntoViewOptions
             {
                 AnimationDesired = false,
@@ -467,7 +499,7 @@ public sealed partial class SettingsWindow
 
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            if (_isClosed || navigationGeneration != _settingsNavigationGeneration || section.XamlRoot is null)
+            if (_isClosed || searchGeneration != _settingsSearchGeneration || section.XamlRoot is null)
             {
                 return;
             }
@@ -609,14 +641,14 @@ public sealed partial class SettingsWindow
         return false;
     }
 
-    private static void ExpandSettingsSearchTargetAncestors(DependencyObject target)
+    private void ExpandSettingsSearchTargetAncestors(DependencyObject target)
     {
         DependencyObject? current = target;
         while (current is not null)
         {
             if (current is CommunityToolkit.WinUI.Controls.SettingsExpander expander)
             {
-                expander.IsExpanded = true;
+                ExpandForSettingsSearch(expander);
             }
 
             current = VisualTreeHelper.GetParent(current);
@@ -1071,6 +1103,7 @@ public sealed partial class SettingsWindow
             _settingsSectionElements.TryGetValue("CustomWidgetSettings", out FrameworkElement? prevCustomEl) &&
             prevCustomEl is CustomWidgetSettingsSection prevCustomSection)
         {
+            prevCustomSection.RememberGalleryPosition();
             prevCustomSection.CloseDetailView(animate: false);
         }
         ResetInSectionSubPagesOnExit(previousSectionTag, sectionTag);
@@ -1092,6 +1125,7 @@ public sealed partial class SettingsWindow
             EnsureSettingsSectionCreated(inlineSectionTag);
         }
         PrepareDeferredNoticeInfoBars();
+        ClearSearchExpansion();
         foreach ((string tag, FrameworkElement sectionElement) in _settingsSectionElements)
         {
             bool isPrimarySection = string.Equals(
@@ -1104,19 +1138,18 @@ public sealed partial class SettingsWindow
         }
 
         SyncFeatureWidgetsHubState(sectionTag);
+        SyncMaterialPreviews();
 
-        // Reset scrolling before the enter transition starts: a page sliding
-        // in at a stale scroll offset would visibly jump to the top mid-slide.
-        // Synchronous (rather than the low-priority dispatch below) so the
-        // first animation frame is already rendered at offset zero.
-        PageScroller.ChangeView(null, 0, null, disableAnimation: true);
+        // Restore a warm gallery before the first visible frame. Other settings pages start at the top.
+        bool returningToGallery = sectionTag == "CustomWidgetSettings" && CustomWidgetSettingsSection.HasGallery;
+        if (returningToGallery)
+            CustomWidgetSettingsSection.RestoreGalleryPosition();
+        else
+            PageScroller.ChangeView(null, 0, null, disableAnimation: true);
 
-        PlaySettingsSectionEnterTransition(visibleSectionTag, previousSectionTag, sectionTag, inlineSectionTag);
+        if (!returningToGallery)
+            PlaySettingsSectionEnterTransition(visibleSectionTag, previousSectionTag, sectionTag, inlineSectionTag);
 
-        if (sectionTag == "General")
-        {
-            RefreshAiSettingsEntrySummary();
-        }
         if (sectionTag == "Interaction")
         {
             RefreshDisplaysEntrySummary();
@@ -1412,12 +1445,14 @@ public sealed partial class SettingsWindow
             _settingsSectionElements.TryGetValue("AppearanceDetail", out FrameworkElement? detailEl) &&
             detailEl is FileWidgetSettingsSection detailSection)
         {
-            if (detailSection.IsFileDisplaySubPageOpen)
+            if (detailSection.IsFileDisplaySubPageOpen || detailSection.IsFileMenuSubPageOpen)
             {
                 SettingsBreadcrumbBar.ItemsSource = new object[]
                 {
                     new SettingsBreadcrumbItem(route.Tag, _localizationService.T(route.TitleKey), 0.62),
-                    new SettingsBreadcrumbItem("AppearanceDetail:__filedisplay__", _localizationService.T("Settings.AppearanceDetail.Title"), 1.0)
+                    detailSection.IsFileMenuSubPageOpen
+                        ? new SettingsBreadcrumbItem("AppearanceDetail:__filemenu__", _localizationService.T("Settings.FileMenu.Title"), 1.0)
+                        : new SettingsBreadcrumbItem("AppearanceDetail:__filedisplay__", _localizationService.T("Settings.AppearanceDetail.Title"), 1.0)
                 };
                 SettingsBreadcrumbHost.Visibility = Visibility.Visible;
                 SettingsBreadcrumbBar.Visibility = Visibility.Visible;
@@ -1575,7 +1610,7 @@ public sealed partial class SettingsWindow
             "PerformanceSettings" => "General",
             "AppearanceMaterialSettings" or "AppearanceDensitySettings" or "AppearanceWindowSettings" or "AppearanceAnimationSettings" => "Appearance",
             "CapsuleMode" or "CapsuleOverridesSettings" or "InteractionWindowSettings" => "Interaction",
-            "FileStorageSettings" or "FileDisplaySettings" or "ManagedStorage" or "DesktopOrganizationSettings" => "AppearanceDetail",
+            "FileStorageSettings" or "FileMenuSettings" or "FileDisplaySettings" or "ManagedStorage" or "DesktopOrganizationSettings" => "AppearanceDetail",
             "BackupRestoreSettings" or "CloudBackupSettings" or "ResetSettings" or "DataHealthSettings" => "Maintenance",
             "CompatibilityDiagnosticsSettings" => "About",
             _ when string.Equals(trimmed, "ai", StringComparison.OrdinalIgnoreCase) ||
@@ -1603,7 +1638,6 @@ public sealed partial class SettingsWindow
 
         if (string.Equals(sectionTag, "FeatureWidgets", StringComparison.Ordinal))
         {
-            Localized.SetKey(FeatureWidgetsHubTitleText, "Settings.Section.FeatureWidgets");
             FeatureWidgetsHubHeaderPanel.Visibility = Visibility.Visible;
             CustomWidgetsToolbarPanel.Visibility = Visibility.Collapsed;
             FeatureWidgetListHost.Visibility = Visibility.Visible;
@@ -1615,7 +1649,6 @@ public sealed partial class SettingsWindow
             bool isDetailOpen =
                 _settingsSectionElements.TryGetValue("CustomWidgetSettings", out FrameworkElement? customEl) &&
                 customEl is CustomWidgetSettingsSection { IsDetailViewOpen: true };
-            Localized.SetKey(FeatureWidgetsHubTitleText, "CustomWidget.Settings.Title");
             FeatureWidgetsHubHeaderPanel.Visibility = isDetailOpen ? Visibility.Collapsed : Visibility.Visible;
             CustomWidgetsToolbarPanel.Visibility = isDetailOpen ? Visibility.Collapsed : Visibility.Visible;
             FeatureWidgetListHost.Visibility = Visibility.Collapsed;
@@ -1676,6 +1709,9 @@ public sealed partial class SettingsWindow
         CustomWidgetSettingsSection.TriggerOpenApiDocs();
     }
 
+    private void CustomWidgetsApiConfigButton_Click(object sender, RoutedEventArgs e) =>
+        NavigateToSettingsSection("AiSettings");
+
     private void CustomWidgetsImportButton_Click(object sender, RoutedEventArgs e)
     {
         EnsureSettingsSectionCreated("CustomWidgetSettings");
@@ -1722,6 +1758,9 @@ public sealed partial class SettingsWindow
     {
         switch (rawSectionTag)
         {
+            case "AppearanceDensitySettings":
+                AppearanceSection?.ExpandDensitySection();
+                break;
             case "AppearanceMaterialSettings":
                 if (_settingsSectionElements.TryGetValue("Appearance", out FrameworkElement? appearanceEl) &&
                     appearanceEl is AppearanceSettingsSection appearanceSection)
@@ -1743,6 +1782,11 @@ public sealed partial class SettingsWindow
                 {
                     detailRootSection.CloseAllSubPages(animate: false);
                 }
+                break;
+            case "FileMenuSettings":
+                if (_settingsSectionElements.TryGetValue("AppearanceDetail", out var menuEl) &&
+                    menuEl is FileWidgetSettingsSection menuSection)
+                    menuSection.OpenFileMenuSubPage(animate: false);
                 break;
             case "FileDisplaySettings":
                 if (_settingsSectionElements.TryGetValue("AppearanceDetail", out FrameworkElement? fileDisplayEl) &&
@@ -1787,6 +1831,13 @@ public sealed partial class SettingsWindow
             _settingsSectionElements.TryGetValue("AppearanceDetail", out FrameworkElement? detailEl) &&
             detailEl is FileWidgetSettingsSection detailSection)
         {
+            if (detailSection.FindName("FileMenuSubPagePanel") is DependencyObject menuPanel &&
+                IsDescendantOf(target, menuPanel))
+            {
+                detailSection.OpenFileMenuSubPage(animate: false);
+                return;
+            }
+
             if (detailSection.FindName("FileDisplaySubPagePanel") is DependencyObject fileDisplayPanel &&
                 IsDescendantOf(target, fileDisplayPanel))
             {
@@ -1891,12 +1942,6 @@ public sealed partial class SettingsWindow
         }
 
         if (string.IsNullOrEmpty(e.PropertyName) ||
-            e.PropertyName == nameof(DeskBox.Features.Capsule.CapsuleSettingsViewModel.IsCapsuleActive))
-        {
-            SyncCapsuleKeepWarmGate();
-        }
-
-        if (string.IsNullOrEmpty(e.PropertyName) ||
             e.PropertyName == nameof(DeskBox.Features.Capsule.CapsuleSettingsViewModel.AvailableCollapseBehaviorOptions))
         {
             if (!DispatcherQueue.HasThreadAccess)
@@ -1917,19 +1962,6 @@ public sealed partial class SettingsWindow
             }
             SyncCapsuleModeEntryCard();
         }
-    }
-
-    // The General section's performance expander hosts the capsule keep-warm
-    // switch; the row only shows while capsule mode is active.
-    private void SyncCapsuleKeepWarmGate()
-    {
-        if (!DispatcherQueue.HasThreadAccess)
-        {
-            DispatcherQueue.TryEnqueue(() => SyncCapsuleKeepWarmGate());
-            return;
-        }
-
-        _performanceSettingsViewModel.IsCapsuleModeActive = _capsuleSettingsViewModel.IsCapsuleActive;
     }
 
     private void SyncCapsuleModeEntryCard(bool reloadOptions = false)

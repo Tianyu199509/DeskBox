@@ -1,11 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using DeskBox.Controls.Search;
 using DeskBox.Helpers;
 using DeskBox.Models;
+using DeskBox.Platform;
 using DeskBox.Services;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -14,14 +15,19 @@ namespace DeskBox.Views;
 
 public sealed partial class SearchPopupWindow
 {
-    private bool _isManageTabsFlyoutOpen;
+    private const string CategoryPanelKey = "search-categories";
+    private WidgetEditorPopoverWindow? _categoryWindow;
+    private SearchCategoryPanel? _categoryPanel;
+    private bool IsCategoryWindowOpen => _categoryWindow is { IsShown: true };
     private bool _manageTabsRebuildQueued;
 
-    private bool IsAnyPopupFlyoutOpen => _isCmdBarFlyoutOpen || _isManageTabsFlyoutOpen;
+    private bool IsAnyPopupFlyoutOpen =>
+        (TodoScheduleHost is not null && Controls.Todo.TodoSchedulePresenter.IsEditing(TodoScheduleHost)) ||
+        _commandPalette.IsOpen || IsCategoryWindowOpen || _resultViewMenu is not null || _resumeMenu is not null || _resultShellMenuOpen;
 
     private void ScheduleRebuildManageTabsFlyoutList()
     {
-        if (_manageTabsRebuildQueued || !_isManageTabsFlyoutOpen || _isWindowClosed)
+        if (_manageTabsRebuildQueued || !IsCategoryWindowOpen || _isWindowClosed)
         {
             return;
         }
@@ -32,7 +38,7 @@ public sealed partial class SearchPopupWindow
             if (!dispatcher.TryEnqueue(() =>
                 {
                     _manageTabsRebuildQueued = false;
-                    if (_isManageTabsFlyoutOpen && !_isWindowClosed)
+                    if (IsCategoryWindowOpen && !_isWindowClosed)
                     {
                         RebuildManageTabsFlyoutList();
                     }
@@ -50,10 +56,7 @@ public sealed partial class SearchPopupWindow
     private void ApplyLocalizedCategoryTabsStrings()
     {
         ToolTipService.SetToolTip(ManageTabsButton, _localizationService.T("Search.Tab.Manage"));
-        ManageTabsFlyoutTitle.Text = _localizationService.T("Search.Tab.ManageTitle");
-        ManageTabsResetLabel.Text = _localizationService.T("Settings.Clipboard.TabLayout.Reset");
-        ToolTipService.SetToolTip(ManageTabsOpenSettingsButton, _localizationService.T("Search.Action.OpenSettings"));
-        if (_isManageTabsFlyoutOpen)
+        if (IsCategoryWindowOpen)
         {
             RebuildManageTabsFlyoutList();
         }
@@ -85,24 +88,81 @@ public sealed partial class SearchPopupWindow
 
     private string _renderedManageTabsSignature = string.Empty;
 
-    private void ManageTabsFlyout_Opening(object sender, object e)
+    private void ManageTabsButton_Click(object sender, RoutedEventArgs e)
     {
-        _isManageTabsFlyoutOpen = true;
-        _renderedManageTabsSignature = string.Empty;
-        RebuildManageTabsFlyoutList();
-    }
+        if (!IsPopupVisible || _isWindowClosed ||
+            WidgetEditorPopoverWindow.TryConsumeToggleOrCloseExisting(_hwnd, CategoryPanelKey, ManageTabsButton))
+            return;
 
-    private void ManageTabsFlyout_Opened(object sender, object e)
-    {
-    }
-
-    private void ManageTabsFlyout_Closed(object sender, object e)
-    {
-        _isManageTabsFlyoutOpen = false;
-        if (IsPopupVisible && !_isWindowClosed && _isPopupInputActive)
+        try
         {
-            SearchTextBox.Focus(FocusState.Programmatic);
+            var panel = new SearchCategoryPanel();
+            var window = new WidgetEditorPopoverWindow(_hwnd, _localizationService.T("Search.Tab.ManageTitle"))
+            {
+                UseOpaqueSurface = true
+            };
+            _categoryWindow = window;
+            _categoryPanel = panel;
+            window.PopoverClosed += CategoryWindow_Closed;
+            panel.Reset.Click += ManageTabsResetButton_Click;
+            panel.Settings.Click += ManageTabsOpenSettingsButton_Click;
+            panel.Dismiss.Click += DismissCategoryPanel_Click;
+            panel.Editor.OrderChanged += ManageTabsListView_DragItemsCompleted;
+            _renderedManageTabsSignature = string.Empty;
+            RebuildManageTabsFlyoutList();
+
+            // Anchor to the owner, not the filter button's bottom edge. The side
+            // popover follows the window and flips to the other edge when needed.
+            double width = 430;
+            panel.MaxHeight = 720;
+            if (Win32Helper.GetWindowRect(_hwnd, out var bounds) &&
+                Win32Helper.TryGetMonitorWorkArea((bounds.Left + bounds.Right) / 2,
+                    (bounds.Top + bounds.Bottom) / 2, out _, out var area))
+            {
+                double scale = Math.Max(.5, RootGrid.XamlRoot?.RasterizationScale ?? 1);
+                double space = Math.Max(area.Right - bounds.Right, bounds.Left - area.Left) / scale;
+                width = Math.Clamp(space - 20, 392, 430);
+                panel.MaxHeight = Math.Clamp((area.Bottom - area.Top) / scale - 60, 180, 720);
+            }
+
+            window.ShowAnchored(RootGrid, panel, WidgetPopoverPlacement.Side,
+                minWidthDip: width, maxWidthDip: width, initialFocusTarget: panel.Dismiss,
+                triggerElement: ManageTabsButton,
+                logicalKey: CategoryPanelKey, logScope: "SearchCategories");
         }
+        catch (Exception ex)
+        {
+            App.Log($"[Search] Could not open categories: {ex.Message}");
+            _categoryWindow?.ClosePopover(restoreOwnerForeground: false);
+        }
+    }
+
+    private void DismissCategoryPanel_Click(object sender, RoutedEventArgs e) =>
+        _categoryWindow?.ClosePopover(restoreOwnerForeground: true);
+
+    private void CategoryWindow_Closed(object? sender, EventArgs args)
+    {
+        if (sender is not WidgetEditorPopoverWindow window || !ReferenceEquals(_categoryWindow, window)) return;
+        window.PopoverClosed -= CategoryWindow_Closed;
+        if (_categoryPanel is { } panel)
+        {
+            panel.Reset.Click -= ManageTabsResetButton_Click;
+            panel.Settings.Click -= ManageTabsOpenSettingsButton_Click;
+            panel.Dismiss.Click -= DismissCategoryPanel_Click;
+            panel.Editor.OrderChanged -= ManageTabsListView_DragItemsCompleted;
+            panel.Editor.Detach();
+        }
+        _categoryPanel = null;
+        _categoryWindow = null;
+        _renderedManageTabsSignature = string.Empty;
+        if (_isWindowClosed || !IsPopupVisible) return;
+        // Don't steal focus back from the application the user clicked.
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!_isWindowClosed && IsPopupVisible && !IsCategoryWindowOpen &&
+                Win32Helper.GetForegroundWindow() == _hwnd)
+                SearchTextBox.Focus(FocusState.Programmatic);
+        });
     }
 
     private void ManageTabsResetButton_Click(object sender, RoutedEventArgs e)
@@ -113,14 +173,14 @@ public sealed partial class SearchPopupWindow
 
     private void ManageTabsOpenSettingsButton_Click(object sender, RoutedEventArgs e)
     {
-        ManageTabsFlyout.Hide();
+        _categoryWindow?.ClosePopover(restoreOwnerForeground: false);
         HidePopup();
         ActionRequested?.Invoke(this, "open-settings");
     }
 
     private void ManageTabsListView_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs args)
     {
-        var orderedIds = ManageTabsListView.Items
+        var orderedIds = sender.Items
             .OfType<ListViewItem>()
             .Select(static item => item.Tag as string)
             .Where(static id => !string.IsNullOrWhiteSpace(id))
@@ -139,39 +199,12 @@ public sealed partial class SearchPopupWindow
             _settingsService.Settings,
             updatedLayout,
             allowDragReorder);
-        ManageTabsResetButton.IsEnabled = !SearchSettingsSlice.IsDefaultCategoryLayout(updatedLayout);
+        if (_categoryPanel is { } panel) panel.Reset.IsEnabled = !SearchSettingsSlice.IsDefaultCategoryLayout(updatedLayout);
         RefreshManageTabsMoveButtonsInPlace();
         ScheduleRebuildManageTabsFlyoutList();
     }
 
-    private void RefreshManageTabsMoveButtonsInPlace()
-    {
-        int count = ManageTabsListView.Items.Count;
-        for (int index = 0; index < count; index++)
-        {
-            if (ManageTabsListView.Items[index] is not ListViewItem { Content: Grid rowGrid } ||
-                rowGrid.Children.Count <= 3 ||
-                rowGrid.Children[3] is not StackPanel movePanel ||
-                movePanel.Children.Count < 2)
-            {
-                continue;
-            }
-
-            if (movePanel.Children[0] is Button upBtn)
-            {
-                bool canMoveUp = index > 0;
-                upBtn.IsEnabled = canMoveUp;
-                upBtn.Opacity = canMoveUp ? 0.78 : 0.25;
-            }
-
-            if (movePanel.Children[1] is Button downBtn)
-            {
-                bool canMoveDown = index < count - 1;
-                downBtn.IsEnabled = canMoveDown;
-                downBtn.Opacity = canMoveDown ? 0.78 : 0.25;
-            }
-        }
-    }
+    private void RefreshManageTabsMoveButtonsInPlace() => _categoryPanel?.Editor.RefreshMoveButtons(true);
 
     private void ApplyCategoryLayoutMutation(string updatedLayout, bool rerunSearch)
     {
@@ -208,201 +241,29 @@ public sealed partial class SearchPopupWindow
 
     private void RebuildManageTabsFlyoutList()
     {
+        if (_categoryPanel is not { } panel) return;
         AppSettings appSettings = _settingsService.Settings;
         string currentLayout = SearchSettingsSlice.NormalizeCategoryLayout(
             appSettings.Search.SearchCategoryLayout);
         IReadOnlyList<SearchCategoryEntry> entries = SearchSettingsSlice.ParseCategoryLayout(currentLayout);
-        ManageTabsResetButton.IsEnabled = !SearchSettingsSlice.IsDefaultCategoryLayout(currentLayout);
+        panel.Reset.IsEnabled = !SearchSettingsSlice.IsDefaultCategoryLayout(currentLayout);
 
         bool allowDragReorder = !DragDropPermissionService.IsCurrentProcessElevatedCached();
         string renderSignature = BuildManageTabsRenderSignature(appSettings, currentLayout, allowDragReorder);
         if (string.Equals(_renderedManageTabsSignature, renderSignature, StringComparison.Ordinal) &&
-            ManageTabsListView.Items.Count == entries.Count)
+            panel.Editor.Count == entries.Count)
         {
             return;
         }
 
-        ManageTabsListView.AllowDrop = allowDragReorder;
-        ManageTabsListView.CanDragItems = allowDragReorder;
-        ManageTabsListView.CanReorderItems = allowDragReorder;
-        ManageTabsListView.ReorderMode = allowDragReorder
-            ? ListViewReorderMode.Enabled
-            : ListViewReorderMode.Disabled;
-
-        string scopeChipLabel = _localizationService.T("Search.Tab.ScopeChip");
-        string tabChipLabel = _localizationService.T("Search.Tab.TabChip");
-        string featureOffLabel = _localizationService.T("Search.Tab.FeatureDisabled");
-        string moveUpText = _localizationService.T("Settings.Clipboard.TabLayout.MoveUp");
-        string moveDownText = _localizationService.T("Settings.Clipboard.TabLayout.MoveDown");
-
-        Brush transparentBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-        Brush primaryText = NeutralInteractionBrush.ResolveThemedResource("TextFillColorPrimaryBrush", RootGrid) ?? transparentBrush;
-        Brush secondaryText = NeutralInteractionBrush.ResolveThemedResource("TextFillColorSecondaryBrush", RootGrid) ?? transparentBrush;
-        Brush tertiaryText = NeutralInteractionBrush.ResolveThemedResource("TextFillColorTertiaryBrush", RootGrid) ?? transparentBrush;
-        Brush onAccentText = NeutralInteractionBrush.ResolveThemedResource("TextOnAccentFillColorPrimaryBrush", RootGrid) ?? transparentBrush;
-        Brush accentFill = NeutralInteractionBrush.ResolveThemedResource("AccentFillColorDefaultBrush", RootGrid) ?? transparentBrush;
-        Brush activeSearchFill = NeutralInteractionBrush.ResolveThemedResource("ControlFillColorSecondaryBrush", RootGrid) ?? transparentBrush;
-        Brush subtleStroke = NeutralInteractionBrush.ResolveThemedResource("ControlStrokeColorDefaultBrush", RootGrid) ?? transparentBrush;
-
-        ManageTabsListView.Items.Clear();
-
-        for (int index = 0; index < entries.Count; index++)
-        {
-            SearchCategoryEntry entry = entries[index];
-            string categoryId = entry.Id;
-            string categoryLabel = _localizationService.T(SearchSettingsSlice.GetCategoryNameKey(categoryId));
-            bool featureEnabled = SearchSettingsSlice.IsCategoryFeatureEnabled(appSettings, categoryId);
-            bool effectiveSearchOn = featureEnabled && entry.SearchEnabled;
-            bool effectiveTabOn = featureEnabled && entry.SearchEnabled && entry.TabShown;
-
-            var rowGrid = new Grid
+        panel.Editor.Render(entries, _localizationService, true, allowDragReorder,
+            id => SearchSettingsSlice.IsCategoryFeatureEnabled(appSettings, id),
+            () => _settingsService.Settings.Search.SearchCategoryLayout,
+            (layout, rerun) =>
             {
-                ColumnSpacing = 6,
-                MinHeight = 32,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var gripIcon = new FontIcon
-            {
-                Glyph = "\uE784",
-                FontSize = 12,
-                Opacity = 0.42,
-                VerticalAlignment = VerticalAlignment.Center,
-                Visibility = allowDragReorder ? Visibility.Visible : Visibility.Collapsed
-            };
-            Grid.SetColumn(gripIcon, 0);
-            rowGrid.Children.Add(gripIcon);
-
-            FrameworkElement iconElement = CreateCategoryIconElement(categoryId, effectiveSearchOn ? 0.92 : 0.42);
-            Grid.SetColumn(iconElement, 1);
-            rowGrid.Children.Add(iconElement);
-
-            var titlePanel = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 4,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            titlePanel.Children.Add(new TextBlock
-            {
-                Text = categoryLabel,
-                FontSize = 12.5,
-                Foreground = effectiveSearchOn ? primaryText : secondaryText,
-                Opacity = featureEnabled ? 1.0 : 0.52,
-                VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis
-            });
-            if (!featureEnabled)
-            {
-                titlePanel.Children.Add(new TextBlock
-                {
-                    Text = featureOffLabel,
-                    FontSize = 10.5,
-                    Foreground = tertiaryText,
-                    VerticalAlignment = VerticalAlignment.Center
-                });
-            }
-            Grid.SetColumn(titlePanel, 2);
-            rowGrid.Children.Add(titlePanel);
-
-            var movePanel = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 1,
-                Opacity = allowDragReorder ? 0.45 : 0.85,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            var upBtn = CreateTinyMoveButton(categoryId, -1, "\uE70E", index > 0, $"{categoryLabel} - {moveUpText}");
-            var downBtn = CreateTinyMoveButton(categoryId, +1, "\uE70D", index < entries.Count - 1, $"{categoryLabel} - {moveDownText}");
-            movePanel.Children.Add(upBtn);
-            movePanel.Children.Add(downBtn);
-            rowGrid.PointerEntered += (_, _) =>
-            {
-                gripIcon.Opacity = 0.85;
-                movePanel.Opacity = 1.0;
-            };
-            rowGrid.PointerExited += (_, _) =>
-            {
-                gripIcon.Opacity = 0.42;
-                movePanel.Opacity = allowDragReorder ? 0.45 : 0.85;
-            };
-            Grid.SetColumn(movePanel, 3);
-            rowGrid.Children.Add(movePanel);
-
-            var chipsPanel = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 4,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-
-            var searchChip = CreateCompactStateChipButton(
-                glyph: "\uE721",
-                text: scopeChipLabel,
-                isActive: effectiveSearchOn,
-                isEnabled: featureEnabled,
-                activeBackground: activeSearchFill,
-                activeBorder: subtleStroke,
-                activeForeground: primaryText,
-                inactiveBorder: subtleStroke,
-                inactiveForeground: tertiaryText,
-                transparentBrush: transparentBrush,
-                automationName: $"{categoryLabel} - {scopeChipLabel}");
-            searchChip.Click += (_, _) =>
-            {
-                string latest = _settingsService.Settings.Search.SearchCategoryLayout;
-                string next = SearchSettingsSlice.SetCategorySearchEnabled(latest, categoryId, !effectiveSearchOn);
-                ApplyCategoryLayoutMutation(next, rerunSearch: true);
+                ApplyCategoryLayoutMutation(layout, rerun);
                 ScheduleRebuildManageTabsFlyoutList();
-            };
-
-            var tabChip = CreateCompactStateChipButton(
-                glyph: "\uE8EC",
-                text: tabChipLabel,
-                isActive: effectiveTabOn,
-                isEnabled: featureEnabled,
-                activeBackground: accentFill,
-                activeBorder: accentFill,
-                activeForeground: onAccentText,
-                inactiveBorder: subtleStroke,
-                inactiveForeground: tertiaryText,
-                transparentBrush: transparentBrush,
-                automationName: $"{categoryLabel} - {tabChipLabel}");
-            tabChip.Click += (_, _) =>
-            {
-                string latest = _settingsService.Settings.Search.SearchCategoryLayout;
-                bool targetTabShown = !effectiveTabOn;
-                bool wasSearchOff = !effectiveSearchOn && targetTabShown;
-                string next = SearchSettingsSlice.SetCategoryTabShown(latest, categoryId, targetTabShown);
-                ApplyCategoryLayoutMutation(next, rerunSearch: wasSearchOff);
-                ScheduleRebuildManageTabsFlyoutList();
-            };
-
-            chipsPanel.Children.Add(searchChip);
-            chipsPanel.Children.Add(tabChip);
-            Grid.SetColumn(chipsPanel, 4);
-            rowGrid.Children.Add(chipsPanel);
-
-            ManageTabsListView.Items.Add(new ListViewItem
-            {
-                Tag = categoryId,
-                Content = rowGrid,
-                MinHeight = 32,
-                Padding = new Thickness(6, 0, 6, 0),
-                Margin = new Thickness(0, 1, 0, 1),
-                CornerRadius = new CornerRadius(6),
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                VerticalContentAlignment = VerticalAlignment.Center,
-                AllowFocusOnInteraction = false,
-                IsTabStop = false
             });
-        }
-
         _renderedManageTabsSignature = renderSignature;
     }
 
@@ -413,116 +274,5 @@ public sealed partial class SearchPopupWindow
     {
         string normalized = SearchSettingsSlice.NormalizeCategoryLayout(layout);
         return $"{normalized}|t={(SearchSettingsSlice.IsCategoryFeatureEnabled(appSettings, SearchSettingsSlice.CategoryTodo) ? 1 : 0)}|q={(SearchSettingsSlice.IsCategoryFeatureEnabled(appSettings, SearchSettingsSlice.CategoryNote) ? 1 : 0)}|c={(SearchSettingsSlice.IsCategoryFeatureEnabled(appSettings, SearchSettingsSlice.CategoryClipboard) ? 1 : 0)}|d={(allowDragReorder ? 1 : 0)}|th={(int)RootGrid.ActualTheme}|loc={_localizationService.CurrentCultureName}";
-    }
-
-    private FrameworkElement CreateCategoryIconElement(string categoryId, double opacity)
-    {
-        ImageSource? svgSource = categoryId switch
-        {
-            SearchSettingsSlice.CategoryTodo => Controls.SearchResultRowControl.GetTodoSvgIcon(),
-            SearchSettingsSlice.CategoryNote => Controls.SearchResultRowControl.GetQuickCaptureSvgIcon(),
-            _ => null
-        };
-        if (svgSource is not null)
-        {
-            return new Image
-            {
-                Source = svgSource,
-                Width = 14,
-                Height = 14,
-                Opacity = opacity,
-                Stretch = Stretch.Uniform,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-        }
-
-        return new FontIcon
-        {
-            Glyph = SearchSettingsSlice.GetCategoryGlyph(categoryId),
-            FontSize = 13,
-            Opacity = opacity,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-    }
-
-    private Button CreateTinyMoveButton(string categoryId, int delta, string glyph, bool isEnabled, string automationName)
-    {
-        var btn = new Button
-        {
-            Style = (Style)RootGrid.Resources["ClearInputButtonStyle"],
-            Width = 20,
-            Height = 22,
-            CornerRadius = new CornerRadius(4),
-            IsEnabled = isEnabled,
-            Opacity = isEnabled ? 0.78 : 0.25,
-            Content = new FontIcon { Glyph = glyph, FontSize = 9.5 }
-        };
-        AutomationProperties.SetName(btn, automationName);
-        ToolTipService.SetToolTip(btn, automationName);
-        btn.Click += (_, _) =>
-        {
-            string latest = _settingsService.Settings.Search.SearchCategoryLayout;
-            string next = SearchSettingsSlice.MoveCategory(latest, categoryId, delta);
-            ApplyCategoryLayoutMutation(next, rerunSearch: false);
-            ScheduleRebuildManageTabsFlyoutList();
-        };
-        return btn;
-    }
-
-    private static Button CreateCompactStateChipButton(
-        string glyph,
-        string text,
-        bool isActive,
-        bool isEnabled,
-        Brush activeBackground,
-        Brush activeBorder,
-        Brush activeForeground,
-        Brush inactiveBorder,
-        Brush inactiveForeground,
-        Brush transparentBrush,
-        string automationName)
-    {
-        var content = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 3,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        content.Children.Add(new FontIcon
-        {
-            Glyph = glyph,
-            FontSize = 10,
-            Foreground = isActive ? activeForeground : inactiveForeground,
-            VerticalAlignment = VerticalAlignment.Center
-        });
-        content.Children.Add(new TextBlock
-        {
-            Text = text,
-            FontSize = 11,
-            FontWeight = isActive ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
-            Foreground = isActive ? activeForeground : inactiveForeground,
-            VerticalAlignment = VerticalAlignment.Center
-        });
-
-        var btn = new Button
-        {
-            Height = 24,
-            MinHeight = 24,
-            MinWidth = 0,
-            Padding = new Thickness(6, 0, 6, 0),
-            CornerRadius = new CornerRadius(5),
-            BorderThickness = new Thickness(1),
-            Background = isActive ? activeBackground : transparentBrush,
-            BorderBrush = isActive ? activeBorder : inactiveBorder,
-            IsEnabled = isEnabled,
-            Opacity = isEnabled ? 1.0 : 0.42,
-            IsTabStop = false,
-            AllowFocusOnInteraction = false,
-            VerticalAlignment = VerticalAlignment.Center,
-            Content = content
-        };
-        AutomationProperties.SetName(btn, automationName);
-        ToolTipService.SetToolTip(btn, automationName);
-        return btn;
     }
 }

@@ -8,22 +8,17 @@ public sealed class WidgetGroupCloseConfirmationContractTests
         string source = File.ReadAllText(TestPaths.FromRepository(
             "src/DeskBox/Views/ContentWidgetWindow.Commands.cs"));
 
-        Assert.Equal(
-            9,
-            CountOccurrences(
-                source,
-                "AcquireCloseWidgetFlyoutHandoff();"));
-        // The fourth acquire is the More-menu-to-title-rename chain, the fifth
-        // is the foreground color picker chain, the sixth is the title-icon
-        // customizer chain, the seventh is the background customizer chain,
-        // and the eighth/ninth are the Todo export menu-to-flyout and
-        // flyout-to-picker chains; all hold the same handoff across
-        // transitions.
-        Assert.Equal(
-            2,
-            CountOccurrences(
-                source,
-                "closeWidgetFlyoutHandoff);"));
+        string appearance = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Views/ContentWidgetWindow.AppearancePanel.cs"));
+        Assert.Contains("QueueCloseWidgetFlyout(closeWidgetFlyoutHandoff);", source);
+        Assert.Contains("QueueNext(() => ShowGridSizeEditor(menuLocalization))", source);
+        Assert.Contains("pickerHandoff ??= AcquireCloseWidgetFlyoutHandoff();", source);
+        Assert.Contains("QueueInteractionGuardedFlyout(pickerHandoff", source);
+        Assert.Contains("lease ??= AcquireCloseWidgetFlyoutHandoff();", appearance);
+        Assert.Contains("QueueInteractionGuardedFlyout(lease", appearance);
+        Assert.Contains("BuildTitleStylePage(menuLocalization, panel)", appearance);
+        Assert.Contains("e.OpenWidgetActions", source);
+        Assert.Contains("QueueInteractionGuardedFlyout(handoff", source);
         // The recycle-bin confirmation is a third flyout hop after the
         // close-mode selection; it must hold the same interaction handoff
         // or a Smart capsule collapses before it becomes visible.
@@ -32,7 +27,7 @@ public sealed class WidgetGroupCloseConfirmationContractTests
             source,
             StringComparison.Ordinal);
         Assert.Contains(
-            "() => ShowDeleteManagedFolderConfirmationAsync());",
+            "() => ShowDeleteManagedFolderConfirmationAsync(folder));",
             source,
             StringComparison.Ordinal);
     }

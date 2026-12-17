@@ -1,0 +1,46 @@
+<UserControl
+    x:Class="DeskBox.Controls.SettingsMetricEditor"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:svc="using:DeskBox.Services"
+    VerticalAlignment="Center"
+    HorizontalContentAlignment="Stretch"
+    IsTabStop="False">
+    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="4">
+        <Grid.Resources>
+            <Style x:Key="StepButton" TargetType="RepeatButton" BasedOn="{StaticResource DefaultRepeatButtonStyle}">
+                <Setter Property="Width" Value="41" />
+                <Setter Property="Height" Value="32" />
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="Delay" Value="400" />
+                <Setter Property="Interval" Value="100" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+            </Style>
+        </Grid.Resources>
+        <Slider x:Name="Track" MinWidth="0" Margin="0,0,4,0" VerticalAlignment="Center"
+            Minimum="0" Maximum="100" IsThumbToolTipEnabled="False" SnapsTo="StepValues" Visibility="Collapsed"
+            ValueChanged="Track_ValueChanged" />
+        <RepeatButton x:Name="Decrease" Style="{StaticResource StepButton}"
+            svc:Localized.AutomationNameKey="Settings.Metric.Decrease" Click="Step_Click">
+            <FontIcon FontSize="12" Glyph="&#xE738;" />
+        </RepeatButton>
+
+        <!-- Keep one hit target while focus changes, including the second tap of a reset. -->
+        <Grid x:Name="ValueHost" Grid.Column="1" Width="64" VerticalAlignment="Center"
+            svc:Localized.ToolTipKey="Settings.Metric.EditHint">
+            <Border x:Name="Readout" Background="{ThemeResource ControlFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}" BorderThickness="1"
+                CornerRadius="{ThemeResource ControlCornerRadius}" IsHitTestVisible="False">
+                <TextBlock x:Name="ValueText" HorizontalAlignment="Center" VerticalAlignment="Center"
+                    AutomationProperties.AccessibilityView="Raw" />
+            </Border>
+            <NumberBox x:Name="Input" MinWidth="0" Padding="8,4" Opacity="0"
+                SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
+                GotFocus="Input_GotFocus" LostFocus="Input_LostFocus" ValueChanged="Input_ValueChanged" />
+        </Grid>
+        <RepeatButton x:Name="Increase" Grid.Column="2" Style="{StaticResource StepButton}"
+            svc:Localized.AutomationNameKey="Settings.Metric.Increase" Click="Step_Click">
+            <FontIcon FontSize="12" Glyph="&#xE710;" />
+        </RepeatButton>
+    </Grid>
+</UserControl>

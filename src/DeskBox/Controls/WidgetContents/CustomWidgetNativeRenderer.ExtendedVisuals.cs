@@ -1147,7 +1147,7 @@ public sealed partial class CustomWidgetNativeRenderer
         var popoverWindow = new DeskBox.Views.WidgetEditorPopoverWindow(
             ownerHwnd,
             string.IsNullOrWhiteSpace(title) ? _viewModel.Config.Name : title,
-            cornerPreference: EffectiveAppearance.CornerPreference);
+            formCornerRadius: Math.Clamp(popoverSpec.CornerRadius ?? 8, 0, 64));
 
         var bodyHost = new ContentControl
         {
@@ -1183,17 +1183,16 @@ public sealed partial class CustomWidgetNativeRenderer
                 _ => DeskBox.Views.WidgetPopoverPlacement.Bottom
             };
 
-            double desiredWidth = popoverSpec.Width ?? 300;
-            double minW = Math.Clamp(popoverSpec.MinWidth ?? Math.Min(240, desiredWidth), 180, 560);
-            double maxW = Math.Clamp(popoverSpec.MaxWidth ?? Math.Max(desiredWidth + 24, 340), minW, 640);
+            var bounds = WidgetPopoverLayout.WidthRange(popoverSpec);
+            bodyHost.MaxWidth = bounds.Preferred;
 
             ShowTrackedPopoverAt(
                 popoverWindow,
                 anchor,
                 bodyHost,
                 placement,
-                minWidthDip: minW,
-                maxWidthDip: maxW,
+                minWidthDip: bounds.Minimum,
+                maxWidthDip: bounds.Preferred,
                 logScope: "CustomWidgetPopover",
                 logicalKey: logicalKey);
         }
@@ -1290,48 +1289,7 @@ public sealed partial class CustomWidgetNativeRenderer
         OpenPopoverEntry? ownerEntry = null)
     {
         CustomWidgetEvaluationContext ctx = _viewModel.CreateEvaluationContext();
-        double targetWidth = Math.Clamp(popoverSpec.Width ?? 286, 180, 580);
-        var root = new StackPanel
-        {
-            Width = targetWidth,
-            Spacing = Math.Max(6, popoverSpec.Spacing)
-        };
-
-        string title = CustomWidgetExpressionEvaluator.Interpolate(popoverSpec.Title, ctx).Trim();
-        if (!string.IsNullOrWhiteSpace(title))
-        {
-            var headerGrid = new Grid { ColumnSpacing = 8 };
-            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var titleTb = new TextBlock
-            {
-                Text = title,
-                FontSize = SubtitleFontSize,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = ResolveForegroundBrush("default"),
-                VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis
-            };
-            Grid.SetColumn(titleTb, 0);
-            headerGrid.Children.Add(titleTb);
-
-            Button closeBtn = DeskBox.Views.WidgetEditorPopoverWindow.CreateHeaderCloseButton(
-                Tr("Common.Close", ctx.CultureName),
-                () => popoverWindow.ClosePopover(restoreOwnerForeground: true),
-                anchor);
-            Grid.SetColumn(closeBtn, 1);
-            headerGrid.Children.Add(closeBtn);
-            root.Children.Add(headerGrid);
-            root.Children.Add(new Border
-            {
-                Height = 1,
-                Background = CardStrokeBrush,
-                Opacity = 0.65,
-                Margin = new Thickness(0, 1, 0, 2)
-            });
-        }
-
+        FrameworkElement? root = null;
         int metricStart = _liveMetricUpdaters.Count;
         OpenPopoverEntry? prevOwner = _currentPopoverBuildOwner;
         _currentPopoverBuildOwner = ownerEntry;
@@ -1340,10 +1298,8 @@ public sealed partial class CustomWidgetNativeRenderer
         {
             scopedRetainedPatchers = CaptureScopedPatchers(() =>
             {
-                foreach (CustomWidgetNodeSpec child in popoverSpec.Children)
-                {
-                    root.Children.Add(BuildNode(child, ctx));
-                }
+                root = BuildPopoverSurface(popoverSpec, ctx, anchor,
+                    () => popoverWindow.ClosePopover(restoreOwnerForeground: true));
             });
         }
         finally
@@ -1366,7 +1322,7 @@ public sealed partial class CustomWidgetNativeRenderer
             }
         }
 
-        return ApplyContainerVisualOverrides(root, popoverSpec, ctx);
+        return root!;
     }
 
     private bool TryResolveActivePopoverSpec(
@@ -1404,90 +1360,9 @@ public sealed partial class CustomWidgetNativeRenderer
     }
 
     private FrameworkElement BuildInStagePopoverCanvas(
-        CustomWidgetNodeSpec popoverSpec,
-        string activePopoverId,
-        CustomWidgetEvaluationContext ctx)
-    {
-        var canvasGrid = new Grid();
-        canvasGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        canvasGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-
-        string backTip = Tr("CustomWidget.Workshop.Stage.PopoverBackToMain", ctx.CultureName)
-            .TrimStart('←', '→', ' ');
-        var backBtn = new Button
-        {
-            Width = 26,
-            Height = 26,
-            Padding = new Thickness(0),
-            CornerRadius = CornerSmall,
-            Background = new SolidColorBrush(Colors.Transparent),
-            BorderThickness = new Thickness(0),
-            Content = new FontIcon
-            {
-                Glyph = "\uE72B",
-                FontSize = 11.5,
-                Foreground = ResolveForegroundBrush("default")
-            },
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        ToolTipService.SetToolTip(backBtn, backTip);
-        AutomationProperties.SetName(backBtn, backTip);
-        backBtn.Click += (_, _) => StudioPopoverPreviewRequested?.Invoke("close", "*");
-
-        string title = CustomWidgetExpressionEvaluator.Interpolate(popoverSpec.Title, ctx).Trim();
-        var titleTb = new TextBlock
-        {
-            Text = string.IsNullOrWhiteSpace(title) ? activePopoverId : title,
-            FontSize = BodyFontSize,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = ResolveForegroundBrush("default"),
-            VerticalAlignment = VerticalAlignment.Center,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxLines = 1
-        };
-
-        var headerRow = new Grid { ColumnSpacing = 6 };
-        headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        headerRow.Children.Add(backBtn);
-        Grid.SetColumn(titleTb, 1);
-        headerRow.Children.Add(titleTb);
-
-        var banner = new Border
-        {
-            Background = new SolidColorBrush(Colors.Transparent),
-            BorderBrush = CardStrokeBrush,
-            BorderThickness = new Thickness(0, 0, 0, 1),
-            Padding = new Thickness(8, 6, 10, 6),
-            Child = headerRow
-        };
-        Grid.SetRow(banner, 0);
-        canvasGrid.Children.Add(banner);
-
-        var bodyStack = new StackPanel
-        {
-            Spacing = Math.Max(4, popoverSpec.Spacing),
-            Padding = !string.IsNullOrWhiteSpace(popoverSpec.Padding)
-                ? ParseThickness(popoverSpec.Padding)
-                : new Thickness(12, 10, 12, 12)
-        };
-        foreach (CustomWidgetNodeSpec child in popoverSpec.Children)
-        {
-            bodyStack.Children.Add(BuildNode(child, ctx));
-        }
-
-        FrameworkElement styledBody = ApplyContainerVisualOverrides(bodyStack, popoverSpec, ctx);
-        var scroller = new ScrollViewer
-        {
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            Content = styledBody
-        };
-        Grid.SetRow(scroller, 1);
-        canvasGrid.Children.Add(scroller);
-
-        return canvasGrid;
-    }
+        CustomWidgetNodeSpec popoverSpec, CustomWidgetEvaluationContext ctx) =>
+        BuildPopoverSurface(popoverSpec, ctx, _themeScope,
+            () => StudioPopoverPreviewRequested?.Invoke("close", "*"));
 
     // =========================================================================
     // Markdown Component (Module 1)
@@ -1609,452 +1484,5 @@ public sealed partial class CustomWidgetNativeRenderer
 
         resolvedCollectionName = colName;
         return ctx.Collections.TryGetValue(colName, out List<CustomWidgetRecord>? list) ? list : [];
-    }
-
-    private FrameworkElement BuildTable(
-        CustomWidgetNodeSpec spec,
-        CustomWidgetEvaluationContext ctx)
-    {
-        IReadOnlyList<CustomWidgetRecord> sourceRecords = ResolveNodeCollectionRecords(spec, ctx, out _);
-        var filtered = new List<(CustomWidgetRecord Record, int Index)>();
-        for (int i = 0; i < sourceRecords.Count; i++)
-        {
-            CustomWidgetRecord rec = sourceRecords[i];
-            CustomWidgetEvaluationContext itemCtx = ctx.WithItem(rec, i);
-            if (!string.IsNullOrWhiteSpace(spec.Filter) &&
-                !CustomWidgetExpressionEvaluator.EvaluateCondition(spec.Filter, itemCtx))
-            {
-                continue;
-            }
-            filtered.Add((rec, i));
-        }
-
-        IReadOnlyList<CustomWidgetTableColumnSpec> columns = spec.TableColumns;
-        if (columns.Count == 0 && filtered.Count > 0)
-        {
-            columns = filtered[0].Record.Fields.Keys
-                .Take(5)
-                .Select(static k => new CustomWidgetTableColumnSpec(k, k))
-                .ToArray();
-        }
-
-        if (columns.Count == 0)
-        {
-            CustomWidgetEmptyStateSpec emptySpec = spec.EmptyState ?? new CustomWidgetEmptyStateSpec(
-                "\uE80A",
-                Tr("CustomWidget.Renderer.EmptyList", ctx.CultureName),
-                string.Empty);
-            var deferredHost = new Grid
-            {
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                VerticalAlignment = VerticalAlignment.Stretch
-            };
-            deferredHost.Children.Add(BuildEmptyState(emptySpec, ctx));
-
-            List<Action<CustomWidgetEvaluationContext>>? mountedTablePatchers = null;
-            RegisterRetainedPatcher(liveCtx =>
-            {
-                if (mountedTablePatchers is not null)
-                {
-                    for (int i = 0; i < mountedTablePatchers.Count; i++)
-                    {
-                        mountedTablePatchers[i](liveCtx);
-                    }
-                    return;
-                }
-
-                IReadOnlyList<CustomWidgetRecord> liveRecords = ResolveNodeCollectionRecords(spec, liveCtx, out _);
-                CustomWidgetRecord? firstMatching = null;
-                for (int i = 0; i < liveRecords.Count; i++)
-                {
-                    CustomWidgetRecord rec = liveRecords[i];
-                    CustomWidgetEvaluationContext itemCtx = liveCtx.WithItem(rec, i);
-                    if (!string.IsNullOrWhiteSpace(spec.Filter) &&
-                        !CustomWidgetExpressionEvaluator.EvaluateCondition(spec.Filter, itemCtx))
-                    {
-                        continue;
-                    }
-                    if (rec.Fields.Count > 0)
-                    {
-                        firstMatching = rec;
-                        break;
-                    }
-                }
-
-                if (firstMatching is null)
-                {
-                    return;
-                }
-
-                CustomWidgetTableColumnSpec[] inferredCols = firstMatching.Fields.Keys
-                    .Take(5)
-                    .Select(static k => new CustomWidgetTableColumnSpec(k, k))
-                    .ToArray();
-                CustomWidgetNodeSpec resolvedSpec = spec with { TableColumns = inferredCols };
-                FrameworkElement? builtTable = null;
-                mountedTablePatchers = CaptureScopedPatchers(() =>
-                {
-                    builtTable = BuildTable(resolvedSpec, liveCtx);
-                });
-                deferredHost.Children.Clear();
-                if (builtTable is not null)
-                {
-                    deferredHost.Children.Add(builtTable);
-                }
-            });
-
-            return deferredHost;
-        }
-
-        string sortStateKey = $"__tableSort.{spec.Id ?? spec.NodePath}";
-        string initialSortRaw = ctx.State.TryGetValue(sortStateKey, out string? savedSort) ? savedSort : string.Empty;
-        string sortField = string.Empty;
-        bool sortDesc = false;
-        if (!string.IsNullOrWhiteSpace(initialSortRaw))
-        {
-            int colon = initialSortRaw.IndexOf(':');
-            if (colon > 0)
-            {
-                sortField = initialSortRaw[..colon];
-                sortDesc = string.Equals(initialSortRaw[(colon + 1)..], "desc", StringComparison.OrdinalIgnoreCase);
-            }
-            else
-            {
-                sortField = initialSortRaw;
-            }
-        }
-
-        var tableStack = new StackPanel { Spacing = 0 };
-        var rowsHost = new StackPanel { Spacing = 0 };
-        var headerIndicators = new Dictionary<string, TextBlock>(StringComparer.OrdinalIgnoreCase);
-
-        static TextAlignment ParseColumnTextAlignment(string? align)
-        {
-            ReadOnlySpan<char> a = (align ?? "left").AsSpan().Trim();
-            if (a.Equals("right", StringComparison.OrdinalIgnoreCase) || a.Equals("end", StringComparison.OrdinalIgnoreCase))
-                return TextAlignment.Right;
-            if (a.Equals("center", StringComparison.OrdinalIgnoreCase) || a.Equals("middle", StringComparison.OrdinalIgnoreCase))
-                return TextAlignment.Center;
-            return TextAlignment.Left;
-        }
-
-        static HorizontalAlignment ParseColumnHorizontalAlignment(string? align) =>
-            ParseHorizontalAlignment(align, HorizontalAlignment.Left);
-
-        void ApplyColumnDefinitions(Grid rowGrid)
-        {
-            foreach (CustomWidgetTableColumnSpec col in columns)
-            {
-                rowGrid.ColumnDefinitions.Add(new ColumnDefinition
-                {
-                    Width = ParseGridLength(string.IsNullOrWhiteSpace(col.Width) ? "*" : col.Width)
-                });
-            }
-        }
-
-        void RenderSortedRows()
-        {
-            rowsHost.Children.Clear();
-            IEnumerable<(CustomWidgetRecord Record, int Index)> ordered = filtered;
-            if (!string.IsNullOrWhiteSpace(sortField))
-            {
-                ordered = sortDesc
-                    ? filtered.OrderByDescending(x => x.Record.GetField(sortField), NaturalTableValueComparer.Instance)
-                    : filtered.OrderBy(x => x.Record.GetField(sortField), NaturalTableValueComparer.Instance);
-            }
-
-            foreach ((string colField, TextBlock indicatorTb) in headerIndicators)
-            {
-                if (string.Equals(colField, sortField, StringComparison.OrdinalIgnoreCase))
-                {
-                    indicatorTb.Text = sortDesc ? " \u25BE" : " \u25B4";
-                    indicatorTb.Opacity = 0.9;
-                }
-                else
-                {
-                    indicatorTb.Text = string.Empty;
-                    indicatorTb.Opacity = 0;
-                }
-            }
-
-            int maxRows = spec.MaxLines > 0 ? spec.MaxLines : 200;
-            int visualIdx = 0;
-            foreach ((CustomWidgetRecord rec, int origIndex) in ordered.Take(maxRows))
-            {
-                CustomWidgetEvaluationContext rowCtx = ctx.WithItem(rec, origIndex);
-                var rGrid = new Grid
-                {
-                    ColumnSpacing = 8,
-                    Padding = new Thickness(10, 6, 10, 6)
-                };
-                ApplyColumnDefinitions(rGrid);
-
-                for (int c = 0; c < columns.Count; c++)
-                {
-                    CustomWidgetTableColumnSpec col = columns[c];
-                    string cellText = !string.IsNullOrWhiteSpace(col.Format)
-                        ? CustomWidgetExpressionEvaluator.Interpolate(col.Format, rowCtx)
-                        : rec.GetField(col.Field);
-
-                    Brush cellFg = !string.IsNullOrWhiteSpace(col.Color)
-                        ? ResolveAnyColorBrush(col.Color, rowCtx, "default")
-                        : ResolveForegroundBrush("default");
-
-                    var cellTb = new TextBlock
-                    {
-                        Text = cellText,
-                        FontSize = spec.FontSize is > 0
-                            ? SnapLegacyFontSizeToHostTier(spec.FontSize.Value)
-                            : Math.Max(10.0, BodyFontSize - 0.5),
-                        Foreground = cellFg,
-                        TextAlignment = ParseColumnTextAlignment(col.Align),
-                        HorizontalAlignment = HorizontalAlignment.Stretch,
-                        VerticalAlignment = VerticalAlignment.Center,
-                        TextTrimming = TextTrimming.CharacterEllipsis,
-                        MaxLines = 1
-                    };
-                    if (string.Equals(col.Align, "right", StringComparison.OrdinalIgnoreCase))
-                    {
-                        SetTabularNumerals(cellTb);
-                    }
-                    Grid.SetColumn(cellTb, c);
-                    rGrid.Children.Add(cellTb);
-                }
-
-                Brush stripeBg = spec.Striped && (visualIdx % 2 == 1)
-                    ? GetOrCreateSolidBrush(IsDark ? Color.FromArgb(12, 255, 255, 255) : Color.FromArgb(9, 0, 0, 0))
-                    : GetOrCreateSolidBrush(Colors.Transparent);
-
-                var rowBorder = new Border
-                {
-                    Background = stripeBg,
-                    BorderBrush = DividerBrush,
-                    BorderThickness = new Thickness(0, visualIdx == 0 && !spec.ShowHeader ? 0 : 1, 0, 0),
-                    Child = rGrid
-                };
-
-                if (spec.OnRowClick.Count > 0 && !_isNodeSelectionEnabled)
-                {
-                    Brush hoverBg = SubtleHoverBrush;
-                    Brush restBg = stripeBg;
-                    CustomWidgetEvaluationContext capturedRowCtx = rowCtx;
-                    rowBorder.PointerEntered += (_, _) => rowBorder.Background = hoverBg;
-                    rowBorder.PointerExited += (_, _) => rowBorder.Background = restBg;
-                    rowBorder.Tapped += (_, e) =>
-                    {
-                        e.Handled = true;
-                        FireAndForgetSafeUi(() => _viewModel.ExecuteActionsAsync(spec.OnRowClick, capturedRowCtx));
-                    };
-                }
-
-                rowsHost.Children.Add(rowBorder);
-                visualIdx++;
-            }
-
-            if (visualIdx == 0)
-            {
-                rowsHost.Children.Add(new TextBlock
-                {
-                    Text = spec.EmptyState?.Title is { Length: > 0 } et
-                        ? CustomWidgetExpressionEvaluator.Interpolate(et, ctx)
-                        : Tr("CustomWidget.Renderer.EmptyList", ctx.CultureName),
-                    FontSize = CaptionFontSize,
-                    Foreground = ResolveForegroundBrush("muted"),
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    Margin = new Thickness(8, 12, 8, 12)
-                });
-            }
-        }
-
-        var headerTitleBlocks = new List<(CustomWidgetTableColumnSpec Col, TextBlock Tb)>(columns.Count);
-        if (spec.ShowHeader)
-        {
-            var headerGrid = new Grid
-            {
-                ColumnSpacing = 8,
-                Padding = new Thickness(10, 6, 10, 6),
-                Background = GetOrCreateSolidBrush(IsDark ? Color.FromArgb(18, 255, 255, 255) : Color.FromArgb(12, 0, 0, 0))
-            };
-            ApplyColumnDefinitions(headerGrid);
-
-            for (int c = 0; c < columns.Count; c++)
-            {
-                CustomWidgetTableColumnSpec col = columns[c];
-                string headerLabel = CustomWidgetExpressionEvaluator.Interpolate(col.Header, ctx);
-                var indicatorTb = new TextBlock
-                {
-                    FontSize = CaptionFontSize - 1,
-                    Foreground = ResolveForegroundBrush("accent"),
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                headerIndicators[col.Field] = indicatorTb;
-
-                var labelRow = new StackPanel
-                {
-                    Orientation = Orientation.Horizontal,
-                    Spacing = 2,
-                    HorizontalAlignment = ParseColumnHorizontalAlignment(col.Align),
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                var headerTitleTb = new TextBlock
-                {
-                    Text = headerLabel,
-                    FontSize = CaptionFontSize,
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = ResolveForegroundBrush("secondary"),
-                    TextTrimming = TextTrimming.CharacterEllipsis
-                };
-                headerTitleBlocks.Add((col, headerTitleTb));
-                labelRow.Children.Add(headerTitleTb);
-                labelRow.Children.Add(indicatorTb);
-
-                var cellHost = new Border
-                {
-                    Background = GetOrCreateSolidBrush(Colors.Transparent),
-                    HorizontalAlignment = HorizontalAlignment.Stretch,
-                    Child = labelRow
-                };
-
-                if (spec.Sortable && !_isNodeSelectionEnabled && !string.IsNullOrWhiteSpace(col.Field))
-                {
-                    string capturedField = col.Field;
-                    cellHost.Tapped += (_, e) =>
-                    {
-                        e.Handled = true;
-                        if (string.Equals(sortField, capturedField, StringComparison.OrdinalIgnoreCase))
-                        {
-                            if (!sortDesc)
-                            {
-                                sortDesc = true;
-                            }
-                            else
-                            {
-                                sortField = string.Empty;
-                                sortDesc = false;
-                            }
-                        }
-                        else
-                        {
-                            sortField = capturedField;
-                            sortDesc = false;
-                        }
-
-                        string encoded = string.IsNullOrEmpty(sortField)
-                            ? string.Empty
-                            : $"{sortField}:{(sortDesc ? "desc" : "asc")}";
-                        _viewModel.SetStateValueWithoutRebuild(sortStateKey, encoded);
-                        RenderSortedRows();
-                    };
-                }
-
-                Grid.SetColumn(cellHost, c);
-                headerGrid.Children.Add(cellHost);
-            }
-
-            tableStack.Children.Add(headerGrid);
-        }
-
-        CustomWidgetEvaluationContext latestTableCtx = ctx;
-        string? lastTableSignature = null;
-        void RefreshTableFromContext(CustomWidgetEvaluationContext evalCtx, bool force)
-        {
-            latestTableCtx = evalCtx;
-            for (int h = 0; h < headerTitleBlocks.Count; h++)
-            {
-                (CustomWidgetTableColumnSpec hCol, TextBlock hTb) = headerTitleBlocks[h];
-                string nextHeader = CustomWidgetExpressionEvaluator.Interpolate(hCol.Header, evalCtx);
-                if (!string.Equals(hTb.Text, nextHeader, StringComparison.Ordinal))
-                {
-                    hTb.Text = nextHeader;
-                }
-            }
-
-            IReadOnlyList<CustomWidgetRecord> liveRecords = ResolveNodeCollectionRecords(spec, evalCtx, out _);
-            var nextFiltered = new List<(CustomWidgetRecord Record, int Index)>(liveRecords.Count);
-            var sig = new System.Text.StringBuilder(liveRecords.Count * 24 + 16);
-            sig.Append(evalCtx.CultureName).Append('|').Append(sortField).Append(':').Append(sortDesc ? 'D' : 'A').Append('|');
-
-            for (int i = 0; i < liveRecords.Count; i++)
-            {
-                CustomWidgetRecord rec = liveRecords[i];
-                CustomWidgetEvaluationContext itemCtx = evalCtx.WithItem(rec, i);
-                if (!string.IsNullOrWhiteSpace(spec.Filter) &&
-                    !CustomWidgetExpressionEvaluator.EvaluateCondition(spec.Filter, itemCtx))
-                {
-                    continue;
-                }
-                nextFiltered.Add((rec, i));
-                sig.Append(rec.Id).Append(':');
-                for (int c = 0; c < columns.Count; c++)
-                {
-                    CustomWidgetTableColumnSpec col = columns[c];
-                    string cell = !string.IsNullOrWhiteSpace(col.Format)
-                        ? CustomWidgetExpressionEvaluator.Interpolate(col.Format, itemCtx)
-                        : rec.GetField(col.Field);
-                    sig.Append(cell).Append('|');
-                }
-                sig.Append(';');
-            }
-
-            string nextSig = sig.ToString();
-            if (!force && string.Equals(lastTableSignature, nextSig, StringComparison.Ordinal))
-            {
-                return;
-            }
-
-            lastTableSignature = nextSig;
-            filtered.Clear();
-            filtered.AddRange(nextFiltered);
-            ctx = latestTableCtx;
-            RenderSortedRows();
-        }
-
-        RefreshTableFromContext(ctx, force: true);
-        RegisterRetainedPatcher(liveCtx => RefreshTableFromContext(liveCtx, force: false));
-
-        UIElement bodyElement = spec.MaxHeight is > 0 || spec.Height is > 0
-            ? new ScrollViewer
-            {
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                MaxHeight = spec.MaxHeight ?? spec.Height ?? double.PositiveInfinity,
-                Content = WrapInShadowHostGrid(rowsHost)
-            }
-            : rowsHost;
-        tableStack.Children.Add(bodyElement);
-
-        var outerBorder = new Border
-        {
-            CornerRadius = CornerMedium,
-            Background = ResolveCardBackground("default"),
-            BorderBrush = DividerBrush,
-            BorderThickness = new Thickness(1),
-            Child = tableStack
-        };
-
-        return ApplyContainerVisualOverrides(outerBorder, spec, ctx);
-    }
-
-    private sealed class NaturalTableValueComparer : IComparer<string>
-    {
-        public static readonly NaturalTableValueComparer Instance = new();
-
-        public int Compare(string? x, string? y)
-        {
-            string sx = (x ?? string.Empty).Trim();
-            string sy = (y ?? string.Empty).Trim();
-            if (TryExtractNumericPrefix(sx, out double nx) && TryExtractNumericPrefix(sy, out double ny))
-            {
-                int cmp = nx.CompareTo(ny);
-                if (cmp != 0) return cmp;
-            }
-            return string.Compare(sx, sy, StringComparison.OrdinalIgnoreCase);
-        }
-
-        private static bool TryExtractNumericPrefix(string s, out double num)
-        {
-            string cleaned = s.TrimStart('$', '¥', '€', '£', '+', ' ').TrimEnd('%', ' ');
-            return double.TryParse(cleaned, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out num);
-        }
     }
 }

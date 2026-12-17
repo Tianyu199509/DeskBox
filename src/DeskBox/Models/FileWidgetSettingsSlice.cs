@@ -5,6 +5,8 @@ namespace DeskBox.Models;
 /// </summary>
 public sealed class FileWidgetSettingsSlice
 {
+    public Contracts.FileIconProfile? FileIconProfile { get; set; }
+
     /// <summary>Whether to double click to open files.</summary>
     public bool DoubleClickToOpen { get; set; } = true;
 
@@ -19,6 +21,10 @@ public sealed class FileWidgetSettingsSlice
     /// native Windows context menu instead of the built-in DeskBox menu.
     /// </summary>
     public bool FileItemSystemContextMenuEnabled { get; set; }
+
+    public string FileMenuToolbarLayout { get; set; } = FileMenuPreferences.Labels;
+    public List<FileMenuEntrySetting> FileMenuEntries { get; set; } = [];
+    public string FileMenuArchiveTool { get; set; } = ArchiveToolIds.Auto;
 
     /// <summary>
     /// Whether shortcut icons should hide the arrow overlay inside DeskBox.

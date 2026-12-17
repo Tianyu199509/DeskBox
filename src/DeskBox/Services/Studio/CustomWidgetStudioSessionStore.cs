@@ -60,6 +60,9 @@ public sealed record StudioPersistedRevision
     public string? LogicJs { get; init; }
     public CustomWidgetLocaleCatalog? Locales { get; init; }
     public string? CoalesceGroupKey { get; init; }
+    // Only preferences explicitly changed in Studio. Never include runtime data or secrets.
+    internal IReadOnlyDictionary<string, string>? PreviewSettings { get; init; }
+    internal string? WorkPlanJson { get; init; }
     public string? BriefMarkdown { get; init; }
 }
 
@@ -115,6 +118,7 @@ public sealed record StudioChatMessage
 
 public sealed record StudioDraftSnapshot
 {
+    internal string? WorkPlanJson { get; init; }
     internal string? BaseSnapshotId { get; init; }
     public long UpdatedAtUtcTicks { get; init; } = DateTimeOffset.UtcNow.UtcTicks;
     public string? TargetWidgetId { get; init; }
@@ -334,6 +338,56 @@ public sealed partial class CustomWidgetStudioSessionStore
         }
     }
 
+    private static int BriefSection(string line, int previous)
+    {
+        string heading = line.TrimStart('#').Trim();
+        if (heading is "固定约束" or "Pinned constraints") return 4;
+        else if (heading is "下一步" or "Next steps") return 5;
+        else if (heading is "已完成步骤" or "Completed steps") return 6;
+        else if (heading is "待决定或验证" or "Open questions") return 7;
+        else if (ContainsAnyIgnoreCase(heading, "已确认", "Confirmed", "Requirements", "核心需求"))
+        {
+            return 1;
+        }
+        else if (ContainsAnyIgnoreCase(heading, "否决", "不要", "Rejected", "Avoid", "Non-Goals"))
+        {
+            return 2;
+        }
+        else if (ContainsAnyIgnoreCase(heading, "视觉", "交互", "风格", "Style", "Visual", "UX"))
+        {
+            return 3;
+        }
+        else if (ContainsAnyIgnoreCase(heading, "用途", "定位", "Purpose", "Goal", "Design Brief", "设计简报"))
+        {
+            return 0;
+        }
+        return previous;
+    }
+
+    // Earlier versions allowed editing the entire Markdown document. Preserve custom
+    // sections, line endings, and private work notes when forgetting a single item.
+    internal static string ForgetPreference(string markdown, StudioPreferences.Entry preference)
+    {
+        var remaining = new StringBuilder(markdown.Length);
+        int section = 0;
+        for (int start = 0; start < markdown.Length;)
+        {
+            int newline = markdown.IndexOf('\n', start);
+            int end = newline < 0 ? markdown.Length : newline + 1;
+            string line = markdown[start..end].Trim();
+            bool remove = false;
+            if (line.StartsWith('#'))
+                section = BriefSection(line, -1);
+            else if (preference.Rejected ? section == 2 : section is 1 or 3 or 4)
+                remove = string.Equals(TruncateLine(TrimBulletPrefix(line), 120), preference.Value,
+                    StringComparison.OrdinalIgnoreCase);
+
+            if (!remove) remaining.Append(markdown, start, end - start);
+            start = end;
+        }
+        return remaining.ToString();
+    }
+
     public static CustomWidgetDesignBrief ParseBriefMarkdown(string? markdown)
     {
         if (string.IsNullOrWhiteSpace(markdown))
@@ -362,27 +416,7 @@ public sealed partial class CustomWidgetStudioSessionStore
 
             if (line.StartsWith('#'))
             {
-                string heading = line.TrimStart('#').Trim();
-                if (heading is "固定约束" or "Pinned constraints") currentSection = 4;
-                else if (heading is "下一步" or "Next steps") currentSection = 5;
-                else if (heading is "已完成步骤" or "Completed steps") currentSection = 6;
-                else if (heading is "待决定或验证" or "Open questions") currentSection = 7;
-                else if (ContainsAnyIgnoreCase(heading, "已确认", "Confirmed", "Requirements", "核心需求"))
-                {
-                    currentSection = 1;
-                }
-                else if (ContainsAnyIgnoreCase(heading, "否决", "不要", "Rejected", "Avoid", "Non-Goals"))
-                {
-                    currentSection = 2;
-                }
-                else if (ContainsAnyIgnoreCase(heading, "视觉", "交互", "风格", "Style", "Visual", "UX"))
-                {
-                    currentSection = 3;
-                }
-                else if (ContainsAnyIgnoreCase(heading, "用途", "定位", "Purpose", "Goal", "Design Brief", "设计简报"))
-                {
-                    currentSection = 0;
-                }
+                currentSection = BriefSection(line, currentSection);
                 continue;
             }
 
@@ -1232,6 +1266,7 @@ public sealed partial class CustomWidgetStudioSessionStore
             writer.WriteString("refineDraftIdea", draft.RefineDraftIdea);
             writer.WriteNumber("selectedRevisionIndex", draft.SelectedRevisionIndex);
             writer.WriteString("briefMarkdown", ClampUtf8Length(draft.BriefMarkdown, MaxStoredBriefBytes));
+            if (draft.WorkPlanJson is {} plan) writer.WriteString("workPlan",plan);
             if (!string.IsNullOrWhiteSpace(draft.PreviewSampleDataJson))
             {
                 writer.WriteString("previewSampleDataJson", draft.PreviewSampleDataJson);
@@ -1340,6 +1375,7 @@ public sealed partial class CustomWidgetStudioSessionStore
             return new StudioDraftSnapshot
             {
                 BaseSnapshotId = baseId,
+                WorkPlanJson = GetOptionalString(root,"workPlan"),
                 UpdatedAtUtcTicks = GetInt64OrDefault(root, "updatedAtUtcTicks", DateTimeOffset.UtcNow.UtcTicks),
                 TargetWidgetId = GetOptionalString(root, "targetWidgetId"),
                 IsExternalImportSession = GetBoolOrDefault(root, "isExternalImportSession"),
@@ -1616,9 +1652,16 @@ public sealed partial class CustomWidgetStudioSessionStore
             {
                 writer.WriteString("coalesceGroupKey", rev.CoalesceGroupKey);
             }
+            if (rev.WorkPlanJson is {} workPlan) writer.WriteString("workPlan",workPlan);
             if (!string.IsNullOrWhiteSpace(rev.BriefMarkdown))
             {
                 writer.WriteString("briefMarkdown", ClampUtf8Length(rev.BriefMarkdown, MaxStoredBriefBytes));
+            }
+            if (rev.PreviewSettings is { Count: > 0 } settings)
+            {
+                writer.WriteStartObject("previewSettings");
+                foreach (var (key, value) in settings) writer.WriteString(key, value);
+                writer.WriteEndObject();
             }
             writer.WriteString("manifestJson", rev.ManifestJson);
             if (!string.IsNullOrWhiteSpace(rev.LogicJs))
@@ -1703,10 +1746,23 @@ public sealed partial class CustomWidgetStudioSessionStore
                 LogicJs = logicJs,
                 Locales = locales,
                 CoalesceGroupKey = GetOptionalString(item, "coalesceGroupKey"),
+                PreviewSettings = ReadPreviewSettings(item),
+                WorkPlanJson = GetOptionalString(item,"workPlan"),
                 BriefMarkdown = GetOptionalString(item, "briefMarkdown")
             };
             target.Add(ShareUnchangedArtifacts(revision, target.Count > 0 ? target[^1] : null));
         }
+    }
+
+    private static Dictionary<string, string>? ReadPreviewSettings(JsonElement item)
+    {
+        if (!item.TryGetProperty("previewSettings", out var values) || values.ValueKind != JsonValueKind.Object)
+            return null;
+        var settings = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var value in values.EnumerateObject())
+            if (value.Value.ValueKind == JsonValueKind.String)
+                settings[value.Name] = value.Value.GetString()!;
+        return settings;
     }
 
     private static CustomWidgetLocaleCatalog? ReadRevisionLocales(
@@ -2051,6 +2107,7 @@ public sealed partial class CustomWidgetStudioSessionStore
             writer.WriteNumber("width", Math.Max(0, img.Width));
             writer.WriteNumber("height", Math.Max(0, img.Height));
             writer.WriteNumber("byteLength", Math.Max(0, img.ByteLength));
+            if (img.StructureOnly) writer.WriteBoolean("structureOnly",true);
             if (!string.IsNullOrWhiteSpace(img.DisplayName))
             {
                 writer.WriteString("displayName", TruncateLine(img.DisplayName, 80));
@@ -2133,7 +2190,7 @@ public sealed partial class CustomWidgetStudioSessionStore
                 Height: height,
                 ByteLength: byteLength,
                 DisplayName: displayName,
-                FullFilePath: fullFilePath));
+                FullFilePath: fullFilePath) { StructureOnly = GetBoolOrDefault(el,"structureOnly") });
         }
 
         return list;
@@ -2190,17 +2247,17 @@ public sealed partial class CustomWidgetStudioSessionStore
             bool anyRecommended = false;
             foreach (JsonElement optEl in optsEl.EnumerateArray())
             {
-                if (options.Count >= 5)
+                if (options.Count >= 32)
                 {
                     break;
                 }
 
                 if (optEl.ValueKind == JsonValueKind.String)
                 {
-                    string rawOpt = TruncateLine(optEl.GetString() ?? string.Empty, 32);
+                    string rawOpt = TruncateLine(optEl.GetString() ?? string.Empty, 768);
                     if (!string.IsNullOrWhiteSpace(rawOpt))
                     {
-                        options.Add(new StudioClarifyOptionSpec(rawOpt, rawOpt, Recommended: false));
+                        options.Add(new StudioClarifyOptionSpec(rawOpt, TruncateLine(rawOpt, 48), Recommended: false));
                     }
                 }
                 else if (optEl.ValueKind == JsonValueKind.Object)
@@ -2218,7 +2275,7 @@ public sealed partial class CustomWidgetStudioSessionStore
                     }
 
                     // A proposal option can carry a build brief beyond its short display label.
-                    string val = TruncateLine(GetOptionalString(optEl, "value") ?? label, 320);
+                    string val = TruncateLine(GetOptionalString(optEl, "value") ?? GetOptionalString(optEl, "description") ?? label, 768);
                     bool rec = GetBoolOrDefault(optEl, "recommended") || GetBoolOrDefault(optEl, "default");
                     if (rec)
                     {

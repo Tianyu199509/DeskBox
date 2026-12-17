@@ -1,3 +1,5 @@
+using DeskBox.Models;
+
 namespace DeskBox.Services;
 
 /// <summary>
@@ -7,6 +9,19 @@ namespace DeskBox.Services;
 internal static class StartupWidgetRestoreRunner
 {
     internal const int MaximumPendingRestores = 2;
+
+    // OrderBy is stable. Order only the startup view, never the persisted layout.
+    internal static IReadOnlyList<WidgetConfig> Prioritize(IReadOnlyList<WidgetConfig> configs, bool hidden) =>
+        hidden ? configs : configs.OrderBy(static widget => widget.WidgetKind switch
+        {
+            WidgetKind.File => 0,
+            WidgetKind.QuickCapture or WidgetKind.Todo or WidgetKind.Glance or WidgetKind.Search => 1,
+            _ => 2
+        }).ToArray();
+
+    internal static bool CanShowPendingShell(WidgetConfig config, bool hidden, bool grouped) =>
+        !hidden && !grouped && !config.IsDisabled && !config.IsCollapsed &&
+        config.WidgetKind == WidgetKind.File;
 
     internal static async Task RestoreAsync<T>(
         IReadOnlyList<T> widgets,

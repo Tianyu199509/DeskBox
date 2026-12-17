@@ -8,6 +8,8 @@ mod media_session;
 
 #[cfg(windows)]
 mod windows_proxy {
+    mod extension_menu;
+    mod shell_launch;
     use std::{
         cell::RefCell,
         ffi::{OsStr, OsString, c_void},
@@ -20,7 +22,7 @@ mod windows_proxy {
         path::{Path, PathBuf},
         sync::{
             Arc, Mutex, OnceLock,
-            atomic::{AtomicBool, AtomicI8, AtomicIsize, AtomicU32, AtomicUsize, Ordering},
+            atomic::{AtomicBool, AtomicI8, AtomicIsize, AtomicU32, Ordering},
             mpsc,
         },
         time::{Duration, Instant},
@@ -142,26 +144,10 @@ mod windows_proxy {
     const CONTEXT_MENU_WARMUP_PATH: &str = r"C:\";
     // Batch extraction protocol: the client writes a count-prefixed manifest
     // to stdin and the proxy streams one length-prefixed result frame per
-    // request to stdout as each worker finishes.
+    // request to stdout in manifest order.
     const EXTRACT_BATCH_MAGIC: u32 = 0x4458_4231; // "1BXD" as bytes, "DXB1" logical
     const EXTRACT_BATCH_VERSION: u32 = 1;
     const EXTRACT_BATCH_MAX_REQUESTS: u32 = 64;
-    // Four workers absorb a full host batch (8 requests = 2 waves, well
-    // inside the host's 2500 ms batch timeout) while quartering the burst of
-    // per-thread CRT data allocations that eager 8-way spawning caused right
-    // after sleep/resume on memory-fragmented machines (feedback 226/452/495:
-    // the CRT terminated the whole proxy with runtime error R6016).
-    const EXTRACT_BATCH_MAX_WORKERS: usize = 4;
-    // Explorer and the COM surrogate run the same Shell handler DLLs on
-    // 1 MiB STA threads; matching that stack halves the Rust default and
-    // keeps the fan-out's reserved address space small.
-    const EXTRACT_BATCH_WORKER_STACK_BYTES: usize = 1024 * 1024;
-    // The supervisor starts at most one worker per tick while the unclaimed
-    // queue stays deeper than the live worker count: lazy start plus
-    // staggering, so thread creations never land on a fragmented heap all
-    // at once and a batch of fast items never pays for workers it does not
-    // need.
-    const EXTRACT_BATCH_RAMP_POLL: Duration = Duration::from_millis(15);
     const EXTRACT_BATCH_MAX_PATH_BYTES: usize = 64 * 1024;
     const TPM_LEFTALIGN: u32 = 0x0000;
     const TPM_RIGHTBUTTON: u32 = 0x0002;
@@ -229,6 +215,7 @@ mod windows_proxy {
     #[derive(Debug)]
     enum ProxyRequest {
         SelfTest,
+        ShellLaunch,
         Extract {
             path: PathBuf,
             size: i32,
@@ -236,12 +223,14 @@ mod windows_proxy {
         },
         ExtractBatch,
         ContextMenu {
+            background: bool,
             path: PathBuf,
             screen_x: i32,
             screen_y: i32,
             dark: bool,
             rename_label: Option<String>,
         },
+        ContextMenuItems(Vec<PathBuf>),
         ContextMenuServer {
             dark: bool,
         },
@@ -687,6 +676,10 @@ mod windows_proxy {
     pub fn run() -> Result<i32, String> {
         let _ = isolate_protocol_stdout();
         match parse_request()? {
+            ProxyRequest::ShellLaunch => {
+                let _com = initialize_com()?;
+                shell_launch::run()
+            }
             ProxyRequest::SelfTest => {
                 let pixels = vec![
                     0x00, 0x00, 0xFF, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF,
@@ -697,6 +690,7 @@ mod windows_proxy {
                 Ok(0)
             }
             ProxyRequest::Extract { path, size, mode } => {
+                let _com = initialize_com()?;
                 match extract_shell_image_payload(&path, size, mode) {
                     Ok(bytes) => {
                         write_stdout(&bytes)?;
@@ -708,13 +702,19 @@ mod windows_proxy {
             }
             ProxyRequest::ExtractBatch => run_extract_batch(),
             ProxyRequest::ContextMenu {
+                background,
                 path,
                 screen_x,
                 screen_y,
                 dark,
                 rename_label,
             } => {
-                match show_context_menu(&path, screen_x, screen_y, dark, rename_label.as_deref()) {
+                let target = if background {
+                    MenuTarget::Background
+                } else {
+                    MenuTarget::Item(rename_label.as_deref())
+                };
+                match show_context_menu(&path, screen_x, screen_y, dark, target) {
                     Ok(exit_code) => Ok(exit_code),
                     Err(error) => {
                         eprintln!("{error}");
@@ -722,6 +722,7 @@ mod windows_proxy {
                     }
                 }
             }
+            ProxyRequest::ContextMenuItems(paths) => extension_menu::run(&paths),
             ProxyRequest::ContextMenuServer { dark } => run_context_menu_server(dark),
             ProxyRequest::MediaSessionServer => crate::media_session::run_media_session_server(),
             ProxyRequest::PickFolder {
@@ -786,11 +787,26 @@ mod windows_proxy {
         let mut first = arguments
             .next()
             .ok_or_else(|| "missing path argument".to_string())?;
+        if first == "--shell-launch-v1" && arguments.next().is_none() {
+            return Ok(ProxyRequest::ShellLaunch);
+        }
         if first == "--self-test" {
             if arguments.next().is_some() {
                 return Err("unexpected extra arguments".to_string());
             }
             return Ok(ProxyRequest::SelfTest);
+        }
+        if first == "--context-menu-items" {
+            let paths: Vec<_> = arguments.take(33).map(PathBuf::from).collect();
+            if paths.is_empty()
+                || paths.len() > 32
+                || paths
+                    .iter()
+                    .any(|p| !p.is_absolute() || p.parent() != paths[0].parent())
+            {
+                return Err("expected 1-32 absolute paths in one directory".to_string());
+            }
+            return Ok(ProxyRequest::ContextMenuItems(paths));
         }
         if first == "--context-menu-server" {
             // The optional theme token selects the menu theme before any
@@ -1006,7 +1022,7 @@ mod windows_proxy {
             }
             return Ok(ProxyRequest::ExtractBatch);
         }
-        if first == "--context-menu" {
+        if first == "--context-menu" || first == "--folder-background-menu" {
             let path = arguments
                 .next()
                 .ok_or_else(|| "missing context menu path argument".to_string())?;
@@ -1026,6 +1042,7 @@ mod windows_proxy {
                 return Err("unexpected extra arguments".to_string());
             }
             return Ok(ProxyRequest::ContextMenu {
+                background: first == "--folder-background-menu",
                 path: PathBuf::from(path),
                 screen_x,
                 screen_y,
@@ -1086,9 +1103,7 @@ mod windows_proxy {
         }
     }
 
-    /// Extracts one Shell image and returns its BMPv5 payload. COM is
-    /// initialized per call, which stays balanced when a batch worker thread
-    /// serves several requests (a repeated STA init returns S_FALSE).
+    /// The caller owns the STA for the entire single request or batch.
     fn extract_shell_image_payload(
         path: &Path,
         size: i32,
@@ -1100,8 +1115,6 @@ mod windows_proxy {
         if !path.exists() {
             return Err("Shell image source does not exist".to_string().into());
         }
-
-        let _com_guard = initialize_com()?;
 
         let parsing_name: Vec<u16> = path
             .as_os_str()
@@ -1647,149 +1660,20 @@ mod windows_proxy {
         mode: ExtractionMode,
     }
 
-    /// Serves the `--extract-batch` mode: reads a count-prefixed request
-    /// manifest from stdin, then extracts every request on up to
-    /// EXTRACT_BATCH_MAX_WORKERS STA threads and streams one
-    /// length-prefixed result frame per request to stdout as each worker
-    /// finishes. One process therefore pays process creation, COM
-    /// apartment setup, and Shell handler DLL loads for a whole batch
-    /// instead of a single icon. Frame layout (little-endian):
-    /// index u32 | status u32 (0 ok / 1 failed) | payload u32 len | payload.
+    /// The Shell namespace is shared by files and folders. Concurrent
+    /// SHCreateItemFromParsingName calls can terminate Windows.FileExplorer.Common
+    /// during lazy initialization. Keep one STA alive for the entire batch,
+    /// prime it once, and flush each response before starting the next item.
     fn run_extract_batch() -> Result<i32, String> {
         let requests = read_batch_manifest(&mut io::stdin().lock())?;
-        if requests.is_empty() {
-            return Ok(0);
-        }
-
-        // Two measured concurrency hazards in this one process (2026-09-14):
-        // 1. The Shell binds its per-process namespace state lazily; folder
-        //    requests issued while that first binding is still settling fail
-        //    with E_PENDING (0x8000000A) - in every batch process the first
-        //    folders failed while later folders and all file requests
-        //    succeeded. Prime one directory binding serially before any
-        //    worker starts.
+        let _com = initialize_com()?;
         let _ = extract_shell_image_payload(
             Path::new(CONTEXT_MENU_WARMUP_PATH),
             48,
             ExtractionMode::Icon,
         );
-        // 2. Folder requests still collide with each other when issued
-        //    concurrently (they failed even two at a time), so directory
-        //    requests additionally serialize on this lock. File requests
-        //    stay fully parallel; they never collided in any measurement.
-        let directory_gate = Mutex::new(());
-        let next_request = AtomicUsize::new(0);
-        let completed = AtomicUsize::new(0);
-        let client_gone = AtomicBool::new(false);
-        std::thread::scope(|scope| {
-            // Workers start lazily (feedback 226/452/495: the eager full
-            // fan-out tripped CRT runtime error R6016 right after
-            // sleep/resume, because every extra STA thread multiplies the
-            // per-thread CRT data the Shell handler DLLs must allocate while
-            // the heap is still settling). This supervisor thread adds one
-            // worker per poll tick while the unclaimed queue is deeper than
-            // the live worker count, never exceeding
-            // EXTRACT_BATCH_MAX_WORKERS. spawn_scoped reports OS-level
-            // creation failures instead of panicking, so the exhausted
-            // state degrades to the live workers draining the queue; if no
-            // worker can be created at all, this thread extracts serially
-            // so the batch still completes.
-            let mut workers: Vec<std::thread::ScopedJoinHandle<'_, ()>> = Vec::new();
-            let mut spawning_exhausted = false;
-            loop {
-                if client_gone.load(Ordering::Relaxed) {
-                    break;
-                }
-                workers.retain(|handle| !handle.is_finished());
-                if completed.load(Ordering::Relaxed) >= requests.len() {
-                    break;
-                }
-
-                let unclaimed =
-                    requests.len() - next_request.load(Ordering::Relaxed).min(requests.len());
-                if !spawning_exhausted
-                    && workers.len() < EXTRACT_BATCH_MAX_WORKERS
-                    && unclaimed > workers.len()
-                {
-                    match std::thread::Builder::new()
-                        .name("extract-batch-worker".to_string())
-                        .stack_size(EXTRACT_BATCH_WORKER_STACK_BYTES)
-                        .spawn_scoped(scope, || {
-                            serve_batch_requests(
-                                &requests,
-                                &directory_gate,
-                                &next_request,
-                                &completed,
-                                &client_gone,
-                            );
-                        }) {
-                        Ok(handle) => workers.push(handle),
-                        Err(error) => {
-                            // Creating one more thread failed (the same
-                            // exhausted state that raises R6016 inside Shell
-                            // handler DLLs). Live workers keep draining the
-                            // queue; give up on further growth only.
-                            eprintln!("batch worker spawn failed: {error}");
-                            spawning_exhausted = true;
-                        }
-                    }
-                }
-
-                if workers.is_empty() {
-                    if spawning_exhausted {
-                        serve_batch_requests(
-                            &requests,
-                            &directory_gate,
-                            &next_request,
-                            &completed,
-                            &client_gone,
-                        );
-                        break;
-                    }
-
-                    // A spawn is still allowed; the queue check above starts
-                    // the first worker on the next pass through the loop.
-                    // The tick keeps this corner from ever spinning hot.
-                    std::thread::sleep(EXTRACT_BATCH_RAMP_POLL);
-                    continue;
-                }
-
-                std::thread::sleep(EXTRACT_BATCH_RAMP_POLL);
-            }
-        });
-
-        Ok(0)
-    }
-
-    /// Claims requests from the shared index counter until the manifest is
-    /// exhausted, serializing directory requests on `directory_gate` and
-    /// reporting progress through `completed` so the supervisor can decide
-    /// when another worker is useful and when the whole batch is done.
-    fn serve_batch_requests(
-        requests: &[BatchExtractRequest],
-        directory_gate: &Mutex<()>,
-        next_request: &AtomicUsize,
-        completed: &AtomicUsize,
-        client_gone: &AtomicBool,
-    ) {
-        loop {
-            let index = next_request.fetch_add(1, Ordering::Relaxed);
-            if index >= requests.len() {
-                break;
-            }
-
-            let request = &requests[index];
-            let directory_guard = if request.path.is_dir() {
-                Some(
-                    directory_gate
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()),
-                )
-            } else {
-                None
-            };
+        for (index, request) in requests.iter().enumerate() {
             let payload = extract_shell_image_payload(&request.path, request.size, request.mode);
-            drop(directory_guard);
             let frame = match payload {
                 Ok(bytes) => encode_batch_frame(index as u32, 0, &bytes),
                 Err(ImageExtractionError::NoThumbnail) => encode_batch_frame(index as u32, 2, &[]),
@@ -1799,12 +1683,10 @@ mod windows_proxy {
                 }
             };
             if write_batch_frame(&frame).is_err() {
-                // The client is gone; remaining frames are moot.
-                client_gone.store(true, Ordering::Relaxed);
-                return;
+                break; // The client stopped reading.
             }
-            completed.fetch_add(1, Ordering::Relaxed);
         }
+        Ok(0)
     }
 
     fn read_batch_manifest(input: &mut impl BufRead) -> Result<Vec<BatchExtractRequest>, String> {
@@ -1975,26 +1857,23 @@ mod windows_proxy {
         Ok(())
     }
 
+    enum MenuTarget<'a> {
+        Item(Option<&'a str>),
+        Background,
+    }
+
     fn show_context_menu(
         path: &Path,
         screen_x: i32,
         screen_y: i32,
         dark: bool,
-        rename_label: Option<&str>,
+        target: MenuTarget<'_>,
     ) -> Result<i32, String> {
         apply_per_monitor_dpi_awareness();
         set_process_menu_theme(dark);
         let _ole_guard = initialize_ole()?;
         let owner = create_context_menu_window()?;
-        run_menu_on_owner(
-            owner.0,
-            path,
-            screen_x,
-            screen_y,
-            dark,
-            b"ready\n",
-            rename_label,
-        )
+        run_menu_on_owner(owner.0, path, screen_x, screen_y, dark, b"ready\n", target)
     }
 
     /// Builds, shows, and invokes the Shell context menu for one item on an
@@ -2009,14 +1888,25 @@ mod windows_proxy {
         screen_y: i32,
         dark: bool,
         announce: &[u8],
-        rename_label: Option<&str>,
+        target: MenuTarget<'_>,
     ) -> Result<i32, String> {
         if !path.exists() {
             return Err("Shell context menu source does not exist".to_string());
         }
 
         apply_menu_theme(owner, dark);
-        let context_menu = create_shell_context_menu(owner, path)?;
+        let (context_menu, rename_label, flags) = match target {
+            MenuTarget::Item(label) => (
+                create_shell_context_menu(owner, path)?,
+                label,
+                CMF_NORMAL | CMF_EXPLORE | CMF_ITEMMENU,
+            ),
+            MenuTarget::Background => (
+                create_background_context_menu(owner, path)?,
+                None,
+                CMF_NORMAL | CMF_EXPLORE,
+            ),
+        };
         let context_menu3 = context_menu.cast::<IContextMenu3>().ok();
         let context_menu2 = if context_menu3.is_none() {
             context_menu.cast::<IContextMenu2>().ok()
@@ -2045,7 +1935,7 @@ mod windows_proxy {
                 0,
                 CONTEXT_MENU_FIRST_COMMAND_ID,
                 CONTEXT_MENU_LAST_COMMAND_ID,
-                CMF_NORMAL | CMF_EXPLORE | CMF_ITEMMENU,
+                flags,
             )
         };
         query_result
@@ -2123,6 +2013,17 @@ mod windows_proxy {
             return Err("Shell returned an invalid menu command".to_string());
         }
 
+        invoke_menu_command(owner, path, &context_menu, selected, screen_x, screen_y)
+    }
+
+    fn invoke_menu_command(
+        owner: HWND,
+        path: &Path,
+        context_menu: &IContextMenu,
+        selected: u32,
+        screen_x: i32,
+        screen_y: i32,
+    ) -> Result<i32, String> {
         let command_offset = (selected - CONTEXT_MENU_FIRST_COMMAND_ID) as usize;
         // Handlers such as "Git Bash Here" read the working directory; pass the
         // item's parent in both ANSI and Unicode form because the Shell asks
@@ -2176,7 +2077,7 @@ mod windows_proxy {
                 y: screen_y,
             },
         };
-        let selected_verb = shell_menu_item_verb(&context_menu, selected);
+        let selected_verb = shell_menu_item_verb(context_menu, selected);
         // SAFETY: CMINVOKECOMMANDINFOEX is ABI-compatible with the
         // CMINVOKECOMMANDINFO prefix the interface expects; numeric lpVerb
         // offsets are the documented IContextMenu ABI and the structure lives
@@ -2190,9 +2091,7 @@ mod windows_proxy {
             // HRESULT rides along in the server result line.
             let hresult = error.code().0 as u32;
             LAST_INVOKE_FAILURE_HR.store(hresult, Ordering::Relaxed);
-            let sanitized_verb = selected_verb
-                .as_deref()
-                .and_then(sanitize_protocol_token);
+            let sanitized_verb = selected_verb.as_deref().and_then(sanitize_protocol_token);
             LAST_INVOKE_FAILURE_VERB.with(|slot| *slot.borrow_mut() = sanitized_verb.clone());
             if let Some(verb) = sanitized_verb.as_deref() {
                 eprintln!(
@@ -2697,8 +2596,7 @@ mod windows_proxy {
             };
             let result_code = match parse_menu_command(payload) {
                 Ok((path, screen_x, screen_y, dark, rename_label)) => {
-                    last_menu_source_safe_for_flush =
-                        is_safe_local_clipboard_flush_source(&path);
+                    last_menu_source_safe_for_flush = is_safe_local_clipboard_flush_source(&path);
                     match run_menu_on_owner(
                         owner.0,
                         &path,
@@ -2706,7 +2604,7 @@ mod windows_proxy {
                         screen_y,
                         dark,
                         b"shown\n",
-                        rename_label.as_deref(),
+                        MenuTarget::Item(rename_label.as_deref()),
                     ) {
                         Ok(code) => code,
                         Err(error) => {
@@ -2824,38 +2722,71 @@ mod windows_proxy {
         .map_err(|error| format!("Shell menu population failed: {error}"))
     }
 
-    fn create_shell_context_menu(owner: HWND, path: &Path) -> Result<IContextMenu, String> {
-        let parsing_name: Vec<u16> = encode_wide_path(path);
-        let mut absolute_pidl: *mut ITEMIDLIST = std::ptr::null_mut();
-        // SAFETY: The zero-terminated parsing name and output storage remain
-        // valid for the call.
+    fn create_background_context_menu(owner: HWND, path: &Path) -> Result<IContextMenu, String> {
+        if !path.is_absolute() || !path.is_dir() {
+            return Err("Folder background requires an existing directory".to_string());
+        }
+        let wide = encode_wide_path(path);
+        // SAFETY: the PIDL is resolved by the Shell on the menu STA. The owner
+        // belongs to the same STA and lives through TrackPopupMenu and InvokeCommand.
         unsafe {
-            SHParseDisplayName(
-                PCWSTR(parsing_name.as_ptr()),
-                None,
-                &mut absolute_pidl,
-                0,
-                None,
-            )
+            let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None)
+                .map_err(|e| format!("Folder resolution failed: {e}"))?;
+            let folder: IShellFolder = item
+                .BindToHandler(None, &windows::Win32::UI::Shell::BHID_SFObject)
+                .map_err(|e| format!("Folder binding failed: {e}"))?;
+            folder
+                .CreateViewObject(owner)
+                .map_err(|e| format!("Folder background menu unavailable: {e}"))
         }
-        .map_err(|error| format!("Shell item parsing failed: {error}"))?;
-        if absolute_pidl.is_null() {
-            return Err("Shell item parsing returned no item ID list".to_string());
-        }
-        let _pidl_guard = ItemIdListGuard(absolute_pidl);
+    }
 
-        let mut child_pidl: *mut ITEMIDLIST = std::ptr::null_mut();
-        // SAFETY: absolute_pidl remains alive through _pidl_guard. The returned
-        // child pointer is borrowed from that allocation.
-        let shell_folder: IShellFolder =
-            unsafe { SHBindToParent(absolute_pidl, Some(&mut child_pidl)) }
-                .map_err(|error| format!("Shell parent binding failed: {error}"))?;
-        if child_pidl.is_null() {
-            return Err("Shell parent binding returned no child item".to_string());
+    fn create_shell_context_menu(owner: HWND, path: &Path) -> Result<IContextMenu, String> {
+        create_selection_context_menu(owner, &[path.to_path_buf()])
+    }
+
+    fn create_selection_context_menu(
+        owner: HWND,
+        paths: &[PathBuf],
+    ) -> Result<IContextMenu, String> {
+        let mut pidls = Vec::with_capacity(paths.len());
+        let mut children = Vec::with_capacity(paths.len());
+        let mut parent = None;
+        for path in paths {
+            let parsing_name: Vec<u16> = encode_wide_path(path);
+            let mut absolute_pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+            // SAFETY: The zero-terminated parsing name and output storage remain
+            // valid for the call.
+            unsafe {
+                SHParseDisplayName(
+                    PCWSTR(parsing_name.as_ptr()),
+                    None,
+                    &mut absolute_pidl,
+                    0,
+                    None,
+                )
+            }
+            .map_err(|error| format!("Shell item parsing failed: {error}"))?;
+            if absolute_pidl.is_null() {
+                return Err("Shell item parsing returned no item ID list".to_string());
+            }
+            pidls.push(ItemIdListGuard(absolute_pidl));
+
+            let mut child_pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+            // SAFETY: absolute_pidl remains alive in pidls. The returned
+            // child pointer is borrowed from that allocation.
+            let shell_folder: IShellFolder =
+                unsafe { SHBindToParent(absolute_pidl, Some(&mut child_pidl)) }
+                    .map_err(|error| format!("Shell parent binding failed: {error}"))?;
+            if child_pidl.is_null() {
+                return Err("Shell parent binding returned no child item".to_string());
+            }
+            parent.get_or_insert(shell_folder);
+            children.push(child_pidl as *const ITEMIDLIST);
         }
-        // SAFETY: child_pidl belongs to absolute_pidl and stays valid until the
-        // menu and its interfaces have been released.
-        unsafe { shell_folder.GetUIObjectOf(owner, &[child_pidl], None) }
+        let shell_folder = parent.ok_or("empty selection")?;
+        // SAFETY: each child is borrowed from a live absolute PIDL in the same parent.
+        unsafe { shell_folder.GetUIObjectOf(owner, &children, None) }
             .map_err(|error| format!("Shell context menu creation failed: {error}"))
     }
 
@@ -3087,7 +3018,9 @@ mod windows_proxy {
         Ok(guard)
     }
 
-    fn shell_item_filesystem_path(item: &IShellItem) -> Result<Option<String>, windows::core::Error> {
+    fn shell_item_filesystem_path(
+        item: &IShellItem,
+    ) -> Result<Option<String>, windows::core::Error> {
         let raw_name = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }?;
         let _guard = CoTaskMemStringGuard(raw_name);
         if raw_name.is_null() {
@@ -3260,7 +3193,9 @@ mod windows_proxy {
                 Ok(PICK_DIALOG_EXIT_PICKED)
             }
             Ok(None) => Ok(PICK_DIALOG_EXIT_CANCELLED),
-            Err(error) if error.code().0 == HRESULT_ERROR_CANCELLED => Ok(PICK_DIALOG_EXIT_CANCELLED),
+            Err(error) if error.code().0 == HRESULT_ERROR_CANCELLED => {
+                Ok(PICK_DIALOG_EXIT_CANCELLED)
+            }
             Err(error) => {
                 eprintln!("hr=0x{:08X} {error}", error.code().0 as u32);
                 Ok(PICK_DIALOG_EXIT_FAILED)
@@ -3334,9 +3269,9 @@ mod windows_proxy {
                     .encode_wide()
                     .chain(std::iter::once(0))
                     .collect();
-                if let Ok(folder_item) =
-                    unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide.as_ptr()), None) }
-                {
+                if let Ok(folder_item) = unsafe {
+                    SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide.as_ptr()), None)
+                } {
                     let _ = unsafe { dialog.SetDefaultFolder(&folder_item) };
                 }
             }
@@ -3381,7 +3316,9 @@ mod windows_proxy {
                 Ok(PICK_DIALOG_EXIT_PICKED)
             }
             Ok(_) => Ok(PICK_DIALOG_EXIT_CANCELLED),
-            Err(error) if error.code().0 == HRESULT_ERROR_CANCELLED => Ok(PICK_DIALOG_EXIT_CANCELLED),
+            Err(error) if error.code().0 == HRESULT_ERROR_CANCELLED => {
+                Ok(PICK_DIALOG_EXIT_CANCELLED)
+            }
             Err(error) => {
                 eprintln!("hr=0x{:08X} {error}", error.code().0 as u32);
                 Ok(PICK_DIALOG_EXIT_FAILED)
@@ -3465,9 +3402,9 @@ mod windows_proxy {
                     .encode_wide()
                     .chain(std::iter::once(0))
                     .collect();
-                if let Ok(folder_item) =
-                    unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide.as_ptr()), None) }
-                {
+                if let Ok(folder_item) = unsafe {
+                    SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide.as_ptr()), None)
+                } {
                     let _ = unsafe { dialog.SetDefaultFolder(&folder_item) };
                 }
             }
@@ -3498,7 +3435,9 @@ mod windows_proxy {
                 Ok(PICK_DIALOG_EXIT_PICKED)
             }
             Ok(_) => Ok(PICK_DIALOG_EXIT_CANCELLED),
-            Err(error) if error.code().0 == HRESULT_ERROR_CANCELLED => Ok(PICK_DIALOG_EXIT_CANCELLED),
+            Err(error) if error.code().0 == HRESULT_ERROR_CANCELLED => {
+                Ok(PICK_DIALOG_EXIT_CANCELLED)
+            }
             Err(error) => {
                 eprintln!("hr=0x{:08X} {error}", error.code().0 as u32);
                 Ok(PICK_DIALOG_EXIT_FAILED)
@@ -3701,8 +3640,7 @@ mod windows_proxy {
                     return Mutex::new(None);
                 }
 
-                let protocol_file =
-                    std::fs::File::from_raw_handle(private_stdout.0 as RawHandle);
+                let protocol_file = std::fs::File::from_raw_handle(private_stdout.0 as RawHandle);
 
                 if let Ok(nul_file) = std::fs::OpenOptions::new()
                     .read(true)
@@ -3743,8 +3681,19 @@ mod windows_proxy {
         type CloseFn = unsafe extern "C" fn(i32) -> i32;
 
         const UCRTBASE_NAME: [u16; 13] = [
-            b'u' as u16, b'c' as u16, b'r' as u16, b't' as u16, b'b' as u16, b'a' as u16,
-            b's' as u16, b'e' as u16, b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0,
+            b'u' as u16,
+            b'c' as u16,
+            b'r' as u16,
+            b't' as u16,
+            b'b' as u16,
+            b'a' as u16,
+            b's' as u16,
+            b'e' as u16,
+            b'.' as u16,
+            b'd' as u16,
+            b'l' as u16,
+            b'l' as u16,
+            0,
         ];
 
         let Ok(ucrt) = (unsafe { GetModuleHandleW(PCWSTR(UCRTBASE_NAME.as_ptr())) }) else {
@@ -3851,6 +3800,25 @@ mod windows_proxy {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn extension_request_rejects_unrelated_or_unbounded_selections() {
+            let parse = |paths: Vec<&str>| {
+                parse_request_from(
+                    std::iter::once("--context-menu-items")
+                        .chain(paths)
+                        .map(OsString::from),
+                )
+            };
+            assert!(parse(vec![]).is_err());
+            assert!(parse(vec!["relative.txt"]).is_err());
+            assert!(parse(vec![r"C:\a\one", r"C:\b\two"]).is_err());
+            assert!(parse(vec![r"C:\file"; 33]).is_err());
+            assert!(matches!(
+                parse(vec![r"C:\a\one", r"C:\a\two"]),
+                Ok(ProxyRequest::ContextMenuItems(items)) if items.len() == 2
+            ));
+        }
 
         #[test]
         fn context_menu_request_accepts_folder_and_signed_coordinates() {
@@ -3994,6 +3962,54 @@ mod windows_proxy {
         }
 
         #[test]
+        fn folder_background_has_a_distinct_request_kind() {
+            let request = parse_request_from(
+                [
+                    "--folder-background-menu",
+                    r"C:\test folder",
+                    "-50",
+                    "12",
+                    "dark",
+                ]
+                .into_iter()
+                .map(OsString::from),
+            )
+            .expect("folder background");
+            assert!(matches!(
+                request,
+                ProxyRequest::ContextMenu {
+                    background: true,
+                    screen_x: -50,
+                    screen_y: 12,
+                    dark: true,
+                    rename_label: None,
+                    ..
+                }
+            ));
+        }
+
+        #[test]
+        #[ignore = "Windows shell integration smoke, no menu verbs invoked"]
+        fn real_folder_background_can_be_queried() {
+            let _ole = initialize_ole().unwrap();
+            let owner = create_context_menu_window().unwrap();
+            let path = std::env::temp_dir();
+            let handler = create_background_context_menu(owner.0, &path).unwrap();
+            // SAFETY: initialized OLE apartment, owned popup and valid id range.
+            unsafe {
+                let popup = MenuGuard(CreatePopupMenu().unwrap());
+                handler
+                    .QueryContextMenu(popup.0, 0, 1, 0x7000, CMF_NORMAL | CMF_EXPLORE)
+                    .ok()
+                    .unwrap();
+                assert!(GetMenuItemCount(Some(popup.0)) > 0);
+            }
+            assert!(
+                create_background_context_menu(owner.0, &std::env::current_exe().unwrap()).is_err()
+            );
+        }
+
+        #[test]
         fn one_shot_context_menu_request_accepts_optional_rename_label() {
             let request = parse_request_from(
                 [
@@ -4016,6 +4032,7 @@ mod windows_proxy {
                     screen_y,
                     dark,
                     rename_label,
+                    background: false,
                 } => {
                     assert_eq!(path, PathBuf::from(r"C:\file.txt"));
                     assert_eq!(screen_x, 120);
@@ -4408,15 +4425,19 @@ mod windows_proxy {
             };
 
             assert_eq!(read_entry(0), (2, false));
-            assert_eq!(read_entry(1), (CONTEXT_MENU_CUSTOM_RENAME_COMMAND_ID, false));
+            assert_eq!(
+                read_entry(1),
+                (CONTEXT_MENU_CUSTOM_RENAME_COMMAND_ID, false)
+            );
             assert_eq!(read_entry(2).1, true);
             assert_eq!(read_entry(3), (5, false));
         }
 
         #[test]
         fn media_session_server_request_parses_without_extra_arguments() {
-            let parsed = parse_request_from(["--media-session-server"].into_iter().map(OsString::from))
-                .expect("media session server request");
+            let parsed =
+                parse_request_from(["--media-session-server"].into_iter().map(OsString::from))
+                    .expect("media session server request");
             assert!(matches!(parsed, ProxyRequest::MediaSessionServer));
 
             let rejected = parse_request_from(
@@ -4448,9 +4469,17 @@ mod windows_proxy {
             ));
 
             let folder_dark_watched = parse_request_from(
-                ["--pick-folder", "320", "240", "--theme", "dark", "--watch-stdin", "--topmost"]
-                    .into_iter()
-                    .map(OsString::from),
+                [
+                    "--pick-folder",
+                    "320",
+                    "240",
+                    "--theme",
+                    "dark",
+                    "--watch-stdin",
+                    "--topmost",
+                ]
+                .into_iter()
+                .map(OsString::from),
             )
             .expect("pick folder dark watched");
             assert!(matches!(
@@ -4550,7 +4579,9 @@ mod windows_proxy {
                     assert_eq!((anchor_x, anchor_y), (40, 80));
                     assert_eq!(
                         default_folder,
-                        Some(PathBuf::from("shell:::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"))
+                        Some(PathBuf::from(
+                            "shell:::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"
+                        ))
                     );
                     assert_eq!(filter_spec.as_deref(), Some("*.png;*.jpg"));
                     assert!(!allow_multi_select);
@@ -4599,7 +4630,10 @@ mod windows_proxy {
                     assert_eq!(default_folder, None);
                     assert_eq!(default_name.as_deref(), Some("Export"));
                     assert_eq!(default_extension.as_deref(), Some("xlsx"));
-                    assert_eq!(filter_entries, vec![("Excel".to_string(), "*.xlsx".to_string())]);
+                    assert_eq!(
+                        filter_entries,
+                        vec![("Excel".to_string(), "*.xlsx".to_string())]
+                    );
                     assert!(dark);
                     assert!(watch_stdin);
                     assert!(top_most);
@@ -4651,12 +4685,15 @@ mod windows_proxy {
         }
 
         #[test]
-        fn encode_ansi_directory_path_preserves_ascii_and_rejects_unmappable_emoji_under_non_utf8_acp() {
+        fn encode_ansi_directory_path_preserves_ascii_and_rejects_unmappable_emoji_under_non_utf8_acp()
+         {
             let ascii_wide = encode_wide_path(Path::new(r"C:\Users\Public\DeskBox"));
             let ascii_ansi = encode_ansi_directory_path(&ascii_wide);
             assert_eq!(ascii_ansi, b"C:\\Users\\Public\\DeskBox\0".to_vec());
 
-            let emoji_wide = encode_wide_path(Path::new(r"C:\Users\Public\🚀NonExistentEmojiDir_DeskBoxTest"));
+            let emoji_wide = encode_wide_path(Path::new(
+                r"C:\Users\Public\🚀NonExistentEmojiDir_DeskBoxTest",
+            ));
             let emoji_ansi = encode_ansi_directory_path(&emoji_wide);
             unsafe extern "system" {
                 fn GetACP() -> u32;

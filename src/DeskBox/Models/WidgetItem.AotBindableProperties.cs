@@ -11,6 +11,10 @@ namespace DeskBox.Models;
     nameof(Icon),
     nameof(IconVisibility),
     nameof(Name),
+    nameof(SizeText),
+    nameof(DateText),
+    nameof(TypeText),
+    nameof(ContentText),
     nameof(SecondaryInfo)
 ], [])]
 public partial class WidgetItem

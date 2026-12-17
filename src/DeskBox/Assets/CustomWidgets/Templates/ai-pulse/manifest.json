@@ -3,7 +3,7 @@
   "id": "deskbox.ai-pulse",
   "origin": "official",
   "name": "${$i18n.widgetName}",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "DeskBox",
   "description": "${$i18n.widgetDescription}",
   "icon": "🧠",

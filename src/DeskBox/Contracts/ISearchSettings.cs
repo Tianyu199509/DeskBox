@@ -41,7 +41,8 @@ public sealed record SearchPreferences(
     bool DesktopShowHistory = true,
     bool DesktopShowRecentOpened = true,
     bool DesktopPrivacyMask = false,
-    string FileIndexProvider = SearchSettingsSlice.DefaultFileIndexProvider);
+    string FileIndexProvider = SearchSettingsSlice.DefaultFileIndexProvider,
+    bool ShowResumeBubble = true);
 
 public sealed record SearchPreferenceChange(
     bool? EverythingEnabled = null,
@@ -69,7 +70,8 @@ public sealed record SearchPreferenceChange(
     bool? DesktopShowHistory = null,
     bool? DesktopShowRecentOpened = null,
     bool? DesktopPrivacyMask = null,
-    string? FileIndexProvider = null);
+    string? FileIndexProvider = null,
+    bool? ShowResumeBubble = null);
 
 public sealed record SearchHotkeyState(
     bool Available,

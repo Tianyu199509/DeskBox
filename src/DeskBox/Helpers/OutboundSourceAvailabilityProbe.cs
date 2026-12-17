@@ -2,10 +2,7 @@ namespace DeskBox.Helpers;
 
 internal sealed class OutboundSourceAvailabilityProbe(Func<string, bool> pathExists, Func<string, bool>? confirmLocal = null)
 {
-    // Keep timed-out filesystem calls registered until they actually finish.
-    // Retrying the same selection joins that work instead of starting another SMB call.
-    private readonly Dictionary<string, Task<bool>> _pending =
-        new(StringComparer.OrdinalIgnoreCase);
+    private readonly BoundedPathProbe<bool> _checks = new();
 
     private readonly OutboundSourceAvailabilityProbe? _localChecks =
         confirmLocal is null ? null : new(confirmLocal);
@@ -28,47 +25,6 @@ internal sealed class OutboundSourceAvailabilityProbe(Func<string, bool> pathExi
             if (timeoutMs <= 0) return false;
         }
         string key = string.Join('\0', snapshot.Order(StringComparer.OrdinalIgnoreCase));
-        Task<bool> probe;
-        lock (_pending)
-        {
-            if (!_pending.TryGetValue(key, out var pending))
-            {
-                // Distinct unresponsive shares must not exhaust the thread pool.
-                if (_pending.Count >= 8)
-                {
-                    return false;
-                }
-
-                pending = Task.Run(() =>
-                {
-                    try
-                    {
-                        return snapshot.All(pathExists);
-                    }
-                    finally
-                    {
-                        lock (_pending)
-                        {
-                            _pending.Remove(key);
-                        }
-                    }
-                });
-                _pending.Add(key, pending);
-            }
-            probe = pending;
-        }
-
-        try
-        {
-            return await probe.WaitAsync(TimeSpan.FromMilliseconds(timeoutMs)).ConfigureAwait(false);
-        }
-        catch (TimeoutException)
-        {
-            return false;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-        {
-            return false;
-        }
+        return await _checks.RunAsync(key, () => snapshot.All(pathExists), false, timeoutMs).ConfigureAwait(false);
     }
 }

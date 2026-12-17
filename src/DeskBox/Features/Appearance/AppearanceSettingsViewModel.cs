@@ -167,6 +167,9 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
     private string _selectedAccentColorHex = "#0078D4";
 
     // Material state.
+    // Picker-only alias. A fully transparent surface is persisted as Solid with zero opacity.
+    internal const string TransparentChoice = "FullyTransparent";
+    private double _opacityBeforeTransparent = WidgetMaterialKinds.DefaultOpacity;
     private string _materialType = WidgetMaterialKinds.Acrylic;
     private double _widgetOpacity;
     private double _materialIntensity;
@@ -421,16 +424,77 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
                 _settings.SetWidgetMaterialType(value);
             }
 
+            OnPropertyChanged(nameof(SelectedMaterial));
             OnPropertyChanged(nameof(MaterialTypeText));
             OnPropertyChanged(nameof(MaterialSummaryText));
             OnPropertyChanged(nameof(ShowOpacitySlider));
             OnPropertyChanged(nameof(ShowMaterialIntensitySlider));
+            OnPropertyChanged(nameof(ShowMicaSource));
             OnPropertyChanged(nameof(ShowEnergySaverWarning));
             OnPropertyChanged(nameof(ShowMultiWindowAcrylicAdvisory));
         }
     }
 
     public string MaterialTypeText => GetMaterialTypeDisplayName(MaterialType);
+
+    public bool ShowMicaSource => !ShowImageBackgroundOptions &&
+        MaterialType is WidgetMaterialKinds.Mica or WidgetMaterialKinds.MicaAlt;
+
+    private string _micaSource = MicaSourceKinds.Auto;
+    public string MicaSource
+    {
+        get => _micaSource;
+        set
+        {
+            if (string.IsNullOrEmpty(value) || !SetProperty(ref _micaSource, MicaSourceKinds.Normalize(value)) ||
+                _isSyncingPresentation) return;
+            _settings.SetWidgetMicaSource(_micaSource);
+            AppearanceValueCommitted?.Invoke();
+        }
+    }
+
+    public IReadOnlyList<SettingsOption> MicaSourceOptions => new SettingsOption[]
+    {
+        new(MicaSourceKinds.Auto, _localize("Settings.MicaSource.Auto")),
+        new(MicaSourceKinds.System, _localize("Settings.MicaSource.System")),
+        new(MicaSourceKinds.BuiltIn, _localize("Settings.MicaSource.BuiltIn"))
+    };
+
+    public string SelectedMaterial
+    {
+        get => MaterialType == WidgetMaterialKinds.Solid && _widgetOpacity == 0
+            ? TransparentChoice : MaterialType;
+        set
+        {
+            if (!_isSyncingPresentation && !string.IsNullOrEmpty(value) && value != SelectedMaterial)
+                SelectMaterial(value);
+        }
+    }
+
+    internal void SelectMaterial(string choice)
+    {
+        string kind = choice == TransparentChoice ? WidgetMaterialKinds.Solid : choice;
+        if (_isSyncingPresentation || !Array.Exists(_supportedMaterialKinds, item => item == kind)) return;
+
+        double opacity = PreviewOpacity(choice);
+        if (choice == TransparentChoice && _widgetOpacity > 0)
+            _opacityBeforeTransparent = _widgetOpacity;
+
+        // Use the existing editor paths so preview, persistence and slider bounds
+        // stay identical. Changing mode retains both configured image files.
+        WidgetTransparency = 1 - opacity;
+        MaterialType = kind;
+        WidgetBackgroundMode = WidgetBackgroundModeKinds.Material;
+    }
+
+    internal double PreviewOpacity(string choice)
+    {
+        if (choice == TransparentChoice) return 0;
+        // Solid and fully transparent must remain distinct even after reopening settings.
+        if (_widgetOpacity == 0 && (choice == WidgetMaterialKinds.Solid || SelectedMaterial == TransparentChoice))
+            return _opacityBeforeTransparent;
+        return _widgetOpacity;
+    }
 
     public IReadOnlyList<SettingsOption> AvailableMaterialTypeOptions
     {
@@ -439,7 +503,8 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             _cachedMaterialTypeNames ??= _supportedMaterialKinds
                 .Select(GetMaterialTypeDisplayName)
                 .ToArray();
-            var options = new SettingsOption[_supportedMaterialKinds.Length];
+            bool includeTransparent = Array.IndexOf(_supportedMaterialKinds, WidgetMaterialKinds.Solid) >= 0;
+            var options = new SettingsOption[_supportedMaterialKinds.Length + (includeTransparent ? 1 : 0)];
             for (int index = 0; index < _supportedMaterialKinds.Length; index++)
             {
                 options[index] = new SettingsOption(
@@ -447,6 +512,8 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
                     _cachedMaterialTypeNames[index]);
             }
 
+            if (includeTransparent)
+                options[^1] = new SettingsOption(TransparentChoice, _localize("Settings.Material.Transparent"));
             return options;
         }
     }
@@ -549,7 +616,9 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
                 return;
             }
 
+            string previousChoice = SelectedMaterial;
             _widgetOpacity = opacity;
+            if (previousChoice != SelectedMaterial) OnPropertyChanged(nameof(SelectedMaterial));
             OnPropertyChanged(nameof(WidgetTransparency));
             OnPropertyChanged(nameof(WidgetOpacityValueText));
             OnPropertyChanged(nameof(MaterialSummaryText));
@@ -680,6 +749,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             OnPropertyChanged(nameof(ShowUnifiedBackgroundOptions));
             OnPropertyChanged(nameof(ShowPanoramaBackgroundOptions));
             OnPropertyChanged(nameof(ShowImageBackgroundOptions));
+            OnPropertyChanged(nameof(ShowMicaSource));
             OnPropertyChanged(nameof(CurrentBackgroundImageFileName));
             OnPropertyChanged(nameof(HasCurrentBackgroundImage));
             OnPropertyChanged(nameof(BackgroundImageDescriptionText));
@@ -829,9 +899,9 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             }
 
             return ShowOpacitySlider
-                ? $"{MaterialTypeText} · {WidgetOpacityValueText}"
+                ? $"{MaterialTypeText} · {_localize("Settings.Material.TransparencyLabel")} {WidgetOpacityValueText}"
                 : ShowMaterialIntensitySlider
-                    ? $"{MaterialTypeText} · {MaterialIntensityValueText}"
+                    ? $"{MaterialTypeText} · {_localize("Settings.MaterialIntensity.Title")} {MaterialIntensityValueText}"
                     : MaterialTypeText;
         }
     }
@@ -1146,37 +1216,29 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
         }
     }
 
+    private Action? _undoDensity;
+    public bool CanUndoDensity => _undoDensity is not null;
+
+    public void UndoDensity()
+    {
+        if (_undoDensity is not { } undo) return;
+        _undoDensity = null;
+        undo();
+        OnPropertyChanged(nameof(CanUndoDensity));
+        SyncPresentation();
+        AppearanceValueCommitted?.Invoke();
+    }
+
+    public string SizeSummaryText =>
+        $"{_localize("Settings.TextSize.Title")} {TextSizeValueText} · {LayoutDensityValueText}";
+
     public string LayoutDensityText => GetLayoutDensityDisplayName(LayoutDensity);
 
     public IReadOnlyList<SettingsOption> AvailableLayoutDensityOptions
     {
         get
         {
-            if (_cachedLayoutDensityNames is null)
-            {
-                string[] keys =
-                [
-                    "Settings.Density.Compact",
-                    "Settings.Density.Relaxed",
-                    "Settings.Density.Custom",
-                    "Settings.Density.Standard"
-                ];
-                var names = new Dictionary<string, string>(StringComparer.Ordinal);
-                foreach (string key in keys)
-                {
-                    names[key] = _localize(key);
-                }
-
-                _cachedLayoutDensityNames = LayoutDensities
-                    .Select(density => density switch
-                    {
-                        LayoutDensityKinds.Compact => names["Settings.Density.Compact"],
-                        LayoutDensityKinds.Relaxed => names["Settings.Density.Relaxed"],
-                        LayoutDensityKinds.Custom => names["Settings.Density.Custom"],
-                        _ => names["Settings.Density.Standard"]
-                    })
-                    .ToArray();
-            }
+            _cachedLayoutDensityNames ??= LayoutDensities.Select(GetLayoutDensityDisplayName).ToArray();
 
             var options = new SettingsOption[LayoutDensities.Length];
             for (int index = 0; index < LayoutDensities.Length; index++)
@@ -1201,6 +1263,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             _layoutDensityScale = value;
             OnPropertyChanged(nameof(LayoutDensityScale));
             OnPropertyChanged(nameof(LayoutDensityValueText));
+            OnPropertyChanged(nameof(SizeSummaryText));
             if (_isSyncingPresentation)
             {
                 return;
@@ -1234,6 +1297,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             _textSize = value;
             OnPropertyChanged(nameof(TextSize));
             OnPropertyChanged(nameof(TextSizeValueText));
+            OnPropertyChanged(nameof(SizeSummaryText));
             if (_isSyncingPresentation)
             {
                 return;
@@ -1252,7 +1316,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
     }
 
     public string TextSizeValueText =>
-        $"{_textSize.ToString("0.#", CultureInfo.CurrentCulture)}pt";
+        $"{_textSize.ToString("0.#", CultureInfo.CurrentCulture)}px";
 
     public double IconSize
     {
@@ -1267,6 +1331,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             _iconSize = value;
             OnPropertyChanged(nameof(IconSize));
             OnPropertyChanged(nameof(IconSizeValueText));
+            OnPropertyChanged(nameof(SizeSummaryText));
             if (_isSyncingPresentation)
             {
                 return;
@@ -1332,6 +1397,8 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
     public string FileNameWidthValueText =>
         $"{Math.Round(_fileNameWidthScale * 100):0}%";
 
+    public bool ShowFileNameWidth => FileNameLineCount != LayoutDensityKinds.HiddenFileNameLineCount;
+
     public int FileNameLineCount
     {
         get => _fileNameLineCount;
@@ -1342,6 +1409,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             {
                 return;
             }
+            OnPropertyChanged(nameof(ShowFileNameWidth));
 
             if (_isSyncingPresentation)
             {
@@ -1453,6 +1521,68 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             OnPropertyChanged(nameof(WindowChromeSummaryText));
             AppearanceValueCommitted?.Invoke();
         }
+    }
+
+    private TitleTextSettings _titleText = new(WidgetLayoutOptions.Left, 0, 1);
+
+    public IReadOnlyList<SettingsOption> TitleAlignments => new SettingsOption[]
+    {
+        new(WidgetLayoutOptions.Left, _localize("Settings.Caption.Left")),
+        new(WidgetLayoutOptions.Center, _localize("Settings.Caption.Center")),
+        new(WidgetLayoutOptions.Right, _localize("Settings.Caption.Right"))
+    };
+
+    public IReadOnlyList<SettingsOption> TitleFonts =>
+        Enumerable.Range(WidgetLayoutOptions.MinimumFontSize,
+                WidgetLayoutOptions.MaximumFontSize - WidgetLayoutOptions.MinimumFontSize + 1)
+            .Select(size => new SettingsOption((double)size, $"{size} px"))
+            .Prepend(new SettingsOption(0d, _localize("Settings.Capsule.ExpansionDirection.Auto")))
+            .ToArray();
+
+    public int TitleAlignmentIndex
+    {
+        get => TitleAlignment switch { WidgetLayoutOptions.Center => 1, WidgetLayoutOptions.Right => 2, _ => 0 };
+        set
+        {
+            if (value is < 0 or > 2) return;
+            TitleAlignment = value switch { 1 => WidgetLayoutOptions.Center, 2 => WidgetLayoutOptions.Right,
+                _ => WidgetLayoutOptions.Left };
+        }
+    }
+
+    public string TitleAlignment
+    {
+        get => _titleText.Alignment;
+        set => UpdateTitleText(_titleText with { Alignment = value });
+    }
+
+    public double TitleFont
+    {
+        get => _titleText.FontSize;
+        set => UpdateTitleText(_titleText with { FontSize = value });
+    }
+
+    public double TitleAlpha
+    {
+        get => Math.Round(_titleText.Opacity * 100);
+        set => UpdateTitleText(_titleText with { Opacity = value / 100 });
+    }
+
+    public string TitleAlphaText => $"{TitleAlpha:0}%";
+
+    private void UpdateTitleText(TitleTextSettings value)
+    {
+        value = value.Normalized();
+        if (_titleText == value) return;
+        _titleText = value;
+        OnPropertyChanged(nameof(TitleAlignment));
+        OnPropertyChanged(nameof(TitleAlignmentIndex));
+        OnPropertyChanged(nameof(TitleFont));
+        OnPropertyChanged(nameof(TitleAlpha));
+        OnPropertyChanged(nameof(TitleAlphaText));
+        if (_isSyncingPresentation) return;
+        _settings.SetTitleText(value);
+        AppearanceValueCommitted?.Invoke();
     }
 
     public string TitleIconModeText => GetTitleIconModeDisplayName(TitleIconMode);
@@ -1794,7 +1924,8 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
         _isSyncingPresentation = true;
         try
         {
-            _settings.ApplyLayoutDensityPreset(preset);
+            _undoDensity = _settings.ApplyLayoutDensityPreset(preset);
+            OnPropertyChanged(nameof(CanUndoDensity));
             AppearanceDensitySettings snapshot = _settings.ReadDensity();
             IconSize = snapshot.IconSize;
             TextSize = snapshot.TextSize;
@@ -1802,6 +1933,8 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             HorizontalSpacingScale = snapshot.HorizontalSpacingScale;
             VerticalSpacingScale = snapshot.VerticalSpacingScale;
             FileNameWidthScale = snapshot.FileNameWidthScale;
+            FileNameLineCount = snapshot.FileNameLineCount;
+            RefreshFileIcons();
         }
         finally
         {
@@ -1819,7 +1952,13 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             return;
         }
 
+        if (_undoDensity is not null)
+        {
+            _undoDensity = null;
+            OnPropertyChanged(nameof(CanUndoDensity));
+        }
         _settings.MarkLayoutDensityCustom();
+        if (_settings.ReadFileProfile() is null) RefreshFileIcons();
         if (SetProperty(
                 ref _layoutDensity,
                 LayoutDensityKinds.Custom,
@@ -1881,6 +2020,9 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
         {
             LayoutDensityKinds.Compact => _localize("Settings.Density.Compact"),
             LayoutDensityKinds.Relaxed => _localize("Settings.Density.Relaxed"),
+            LayoutDensityKinds.DesktopSmall => _localize("Settings.Density.DesktopSmall"),
+            LayoutDensityKinds.DesktopMedium => _localize("Settings.Density.DesktopMedium"),
+            LayoutDensityKinds.DesktopLarge => _localize("Settings.Density.DesktopLarge"),
             LayoutDensityKinds.Custom => _localize("Settings.Density.Custom"),
             _ => _localize("Settings.Density.Standard")
         };
@@ -1971,6 +2113,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             MaterialType = material.MaterialType;
             WidgetTransparency = 1.0 - material.Opacity;
             MaterialIntensity = material.MaterialIntensity;
+            MicaSource = material.MicaSource;
             CornerPreference = material.CornerPreference;
             BorderColorMode = material.BorderColorMode;
             BorderStyle = material.BorderStyle;
@@ -2000,10 +2143,12 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             VerticalSpacingScale = density.VerticalSpacingScale;
             FileNameWidthScale = density.FileNameWidthScale;
             FileNameLineCount = density.FileNameLineCount;
+            RefreshFileIcons();
 
             DefaultWidth = windowChrome.DefaultWidgetWidth;
             DefaultHeight = windowChrome.DefaultWidgetHeight;
             TitleIconMode = windowChrome.WidgetTitleIconMode;
+            UpdateTitleText(windowChrome.TitleText);
             DisplayChromeMode = windowChrome.DisplayWidgetChromeMode;
             InteractiveChromeMode = windowChrome.InteractiveWidgetChromeMode;
             OnPropertyChanged(nameof(WindowChromeSummaryText));
@@ -2142,6 +2287,8 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             OnPropertyChanged(nameof(AvailableTrayIconStyleOptions));
             OnPropertyChanged(nameof(AvailableAccentColorSourceOptions));
             OnPropertyChanged(nameof(AvailableMaterialTypeOptions));
+            OnPropertyChanged(nameof(MicaSourceOptions));
+            OnPropertyChanged(nameof(MicaSource));
             OnPropertyChanged(nameof(AvailableForegroundModeOptions));
             OnPropertyChanged(nameof(AvailableWidgetBackgroundModeOptions));
             OnPropertyChanged(nameof(AvailableWidgetBackgroundUnifiedFitOptions));
@@ -2150,11 +2297,14 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             OnPropertyChanged(nameof(AvailableBorderStyleOptions));
             OnPropertyChanged(nameof(AvailableCornerPreferenceOptions));
             OnPropertyChanged(nameof(AvailableLayoutDensityOptions));
+            OnPropertyChanged(nameof(FilePresets));
             OnPropertyChanged(nameof(AvailableFileNameLineCountOptions));
             OnPropertyChanged(nameof(AvailableAnimationEffectOptions));
             OnPropertyChanged(nameof(AvailableAnimationSpeedOptions));
             OnPropertyChanged(nameof(AvailableAnimationSlideDirectionOptions));
             OnPropertyChanged(nameof(AvailableAnimationEasingIntensityOptions));
+            OnPropertyChanged(nameof(TitleAlignments));
+            OnPropertyChanged(nameof(TitleFonts));
             OnPropertyChanged(nameof(AvailableTitleIconModeOptions));
             OnPropertyChanged(nameof(AvailableDisplayChromeModeOptions));
             OnPropertyChanged(nameof(AvailableInteractiveChromeModeOptions));
@@ -2183,6 +2333,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             OnPropertyChanged(nameof(TrayIconStyle));
             OnPropertyChanged(nameof(AccentColorSource));
             OnPropertyChanged(nameof(MaterialType));
+            OnPropertyChanged(nameof(SelectedMaterial));
             OnPropertyChanged(nameof(ForegroundMode));
             OnPropertyChanged(nameof(WidgetBackgroundMode));
             OnPropertyChanged(nameof(WidgetBackgroundUnifiedFit));
@@ -2191,6 +2342,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             OnPropertyChanged(nameof(CornerPreference));
             OnPropertyChanged(nameof(LayoutDensity));
             OnPropertyChanged(nameof(FileNameLineCount));
+            OnPropertyChanged(nameof(ShowFileNameWidth));
             OnPropertyChanged(nameof(AnimationEffect));
             OnPropertyChanged(nameof(AnimationSpeed));
             OnPropertyChanged(nameof(AnimationSlideDirection));
@@ -2214,6 +2366,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
         OnPropertyChanged(nameof(LayoutDensityText));
         OnPropertyChanged(nameof(AnimationSummaryText));
         OnPropertyChanged(nameof(TitleIconModeText));
+        OnPropertyChanged(nameof(SizeSummaryText));
         OnPropertyChanged(nameof(BackgroundImageDescriptionText));
         OnPropertyChanged(nameof(MaterialSummaryText));
         OnPropertyChanged(nameof(BorderSummaryText));

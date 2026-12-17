@@ -25,7 +25,8 @@ internal enum NonVisionSendDecision
 {
     Cancel = 0,
     Proceed = 1,
-    OpenAiSettings = 2
+    OpenAiSettings = 2,
+    StructureOnly = 3
 }
 
 internal readonly record struct StudioVisionGuidanceEvaluation(
@@ -199,7 +200,7 @@ internal static class StudioReferenceImageStripBuilder
             ApiKey: string.Empty,
             Region: defaultRegion,
             PlanTier: "pro",
-            Enabled: !preset.RequiresApiKey,
+            Enabled: false,
             CustomEndpoint: string.Empty,
             CustomModel: string.Empty,
             ThinkingMode: "auto",
@@ -208,21 +209,6 @@ internal static class StudioReferenceImageStripBuilder
             VisionSupportMode: wire,
             DiscoveredVisionModels: null,
             UserEnabledVisionModels: null);
-    }
-
-    internal static void ApplyVisionCapableModelSwitch(
-        AiVisionCapableModelOption option,
-        CustomWidgetStudioPreferencesStore prefs,
-        CustomWidgetAiCredentialStore credStore)
-    {
-        ArgumentNullException.ThrowIfNull(option);
-        ArgumentNullException.ThrowIfNull(prefs);
-        ArgumentNullException.ThrowIfNull(credStore);
-
-        prefs.SetPreferredStudioChannel(CustomWidgetStudioPreferencesStore.ChannelDirect);
-        prefs.SetPreferredAiProviderId(option.ProviderId);
-        credStore.UpdateStudioSettings(option.ProviderId, customModel: option.Model);
-        DeskBoxAiService.Shared.ClearRouteFallbacks();
     }
 
     internal static void MergeRestoredDraftImages(
@@ -665,10 +651,9 @@ internal static class StudioReferenceImageStripBuilder
             {
                 AiVisionCapableModelOption singleOpt = eval.VisionOptions[0];
                 ToolTipService.SetToolTip(switchBtn, $"{singleOpt.ProviderDisplayName} · {singleOpt.Model}");
-                switchBtn.Click += (_, _) =>
+                switchBtn.Click += async (_, _) =>
                 {
-                    ApplyVisionCapableModelSwitch(singleOpt, shell.Preferences, CustomWidgetAiCredentialStore.Shared);
-                    shell.ChannelOnboarding.NotifyChannelSelectorsRefresh();
+                    if (!await shell.ChannelOnboarding.TrySwitchModelAsync(singleOpt.ProviderId, singleOpt.Model)) return;
                     refreshComposerSection();
                 };
             }
@@ -683,10 +668,9 @@ internal static class StudioReferenceImageStripBuilder
                         Text = $"{captured.ProviderDisplayName} · {captured.Model}",
                         Icon = new FontIcon { Glyph = "\uE8B9" }
                     };
-                    item.Click += (_, _) =>
+                    item.Click += async (_, _) =>
                     {
-                        ApplyVisionCapableModelSwitch(captured, shell.Preferences, CustomWidgetAiCredentialStore.Shared);
-                        shell.ChannelOnboarding.NotifyChannelSelectorsRefresh();
+                        if (!await shell.ChannelOnboarding.TrySwitchModelAsync(captured.ProviderId, captured.Model)) return;
                         refreshComposerSection();
                     };
                     flyout.Items.Add(item);
@@ -1098,12 +1082,27 @@ internal static class StudioReferenceImageStripBuilder
                 dialog.Style = dialogStyle;
             }
 
+            var structure = new CheckBox
+            {
+                Content = new TextBlock { Text = loc.T("CustomWidget.Workshop.Image.StructureOnly"),
+                    TextWrapping = TextWrapping.Wrap, MaxWidth = 400 }
+            };
+            dialog.Content = new StackPanel { Spacing = 10, Children = { bodyText, structure } };
+            string primary = dialog.PrimaryButtonText;
+            string secondary = dialog.SecondaryButtonText;
+            structure.Click += (_,_) =>
+            {
+                dialog.PrimaryButtonText = structure.IsChecked == true ? loc.T("CustomWidget.Workshop.Image.SendStructure") : primary;
+                dialog.SecondaryButtonText = structure.IsChecked == true ? string.Empty : secondary;
+            };
             ContentDialogResult choice = await dialog.ShowAsync();
             if (choice == ContentDialogResult.Primary)
             {
+                if (structure.IsChecked == true) return NonVisionSendDecision.StructureOnly;
                 if (primaryVisionOpt is not null)
                 {
-                    ApplyVisionCapableModelSwitch(primaryVisionOpt, shell.Preferences, CustomWidgetAiCredentialStore.Shared);
+                    if (!await shell.ChannelOnboarding.TrySwitchModelAsync(primaryVisionOpt.ProviderId, primaryVisionOpt.Model))
+                        return NonVisionSendDecision.Cancel;
                 }
                 else
                 {

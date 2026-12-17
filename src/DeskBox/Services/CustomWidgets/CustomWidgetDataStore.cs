@@ -237,7 +237,7 @@ internal sealed partial class CustomWidgetStoreJsonContext : JsonSerializerConte
 /// <item><c>attachments\</c>: Managed file copies when drop mode is <c>copy</c>.</item>
 /// </list>
 /// </summary>
-public sealed class CustomWidgetDataStore
+public sealed partial class CustomWidgetDataStore
 {
     public const string SubdirectoryName = "custom-widgets";
     public const string ManifestFileName = "manifest.json";
@@ -416,69 +416,21 @@ public sealed class CustomWidgetDataStore
     public async Task<string> ReadOrCreateManifestJsonAsync(
         string defaultTemplateId = CustomWidgetTemplates.SystemPulseTemplateId,
         CustomWidgetRemoteCatalogService? catalogOverride = null,
-        bool createIfMissing = true)
+        bool createIfMissing = true,
+        bool applyOfficialUpdates = true)
     {
         await _gate.WaitAsync();
         try
         {
+            bool recovered = applyOfficialUpdates && RecoverInterruptedRelease();
             if (File.Exists(_manifestPath))
             {
                 string existing = await File.ReadAllTextAsync(_manifestPath).ConfigureAwait(false);
                 if (!string.IsNullOrWhiteSpace(existing))
                 {
-                    if (CustomWidgetManifestMetadataStamper.ShouldAllowAutomaticOfficialUpgrade(existing))
-                    {
-                        if (TryResolveNewerBuiltInBundle(existing, out CustomWidgetTemplateBundle? newerBuiltIn) &&
-                            newerBuiltIn is not null)
-                        {
-                            string stampedBuiltIn = CustomWidgetManifestMetadataStamper.StampProvenance(
-                                newerBuiltIn.ManifestJson,
-                                origin: CustomWidgetOriginKinds.Official,
-                                isCustomized: false);
-                            CustomWidgetStorageFileOps.ReplaceTextFileAtomically(_manifestPath, stampedBuiltIn);
-                            CustomWidgetLocaleCatalog.WriteOrDeleteDirectoryAtomically(newerBuiltIn.Locales, _localesDirectory);
-                            WriteOrDeleteSidecarNoLock(_logicJsPath, newerBuiltIn.LogicJs, MaxLogicJsBytes, "logic.js");
-                            CustomWidgetTrustStore.Shared.RecordExecutableSurfaceAfterWrite(
-                                WidgetId,
-                                stampedBuiltIn,
-                                newerBuiltIn.LogicJs,
-                                trustedLocalAuthoring: false,
-                                preserveTrustedAuthoringOnExternalWrite: true);
-                            existing = stampedBuiltIn;
-                        }
-
-                        CustomWidgetRemoteCatalogService effectiveCatalog =
-                            catalogOverride ?? CustomWidgetRemoteCatalogService.Shared;
-                        if (effectiveCatalog.TryResolveNewerOfficialBundle(
-                                existing,
-                                out CustomWidgetTemplateBundle? remoteOtaBundle) &&
-                            remoteOtaBundle is not null &&
-                            !string.IsNullOrWhiteSpace(remoteOtaBundle.ManifestJson))
-                        {
-                            string localizedOtaJson = CustomWidgetTemplates.ApplyCultureSpecificOfficialTemplateDefaults(
-                                remoteOtaBundle.Id,
-                                remoteOtaBundle.ManifestJson);
-                            string stampedRemote = CustomWidgetManifestMetadataStamper.StampProvenance(
-                                localizedOtaJson,
-                                origin: CustomWidgetOriginKinds.Official,
-                                isCustomized: false);
-                            CustomWidgetStorageFileOps.ReplaceTextFileAtomically(_manifestPath, stampedRemote);
-                            CustomWidgetLocaleCatalog.WriteOrDeleteDirectoryAtomically(remoteOtaBundle.Locales, _localesDirectory);
-                            WriteOrDeleteSidecarNoLock(_logicJsPath, remoteOtaBundle.LogicJs, MaxLogicJsBytes, "logic.js");
-
-                            // Signed Official OTA preserves official baseline trust while revoking
-                            // any explicit privileged overrides (e.g. CommandExecution) if surface changed.
-                            CustomWidgetTrustStore.Shared.RecordExecutableSurfaceAfterWrite(
-                                WidgetId,
-                                stampedRemote,
-                                remoteOtaBundle.LogicJs,
-                                trustedLocalAuthoring: false,
-                                preserveTrustedAuthoringOnExternalWrite: true);
-
-                            return stampedRemote;
-                        }
-                    }
-
+                    if (applyOfficialUpdates && !recovered)
+                        return await TryUpgradeOfficialAsync(existing,catalogOverride ?? CustomWidgetRemoteCatalogService.Shared)
+                            .ConfigureAwait(false);
                     return existing;
                 }
             }
@@ -488,17 +440,12 @@ public sealed class CustomWidgetDataStore
                 return string.Empty;
             }
 
-            CustomWidgetTemplateBundle bundle =
-                catalogOverride is not null &&
-                catalogOverride.TryGetRemoteTemplateBundle(defaultTemplateId, out CustomWidgetTemplateBundle? overrideBundle) &&
-                overrideBundle is not null
-                    ? overrideBundle with
-                    {
-                        ManifestJson = CustomWidgetTemplates.ApplyCultureSpecificOfficialTemplateDefaults(
-                            defaultTemplateId,
-                            overrideBundle.ManifestJson)
-                    }
-                    : CustomWidgetTemplates.ResolveEffectiveTemplateBundle(defaultTemplateId);
+            var catalog = catalogOverride ?? CustomWidgetRemoteCatalogService.Shared;
+            var (resolved, _) = await catalog.ResolveInstallationAsync(defaultTemplateId).ConfigureAwait(false);
+            CustomWidgetTemplateBundle bundle = resolved ?? throw new InvalidDataException(
+                Localized.Format("CustomWidget.Protocol.TemplateNotFoundFormat", defaultTemplateId));
+            if (_useSharedSaveRelay && (catalogOverride is null || ReferenceEquals(catalogOverride,CustomWidgetRemoteCatalogService.Shared)))
+                WidgetRemix.Remember(bundle);
             string templateJson = CustomWidgetManifestMetadataStamper.StampProvenance(
                 bundle.ManifestJson,
                 origin: CustomWidgetOriginKinds.Official,
@@ -513,6 +460,7 @@ public sealed class CustomWidgetDataStore
             {
                 CustomWidgetStorageFileOps.ReplaceTextFileAtomically(_logicJsPath, bundle.LogicJs);
             }
+            RecordInitialInstallation(templateJson, bundle.LogicJs, bundle.Locales);
             return templateJson;
         }
         finally
@@ -600,7 +548,10 @@ public sealed class CustomWidgetDataStore
         try
         {
             Directory.CreateDirectory(_widgetDirectory);
+            RecoverInterruptedRelease();
+            bool initial = !File.Exists(_manifestPath);
             CustomWidgetStorageFileOps.ReplaceTextFileAtomically(_manifestPath, manifestJson);
+            if (initial) RecordInitialInstallation(manifestJson, null, null);
         }
         finally
         {
@@ -702,6 +653,8 @@ public sealed class CustomWidgetDataStore
         try
         {
             Directory.CreateDirectory(_widgetDirectory);
+            RecoverInterruptedRelease();
+            bool initial = !File.Exists(_manifestPath);
             if (updateLogicJs)
             {
                 WriteOrDeleteSidecarNoLock(_logicJsPath, logicJs, MaxLogicJsBytes, "logic.js");
@@ -723,6 +676,8 @@ public sealed class CustomWidgetDataStore
             }
 
             CustomWidgetStorageFileOps.ReplaceTextFileAtomically(_manifestPath, manifestJson);
+            if (initial && updateLogicJs && updateLocales)
+                RecordInitialInstallation(manifestJson, logicJs, locales);
         }
         finally
         {
@@ -1574,35 +1529,12 @@ public sealed class CustomWidgetDataStore
 
         if (sanitized.Length == 0 ||
             sanitized is "." or ".." ||
-            IsWindowsReservedDeviceFileName(sanitized))
+            StorageFileNamePolicy.IsWindowsReservedDeviceFileName(sanitized))
         {
             return "invalid_" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(raw)))[..16];
         }
 
         return sanitized;
-    }
-
-    private static bool IsWindowsReservedDeviceFileName(string fileName)
-    {
-        int dotIndex = fileName.IndexOf('.');
-        ReadOnlySpan<char> stem = (dotIndex >= 0 ? fileName.AsSpan(0, dotIndex) : fileName.AsSpan()).Trim();
-        if (stem.Equals("CON", StringComparison.OrdinalIgnoreCase) ||
-            stem.Equals("PRN", StringComparison.OrdinalIgnoreCase) ||
-            stem.Equals("AUX", StringComparison.OrdinalIgnoreCase) ||
-            stem.Equals("NUL", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        if (stem.Length == 4 &&
-            (stem.StartsWith("COM", StringComparison.OrdinalIgnoreCase) ||
-             stem.StartsWith("LPT", StringComparison.OrdinalIgnoreCase)) &&
-            stem[3] is >= '0' and <= '9')
-        {
-            return true;
-        }
-
-        return false;
     }
 
     internal static CustomWidgetStorePayload ParseStorePayloadElement(JsonElement root)

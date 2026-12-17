@@ -264,7 +264,15 @@ public sealed partial class CustomWidgetNativeRenderer
             hostBorderThickness: CardBorderThickness,
             hostRestBackground: ResolveCardBackground(resolvedTone),
             hostHoverBackground: SubtleHoverBrush,
-            hostBorderBrush: CardStrokeBrush);
+            hostBorderBrush: CardStrokeBrush,
+            isolatedLayout: _viewModel.PreviewRuntime is not null);
+
+        if (_viewModel.PreviewRuntime is { } trial)
+        {
+            // Measure the real card with empty state and vector artwork, never mount a Shell drop target.
+            trial.IsolatedVisuals.Add(spec.Id ?? spec.Type);
+            return card;
+        }
 
         if (_currentPopoverBuildOwner is { } popoverOwner)
         {

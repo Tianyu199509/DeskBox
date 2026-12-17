@@ -52,7 +52,7 @@ public sealed class ShowDesktopLayerBehaviorTests(ITestOutputHelper output)
         Assert.True(WidgetLayerService.PlaceAboveShowDesktopHost(widget.Handle, host.Handle, false));
         Assert.True(Above(widget.Handle, host.Handle));
         Assert.True(Above(overlay.Handle, widget.Handle));
-        Assert.True(WidgetLayerService.WasLiftedForShowDesktop(widget.Handle));
+        Assert.True(Win32Helper.IsWindowTopMost(widget.Handle));
         Assert.True(WidgetLayerService.PlaceAboveShowDesktopHost(overlay.Handle, host.Handle, false));
         Assert.False(WidgetLayerService.PlaceAboveShowDesktopHost(hidden.Handle, host.Handle, false));
         Assert.False(Win32Helper.IsWindowVisible(hidden.Handle));
@@ -147,7 +147,7 @@ public sealed class ShowDesktopLayerBehaviorTests(ITestOutputHelper output)
 
             Win32Helper.ClearWindowTopMost(host.Handle);
             Observe();
-            Assert.False(WidgetLayerService.WasLiftedForShowDesktop(widget.Handle));
+            Assert.Null(WidgetLayerService.ReleaseShowDesktopLifts());
             Assert.False(Win32Helper.IsWindowTopMost(widget.Handle));
             Assert.True(Above(widget.Handle, host.Handle));
             Assert.True(Win32Helper.IsWindowVisible(widget.Handle));
@@ -178,6 +178,197 @@ public sealed class ShowDesktopLayerBehaviorTests(ITestOutputHelper output)
         Assert.False(Win32Helper.IsWindowTopMost(widget.Handle));
         Assert.Contains("orderBefore=below orderAfter=above action=place", Assert.Single(log));
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NormalDesktopReorderRepairsAllSevenPeersAfterDynamicInteraction(bool clickedAbove)
+    {
+        using var host = new TestWindow();
+        using var view = new TestWindow(parent: host.Handle);
+        using var first = new TestWindow();
+        using var second = new TestWindow();
+        using var third = new TestWindow();
+        using var fourth = new TestWindow();
+        using var fifth = new TestWindow();
+        using var sixth = new TestWindow();
+        using var clicked = new TestWindow();
+        using var app = new TestWindow();
+        ShowDesktopWidget[] widgets = [new(clicked.Handle, true), new(sixth.Handle, true),
+            new(fifth.Handle, true), new(fourth.Handle, true), new(third.Handle, true),
+            new(second.Handle, true), new(first.Handle, true)];
+        var session = new ShowDesktopLayerSession();
+        var log = new List<string>();
+        // The foreground callback sees an intact group. Explorer then moves
+        // the normal-band host above the detached peers without minimizing them.
+        session.Observe(view.Handle, host.Handle, () => widgets, "foreground", log.Add);
+        PlaceAfter(host.Handle, clickedAbove ? clicked.Handle : app.Handle);
+        Assert.True(Above(host.Handle, sixth.Handle));
+        Assert.Equal(clickedAbove, Above(clicked.Handle, host.Handle));
+        Assert.False(Win32Helper.IsWindowTopMost(host.Handle));
+        session.Observe(view.Handle, host.Handle, () => widgets, "shell-settled", log.Add);
+
+        IntPtr previous = app.Handle;
+        foreach (var widget in widgets)
+        {
+            Assert.True(Above(previous, widget.Handle));
+            Assert.True(Above(widget.Handle, host.Handle));
+            Assert.False(Win32Helper.IsWindowTopMost(widget.Handle));
+            Assert.True(Win32Helper.IsWindowVisible(widget.Handle));
+            previous = widget.Handle;
+        }
+        int lines = log.Count;
+        session.Observe(view.Handle, host.Handle, () => widgets, "shell-settled", log.Add);
+        Assert.Equal(lines, log.Count);
+    }
+
+    [Fact]
+    public void ClickBetweenRoundsCanDetachTheGroupWithoutLosingAnyPeer()
+    {
+        using var host = new TestWindow();
+        using var view = new TestWindow(parent: host.Handle);
+        using var peer = new TestWindow();
+        using var clicked = new TestWindow();
+        using var app = new TestWindow();
+        var session = new ShowDesktopLayerSession();
+        bool leased = false;
+        void Observe(IntPtr foreground, string source) => session.Observe(view.Handle, foreground,
+            () => [new(clicked.Handle, true, leased), new(peer.Handle, true, leased)], source, output.WriteLine);
+
+        for (int round = 0; round < 3; round++)
+        {
+            PlaceAfter(host.Handle, app.Handle);
+            Observe(host.Handle, "shell-settled");
+            Assert.True(Above(app.Handle, clicked.Handle));
+            Assert.True(Above(clicked.Handle, peer.Handle));
+            Assert.True(Above(peer.Handle, host.Handle));
+            Assert.Equal(view.Handle, Owner(peer.Handle));
+            Assert.Equal(view.Handle, Owner(clicked.Handle));
+
+            // The next click raises both peers. A retained foreground HWND
+            // does not imply the other peers still have a desktop owner.
+            Assert.True(WidgetLayerService.BringGroupToNormalBandWithoutActivation(
+                [clicked.Handle, peer.Handle], "test-click"));
+            leased = true;
+            Observe(clicked.Handle, "foreground");
+            PlaceAfter(host.Handle, clicked.Handle);
+            Observe(clicked.Handle, "shell-settled");
+            Assert.True(Above(clicked.Handle, peer.Handle));
+            Assert.True(Above(peer.Handle, host.Handle));
+            Assert.Equal(IntPtr.Zero, Owner(peer.Handle));
+            Assert.Equal(IntPtr.Zero, Owner(clicked.Handle));
+            Assert.False(Win32Helper.IsWindowTopMost(peer.Handle));
+            leased = false;
+            PlaceAfter(app.Handle, Win32Helper.HWND_TOP);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NormalHostReturningBehindAnAppDoesNotStrandARepairedWidgetAboveIt(bool lateReorder)
+    {
+        using var widget = new TestWindow();
+        using var app = new TestWindow();
+        using var host = new TestWindow();
+        using var view = new TestWindow(parent: host.Handle);
+        var session = new ShowDesktopLayerSession();
+        void Observe(IntPtr foreground, string source) => session.Observe(view.Handle, foreground,
+            () => [new(widget.Handle, true)], source, output.WriteLine);
+        Observe(host.Handle, "foreground");
+        Assert.True(Above(widget.Handle, host.Handle));
+
+        if (lateReorder) Observe(app.Handle, "foreground");
+        PlaceAfter(host.Handle, app.Handle);
+        Observe(app.Handle, lateReorder ? "shell-settled" : "foreground");
+        Assert.True(Above(app.Handle, widget.Handle));
+        Assert.True(Above(widget.Handle, host.Handle));
+        Assert.False(Win32Helper.IsWindowTopMost(widget.Handle));
+    }
+
+    [Fact]
+    public void PromotedDesktopReturnsDetachedAndRestingPeersWithoutTakingAnotherTopmost()
+    {
+        using var rest = new TestWindow();
+        using var active = new TestWindow();
+        using var host = new TestWindow(topMost: true);
+        using var view = new TestWindow(parent: host.Handle);
+        using var overlay = new TestWindow(topMost: true);
+        var session = new ShowDesktopLayerSession();
+        ShowDesktopWidget[] widgets = [new(active.Handle, true, true), new(rest.Handle, true), new(overlay.Handle, true)];
+        void Observe(IntPtr foreground) => session.Observe(view.Handle, foreground, () => widgets,
+            "shell-settled", output.WriteLine);
+
+        Observe(host.Handle);
+        Assert.True(Above(overlay.Handle, active.Handle));
+        Assert.True(Above(active.Handle, rest.Handle));
+        Assert.True(Above(rest.Handle, host.Handle));
+        Assert.Equal(IntPtr.Zero, Owner(active.Handle));
+        Assert.Equal(view.Handle, Owner(rest.Handle));
+        Win32Helper.ClearWindowTopMost(host.Handle);
+        using var app = new TestWindow();
+        Observe(app.Handle);
+        Assert.True(Win32Helper.IsWindowTopMost(overlay.Handle));
+        Assert.False(Win32Helper.IsWindowTopMost(active.Handle));
+        Assert.False(Win32Helper.IsWindowTopMost(rest.Handle));
+        Assert.True(Above(app.Handle, rest.Handle));
+        Assert.True(Above(rest.Handle, host.Handle));
+        Assert.Equal(IntPtr.Zero, Owner(active.Handle));
+    }
+
+    [Fact]
+    public void LostHostReleasesOnlyTemporaryLiftsAndReplacementIsObserved()
+    {
+        using var widget = new TestWindow();
+        using var host = new TestWindow(topMost: true);
+        using var view = new TestWindow(parent: host.Handle);
+        using var overlay = new TestWindow(topMost: true);
+        var session = new ShowDesktopLayerSession();
+        void Observe(IntPtr desktop) => session.Observe(desktop, IntPtr.Zero,
+            () => [new(widget.Handle, true, true), new(overlay.Handle, true)], "shell-settled", output.WriteLine);
+        Observe(view.Handle);
+        Assert.True(Win32Helper.IsWindowTopMost(widget.Handle));
+        Observe(IntPtr.Zero);
+        Assert.False(Win32Helper.IsWindowTopMost(widget.Handle));
+        Assert.True(Win32Helper.IsWindowTopMost(overlay.Handle));
+        using var replacement = new TestWindow();
+        using var newView = new TestWindow(parent: replacement.Handle);
+        Observe(newView.Handle);
+        Assert.True(Above(widget.Handle, replacement.Handle));
+        Assert.False(Win32Helper.IsWindowTopMost(widget.Handle));
+    }
+
+    [Fact]
+    public void DetachedHiddenMinimizedAndTransitioningPeersAreNotShownOrReowned()
+    {
+        using var hidden = new TestWindow(visible: false);
+        using var minimized = new TestWindow();
+        using var animating = new TestWindow();
+        using var host = new TestWindow();
+        using var view = new TestWindow(parent: host.Handle);
+        Win32Helper.ShowWindow(minimized.Handle, 7);
+        var session = new ShowDesktopLayerSession();
+        void Observe(bool ready) => session.Observe(view.Handle, host.Handle,
+            () => [new(hidden.Handle, true), new(minimized.Handle, true), new(animating.Handle, ready)],
+            "shell-settled", output.WriteLine);
+        Observe(false);
+        Assert.True(Above(host.Handle, animating.Handle));
+        Assert.Equal(IntPtr.Zero, Owner(animating.Handle));
+        Observe(true);
+        Assert.True(Above(animating.Handle, host.Handle));
+        Assert.Equal(IntPtr.Zero, Owner(hidden.Handle));
+        Assert.Equal(IntPtr.Zero, Owner(minimized.Handle));
+        Assert.False(Win32Helper.IsWindowVisible(hidden.Handle));
+        Assert.NotEqual(0, MonitorAndBackdropInterop.IsIconic(minimized.Handle));
+    }
+
+    private static IntPtr Owner(IntPtr hwnd) =>
+        Win32Helper.GetWindowLongPtr(hwnd, Win32Helper.GWLP_HWNDPARENT);
+
+    private static void PlaceAfter(IntPtr hwnd, IntPtr anchor) =>
+        Assert.True(Win32Helper.SetWindowPos(hwnd, anchor, 0, 0, 0, 0,
+            Win32Helper.SWP_NOMOVE | Win32Helper.SWP_NOSIZE |
+            Win32Helper.SWP_NOACTIVATE | Win32Helper.SWP_NOOWNERZORDER));
 
     private static bool Above(IntPtr window, IntPtr other)
     {

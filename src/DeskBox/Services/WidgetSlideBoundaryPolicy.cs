@@ -128,11 +128,6 @@ public static class WidgetSlideBoundaryPolicy
         }
     }
 
-    public readonly record struct CrossingFadeDecision(
-        double StartOffset,
-        double EndOffset,
-        bool UseCrossingFade);
-
     public readonly record struct AdjacentDisplaySides(
         bool Left,
         bool Right,
@@ -311,33 +306,6 @@ public static class WidgetSlideBoundaryPolicy
         }
 
         return new AdjacentDisplaySides(left, right, up, down);
-    }
-
-    public static CrossingFadeDecision ResolveCrossingFade(
-        double unconfinedTravel,
-        double farEdge,
-        double nearEdge,
-        double workAreaEdge,
-        bool hasAdjacentDisplay)
-    {
-        if (!hasAdjacentDisplay || unconfinedTravel <= 0)
-        {
-            return new CrossingFadeDecision(0, 0, UseCrossingFade: false);
-        }
-
-        double start = Math.Max(0, Math.Abs(workAreaEdge - farEdge));
-        double end = Math.Max(start, Math.Abs(workAreaEdge - nearEdge));
-        end = Math.Min(end, unconfinedTravel);
-        start = Math.Min(start, end);
-
-        return new CrossingFadeDecision(start, end, UseCrossingFade: true);
-    }
-
-    public static bool HasAdjacentDisplayBeyondEdge(
-        RectInt32 currentOuterBounds,
-        string slideDirection)
-    {
-        return ProbeAdjacentDisplaySides(currentOuterBounds).HasAdjacentOn(slideDirection);
     }
 
     public static bool IsAdjacentOnSide(

@@ -1,0 +1,19 @@
+{
+  "revision": 2,
+  "templates": [
+    {"id": "todo-agenda", "category": "habits", "tags": ["日程", "待办", "agenda"], "sortOrder": 1, "minAppVersion": "1.6.2"},
+    {"id": "snippet-grid", "category": "tools", "tags": ["快捷", "工具", "shortcuts"], "sortOrder": 2, "minAppVersion": "1.6.2"},
+    {"id": "countdown", "category": "tools", "tags": ["倒数", "纪念日", "countdown"], "sortOrder": 3, "minAppVersion": "1.6.2"},
+    {"id": "hydration", "category": "habits", "tags": ["饮水", "喝水", "water"], "sortOrder": 4, "minAppVersion": "1.6.2"},
+    {"id": "pomodoro", "category": "habits", "tags": ["专注", "番茄钟", "timer"], "sortOrder": 5, "minAppVersion": "1.6.2"},
+    {"id": "focus-dial", "category": "habits", "tags": ["专注", "白噪音", "focus"], "sortOrder": 6, "minAppVersion": "1.6.2"},
+    {"id": "ai-inbox", "category": "ai", "tags": ["翻译", "写作", "translate"], "sortOrder": 7, "minAppVersion": "1.6.2"},
+    {"id": "weather-desk", "category": "live", "tags": ["天气", "weather"], "sortOrder": 8, "minAppVersion": "1.6.2"},
+    {"id": "news-rss", "category": "live", "tags": ["热点", "新闻", "RSS"], "sortOrder": 9, "minAppVersion": "1.6.2"},
+    {"id": "world-clock", "category": "tools", "tags": ["世界时钟", "时区", "clock"], "sortOrder": 10, "minAppVersion": "1.6.2"},
+    {"id": "dev-toolbox", "category": "tools", "tags": ["文本", "工具", "developer"], "sortOrder": 11, "minAppVersion": "1.6.2"},
+    {"id": "sys-pulse", "category": "live", "tags": ["系统监控", "CPU", "monitor"], "sortOrder": 12, "minAppVersion": "1.6.2"},
+    {"id": "ai-pulse", "category": "ai", "tags": ["AI 监控", "额度", "usage"], "sortOrder": 13, "minAppVersion": "1.6.2"},
+    {"id": "agent-hud", "category": "ai", "tags": ["进度", "Agent"], "sortOrder": 14, "minAppVersion": "1.6.2"}
+  ]
+}

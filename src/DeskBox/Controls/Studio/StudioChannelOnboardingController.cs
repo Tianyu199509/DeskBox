@@ -22,10 +22,9 @@ internal sealed class StudioChannelOnboardingController : IDisposable
 
     private DropDownButton? _activeChannelSelectorButton;
     private Action? _detachTourLayoutHandler;
-    private Button? _activeQuickSetupButton;
     private readonly List<Action> _channelSelectorRefreshers = [];
     private TeachingTip? _activeTourTeachingTip;
-    private McpConfigFormat _quickConnectFormat = McpConfigFormat.StandardJson;
+    private string? _quickConnectClient;
     private int _onboardingTourRunId;
     private OnboardingOverlayKind _activeOnboardingOverlayKind;
     private StudioAiChannelKind _activeStepTourChannel;
@@ -38,13 +37,11 @@ internal sealed class StudioChannelOnboardingController : IDisposable
     }
 
     internal DropDownButton? ActiveChannelSelectorButton { get => _activeChannelSelectorButton; set => _activeChannelSelectorButton = value; }
-    internal Button? ActiveQuickSetupButton { get => _activeQuickSetupButton; set => _activeQuickSetupButton = value; }
 
     internal void ResetUiDelegates()
     {
         _channelSelectorRefreshers.Clear();
         _activeChannelSelectorButton = null;
-        _activeQuickSetupButton = null;
     }
 
     internal bool IsOnboardingActive => _activeOnboardingOverlayKind != OnboardingOverlayKind.None;
@@ -73,29 +70,16 @@ internal sealed class StudioChannelOnboardingController : IDisposable
             return;
         }
 
+        _pendingSelection?.Cancel();
         _shell.IsDialogOpen = true;
         try
         {
-            string? targetId = string.IsNullOrWhiteSpace(providerId)
-                ? (string.IsNullOrWhiteSpace(_prefs.PreferredAiProviderId) ? null : _prefs.PreferredAiProviderId)
-                : providerId;
-            string? savedProvider = await CustomWidgetAiConfigDialogHelper.ShowAsync(
-                _shell.ShellRootGrid.XamlRoot,
-                StudioUiPrimitives.GetStudioExplicitTheme(_shell),
-                _loc,
-                targetId,
-                hideThinkingOption: false);
-            if (string.IsNullOrWhiteSpace(savedProvider))
+            if (!await CustomWidgetAiConfigDialogHelper.ConfigureWorkshopAsync(
+                    _shell.ShellRootGrid.XamlRoot, StudioUiPrimitives.GetStudioExplicitTheme(_shell),
+                    _loc, _prefs, providerId))
             {
+                NotifyChannelSelectorsRefresh();
                 return;
-            }
-
-            CustomWidgetAiProviderPreset savedPreset = DeskBoxAiService.FindProviderPreset(savedProvider);
-            AiProviderCredentialEntry? entry = CustomWidgetAiCredentialStore.Shared.Get(savedProvider);
-            if (DeskBoxAiService.IsProviderConfigured(savedPreset, entry))
-            {
-                _prefs.SetPreferredStudioChannel(CustomWidgetStudioPreferencesStore.ChannelDirect);
-                _prefs.SetPreferredAiProviderId(savedProvider);
             }
 
             onSaved?.Invoke();
@@ -110,7 +94,7 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                 {
                     if (_shell.StageViewport.CanMountOrUpdatePreviewInPlace)
                     {
-                        _shell.ComposerBuilder.RefreshActiveComposerCapabilityChrome();
+                        _shell.ComposerBuilder.RefreshActiveComposerImagesChrome();
                         _shell.ChatPanel.RefreshInPlaceGenerationChrome(refreshStream: false);
                     }
                     else
@@ -177,29 +161,9 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                 if (supportsVision)
                 {
                     fullTip = $"{fullTip} · {_loc.T("CustomWidget.AiConfig.VisionBadgeTooltip")}";
-                    var contentRow = new StackPanel
-                    {
-                        Orientation = Orientation.Horizontal,
-                        Spacing = 5,
-                        VerticalAlignment = VerticalAlignment.Center
-                    };
-                    contentRow.Children.Add(StudioUiPrimitives.CreateSmallIconLabel("\uE945", baseLabel));
-                    var visionBadge = new FontIcon
-                    {
-                        Glyph = "\uE8B9",
-                        FontSize = 11,
-                        Foreground = StudioUiPrimitives.ThemeBrush(_shell, "AccentTextFillColorPrimaryBrush"),
-                        VerticalAlignment = VerticalAlignment.Center
-                    };
-                    ToolTipService.SetToolTip(visionBadge, _loc.T("CustomWidget.AiConfig.VisionBadgeTooltip"));
-                    contentRow.Children.Add(visionBadge);
-                    button.Content = contentRow;
                 }
-                else
-                {
-                    button.Content = StudioUiPrimitives.CreateSmallIconLabel("\uE945", baseLabel);
-                }
-                ToolTipService.SetToolTip(button, fullTip);
+            button.Content = StudioUiPrimitives.CreateSmallIconLabel("\uE945", baseLabel);
+            ToolTipService.SetToolTip(button, fullTip);
                 AutomationProperties.SetName(button, fullTip);
             }
             else
@@ -299,12 +263,7 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                         {
                             ToolTipService.SetToolTip(item, _loc.T("CustomWidget.AiConfig.VisionBadgeTooltip"));
                         }
-                        item.Click += (_, _) =>
-                        {
-                            _prefs.SetPreferredStudioChannel(CustomWidgetStudioPreferencesStore.ChannelDirect);
-                            _prefs.SetPreferredAiProviderId(captured.Id);
-                            NotifyChannelSelectorsRefresh();
-                        };
+                        item.Click += async (_, _) => await TrySwitchModelAsync(captured.Id);
                         flyout.Items.Add(item);
                     }
 
@@ -323,7 +282,7 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                         {
                             if (seenModels.Add(m))
                             {
-                                AddModelChoiceItem(modelSub, activePreset, m, activeResolved.Model, _loc, NotifyChannelSelectorsRefresh);
+                                AddModelChoiceItem(modelSub, activePreset, m, activeResolved.Model, _loc);
                             }
                         }
                         modelSub.Items.Add(new MenuFlyoutSeparator());
@@ -416,14 +375,8 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                                 IsChecked = currentThinking == capturedMode,
                                 IsEnabled = !lockedReasoningOnly
                             };
-                            thinkingRadio.Click += (_, _) =>
-                            {
-                                CustomWidgetAiCredentialStore.Shared.UpdateStudioSettings(
-                                    activePreset.Id,
-                                    thinkingMode: DeskBoxAiService.ToThinkingWireValue(capturedMode));
-                                DeskBoxAiService.Shared.ClearRouteFallbacks();
-                                NotifyChannelSelectorsRefresh();
-                            };
+                            thinkingRadio.Click += async (_, _) => await TrySwitchModelAsync(
+                                activePreset.Id, thinking: DeskBoxAiService.ToThinkingWireValue(capturedMode));
                             thinkingSub.Items.Add(thinkingRadio);
                         }
                         flyout.Items.Add(thinkingSub);
@@ -514,6 +467,10 @@ internal sealed class StudioChannelOnboardingController : IDisposable
             }
             else if (activeChannel == StudioAiChannelKind.AgentMcp)
             {
+                var setup = new MenuFlyoutItem { Text = _loc.T("CustomWidget.Workshop.Composer.QuickSetupMcp"), Icon = new FontIcon { Glyph = "\uE943" } };
+                setup.Click+=(_,_)=>_=StudioUiPrimitives.SafeInvokeAsync(_shell,"SetupMcp",
+                    ()=>ShowAgentMcpQuickConnectDialogAsync(NotifyChannelSelectorsRefresh));
+                flyout.Items.Add(setup);
                 ConnectedMcpClientInfo? lastClient = DeskBoxAgentBridgeServer.LastMcpClient;
                 flyout.Items.Add(new MenuFlyoutItem
                 {
@@ -524,28 +481,6 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                     Icon = new FontIcon { Glyph = lastClient is not null ? "\uE73E" : "\uE943" }
                 });
                 flyout.Items.Add(new MenuFlyoutSeparator());
-
-                if (CustomWidgetAgentConnectorService.TryFindCursorExecutable() is not null)
-                {
-                    var installCursorItem = new MenuFlyoutItem
-                    {
-                        Text = _loc.T("CustomWidget.Workshop.Composer.InstallCursorMcp"),
-                        Icon = new FontIcon { Glyph = "\uE8A7" }
-                    };
-                    installCursorItem.Click += (_, _) => CustomWidgetAgentConnectorService.TryLaunchMcpInstallDeepLink("cursor");
-                    flyout.Items.Add(installCursorItem);
-                }
-
-                if (CustomWidgetAgentConnectorService.TryFindVsCodeExecutable() is not null)
-                {
-                    var installVsCodeItem = new MenuFlyoutItem
-                    {
-                        Text = _loc.T("CustomWidget.Workshop.Composer.InstallVsCodeMcp"),
-                        Icon = new FontIcon { Glyph = "\uE8A7" }
-                    };
-                    installVsCodeItem.Click += (_, _) => CustomWidgetAgentConnectorService.TryLaunchMcpInstallDeepLink("vscode");
-                    flyout.Items.Add(installVsCodeItem);
-                }
 
                 IReadOnlyList<DetectedCodeEditorInfo> detectedEditors = CustomWidgetAgentConnectorService.DetectInstalledCodeEditors();
                 if (detectedEditors.Count > 0)
@@ -584,31 +519,7 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                     flyout.Items.Add(editorSub);
                 }
 
-                var copySetupPromptItem = new MenuFlyoutItem
-                {
-                    Text = _loc.T("CustomWidget.AgentHub.Playbook.CopyCreate"),
-                    Icon = new FontIcon { Glyph = "\uE8C8" }
-                };
-                copySetupPromptItem.Click += (_, _) => _shell.SetClipboardText(CustomWidgetAgentConnectorService.BuildMcpSetupPrompt(_loc.CurrentCultureName));
-                flyout.Items.Add(copySetupPromptItem);
 
-                var mcpConfigItem = new MenuFlyoutItem
-                {
-                    Text = _loc.T("CustomWidget.Workshop.Composer.ManageMcpClients"),
-                    Icon = new FontIcon { Glyph = "\uE943" }
-                };
-                mcpConfigItem.Click += async (_, _) =>
-                {
-                    try
-                    {
-                        await ShowAgentMcpQuickConnectDialogAsync(NotifyChannelSelectorsRefresh);
-                    }
-                    catch (Exception ex)
-                    {
-                        _hostBridge.Log($"[StudioOnboarding] Open MCP quick connect failed: {ex.Message}");
-                    }
-                };
-                flyout.Items.Add(mcpConfigItem);
             }
         };
 
@@ -617,13 +528,54 @@ internal sealed class StudioChannelOnboardingController : IDisposable
         return button;
     }
 
-    private static void AddModelChoiceItem(
+    private CancellationTokenSource? _pendingSelection;
+    internal bool IsTestingSelection => _pendingSelection is not null;
+
+    internal async Task<bool> TrySwitchModelAsync(string providerId, string? model = null, string? thinking = null)
+    {
+        if (_shell.IsClosed) return false;
+        using var current = new CancellationTokenSource();
+        Interlocked.Exchange(ref _pendingSelection, current)?.Cancel();
+        try
+        {
+            var channel = _prefs.PreferredStudioChannel;
+            _shell.ShowPageMessage(InfoBarSeverity.Informational, string.Empty,
+                _loc.T("CustomWidget.AiConfig.TestingInProgress"), null);
+            var result = await DeskBoxAiService.Shared.SwitchProviderAsync(providerId, model, thinking,
+                () => !_shell.IsClosed && channel == _prefs.PreferredStudioChannel, current.Token);
+            if (current.IsCancellationRequested || _shell.IsClosed) return false;
+
+            if (result.Success)
+            {
+                DeskBoxAiService.Shared.ClearRouteFallbacks();
+                NotifyChannelSelectorsRefresh();
+                _shell.ShowPageMessage(InfoBarSeverity.Success, string.Empty,
+                    _loc.Format("CustomWidget.AiConfig.TestSuccess", result.LatencyMs, result.EffectiveModel), null);
+                return true;
+            }
+
+            var settings = new Button { Content = _loc.T("Settings.Nav.AiSettings") };
+            settings.Click += (_, _) => _ = ShowAiConfigDialogInStudioAsync(providerId, null);
+            _shell.ShowPageMessage(InfoBarSeverity.Error, string.Empty, result.ErrorMessage ??
+                _loc.T("CustomWidget.AiHelp.NotSaved"), settings);
+        }
+        catch (OperationCanceledException) when (current.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            _hostBridge.Log($"[Studio] Cannot switch model ({ex.GetType().Name}).");
+            if (!_shell.IsClosed && !current.IsCancellationRequested)
+                _shell.ShowPageMessage(InfoBarSeverity.Error, string.Empty, _loc.T("CustomWidget.AiHelp.NotSaved"), null);
+        }
+        finally { Interlocked.CompareExchange(ref _pendingSelection, null, current); }
+        return false;
+    }
+
+    private void AddModelChoiceItem(
         MenuFlyoutSubItem parent,
         CustomWidgetAiProviderPreset preset,
         string modelId,
         string activeModelId,
-        LocalizationService loc,
-        Action refreshLabel)
+        LocalizationService loc)
     {
         bool supportsVision = CustomWidgetAiGeneratorService.Shared.ResolveVisionCapability(preset.Id, modelId).SupportsVision;
         var item = new ToggleMenuFlyoutItem
@@ -636,12 +588,7 @@ internal sealed class StudioChannelOnboardingController : IDisposable
             item.Icon = new FontIcon { Glyph = "\uE8B9" };
             ToolTipService.SetToolTip(item, loc.T("CustomWidget.AiConfig.VisionBadgeTooltip"));
         }
-        item.Click += (_, _) =>
-        {
-            CustomWidgetAiCredentialStore.Shared.UpdateStudioSettings(preset.Id, customModel: modelId);
-            DeskBoxAiService.Shared.ClearRouteFallbacks();
-            refreshLabel();
-        };
+        item.Click += async (_, _) => await TrySwitchModelAsync(preset.Id, modelId);
         parent.Items.Add(item);
     }
 
@@ -707,6 +654,7 @@ internal sealed class StudioChannelOnboardingController : IDisposable
         Windows.UI.Color accent = StudioUiPrimitives.ResolveAccentColor(_shell);
         bool isDark = theme == ElementTheme.Dark;
 
+        bool connectingForRequest = !string.IsNullOrWhiteSpace(_session.PendingChannelSelectionIdea);
         var rootStack = new StackPanel { Spacing = 12, MinWidth = 460, MaxWidth = 520 };
         rootStack.Children.Add(new TextBlock
         {
@@ -784,7 +732,7 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                 Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorSecondaryBrush"),
                 TextWrapping = TextWrapping.Wrap
             });
-            contentCol.Children.Add(stepsRow);
+            if (!connectingForRequest) contentCol.Children.Add(stepsRow);
 
             var rowGrid = new Grid { ColumnSpacing = 8 };
             rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -846,7 +794,7 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                     ? new SolidColorBrush(Windows.UI.Color.FromArgb((byte)(isDark ? 32 : 20), accent.R, accent.G, accent.B))
                     : StudioUiPrimitives.ThemeBrush(_shell, "CardBackgroundFillColorDefaultBrush");
             }
-            if (dialog is not null)
+            if (!connectingForRequest && dialog is not null)
             {
                 string modeTitle = _loc.T(chosen == StudioAiChannelKind.AgentMcp
                     ? "CustomWidget.Workshop.Onboarding.ModeAgentTitle"
@@ -1005,7 +953,7 @@ internal sealed class StudioChannelOnboardingController : IDisposable
             if (!ReferenceEquals(_activeTourTeachingTip, tip) || _shell.IsClosed || !tip.IsLoaded) return;
             FrameworkElement? target = step switch
             {
-                1 => _activeQuickSetupButton is { Visibility: Visibility.Visible } setup ? setup : _activeChannelSelectorButton,
+                1 => _activeChannelSelectorButton,
                 2 => _session.Page == StudioPage.Preview ? _shell.ChatPanel.RefineTextBox : _shell.ComposerBuilder.StartIdeaTextBox,
                 _ => _shell.ComposerBuilder.ActiveComposerSubmitButton
             };
@@ -1052,7 +1000,7 @@ internal sealed class StudioChannelOnboardingController : IDisposable
             var rootStack = new StackPanel { Spacing = 12, Width = 476 };
             rootStack.Children.Add(new TextBlock
             {
-                Text = _loc.T("CustomWidget.Workshop.AgentMcp.QuickConnectIntro"),
+                Text = _loc.T("CustomWidget.Connect.Purpose"),
                 FontSize = 12,
                 TextWrapping = TextWrapping.Wrap,
                 Foreground = StudioUiPrimitives.ThemeBrush(_shell, "TextFillColorSecondaryBrush")
@@ -1068,9 +1016,8 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                 k => _loc.T(k),
                 (k, a) => _loc.Format(k, a),
                 _loc.CurrentCultureName,
-                _quickConnectFormat,
-                fmt => _quickConnectFormat = fmt,
-                includeAutoSetupPromptCard: true,
+                _quickConnectClient,
+                id => _quickConnectClient = id,
                 onSelfTestBanner: (ok, msg) =>
                 {
                     feedbackBar.Severity = ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning;
@@ -1088,7 +1035,7 @@ internal sealed class StudioChannelOnboardingController : IDisposable
                 FlowDirection = CustomWidgetLocaleCatalog.IsRightToLeftCulture(_loc.CurrentCultureName)
                     ? FlowDirection.RightToLeft
                     : FlowDirection.LeftToRight,
-                Title = _loc.T("CustomWidget.Workshop.AgentMcp.QuickConnectTitle"),
+                Title = _loc.T("Settings.AiSettings.DevExpander.Header"),
                 Content = new ScrollViewer
                 {
                     MaxHeight = 560,
@@ -1124,6 +1071,7 @@ internal sealed class StudioChannelOnboardingController : IDisposable
 
     public void Dispose()
     {
+        _pendingSelection?.Cancel();
         CloseOnboardingOverlay();
         ResetUiDelegates();
     }

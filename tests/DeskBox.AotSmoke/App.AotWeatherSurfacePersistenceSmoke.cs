@@ -401,7 +401,7 @@ public partial class App
             surface.HourlyForecastVisible &&
             !surface.WeekForecastVisible &&
             surface.CurrentTemperatureText == AotWeatherBaselineTemperatureText &&
-            surface.SurfaceTemperatureText == AotWeatherBaselineTemperatureText &&
+            surface.SurfaceTemperatureText == "20°" &&
             surface.WindValueText == AotWeatherBaselineWindText &&
             surface.SurfaceWindText.StartsWith(
                 AotWeatherBaselineWindText,
@@ -409,13 +409,12 @@ public partial class App
             surface.HourlyItemsCount == 24 &&
             surface.HourlyContainerRealized &&
             surface.HourlyTemplateTextProjected &&
-            surface.FirstHourlyTemperatureText == AotWeatherBaselineTemperatureText &&
-            surface.SurfaceFirstHourlyTemperatureText ==
-                AotWeatherBaselineTemperatureText &&
+            surface.FirstHourlyTemperatureText == "20°" &&
+            surface.SurfaceFirstHourlyTemperatureText == "20°" &&
             surface.SurfaceFirstHourlyHourText == surface.FirstHourlyHourLabel &&
             compact.RichBackdropVisible &&
             compact.CurrentTemperatureText == AotWeatherBaselineTemperatureText &&
-            compact.SurfaceTemperatureText == AotWeatherBaselineTemperatureText &&
+            compact.SurfaceTemperatureText == "20°" &&
             compact.SurfaceWindValueText == AotWeatherBaselineWindText;
     }
 

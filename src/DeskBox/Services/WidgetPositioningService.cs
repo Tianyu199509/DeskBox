@@ -124,6 +124,12 @@ public static class WidgetPositioningService
     {
         var workArea = SelectWorkAreaCore(config, fallbackWorkArea, availableWorkAreas);
         double scale = GetDpiScale(workArea, dpiScaleProvider);
+        return ResolveOnWorkArea(config, workArea, scale, out fellBack);
+    }
+
+    internal static RectInt32 ResolveOnWorkArea(
+        WidgetConfig config, RectInt32 workArea, double scale, out bool fellBack)
+    {
         int width = ResolvePhysicalWidth(config, scale);
         int height = ResolvePhysicalHeight(config, scale);
         int x = (int)Math.Round(config.X);
@@ -246,6 +252,17 @@ public static class WidgetPositioningService
     public static void CaptureAnchor(WidgetConfig config, RectInt32 bounds, RectInt32 workArea)
     {
         CaptureAnchorCore(config, bounds, workArea);
+    }
+
+    // Use one monitor/DPI snapshot for both projection and writeback. Looking
+    // up the display again during a topology change can change the scale.
+    internal static void CaptureOnDisplay(WidgetConfig config, RectInt32 bounds, WidgetScreenInfo screen)
+    {
+        double Scale(RectInt32 _) => screen.EffectiveDpiScale;
+        UpdateConfigFromPhysicalBoundsCore(config, bounds, screen.WorkArea, Scale);
+        CaptureAnchorCore(config, bounds, screen.WorkArea, Scale,
+            [new AvailableMonitorWorkArea(screen.WorkArea, screen.DeviceName, screen.StableId,
+                screen.IsPrimary, screen.Monitor, screen.EffectiveDpiScale)]);
     }
 
     public static void CaptureAnchorPreservingCurrentEdge(

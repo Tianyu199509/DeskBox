@@ -50,7 +50,21 @@ public sealed class ResizeGuideOverlayService
     private int _sessionSnapSpacingPhysical;
     private int _sessionSnapEngageThresholdPhysical;
     private int _sessionSnapReleaseThresholdPhysical;
-    private double _sessionSnapScale;
+    private Win32Helper.RECT _dragMonitor;
+    private Win32Helper.RECT _resizeMonitor;
+    private double _resizeScale;
+
+    internal (RectInt32? WorkArea, double Scale) ResizeDisplay(PointInt32 point)
+    {
+        if (_resizeScale <= 0 || point.X < _resizeMonitor.Left || point.X >= _resizeMonitor.Right ||
+            point.Y < _resizeMonitor.Top || point.Y >= _resizeMonitor.Bottom)
+        {
+            _resizeWorkAreaBounds = GetWorkAreaAt(point.X, point.Y, out _resizeMonitor);
+            _resizeScale = Win32Helper.GetDpiScaleForPoint(point.X, point.Y);
+            ConfigureSessionSnapMetrics(_resizeScale);
+        }
+        return (_resizeWorkAreaBounds, _resizeScale);
+    }
     private WidgetSnapMatch? _currentDragHorizontalMatch;
     private WidgetSnapMatch? _currentDragVerticalMatch;
 
@@ -65,9 +79,11 @@ public sealed class ResizeGuideOverlayService
     /// unchanged and no highlights are shown.
     /// </summary>
     public bool IsSnapEnabled { get; set; } = true;
+    internal bool ResizeXMatched { get; private set; }
+    internal bool ResizeYMatched { get; private set; }
 
     /// <summary>
-    /// Desired visual gap, in effective pixels, between two snapped widgets.
+    /// Desired visual gap, in effective pixels, between widgets and at work area edges.
     /// </summary>
     public double SnapSpacingDips { get; set; } = SettingsService.DefaultWidgetSnapSpacing;
 
@@ -81,13 +97,15 @@ public sealed class ResizeGuideOverlayService
     public void BeginResize(IntPtr resizingWidgetHwnd, FrameworkElement resizingWidgetRoot)
     {
         ReleaseSessionPooledHighlights();
+        _resizeScale = 0;
+        _resizeMonitor = default;
         _resizingWidgetHwnd = resizingWidgetHwnd;
         _resizingWidgetRoot = resizingWidgetRoot;
         _highlightColor = GetHighlightColor();
         _resizeSnapTargets.Clear();
         _resizeSnapTargets.AddRange(GetOtherWidgetBounds(resizingWidgetHwnd));
         _resizeWorkAreaBounds = GetResizeWorkAreaBounds(resizingWidgetHwnd);
-        ConfigureSessionSnapMetrics(resizingWidgetHwnd, resizingWidgetRoot);
+        ConfigureSessionSnapMetrics(Win32Helper.GetDpiScaleForWindow(resizingWidgetHwnd, resizingWidgetRoot.XamlRoot));
         IsActive = true;
 
         App.LogVerbose($"[ResizeGuide] BeginResize hwnd=0x{resizingWidgetHwnd.ToInt64():X}");
@@ -104,9 +122,12 @@ public sealed class ResizeGuideOverlayService
         RectInt32 proposedBounds,
         string resizeDirection,
         int? minimumWidth = null,
-        int? maximumWidth = null)
+        int? maximumWidth = null,
+        int? minimumHeight = null,
+        bool bypass = false)
     {
-        if (!IsActive || !IsSnapEnabled)
+        ResizeXMatched = ResizeYMatched = false;
+        if (!IsActive || !IsSnapEnabled || bypass)
         {
             // Snap toggled off mid-session must still converge the bands.
             if (IsActive)
@@ -137,19 +158,9 @@ public sealed class ResizeGuideOverlayService
                 _resizeSnapTargets,
                 _resizeWorkAreaBounds,
                 _sessionSnapSpacingPhysical,
-                _sessionSnapEngageThresholdPhysical);
-            if (horizontalMatch is { } match)
-            {
-                int snappedWidth = checkRight
-                    ? match.Coordinate - snapped.X
-                    : snapped.X + snapped.Width - match.Coordinate;
-                bool widthAllowed = (!minimumWidth.HasValue || snappedWidth >= minimumWidth.Value) &&
-                    (!maximumWidth.HasValue || snappedWidth <= maximumWidth.Value);
-                if (!widthAllowed)
-                {
-                    horizontalMatch = null;
-                }
-            }
+                _sessionSnapEngageThresholdPhysical,
+                minimumWidth,
+                maximumWidth);
 
             if (horizontalMatch is { } matchToApply)
             {
@@ -187,7 +198,8 @@ public sealed class ResizeGuideOverlayService
                 _resizeSnapTargets,
                 _resizeWorkAreaBounds,
                 _sessionSnapSpacingPhysical,
-                _sessionSnapEngageThresholdPhysical);
+                _sessionSnapEngageThresholdPhysical,
+                minimumHeight);
             if (verticalMatch is { } matchToApply)
             {
                 if (checkBottom)
@@ -211,6 +223,8 @@ public sealed class ResizeGuideOverlayService
         // ── Update highlights ────────────────────────────────────────────
 
         _desiredHighlightsScratch.Clear();
+        ResizeXMatched = horizontalMatch.HasValue;
+        ResizeYMatched = verticalMatch.HasValue;
         // A corner resize can snap on both axes — highlight both.
         AddMatchHighlights(_desiredHighlightsScratch, _resizingWidgetHwnd, horizontalMatch);
         AddMatchHighlights(_desiredHighlightsScratch, _resizingWidgetHwnd, verticalMatch);
@@ -290,7 +304,12 @@ public sealed class ResizeGuideOverlayService
 
         int centerX = (windowRect.Left + windowRect.Right) / 2;
         int centerY = (windowRect.Top + windowRect.Bottom) / 2;
-        if (!Win32Helper.TryGetMonitorWorkArea(centerX, centerY, out _, out var workArea))
+        return GetWorkAreaAt(centerX, centerY, out _);
+    }
+
+    private static RectInt32? GetWorkAreaAt(int x, int y, out Win32Helper.RECT monitor)
+    {
+        if (!Win32Helper.TryGetMonitorWorkArea(x, y, out monitor, out var workArea))
         {
             return null;
         }
@@ -302,10 +321,8 @@ public sealed class ResizeGuideOverlayService
             workArea.Bottom - workArea.Top);
     }
 
-    private void ConfigureSessionSnapMetrics(IntPtr hwnd, FrameworkElement root)
+    private void ConfigureSessionSnapMetrics(double scale)
     {
-        double scale = Win32Helper.GetDpiScaleForWindow(hwnd, root.XamlRoot);
-        _sessionSnapScale = scale;
         _sessionSnapSpacingPhysical = Math.Max(0, (int)Math.Round(
             SettingsService.NormalizeWidgetSnapSpacing(SnapSpacingDips) * scale));
         _sessionSnapEngageThresholdPhysical = Math.Max(1, (int)Math.Round(
@@ -796,8 +813,8 @@ public sealed class ResizeGuideOverlayService
         _currentDragVerticalMatch = null;
         _dragSnapTargets.Clear();
         _dragSnapTargets.AddRange(GetOtherWidgetBounds(draggingWidgetHwnd));
-        _resizeWorkAreaBounds = GetResizeWorkAreaBounds(draggingWidgetHwnd);
-        ConfigureSessionSnapMetrics(draggingWidgetHwnd, draggingWidgetRoot);
+        _dragMonitor = default;
+        _resizeWorkAreaBounds = null;
         IsDragActive = true;
 
         App.LogVerbose($"[ResizeGuide] BeginDrag hwnd=0x{draggingWidgetHwnd.ToInt64():X}");
@@ -838,33 +855,17 @@ public sealed class ResizeGuideOverlayService
         _resizingWidgetRoot = _draggingWidgetRoot;
         IsActive = true;
 
-        if (_draggingWidgetHwnd != IntPtr.Zero && _draggingWidgetRoot is not null)
+        // The work area can change even when two screens have identical DPI.
+        // Resolve it on the first frame and again when the center leaves this monitor.
+        int x = proposedBounds.X + proposedBounds.Width / 2;
+        int y = proposedBounds.Y + proposedBounds.Height / 2;
+        if (x < _dragMonitor.Left || x >= _dragMonitor.Right ||
+            y < _dragMonitor.Top || y >= _dragMonitor.Bottom)
         {
-            double liveScale = Win32Helper.GetDpiScaleForPoint(
-                proposedBounds.X + (proposedBounds.Width / 2),
-                proposedBounds.Y + (proposedBounds.Height / 2));
-            if (Math.Abs(liveScale - _sessionSnapScale) > 0.01)
-            {
-                _sessionSnapScale = liveScale;
-                _sessionSnapSpacingPhysical = Math.Max(0, (int)Math.Round(
-                    SettingsService.NormalizeWidgetSnapSpacing(SnapSpacingDips) * liveScale));
-                _sessionSnapEngageThresholdPhysical = Math.Max(1, (int)Math.Round(
-                    SnapEngageThresholdDips * liveScale));
-                _sessionSnapReleaseThresholdPhysical = Math.Max(
-                    _sessionSnapEngageThresholdPhysical,
-                    (int)Math.Round(SnapReleaseThresholdDips * liveScale));
-                _resizeWorkAreaBounds = Win32Helper.TryGetMonitorWorkArea(
-                    proposedBounds.X + (proposedBounds.Width / 2),
-                    proposedBounds.Y + (proposedBounds.Height / 2),
-                    out _,
-                    out var workArea)
-                    ? new RectInt32(
-                        workArea.Left,
-                        workArea.Top,
-                        workArea.Right - workArea.Left,
-                        workArea.Bottom - workArea.Top)
-                    : _resizeWorkAreaBounds;
-            }
+            _resizeWorkAreaBounds = GetWorkAreaAt(x, y, out _dragMonitor);
+            ConfigureSessionSnapMetrics(Win32Helper.GetDpiScaleForPoint(x, y));
+            _currentDragHorizontalMatch = null;
+            _currentDragVerticalMatch = null;
         }
 
         WidgetMoveSnapResult result = WidgetSnapCalculator.ResolveMove(

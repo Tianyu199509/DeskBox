@@ -204,7 +204,13 @@ public sealed record StudioTurnResult(
     IReadOnlyList<StudioClarifyQuestionSpec>? ClarifyQuestions = null,
     IReadOnlyList<string>? DiscoveredCapabilityPackIds = null,
     string? LimitationNote = null,
-    IReadOnlyList<string>? PlanChecklist = null);
+    IReadOnlyList<string>? PlanChecklist = null)
+{
+    // Transient evidence for independent replay. Never part of a widget, prompt history or export.
+    [JsonIgnore] internal bool IncompleteOutput { get; init; }
+    [JsonIgnore] internal IReadOnlyList<PreviewStep>? ProposedChecks { get; init; }
+    [JsonIgnore] internal StudioVerification? Verification { get; init; }
+}
 
 public enum LocaleTranslationJobState
 {
@@ -249,5 +255,7 @@ internal sealed record StudioStreamRoundOutcome(
     bool RetriedWithoutTools = false,
     int PromptTokens = 0,
     int CachedPromptTokens = 0,
-    int CompletionTokens = 0);
+    int CompletionTokens = 0,
+    bool ImageRejected = false,
+    bool ServiceUnavailable = false);
 

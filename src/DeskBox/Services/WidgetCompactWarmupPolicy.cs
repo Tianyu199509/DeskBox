@@ -14,13 +14,8 @@ internal readonly record struct WidgetCompactWarmupSnapshot(
 
 internal static class WidgetCompactWarmupPolicy
 {
-    public static bool IsExpansionReady(
-        bool isWarmed,
-        long warmedEpoch,
-        long memoryCleanupEpoch)
-    {
-        return isWarmed && warmedEpoch == memoryCleanupEpoch;
-    }
+    public static bool IsExpansionReady(bool isWarmed, bool isHibernated) =>
+        isWarmed && !isHibernated;
 
     public static bool CanRun(WidgetCompactWarmupSnapshot snapshot)
     {

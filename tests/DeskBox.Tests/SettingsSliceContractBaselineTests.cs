@@ -222,7 +222,7 @@ public sealed class SettingsSliceContractBaselineTests
         Assert.Equal("MSN", s.WeatherDataSource);
         Assert.Equal("Today", s.WeatherDefaultView);
         Assert.Equal("Standard", s.WeatherSkin);
-        Assert.Equal("Fluent", s.WeatherIconStyle);
+        Assert.Equal("Cirrus", s.WeatherIconStyle);
         Assert.True(s.WeatherShowForecast);
         Assert.True(s.WeatherShowSunrise);
         Assert.True(s.WeatherShowUvIndex);
@@ -242,6 +242,7 @@ public sealed class SettingsSliceContractBaselineTests
         Assert.Equal(string.Empty, s.SearchEverythingExecutablePath);
         Assert.False(s.SearchEverythingAdvancedSyntaxEnabled);
         Assert.True(s.SearchShowRecommendations);
+        Assert.True(s.SearchShowResumeBubble);
         Assert.True(s.SearchSaveHistory);
         Assert.Equal(100, s.SearchMaxResults);
         Assert.Equal("all", s.SearchDefaultTab);
@@ -406,6 +407,12 @@ public sealed class SettingsSliceContractBaselineTests
         "todoDefaultReminderOffsetMinutes",
         "todoAllDayReminderEnabled",
         "todoAllDayReminderTimeMinutes",
+        "todoRecognizeTime",
+        "todoMorningMinutes",
+        "todoNoonMinutes",
+        "todoAfternoonMinutes",
+        "todoEveningMinutes",
+        "todoBedtimeMinutes",
         "todoUseWideDetailPane",
         "todoLayoutMode",
         "todoAutoSelectFirstInWideLayout",
@@ -470,9 +477,19 @@ public sealed class SettingsSliceContractBaselineTests
         "widgetCompactCollapseDelayMs",
         "widgetCompactMediaCornerMode",
         "widgetTitleIconMode",
+        "widgetTitleAlignment",
+        "widgetTitleFontSize",
+        "widgetTitleOpacity",
+        "widgetCompactHeight",
+        "widgetCompactHeightIsCustom",
+        "widgetCompactCustomHeight",
+        "fileGridSnapEnabled",
         "doubleClickToOpen",
         "fileWidgetFolderOpenBehavior",
         "fileItemSystemContextMenuEnabled",
+        "fileMenuToolbarLayout",
+        "fileMenuEntries",
+        "fileMenuArchiveTool",
         "hideShortcutArrowOverlay",
         "showImageFilesAsIcons",
         "showHoverButtons",
@@ -536,6 +553,8 @@ public sealed class SettingsSliceContractBaselineTests
         "widgetGroupSwitchAnimationStyle",
         "focusClickedWidgetOnRaise",
         "deletedWidgetIds",
+        "weatherPlaces",
+        "weatherDefaultPlaceId",
         "weatherAutoLocation",
         "weatherCityName",
         "weatherLatitude",
@@ -565,6 +584,7 @@ public sealed class SettingsSliceContractBaselineTests
         "searchEverythingExecutablePath",
         "searchEverythingAdvancedSyntaxEnabled",
         "searchShowRecommendations",
+        "searchShowResumeBubble",
         "searchSaveHistory",
         "searchMaxResults",
         "searchDefaultTab",

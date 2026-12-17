@@ -1456,6 +1456,43 @@ public sealed partial class FileSurfaceContent
         canDrop = false;
         ListViewBase mainView = GetMainSurfaceItemsView();
 
+        if (TryResolveFolderNavigationDropTarget(screenX, screenY, out var navButton) is { } navFolder)
+        {
+            ClearFolderDropTarget();
+            ClearLaunchDropTarget();
+            ClearStackMemberDropTarget();
+            PersistSurfaceReorder();
+            if (HasTransferConflict(session.SourcePaths, navFolder.Path) ||
+                IsUnsafeFolderDrop(session.SourcePaths, navFolder.Path) ||
+                AreAllSourcesAlreadyInDestinationLexically(session.SourcePaths, navFolder.Path))
+            {
+                CancelFolderNavigationSpringBack();
+                session.Route = ElevatedDragTargetRoute.Blocked;
+                return T("Widget.CannotMoveToFolder");
+            }
+
+            FileDropIntent navIntent = ResolveElevatedInternalFolderIntent(
+                session.SourcePaths,
+                navFolder.Path);
+            if (navIntent == FileDropIntent.None)
+            {
+                session.Route = ElevatedDragTargetRoute.Blocked;
+                return string.Empty;
+            }
+
+            ObserveFolderNavigationSpringBack(navButton);
+            session.Route = ElevatedDragTargetRoute.SameSurfaceFolderDrop;
+            session.TargetChildItem = navFolder;
+            canDrop = true;
+            return FormatDropCaption(navIntent, navFolder.Name);
+        }
+
+        if (_isFolderNavigationOperationActive)
+        {
+            session.Route = ElevatedDragTargetRoute.Blocked;
+            return string.Empty;
+        }
+
         // Member dragged out of an open stack popover onto the parent widget.
         if (session.FromStackPopover)
         {
@@ -1585,42 +1622,6 @@ public sealed partial class FileSurfaceContent
 
         ClearFolderDropTarget();
         ClearLaunchDropTarget();
-
-        if (TryResolveFolderNavigationDropTarget(screenX, screenY, out bool overNavUp) is { } navFolder)
-        {
-            PersistSurfaceReorder();
-            if (overNavUp)
-            {
-                ObserveFolderNavigationSpringBack(hoveringUpButton: true);
-            }
-            else
-            {
-                _folderNavigationSpringBackTimer?.Stop();
-                SetHighlightedFolderNavigationButton(FolderNavigationRootButton);
-            }
-
-            if (HasTransferConflict(session.SourcePaths, navFolder.Path) ||
-                IsUnsafeFolderDrop(session.SourcePaths, navFolder.Path) ||
-                AreAllSourcesAlreadyInDestinationLexically(session.SourcePaths, navFolder.Path))
-            {
-                session.Route = ElevatedDragTargetRoute.Blocked;
-                return T("Widget.CannotMoveToFolder");
-            }
-
-            FileDropIntent navIntent = ResolveElevatedInternalFolderIntent(
-                session.SourcePaths,
-                navFolder.Path);
-            if (navIntent == FileDropIntent.None)
-            {
-                session.Route = ElevatedDragTargetRoute.Blocked;
-                return string.Empty;
-            }
-
-            session.Route = ElevatedDragTargetRoute.SameSurfaceFolderDrop;
-            session.TargetChildItem = navFolder;
-            canDrop = true;
-            return FormatDropCaption(navIntent, navFolder.Name);
-        }
 
         CancelFolderNavigationSpringBack();
 
@@ -3036,11 +3037,9 @@ public sealed partial class FileSurfaceContent
                         }
                     }
 
-                    await DeleteDroppedFilesForBinAsync(
-                        session.SourcePaths,
-                        binTile.Path);
+                    var recycled = await DeleteDroppedFilesForBinAsync(session.SourcePaths, binTile.Path);
                     await ReconcileElevatedMovedOutPathsAsync(
-                        session.SourcePaths,
+                        recycled,
                         session.FromStackPopover);
                 }
                 break;
@@ -3626,9 +3625,9 @@ public sealed partial class FileSurfaceContent
             }
         }
 
-        await DeleteDroppedFilesForBinAsync(validPaths, string.Empty);
-        await ReconcileElevatedMovedOutPathsAsync(validPaths, session.FromStackPopover);
-        return true;
+        var recycled = await DeleteDroppedFilesForBinAsync(validPaths, string.Empty);
+        await ReconcileElevatedMovedOutPathsAsync(recycled, session.FromStackPopover);
+        return recycled.Length > 0;
     }
 
     private async Task<bool> ExecuteElevatedShellFolderDropAsync(

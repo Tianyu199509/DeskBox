@@ -621,22 +621,26 @@ public sealed partial class QuickCaptureSurfaceContent
 
     private async void InlineComposerTextBox_Paste(object sender, TextControlPasteEventArgs e)
     {
-        DataPackageView? dataView;
         try
         {
-            dataView = Clipboard.GetContent();
+            await PasteInlineComposerAsync(e);
         }
-        catch
+        catch (Exception ex)
         {
-            return;
+            App.Log($"[QuickCaptureSurface] Inline paste failed hr=0x{ex.HResult:X8}");
         }
+    }
 
+    private async Task PasteInlineComposerAsync(TextControlPasteEventArgs e)
+    {
+        var dataView = Platform.ClipboardAccess.TryGetContent();
         if (dataView is null)
         {
+            e.Handled = true;
             return;
         }
 
-        if (DeskBoxDragData.HasDroppedFiles(dataView))
+        if (Platform.ClipboardAccess.Inspect(() => DeskBoxDragData.HasDroppedFiles(dataView), false))
         {
             e.Handled = true;
             try
@@ -661,14 +665,14 @@ public sealed partial class QuickCaptureSurfaceContent
             return;
         }
 
-        if (dataView.Contains(StandardDataFormats.Text))
+        if (Platform.ClipboardAccess.Contains(dataView, StandardDataFormats.Text))
         {
             if (ViewModel.EditorContentFormat == TextContentFormat.Markdown &&
                 InlineComposerTextBox.SelectionLength > 0)
             {
                 try
                 {
-                    string clipText = await dataView.GetTextAsync();
+                    string clipText = await Platform.ClipboardAccess.ReadTextAsync(dataView);
                     if (MarkdownSourceEditor.TryFormatSmartUrlPaste(
                             InlineComposerTextBox.SelectedText,
                             clipText,

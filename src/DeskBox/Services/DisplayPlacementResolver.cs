@@ -255,7 +255,8 @@ public static class DisplayPlacementResolver
         }
 
         string trimmed = stableId.Trim();
-        return trimmed.Equals("unknown-display", StringComparison.OrdinalIgnoreCase) ||
+        return Platform.MonitorHardwareIdentity.IsDisconnected(trimmed) ||
+               trimmed.Equals("unknown-display", StringComparison.OrdinalIgnoreCase) ||
                trimmed.StartsWith(@"\\.\DISPLAY", StringComparison.OrdinalIgnoreCase);
     }
 

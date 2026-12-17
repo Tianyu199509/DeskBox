@@ -459,6 +459,17 @@ public sealed class CustomWidgetStudioHostProcessTests
         }
     }
 
+    [Theory]
+    [InlineData(180, 190, 300, 224)]
+    [InlineData(340, 246, 340, 246)]
+    [InlineData(610, 800, 356, 268)]
+    public void SettingsAndStudioShareThumbnailDimensions(int w,int h,int expectedW,int expectedH)
+    {
+        var size = StudioGalleryThumbnailCache.FrameSize(new DeskBox.Models.CustomWidgetSizeSpec(w,h));
+        Assert.Equal(expectedW,size.Width);
+        Assert.Equal(expectedH,size.Height);
+    }
+
     [Fact]
     public void StudioGalleryThumbnailCache_PathsAndContentHash_TrackVersionThemeCultureMaterialAndEdits()
     {

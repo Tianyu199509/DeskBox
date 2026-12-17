@@ -162,10 +162,11 @@ internal sealed class ClipboardCapabilityProvider : ICustomWidgetCapabilityProvi
                 }
                 else
                 {
-                    DataPackageView content = Clipboard.GetContent();
-                    if (content.Contains(StandardDataFormats.Text))
+                    var content = Platform.ClipboardAccess.TryGetContent();
+                    if (content is null) return;
+                    if (Platform.ClipboardAccess.Contains(content, StandardDataFormats.Text))
                     {
-                        text = await content.GetTextAsync();
+                        text = await Platform.ClipboardAccess.ReadTextAsync(content);
                     }
                 }
             }

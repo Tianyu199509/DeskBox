@@ -8,6 +8,8 @@ using DeskBox.Models;
 
 namespace DeskBox.Services;
 
+internal enum StudioToolScope { Full, LocalAuthoring, FirstDraft, Appearance, HostReview, FinishDiscussion }
+
 public sealed record AiToolCallSpec(
     string Id,
     string Name,
@@ -20,7 +22,11 @@ public sealed record AiChatTurnMessage(
     IReadOnlyList<AiToolCallSpec>? ToolCalls = null,
     string? ToolCallId = null,
     string? ToolName = null,
-    IReadOnlyList<AiChatImagePart>? Images = null);
+    IReadOnlyList<AiChatImagePart>? Images = null)
+{
+    // Local marker only. Never infer provenance from text supplied by a user.
+    internal bool IsPreviewObservation { get; init; }
+}
 
 public sealed record StudioFinishTurnSpec(
     string Kind,
@@ -772,6 +778,7 @@ public static partial class StudioToolTransport
     public const string ToolReadWorkspace = "read_workspace";
     public const string ToolInspectCapabilities = "inspect_capabilities";
     public const string ToolProbeHttp = "probe_http";
+    public const string ToolTestWidget = "test_widget";
     public const string ToolEditManifest = "edit_manifest";
     public const string ToolPatchScript = "patch_script";
     public const string ToolWriteBundle = "write_bundle";
@@ -797,6 +804,7 @@ public static partial class StudioToolTransport
             "readworkspace" => ToolReadWorkspace,
             "inspectcapabilities" => ToolInspectCapabilities,
             "probehttp" => ToolProbeHttp,
+            "testwidget" => ToolTestWidget,
             "patchscript" => ToolPatchScript,
             "writebundle" => ToolWriteBundle,
             "finishturn" => ToolFinishTurn,
@@ -820,15 +828,84 @@ public static partial class StudioToolTransport
 
     private static readonly Lazy<byte[]> s_readOnlyTools = new(() => BuildCachedOpenAiToolsArrayUtf8(true));
 
-    internal static int GetToolsByteCount(bool readOnly) =>
-        (readOnly ? s_readOnlyTools : s_cachedOpenAiToolsArrayUtf8).Value.Length;
+    private static readonly Lazy<byte[]> FirstDraftTools = new(() => SelectTools(StudioToolScope.FirstDraft));
+    private static readonly Lazy<byte[]> LocalAuthoringTools = new(() => SelectTools(StudioToolScope.LocalAuthoring));
+    private static readonly Lazy<byte[]> FinishDiscussionTools = new(() => SelectTools(StudioToolScope.FinishDiscussion));
+    private static readonly Lazy<byte[]> HostReviewTools = new(() => SelectTools(StudioToolScope.HostReview));
+    private static readonly Lazy<byte[]> AppearanceTools = new(() => SelectTools(StudioToolScope.Appearance));
 
-    public static void WriteOpenAiToolsArray(Utf8JsonWriter writer, bool readOnly = false)
+    // Derive each profile from the canonical schemas so protocol changes cannot drift between paths.
+    private static byte[] SelectTools(StudioToolScope scope)
     {
-        // Keep each permission profile stable across rounds
-        // so provider KV-caches ([tools + system]) remain 100% warm, using pre-serialized UTF-8 bytes for zero allocation.
+        var tools = JsonNode.Parse(scope==StudioToolScope.FinishDiscussion ? s_readOnlyTools.Value : s_cachedOpenAiToolsArrayUtf8.Value)!.AsArray();
+        for (int i = tools.Count - 1; i >= 0; i--)
+        {
+            var function = tools[i]!["function"]!;
+            string name = function["name"]!.GetValue<string>();
+            if (scope == StudioToolScope.FinishDiscussion)
+            {
+                if (name != ToolFinishTurn) tools.RemoveAt(i);
+                continue;
+            }
+            if (scope == StudioToolScope.HostReview)
+            {
+                if (name is ToolTestWidget or ToolProbeHttp) tools.RemoveAt(i);
+                continue;
+            }
+            if (scope == StudioToolScope.FirstDraft)
+            {
+                // No workspace to read or patch yet. write_bundle keeps the complete schema,
+                // including logicJs, locales and sampleData. Keep capability discovery available.
+                if (name is not (ToolWriteBundle or ToolFinishTurn or ToolInspectCapabilities)) tools.RemoveAt(i);
+                else if (name == ToolWriteBundle)
+                    function["description"] = "Create the complete widget now. Include logicJs with the manifest if script is declared.";
+                continue;
+            }
+            if (scope == StudioToolScope.LocalAuthoring)
+            {
+                // Keep discovery, replay, scripts and patches available on unfamiliar tasks.
+                if (name == ToolProbeHttp) tools.RemoveAt(i);
+                continue;
+            }
+            if (name is not (ToolEditManifest or ToolFinishTurn or ToolReadWorkspace))
+            {
+                tools.RemoveAt(i);
+                continue;
+            }
+            var properties = function["parameters"]!["properties"]!.AsObject();
+            properties.Remove("logicJs");
+            properties.Remove("deleteScript");
+            properties.Remove("sampleData");
+            properties.Remove("checks");
+            if (name == ToolFinishTurn)
+                function["description"] = "Finish in the same response as the edit. Clarify without edits only for missing decisions.";
+        }
+        using var output = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(output, new JsonWriterOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+            tools.WriteTo(writer);
+        return output.ToArray();
+    }
+
+    private static byte[] ToolBytes(bool readOnly, StudioToolScope scope) =>
+        readOnly ? scope == StudioToolScope.FinishDiscussion ? FinishDiscussionTools.Value : s_readOnlyTools.Value : scope switch
+        {
+            StudioToolScope.FirstDraft => FirstDraftTools.Value,
+            StudioToolScope.LocalAuthoring => LocalAuthoringTools.Value,
+            StudioToolScope.Appearance => AppearanceTools.Value,
+        StudioToolScope.HostReview => HostReviewTools.Value,
+            _ => s_cachedOpenAiToolsArrayUtf8.Value
+        };
+
+    internal static int GetToolsByteCount(bool readOnly, StudioToolScope scope = StudioToolScope.Full) =>
+        ToolBytes(readOnly, scope).Length;
+
+    public static void WriteOpenAiToolsArray(Utf8JsonWriter writer, bool readOnly = false) =>
+        WriteOpenAiToolsArray(writer, readOnly, StudioToolScope.Full);
+
+    internal static void WriteOpenAiToolsArray(Utf8JsonWriter writer, bool readOnly, StudioToolScope scope)
+    {
         writer.WritePropertyName("tools"u8);
-        writer.WriteRawValue(readOnly ? s_readOnlyTools.Value : s_cachedOpenAiToolsArrayUtf8.Value, skipInputValidation: true);
+        writer.WriteRawValue(ToolBytes(readOnly, scope), skipInputValidation: true);
     }
 
     private static byte[] BuildCachedOpenAiToolsArrayUtf8(bool readOnly)
@@ -853,7 +930,7 @@ public static partial class StudioToolTransport
         WriteToolFunctionHeader(
             writer,
             ToolEditManifest,
-            "Surgically update a canonical schemaVersion 1 Flat Element Graph manifest.json ('root' + 'elements' + 'popovers[*].root') by element ID (#elemId) or top-level key without rewriting untouched elements. Existing elements in upsertElements are SHALLOW-MERGED by default so omitted keys (children, columns, rows, row, column, columnSpan, bind, etc.) stay intact.");
+            "Surgically update a canonical schemaVersion 1 Flat Element Graph manifest.json ('root' + 'elements' + 'popovers.<id>.root') by element ID (#elemId) or top-level key without rewriting untouched elements. Existing elements in upsertElements are SHALLOW-MERGED by default so omitted keys (children, columns, rows, row, column, columnSpan, bind, etc.) stay intact.");
         writer.WriteStartObject("properties");
         WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
         WriteObjectProperty(
@@ -867,7 +944,7 @@ public static partial class StudioToolTransport
         WriteObjectProperty(
             writer,
             "patchRoot",
-            "Top-level manifest keys to set or merge (e.g. 'state', 'settings', 'sources', 'collections', 'popovers', 'capsule', 'script', 'root', 'defaultSize', 'autoSize').");
+            "Top-level manifest keys to set or merge (e.g. 'state', 'settings', 'sources', 'collections', 'popovers', 'capsule', 'script', 'root', 'defaultSize', 'autoSize', 'design').");
         WriteStringArrayProperty(
             writer,
             "removeRootKeys",
@@ -898,7 +975,7 @@ public static partial class StudioToolTransport
         WriteToolFunctionHeader(
             writer,
             ToolPatchScript,
-            "Create, replace, or patch logic.js. Pass 'hunks' for targeted SEARCH/REPLACE edits on existing logic.js, or 'content' when creating a brand-new logic.js.");
+            "Create or replace logic.js with 'content', or use 'hunks' for atomic edits. " + StudioTurnRecovery.PartGuide);
         writer.WriteStartObject("properties");
         WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
         writer.WriteStartObject("hunks");
@@ -917,7 +994,12 @@ public static partial class StudioToolTransport
         writer.WriteBoolean("additionalProperties", false);
         writer.WriteEndObject();
         writer.WriteEndObject();
-        WriteStringProperty(writer, "content", "Complete ES2023 logic.js module source when creating logic.js from scratch (prefer 'hunks' when editing an existing script).");
+        WriteStringProperty(writer, "content", "Complete ES2023 module, or complete declarations when 'part' is set.");
+        WriteStringProperty(writer, "part", "Optional stable part name such as helpers or a handler name. Reuse to correct only that part.");
+        writer.WriteStartObject("final");
+        writer.WriteString("type", "boolean");
+        writer.WriteString("description", "With part only. Merge and check all staged declarations on the last part.");
+        writer.WriteEndObject();
         writer.WriteEndObject();
         WriteRequiredArray(writer, []);
         WriteToolFunctionFooter(writer);
@@ -932,7 +1014,8 @@ public static partial class StudioToolTransport
         WriteObjectProperty(
             writer,
             "manifest",
-            "Complete valid schemaVersion 1 Flat Element Graph manifest.json object with 'root', 'elements' dictionary, 'popovers[*].root', and semantic icon names (pass as a raw JSON object, not string-escaped; do NOT nest logicJs, locales, or sampleData inside manifest). May be omitted when updating only logicJs/locales/sampleData on an already-written manifest.");
+            "Complete valid schemaVersion 1 Flat Element Graph manifest.json object with 'root', 'elements' dictionary, 'popovers.<id>.root', and semantic icon names (pass as a raw JSON object, not string-escaped; do NOT nest logicJs, locales, or sampleData inside manifest). May be omitted when updating only logicJs/locales/sampleData on an already-written manifest.");
+        StudioOutcomeChecks.WriteSchema(writer);
         WriteStringProperty(writer, "logicJs", "Optional complete ES2023 logic.js script.");
         WriteObjectProperty(writer, "locales", "Optional localization catalog object mapping culture codes to dictionaries: { \"zh-CN\": { ... }, \"en-US\": { ... } }.");
         writer.WriteStartObject("deleteScript");
@@ -949,7 +1032,7 @@ public static partial class StudioToolTransport
     {
         writer.WriteStartArray();
 
-        const string thoughtTitleDesc = "Optional concise 1-line decision reason in the user's language (<= 28 chars, zero internal jargon) shown as the step's thought headline.";
+        const string thoughtTitleDesc = "Optional step label in the user's language (max 28 chars).";
 
         // 1. read_workspace
         WriteToolFunctionHeader(
@@ -972,7 +1055,7 @@ public static partial class StudioToolTransport
         WriteToolFunctionHeader(
             writer,
             ToolInspectCapabilities,
-            "Retrieve exact schema contracts and golden JSON examples for DeskBox Domain Capability Packs (or legacy atomic IDs) by ID or search query. Batch ALL needed pack IDs into a single call rather than splitting across rounds.");
+            "Batch packs or search. query=composition for reusable nodes, formulas and events, design for WinUI, market or market/<id> for templates.");
         writer.WriteStartObject("properties");
         WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
         string validPackIds = string.Join(", ", CustomWidgetCapabilityRegistry.AllDomainPacks.Select(static p => p.Id));
@@ -1002,6 +1085,14 @@ public static partial class StudioToolTransport
         if (!readOnly)
         {
             WriteWorkspaceMutationTools(writer, thoughtTitleDesc);
+            WriteToolFunctionHeader(writer, ToolTestWidget,
+                """WinUI: editor tests layout edits, autoTest infers checks. refine compares variants, reviewMatrix checks 280/480 DIP light/dark. Steps: [{"op":"click","id":"add"},{"op":"assert","state":"n","value":1}]. Other ops: dismiss() closes a declared popover, adjust(id,x,y normalized),canvas(id,event:down/move/up/click,x,y normalized 0..1 or event:item,shapeId),input/select/toggle(id,value),submit(id),resize(width,height),scroll(id,offset),drag(id,from,to),table_edit(id,field,index,value) on existing rows, table_add(id,field,value), advance_time(ms), reload, assert(id,text/containsText/visible/trimmed/enabled/changed:true or computed,value or collection,count or collection,index,field,value). For a list item click include collection and index. Inspect changedControls and verificationNotes. The preview uses sample sources. repair suggests a replayed edit only.""");
+            writer.WriteStartObject("properties");
+            WriteStringProperty(writer, "thoughtTitle", thoughtTitleDesc);
+            WidgetPreviewPlan.WriteProperties(writer, mcp: false);
+            writer.WriteEndObject();
+            WriteRequiredArray(writer, []);
+            WriteToolFunctionFooter(writer);
         }
 
         // 7. finish_turn
@@ -1017,11 +1108,12 @@ public static partial class StudioToolTransport
             "kind",
             "Turn outcome kind: 'edit' after mutating workspace; 'clarify' for Turn-0 multi-dimension confirmation; 'answer' for pure Q&A/consultation without editing; 'unsupported' when the request exceeds DeskBox capabilities (always explain why and provide 1-3 feasible alternatives in suggestions).",
             readOnly ? ["clarify", "answer", "unsupported"] : ["edit", "clarify", "answer", "unsupported"]);
-        WriteStringProperty(writer, "reply", readOnly ? "Answer in the user's language. For design options, compare the use and trade-off of each."
+        WriteStringProperty(writer, "reply", readOnly ? "Complete user-visible answer in the requested language. Include the content itself. For design alternatives use questions.options for fully described, selectable cards."
             : "Friendly 1-2 sentence explanation in the user's language.");
+        if (!readOnly) StudioOutcomeChecks.WriteSchema(writer);
         WriteStringProperty(writer, "changeSummary", "Concise revision summary <= 24 chars.");
         WriteStringProperty(writer, "limitationNote", "Optional concise 1-sentence note ONLY when kind='edit' implements the feasible core of a partially supported request while omitting an out-of-scope sub-feature (omit when fully fulfilled).");
-        WriteStringArrayProperty(writer, "planChecklist", "For kind='clarify' (and initial/major kind='edit'): 2-5 concise, user-readable requirement checklist items covering layout, core interaction, data/metrics, and settings.");
+        WriteStringArrayProperty(writer, "planChecklist", "Optional private implementation sequence for complex requests. Keep it within the user request. Never treat it as user approval. Use reply and questions for needed decisions.");
         if (!readOnly)
         {
             writer.WriteStartObject("deleteScript");
@@ -1033,7 +1125,9 @@ public static partial class StudioToolTransport
         WriteStringArrayProperty(writer, "suggestions", "Optional 1-3 short quick-action pills (<= 18 chars each).");
         writer.WriteStartObject("questions");
         writer.WriteString("type", "array");
-        writer.WriteString("description", "For kind='clarify': 1-3 structured multi-dimension confirmation questions with preselected recommended options.");
+        writer.WriteString("description", readOnly
+            ? "Optional choices in answer or clarify. For alternatives use one group with header and options. Each option has a short label and a useful, visible description in value."
+            : "For kind='clarify': structured confirmation questions with recommended options.");
         writer.WriteStartObject("items");
         writer.WriteString("type", "object");
         writer.WriteStartObject("properties");
@@ -1048,7 +1142,7 @@ public static partial class StudioToolTransport
         writer.WriteStartObject("items");
         writer.WriteString("type", "object");
         writer.WriteStartObject("properties");
-        WriteStringProperty(writer, "value", "Concrete choice value.");
+        WriteStringProperty(writer, "value", readOnly ? "The visible details of this choice. Include the main interaction and trade-off, without repeating the title." : "Concrete choice value.");
         WriteStringProperty(writer, "label", "Short button label <= 14 chars.");
         writer.WriteStartObject("recommended");
         writer.WriteString("type", "boolean");
@@ -1645,6 +1739,20 @@ public static partial class StudioToolTransport
         out string? fullScriptContent,
         out string? error)
     {
+        if (!TryParsePatchScriptArgs(argsJson, out hunks, out fullScriptContent, out var part, out error)) return false;
+        if (part is null) return true;
+        error = "Named parts require a Studio assembly session.";
+        return false;
+    }
+
+    internal static bool TryParsePatchScriptArgs(
+        string argsJson,
+        out List<StudioScriptPatchHunk> hunks,
+        out string? fullScriptContent,
+        out StudioScriptPart? part,
+        out string? error)
+    {
+        part = null;
         hunks = [];
         fullScriptContent = null;
         error = null;
@@ -1659,6 +1767,20 @@ public static partial class StudioToolTransport
             }
             else if (root.ValueKind == JsonValueKind.Object)
             {
+                if (root.TryGetProperty("part", out var name) || root.TryGetProperty("final", out _))
+                {
+                    var fields = new HashSet<string>(["part","content","final","thoughtTitle"], StringComparer.Ordinal);
+                    bool hasFinal = root.TryGetProperty("final", out var final);
+                    if (name.ValueKind != JsonValueKind.String || !root.TryGetProperty("content", out var content) ||
+                        content.ValueKind != JsonValueKind.String || root.EnumerateObject().Any(p => !fields.Remove(p.Name)) ||
+                        hasFinal && final.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    {
+                        error = "A script part requires part, content and optional boolean final. Do not mix modes.";
+                        return false;
+                    }
+                    part = new(name.GetString()!,content.GetString()!,hasFinal && final.GetBoolean());
+                    return true;
+                }
                 bool hasHunksProp = root.TryGetProperty("hunks", out JsonElement hp) &&
                                     hp.ValueKind == JsonValueKind.Array;
                 if (hasHunksProp && hp.GetArrayLength() > 0)
@@ -2017,16 +2139,16 @@ public static partial class StudioToolTransport
             string? sampleDataJson = ExtractObjectOrJsonStringProperty(root, "sampleData", "sampleDataJson");
 
             var suggestions = ReadStringList(root, "suggestions", 3);
-            var rawPlanChecklist = ReadStringList(root, "planChecklist", 5);
+            var rawPlanChecklist = ReadStringList(root, "planChecklist", StudioWorkPlan.Limit + 1);
             if (rawPlanChecklist.Count == 0)
             {
-                rawPlanChecklist = ReadStringList(root, "checklist", 5);
+                rawPlanChecklist = ReadStringList(root, "checklist", StudioWorkPlan.Limit + 1);
             }
             string? thoughtTitle = DeskBox.Services.Studio.StudioProcessTracePlanner.NormalizeThoughtTitle(
                 GetOptionalString(root, "thoughtTitle") ?? GetOptionalString(root, "thought_title"));
             List<StudioClarifyQuestionSpec> clarifyQuestions = CustomWidgetStudioSessionStore.ParseClarifyQuestionsFromObject(root, maxQuestions: 3);
             StudioBriefUpdateSpec? brief = ParseBriefUpdatesFromObject(root);
-            List<string> normalizedChecklist = DeskBox.Services.Studio.StudioProcessTracePlanner.NormalizeChecklistItems(rawPlanChecklist, brief);
+            List<string> normalizedChecklist = DeskBox.Services.Studio.StudioProcessTracePlanner.NormalizeChecklistItems(rawPlanChecklist);
             spec = new StudioFinishTurnSpec(
                 kind,
                 reply,
@@ -2291,6 +2413,7 @@ public static partial class StudioToolTransport
             {
                 "inspectcapabilities" or "inspect_capabilities" => ToolInspectCapabilities,
                 "probehttp" or "probe_http" => ToolProbeHttp,
+                "testwidget" or "test_widget" => ToolTestWidget,
                 "readworkspace" or "read_workspace" => ToolReadWorkspace,
                 "editmanifest" or "edit_manifest" or "patchmanifest" or "patch_manifest" => ToolEditManifest,
                 "patchscript" or "patch_script" => ToolPatchScript,

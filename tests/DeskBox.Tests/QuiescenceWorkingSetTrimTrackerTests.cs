@@ -327,7 +327,7 @@ public sealed class QuiescenceWorkingSetTrimTrackerTests
     }
 
     [Fact]
-    public void SingleMasterSwitch_AndUnfocusedSearchPopup_DoNotDeadlockIdleCompression()
+    public void PresetControl_AndUnfocusedSearchPopup_DoNotDeadlockIdleCompression()
     {
         string settingsXaml = File.ReadAllText(
             TestPaths.FromRepository("src/DeskBox/Views/SettingsWindow.xaml"));
@@ -340,7 +340,8 @@ public sealed class QuiescenceWorkingSetTrimTrackerTests
         string searchPopupSource = File.ReadAllText(
             TestPaths.FromRepository("src/DeskBox/Views/SearchPopupWindow.xaml.cs"));
 
-        Assert.Contains("AutomationProperties.AutomationId=\"IdleWorkingSetTrimCard\"", settingsXaml, StringComparison.Ordinal);
+        Assert.Contains("x:Name=\"PerformanceModeInlineComboBox\"", settingsXaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("AutomationProperties.AutomationId=\"IdleWorkingSetTrimCard\"", settingsXaml, StringComparison.Ordinal);
         Assert.DoesNotContain("IdleWorkingSetTrimExpander", settingsXaml, StringComparison.Ordinal);
         Assert.DoesNotContain("ImmediateHiddenWorkingSetTrimToggle", settingsXaml, StringComparison.Ordinal);
         Assert.DoesNotContain("QuiescenceWorkingSetTrimToggle", settingsXaml, StringComparison.Ordinal);

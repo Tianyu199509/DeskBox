@@ -57,6 +57,7 @@ TOOL_KEYS = {
     "deskbox_upsert_widget": "CustomWidget.AgentHub.Tool.Upsert",
     "deskbox_capture_widget_preview": "CustomWidget.AgentHub.Tool.Capture",
     "deskbox_push_widget_data": "CustomWidget.AgentHub.Tool.PushData",
+    "deskbox_test_widget": "CustomWidget.AgentHub.Tool.TestWidget",
 }
 
 TOOL_NAME = re.compile(r'writer\.WriteString\("name",\s*"(deskbox_[a-z_]+)"\)')
@@ -75,7 +76,17 @@ def main() -> int:
     problems: list[str] = []
     cli = CLI.read_text(encoding="utf-8-sig")
     templates = TEMPLATES.read_text(encoding="utf-8-sig")
-    tools = sorted(set(TOOL_NAME.findall(cli)))
+    personal = CLI.with_name("PersonalTools.cs").read_text(encoding="utf-8-sig")
+    operations = re.findall(r'new\("((?:todo|note|todo_note)\.[a-z]+)"', personal)
+    if not operations or "WritePersonalTools(writer)" not in cli:
+        fail(problems, "找不到待办与随记 MCP 工具注册")
+    personal_keys = {
+        "deskbox_" + op.replace(".", "_"): "CustomWidget.TodoBridge." +
+        (op[5:] if op.startswith("todo.") else op.replace(".", "_"))
+        for op in operations
+    }
+    tools = sorted(set(TOOL_NAME.findall(cli)) | personal_keys.keys())
+    TOOL_KEYS.update(personal_keys)
 
     unregistered = [t for t in tools if t not in TOOL_KEYS]
     if unregistered:
@@ -274,7 +285,7 @@ def main() -> int:
 
     # 这 8 条已按「先进预览、确认后写桌面」重写，回归时不允许再退回旧承诺。
     desktop_claim_keys = (
-        "CustomWidget.Workshop.AgentMcp.Step3",
+        "CustomWidget.Workshop.AgentMcp.PasteHint",
         "CustomWidget.Workshop.AgentMcp.Tour3Subtitle",
         "CustomWidget.Workshop.AgentMcp.SyncedBanner",
         "CustomWidget.Workshop.AgentStage.ReviewHint",

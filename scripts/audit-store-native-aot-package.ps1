@@ -370,6 +370,7 @@ $forbiddenPatterns = @(
     'donation-wechat',
     'wechat-qrcode',
     'Assets/Support/',
+    'Assets/SupportIcons/',
     'store-assets-html',
     '(^|/)\.mimosa(/|$)'
 )
@@ -387,6 +388,18 @@ $forbiddenFiles = @(
 )
 foreach ($forbiddenFile in $forbiddenFiles) {
     Add-AuditFailure "Forbidden Store AOT payload is present: '$forbiddenFile'."
+}
+
+foreach ($locale in Get-ChildItem -LiteralPath (Join-Path $layoutDirectory 'Strings') -Filter '*.json' -File) {
+    $copy = Get-Content -LiteralPath $locale.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($copy.'Settings.GlobalHotkey.ElevatedNotice.Description' -match 'Program Files' -or
+        $copy.'Settings.Search.Everything.Status.NotInstalled' -match 'voidtools\.com' -or
+        $copy.'Settings.Backup.StoreUninstallDataNotice.Description' -notmatch '\.deskbox-recovery' -or
+        $copy.PSObject.Properties.Name -contains 'Settings.Dialog.SupportScanWechat' -or
+        [string]::IsNullOrWhiteSpace($copy.'Store.Mcp.Privacy') -or
+        [string]::IsNullOrWhiteSpace($copy.'Store.Upgrade.Paused')) {
+        Add-AuditFailure "Store channel strings failed verification: $($locale.Name)"
+    }
 }
 
 $deskBoxExePath = Join-Path $layoutDirectory "DeskBox.exe"

@@ -272,10 +272,12 @@ public sealed class CustomWidgetStudioArchitectureTests
         Assert.True(secondPreviousTick > 0);
         Assert.InRange(session.ElapsedSinceLastDraftWriteMs(), 0, 5000);
 
-        Assert.True(session.TogglePinnedCapability("weather"));
-        Assert.True(session.IsCapabilityPinned("weather"));
-        Assert.True(session.ClearPinnedCapabilities());
-        Assert.False(session.IsCapabilityPinned("weather"));
+        session.PinnedCapabilityIds.Add("weather"); // restored 1.6.2 draft
+        Assert.Contains("weather", session.ResolveEffectivePinnedCapabilitiesForPrompt(null));
+        Assert.True(session.ClearCreationHistory());
+        Assert.Equal(SampleManifestV1, Assert.Single(session.Revisions).ManifestJson);
+        Assert.Empty(session.ChatMessages);
+        Assert.Empty(session.ResolveEffectivePinnedCapabilitiesForPrompt(null));
 
         session.ResetState();
         Assert.Empty(session.Revisions);
@@ -442,6 +444,106 @@ public sealed class CustomWidgetStudioArchitectureTests
         }
 
         return (single, two);
+    }
+
+    [Fact]
+    public void PickedTextIsOneRecoverableRevisionAndRejectsStaleSelections()
+    {
+        using var root = new TempDirectoryScope();
+        var loc = new LocalizationService(new SettingsService(Path.Combine(root.Path, "settings.json")));
+        var store = new CustomWidgetStudioSessionStore(Path.Combine(root.Path, "sessions"));
+        var session = new StudioSessionController(loc, NullStudioHostBridge.Instance,
+            new CustomWidgetStudioPreferencesStore(Path.Combine(root.Path, "prefs.json")), store);
+        session.ActivePreviewCultureOverride = "zh-CN";
+        session.RefineDraftIdea = "keep my question";
+        session.AddRevision(SampleManifestV1.Replace("@i18n:title", "old"), "first", false, markDirty: false);
+        session.SelectedTargetNode = new("#title_text", "Text", "old");
+        var source = session.ActiveRevision;
+        var edit = Assert.IsType<StudioPickedEdit>(session.ResolvePickedEdit());
+        Assert.False(session.TryApplyPickedText(edit, "new", source, null, "en-US"));
+        Assert.False(session.TryApplyPickedText(edit, "new", "stale", null, "zh-CN"));
+        Assert.False(session.TryApplyPickedText(edit, "new", source, "another", "zh-CN"));
+        session.IsInPlaceGenerating = true;
+        Assert.False(session.TryApplyPickedText(edit, "new", source, null, "zh-CN"));
+        session.IsInPlaceGenerating = false;
+        Assert.False(session.TryApplyPickedText(edit, "old", source, null, "zh-CN"));
+        Assert.Single(session.Revisions);
+        Assert.True(session.TryApplyPickedText(edit, "new", source, null, "zh-CN"));
+        Assert.True(session.HasUnsavedWork);
+        Assert.Equal(2, session.Revisions.Count);
+        Assert.Equal("manual", session.Revisions.Last().Source);
+        Assert.Equal("keep my question", session.RefineDraftIdea);
+        Assert.Empty(session.ChatMessages);
+        Assert.Equal("new", session.ResolvePickedEdit()?.Value);
+        Assert.True(session.SelectRevisionIndex(0));
+        Assert.Equal("old", session.ResolvePickedEdit()?.Value);
+        Assert.True(session.SelectRevisionIndex(1));
+        Assert.Equal("new", session.ResolvePickedEdit()?.Value);
+        var draft = Assert.IsType<StudioDraftSnapshot>(store.TryLoadCreateDraft());
+        Assert.Equal(1, draft.SelectedRevisionIndex);
+        Assert.Equal(session.CurrentManifestJson, draft.Revisions[1].ManifestJson);
+    }
+
+    [Fact]
+    public void SettingsUseTheSameHistoryKeepTemplateIdentityAndNeverSerializeSecrets()
+    {
+        using var root = new TempDirectoryScope();
+        var loc = new LocalizationService(new SettingsService(Path.Combine(root.Path, "settings.json")));
+        var store = new CustomWidgetStudioSessionStore(Path.Combine(root.Path, "sessions"));
+        var session = new StudioSessionController(loc, NullStudioHostBridge.Instance,
+            new CustomWidgetStudioPreferencesStore(Path.Combine(root.Path, "prefs.json")), store);
+        string manifest = """
+            {"schemaVersion":1,"id":"deskbox.hydration","name":"Drink","root":"title",
+             "settings":[{"type":"number","key":"cup","label":"Cup","default":250},
+                         {"type":"secret","key":"password","label":"Password"}],
+             "elements":{"title":{"type":"Text","text":"+${$settings.cup} ml"}}}
+            """;
+        session.AddRevision(manifest, "base", false, source: "template", markDirty: false);
+        session.SessionSecretOverrides["password"] = "untouched-secret";
+        var baseline = session.ActiveRevision;
+        Assert.True(session.ChangePreviewSettings(new Dictionary<string, string>
+            { ["cup"]="300", ["password"]="unwanted-secret", ["unknown"]="unknown-key" }));
+        Assert.False(session.ChangePreviewSettings(new Dictionary<string, string> { ["cup"]="300" }));
+        Assert.Equal(2, session.Revisions.Count);
+        Assert.Equal(baseline, session.ActiveRevision);
+        Assert.Equal(manifest, session.CurrentManifestJson);
+        Assert.True(session.HasUnsavedWork);
+        Assert.Equal("300", session.SessionSettingOverrides["cup"]);
+        Assert.Single(session.SessionSettingOverrides);
+        var draft = Assert.IsType<StudioDraftSnapshot>(store.TryLoadCreateDraft());
+        var serialized = CustomWidgetStudioSessionStore.SerializeDraftJson(draft);
+        Assert.DoesNotContain("unwanted-secret", serialized);
+        Assert.DoesNotContain("untouched-secret", serialized);
+        Assert.DoesNotContain("unknown-key", serialized);
+        session.SessionSettingOverrides.Clear();
+        Assert.True(session.RestoreDraftState(draft));
+        Assert.Equal("300", session.SessionSettingOverrides["cup"]);
+        Assert.True(session.SelectRevisionIndex(0));
+        Assert.Equal("250", session.SessionSettingOverrides["cup"]);
+        Assert.True(session.SelectRevisionIndex(1));
+        Assert.Equal("300", session.SessionSettingOverrides["cup"]);
+        Assert.Equal("untouched-secret", session.SessionSecretOverrides["password"]);
+        session.AddRevision(manifest.Replace("Drink", "Water"), "title", true);
+        Assert.Equal("300", session.Revisions.Last().PreviewSettings!["cup"]);
+    }
+
+    [Fact]
+    public void PreviewAndChat_MountCannotCommitOrReplaceThePage()
+    {
+        // WinUI raises SelectionChanged during Segmented.OnApplyTemplate. Replacing the
+        // page from that handler previously failed in PageHost.Children.Clear (0x800F1000).
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(StudioStageViewportController);
+        var mount = ReadCalledMethods(type.GetMethod("MountWorkspace", flags)!);
+        Assert.NotEmpty(mount);
+        Assert.DoesNotContain(mount, call => call.Name == "add_SelectionChanged");
+        Assert.DoesNotContain(mount, call => call.Name is "SetPage" or "AddRevision" or "SaveManualDraftBeforeLeaving");
+
+        var preview = ReadCalledMethods(type.GetMethod("ShowPreviewPage", flags)!);
+        Assert.DoesNotContain(preview, call => call.Name is "AcceptManualChanges" or "SaveManualDraftBeforeLeaving");
+        Assert.Contains(preview, call => call.Name == "MountWorkspace");
+        Assert.Null(type.GetMethod("OpenVisualEditor", flags));
+        Assert.Null(type.GetProperty("IsManualEditing", flags));
     }
 
     private static List<MethodBase> ReadCalledMethods(MethodBase method)

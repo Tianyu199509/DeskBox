@@ -226,6 +226,7 @@ public sealed record DeskBoxDiagnosticSnapshot(
     public TextShadowDiagnostic? TextShadow { get; init; }
     public BackgroundWorkDiagnostic? BackgroundWork { get; init; }
     public ThumbnailProxyDiagnostic? ThumbnailProxy { get; init; }
+    public StartupAttempt? LastStartup { get; init; }
 }
 
 [JsonSourceGenerationOptions(
@@ -253,7 +254,7 @@ public sealed partial class DeskBoxDiagnosticsBundleService
     /// 13: native layer facts per widget host (NativeVisible / DesktopOwned /
     /// TopMost / Cloaked), DesktopHostTopMost, and VerboseLogEnabled.
     /// </summary>
-    internal const int CurrentSchemaVersion = 15;
+    internal const int CurrentSchemaVersion = 16;
     private const int MaximumLogTailBytes = 2 * 1024 * 1024;
     private const string ReadmeText = """
         DeskBox diagnostic package
@@ -565,6 +566,9 @@ public sealed partial class DeskBoxDiagnosticsBundleService
 
         (string EntryName, string? FilePath)[] optionalLogs =
         [
+            ("DeskBox.Crash-sanitized.log", isAppRootExport
+                ? Platform.CrashRecovery.ReportPath
+                : (resolvedLogRoot is not null ? Path.Combine(resolvedLogRoot, Platform.CrashRecovery.LogFileName) : null)),
             ("DeskBox.Settings-sanitized.log", isAppRootExport
                 ? DeskBoxDataPathService.Current.SettingsHostLogFilePath
                 : (resolvedLogRoot is not null ? Path.Combine(resolvedLogRoot, "DeskBox.Settings.log") : null)),
@@ -599,6 +603,18 @@ public sealed partial class DeskBoxDiagnosticsBundleService
             {
                 // Best-effort companion artifact; never fail primary support export.
             }
+        }
+
+        // LocalDumps is opt-in. Match only DeskBox.exe.<pid>.dmp in known
+        // folders. Never open a dump or include filenames in the package.
+        if (resolvedLogRoot is not null)
+        {
+            string evidence = GetLocalDumpMetadata(isAppRootExport
+                ? [Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeskBox", "CrashDumps"),
+                   Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CrashDumps")]
+                : [Path.Combine(resolvedLogRoot, "CrashDumps")]);
+            if (evidence.Length > 0)
+                await WriteTextEntryAsync(archive, "crash-dump-metadata.txt", evidence, cancellationToken);
         }
 
         string? updatesDirectory = isAppRootExport
@@ -671,6 +687,33 @@ public sealed partial class DeskBoxDiagnosticsBundleService
                 // Best-effort companion artifact; never fail primary support export.
             }
         }
+    }
+
+    internal static string GetLocalDumpMetadata(string[] directories)
+    {
+        List<(DateTime Time, int Pid, long Bytes)> entries = [];
+        DateTime cutoff = DateTime.UtcNow.AddDays(-7);
+        foreach (string directory in directories)
+        {
+            try
+            {
+                var folder = new DirectoryInfo(directory);
+                if (!folder.Exists || folder.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
+                foreach (var file in folder.EnumerateFiles("DeskBox.exe.*.dmp").Take(64))
+                {
+                    var parts = file.Name.Split('.');
+                    if (parts.Length == 4 && int.TryParse(parts[2], out int pid) && pid > 0 &&
+                        !file.Attributes.HasFlag(FileAttributes.ReparsePoint) && file.LastWriteTimeUtc >= cutoff)
+                        entries.Add((file.LastWriteTimeUtc, pid, file.Length));
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                // Optional, including profiles where the dump directory is inaccessible.
+            }
+        }
+        return string.Join(Environment.NewLine, entries.OrderByDescending(e => e.Time).Take(5)
+            .Select(e => FormattableString.Invariant($"{e.Time:O} pid={e.Pid} bytes={e.Bytes}")));
     }
 
     internal static DeskBoxCodeIntegrityDiagnostic CaptureCodeIntegrityDiagnosticSafe(string? executablePathOverride = null)

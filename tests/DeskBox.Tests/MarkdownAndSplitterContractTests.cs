@@ -590,7 +590,7 @@ public sealed class MarkdownAndSplitterContractTests
 
         Assert.Contains("x:Name=\"DetailEmptyState\"", xaml, StringComparison.Ordinal);
         Assert.Contains("Text=\"{Binding EmptyStateTitle}\"", xaml, StringComparison.Ordinal);
-        Assert.Contains("Text=\"{Binding EmptyStateText}\"", xaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("Text=\"{Binding EmptyStateText}\"", xaml, StringComparison.Ordinal);
         Assert.Contains("Click=\"AddNoteCardButton_Click\"", xaml, StringComparison.Ordinal);
         Assert.Contains("Visibility=\"{Binding InputAreaVisibility}\"", xaml, StringComparison.Ordinal);
         Assert.Contains("ViewModel.PropertyChanged += ViewModel_PropertyChanged", code, StringComparison.Ordinal);

@@ -323,7 +323,7 @@
     <AppxBundle Condition="'$(DeskBoxCreateMsixPackage)' == 'true' and '$(AppxBundle)' == ''">Never</AppxBundle>
   </PropertyGroup>
 
-  <ItemGroup Condition="'$(PublishAot)' != 'true'">
+  <ItemGroup Condition="'$(PublishAot)' != 'true' and '$(DeskBoxDistribution)' != 'Store'">
     <ProjectReference
       Include="..\DeskBox.Updater\DeskBox.Updater.csproj"
       ReferenceOutputAssembly="false"
@@ -374,6 +374,7 @@
     -->
     <Content Remove="Assets\wechat-qrcode.jpg" />
     <Content Remove="Assets\Support\*.png" />
+    <Content Remove="Assets\SupportIcons\*.svg" Condition="'$(DeskBoxDistribution)' == 'Store'" />
     <Content Remove="Assets\CustomWidgets\capability-registry.json" />
     <EmbeddedResource Include="Assets\CustomWidgets\capability-registry.json" LogicalName="DeskBox.Assets.CustomWidgets.capability-registry.json" />
     <!-- city data ships as external Content (Assets\Cities\cities.json) -->
@@ -393,7 +394,27 @@
     </Content>
   </ItemGroup>
 
+  <!-- Keep channel-specific copy out of the shared locale tree. A Store build
+       never modifies the resources that a concurrent Direct build consumes. -->
+  <PropertyGroup Condition="'$(DeskBoxDistribution)' == 'Store'">
+    <StoreStringsDir>$(BaseIntermediateOutputPath)StoreStrings\$(Platform)\$(Configuration)\$(RuntimeIdentifier)</StoreStringsDir>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(DeskBoxDistribution)' == 'Store'">
+    <Content Remove="Strings\*.json" />
+    <StoreLocale Include="Strings\*.json" />
+    <Content Include="@(StoreLocale->'$(StoreStringsDir)\%(Filename)%(Extension)')"
+             Link="Strings\%(Filename)%(Extension)" TargetPath="Strings\%(Filename)%(Extension)"
+             CopyToOutputDirectory="Always" CopyToPublishDirectory="Always" />
+  </ItemGroup>
+  <Target Name="PrepareStoreChannelStrings" BeforeTargets="PrepareForBuild"
+          Condition="'$(DeskBoxDistribution)' == 'Store' and '$(DesignTimeBuild)' != 'true'"
+          Inputs="@(StoreLocale);..\..\scripts\Prepare-StoreStrings.ps1;..\..\scripts\StoreChannelStrings.json"
+          Outputs="@(StoreLocale->'$(StoreStringsDir)\%(Filename)%(Extension)')">
+    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\..\scripts\Prepare-StoreStrings.ps1&quot; -SourceDirectory &quot;$(MSBuildProjectDirectory)\Strings&quot; -OutputDirectory &quot;$(StoreStringsDir)&quot;" />
+  </Target>
+
   <ItemGroup>
+    <Content Update="Assets\Materials\*.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Update="Assets\deskbox.ico">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
@@ -445,6 +466,11 @@
     </Content>
     <Content Update="Assets\WidgetTitleIcons\*.svg">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Remove="Assets\Cities\places.tsv;Assets\Cities\NOTICE.txt" />
+    <Content Include="Assets\Cities\places.tsv;Assets\Cities\NOTICE.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </Content>
     <Content Update="Assets\Cities\cities.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

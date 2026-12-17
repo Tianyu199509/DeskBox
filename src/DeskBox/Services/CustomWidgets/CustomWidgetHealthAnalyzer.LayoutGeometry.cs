@@ -470,6 +470,12 @@ public static partial class CustomWidgetHealthAnalyzer
             return Math.Min(3, Math.Max(1, node.MaxItems > 0 ? node.MaxItems : 3)) * Math.Max(34, itemH + 4) + marginV;
         }
 
+        if (node.CollapseBelow > 0 && (node.Width ?? availableWidth) < node.CollapseBelow)
+        {
+            return EstimateVerticalChildrenHeight(node.Children, node.RowSpacing ?? node.Spacing,
+                Math.Max(40, (node.Width ?? availableWidth) - padL - padR), 0, out tallestPath, manifest) + padT + padB + marginV;
+        }
+
         if (string.Equals(type, "Grid", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(type, "ItemsGrid", StringComparison.OrdinalIgnoreCase))
         {
@@ -931,6 +937,12 @@ public static partial class CustomWidgetHealthAnalyzer
 
         double nodeWidth = node.Width is > 0 and < 4000 ? node.Width.Value : availableWidth;
         TryParseEdgeThickness(node.Padding, out double padL, out _, out double padR, out _);
+        if (node.CollapseBelow > 0 && nodeWidth < node.CollapseBelow)
+        {
+            foreach (var child in node.Children)
+                WalkCjkColumnSqueeze(child, Math.Max(0, nodeWidth - padL - padR), 0, i18n, squeezed);
+            return;
+        }
         string type = node.Type?.Trim() ?? "Stack";
 
         if (string.Equals(type, "Card", StringComparison.OrdinalIgnoreCase))
@@ -1116,7 +1128,7 @@ public static partial class CustomWidgetHealthAnalyzer
     private static readonly System.Collections.Frozen.FrozenSet<string> EmptyCheckContainerTypes =
         System.Collections.Frozen.FrozenSet.ToFrozenSet(
         [
-            "Stack", "Grid", "ZStack", "Wrap", "Scroll", "Tabs", "FlipView", "SplitView", "ItemsGrid", "List"
+            "Stack", "Grid", "ZStack", "Wrap", "Scroll", "Tabs", "FlipView", "SplitView", "ItemsGrid", "ItemsWrap", "List"
         ],
         StringComparer.OrdinalIgnoreCase);
 
@@ -1202,6 +1214,7 @@ public static partial class CustomWidgetHealthAnalyzer
                     $"Grid {nodePath} declares columns/rows tracks but has 0 children (for dynamic items/matrices, use ItemsGrid + items + itemTemplate)."));
             }
             else if ((string.Equals(type, "ItemsGrid", StringComparison.OrdinalIgnoreCase) ||
+                      string.Equals(type, "ItemsWrap", StringComparison.OrdinalIgnoreCase) ||
                       string.Equals(type, "List", StringComparison.OrdinalIgnoreCase)) &&
                      node.ItemTemplate is null &&
                      !hasChildren)

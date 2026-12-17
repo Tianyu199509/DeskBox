@@ -554,10 +554,11 @@
                             x:Name="ResetClipboardButton"
                             Click="ResetClipboardButton_Click"
                             Style="{StaticResource DangerActionButtonStyle}"
-                            svc:Localized.ToolTipKey="Settings.FeatureWidgets.ResetTooltip">
+                            svc:Localized.AutomationNameKey="Clipboard.Settings.ClearAndReset"
+                            svc:Localized.ToolTipKey="Clipboard.Settings.Reset.Description">
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <FontIcon Glyph="&#xE777;" FontSize="14" />
-                                <TextBlock svc:Localized.Key="Settings.FeatureWidgets.ResetConfirm" />
+                                <TextBlock svc:Localized.Key="Clipboard.Settings.ClearAndReset" />
                             </StackPanel>
                         </Button>
                     </toolkit:SettingsCard>

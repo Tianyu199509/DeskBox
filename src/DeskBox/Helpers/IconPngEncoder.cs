@@ -229,7 +229,8 @@ internal static class IconPngEncoder
         out int minX,
         out int minY,
         out int visibleWidth,
-        out int visibleHeight)
+        out int visibleHeight,
+        byte minimumAlpha = 1)
     {
         minX = 0;
         minY = 0;
@@ -251,7 +252,7 @@ internal static class IconPngEncoder
         for (int y = 0; y < bitmap.Height; y++)
         {
             ReadOnlySpan<byte> rowSpan = pixels.Slice(y * rowStride, rowStride);
-            if (!HasAnyNonZeroAlpha(rowSpan))
+            if (minimumAlpha == 1 ? !HasAnyNonZeroAlpha(rowSpan) : !HasAlphaAtLeast(rowSpan, minimumAlpha))
             {
                 continue;
             }
@@ -266,7 +267,7 @@ internal static class IconPngEncoder
             int leftScanLimit = Math.Min(bitmap.Width, left);
             for (int x = 0; x < leftScanLimit; x++)
             {
-                if (rowSpan[(x * 4) + 3] != 0)
+                if (rowSpan[(x * 4) + 3] >= minimumAlpha)
                 {
                     left = x;
                     if (x > right)
@@ -280,7 +281,7 @@ internal static class IconPngEncoder
 
             for (int x = bitmap.Width - 1; x > right; x--)
             {
-                if (rowSpan[(x * 4) + 3] != 0)
+                if (rowSpan[(x * 4) + 3] >= minimumAlpha)
                 {
                     right = x;
                     if (x < left)
@@ -303,6 +304,13 @@ internal static class IconPngEncoder
         visibleWidth = right - left + 1;
         visibleHeight = bottom - top + 1;
         return true;
+    }
+
+    private static bool HasAlphaAtLeast(ReadOnlySpan<byte> bgra, byte threshold)
+    {
+        for (int i = 3; i < bgra.Length; i += 4)
+            if (bgra[i] >= threshold) return true;
+        return false;
     }
 
     internal static byte[] EncodeRegionAsPng(

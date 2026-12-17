@@ -1,3 +1,4 @@
+using System.Text.Json;
 using DeskBox.Models;
 
 namespace DeskBox.Services;
@@ -12,7 +13,8 @@ public sealed record CustomWidgetDataSafetyReport(
     IReadOnlyList<string> DroppedNonEmptyStateKeys,
     IReadOnlyList<string>? PromotedStateKeys = null)
 {
-    public bool HasDataLossRisk => DroppedCollections.Count > 0 || DroppedNonEmptyStateKeys.Count > 0;
+    public IReadOnlyList<string> IncompatibleFields { get; init; } = [];
+    public bool HasDataLossRisk => DroppedCollections.Count > 0 || DroppedNonEmptyStateKeys.Count > 0 || IncompatibleFields.Count > 0;
 }
 
 public sealed record CustomWidgetStructuralDiff(
@@ -98,6 +100,52 @@ public static partial class CustomWidgetHealthAnalyzer
                Has(capsule.Progress) ||
                Has(capsule.PrimaryAction?.Icon) ||
                Has(capsule.PrimaryAction?.Tooltip);
+    }
+
+    // Without a store (OTA and remix), preserve every declaration, including those with no records yet.
+    // With a store, report changes that affect saved values. Removal and renames are handled separately.
+    internal static IEnumerable<string> IncompatibleDefinitions(
+        CustomWidgetManifest before, CustomWidgetManifest after, CustomWidgetStorePayload? live = null)
+    {
+        static JsonValueKind Kind(JsonElement value) =>
+            value.ValueKind == JsonValueKind.False ? JsonValueKind.True : value.ValueKind;
+
+        foreach (string key in before.State.Keys)
+        {
+            if (live is not null && (!live.StateJson.ContainsKey(key) || !after.State.ContainsKey(key))) continue;
+            if (!after.State.ContainsKey(key) ||
+                Kind(before.StateJson.GetValueOrDefault(key)) != Kind(after.StateJson.GetValueOrDefault(key)))
+                yield return "state." + key;
+        }
+        foreach (var setting in before.Settings)
+        {
+            if (live is not null && !live.Settings.ContainsKey(setting.Key)) continue;
+            if (!after.Settings.Any(s => s.Key == setting.Key && s.Type == setting.Type))
+                yield return "settings." + setting.Key;
+        }
+        foreach (var (name, prior) in before.Collections)
+        {
+            if (!after.Collections.TryGetValue(name, out var next))
+            {
+                if (live is null) yield return "collections." + name;
+                continue;
+            }
+            if (live is not null && live.Collections.GetValueOrDefault(name) is not { Count: > 0 }) continue;
+            if (next.MaxItems < prior.MaxItems)
+                yield return $"collections.{name}.maxItems ({prior.MaxItems} → {next.MaxItems})";
+        }
+
+        static IEnumerable<(string Collection, string Field, string Type)> Columns(CustomWidgetManifest m) =>
+            m.EnumerateAllNodes().Where(n => n.Type == "Table")
+                .SelectMany(n => n.TableColumns.Select(c => (CustomWidgetTableValidation.CollectionName(n), c.Field, c.CellType)));
+        var columns = Columns(after).ToHashSet();
+        foreach (var col in Columns(before))
+        {
+            if (columns.Contains(col)) continue;
+            if (live is not null && live.Collections.GetValueOrDefault(col.Collection)?.Any(
+                row => !row.IsDeleted && row.Fields.ContainsKey(col.Field)) != true) continue;
+            yield return $"collections.{col.Collection}.{col.Field}";
+        }
     }
 
     public static CustomWidgetDataSafetyReport EvaluateStoreDataSafety(
@@ -188,7 +236,11 @@ public static partial class CustomWidgetHealthAnalyzer
             }
         }
 
-        return new CustomWidgetDataSafetyReport(droppedCollections, droppedStateKeys, promotedStateKeys);
+        return new CustomWidgetDataSafetyReport(droppedCollections, droppedStateKeys, promotedStateKeys)
+        {
+            IncompatibleFields = previousManifest is null ? [] :
+                IncompatibleDefinitions(previousManifest, candidateManifest, liveStore).Distinct(StringComparer.Ordinal).ToArray()
+        };
     }
 
     public static async Task MigratePromotedStateKeysToSettingsAsync(

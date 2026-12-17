@@ -15,6 +15,20 @@ namespace DeskBox.Helpers;
 /// </summary>
 public static class CustomWidgetAiConfigDialogHelper
 {
+    internal static async Task<bool> ConfigureWorkshopAsync(XamlRoot root, ElementTheme theme,
+        LocalizationService? localization, CustomWidgetStudioPreferencesStore preferences, string? providerId = null)
+    {
+        string? initial = string.IsNullOrWhiteSpace(providerId) ? preferences.PreferredAiProviderId : providerId;
+        string? saved = await ShowAsync(root, theme, localization, string.IsNullOrWhiteSpace(initial) ? null : initial);
+        if (string.IsNullOrWhiteSpace(saved)) return false;
+
+        var preset = DeskBoxAiService.FindProviderPreset(saved);
+        if (!DeskBoxAiService.IsProviderConfigured(preset, CustomWidgetAiCredentialStore.Shared.Get(saved)))
+            return false; // Clearing a provider must not resubmit a failed prompt to another service.
+        preferences.SetPreferredStudioChannel(CustomWidgetStudioPreferencesStore.ChannelDirect);
+        return true;
+    }
+
     public static async Task<string?> ShowAsync(
         XamlRoot xamlRoot,
         ElementTheme requestedTheme,
@@ -29,13 +43,10 @@ public static class CustomWidgetAiConfigDialogHelper
         var form = new AiProviderConfigFormController(T, F, () => culture);
 
         using var activeOpCtsBox = new OpCancellationHolder();
-        using var pasteProbeCtsBox = new OpCancellationHolder();
         bool syncingProviderFields = false;
         IReadOnlyList<string>? stagedFetchedModels = null;
         IReadOnlyList<string>? stagedDiscoveredVisionModels = null;
         bool hasStagedDiscoveredVisionModels = false;
-        int lastPasswordLength = 0;
-        string lastPasswordValue = string.Empty;
         Brush ResolveThemeBrush(string key) => ResolveThemeBrushFor(key, requestedTheme);
 
         var scrollContent = new StackPanel
@@ -104,7 +115,7 @@ public static class CustomWidgetAiConfigDialogHelper
             Visibility = Visibility.Collapsed,
             Child = new TextBlock
             {
-                Text = T("CustomWidget.AiConfig.LocalNoKeyHint"),
+                Text = T("CustomWidget.AiHelp.LocalHint"),
                 FontSize = 12,
                 Foreground = ResolveThemeBrush("TextFillColorSecondaryBrush"),
                 TextWrapping = TextWrapping.Wrap
@@ -147,34 +158,7 @@ public static class CustomWidgetAiConfigDialogHelper
         modelSection.Children.Add(modelRow);
         scrollContent.Children.Add(modelSection);
 
-        var testRow = new Grid { ColumnSpacing = 10, Margin = new Thickness(0, 2, 0, 0) };
-        testRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        testRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-        var testBtn = new Button
-        {
-            Height = 34,
-            Padding = new Thickness(14, 0, 14, 0),
-            CornerRadius = new CornerRadius(6),
-            Content = CreateIconTextRow("\uE945", T("CustomWidget.AiConfig.TestConnection"))
-        };
-        AutomationProperties.SetName(testBtn, T("CustomWidget.AiConfig.TestConnection"));
-        testRow.Children.Add(testBtn);
-
-        var testHintText = new TextBlock
-        {
-            Text = T("CustomWidget.AiConfig.TestHint"),
-            FontSize = 11.5,
-            Foreground = ResolveThemeBrush("TextFillColorSecondaryBrush"),
-            VerticalAlignment = VerticalAlignment.Center,
-            TextWrapping = TextWrapping.Wrap
-        };
-        Grid.SetColumn(testHintText, 1);
-        testRow.Children.Add(testHintText);
-        scrollContent.Children.Add(testRow);
-
         var statusInfoBar = new InfoBar { IsClosable = true, IsOpen = false };
-        scrollContent.Children.Add(statusInfoBar);
 
         var advancedStack = new StackPanel { Spacing = 10 };
         var thinkingCombo = new ComboBox
@@ -259,6 +243,7 @@ public static class CustomWidgetAiConfigDialogHelper
             Content = advancedStack
         };
         scrollContent.Children.Add(advancedExpander);
+        scrollContent.Children.Add(statusInfoBar);
 
         var dialog = new ContentDialog
         {
@@ -275,7 +260,7 @@ public static class CustomWidgetAiConfigDialogHelper
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 Content = scrollContent
             },
-            PrimaryButtonText = T("Common.Save"),
+            PrimaryButtonText = T("Settings.AiSettings.SaveAndTestButton"),
             CloseButtonText = T("Common.Cancel"),
             DefaultButton = ContentDialogButton.Primary
         };
@@ -292,6 +277,7 @@ public static class CustomWidgetAiConfigDialogHelper
             statusInfoBar.Title = string.Empty;
             statusInfoBar.Message = message;
             statusInfoBar.IsOpen = true;
+            if (statusInfoBar.IsLoaded) statusInfoBar.StartBringIntoView();
         }
 
         void UpdateEndpointPreview()
@@ -316,7 +302,6 @@ public static class CustomWidgetAiConfigDialogHelper
             try
             {
                 activeOpCtsBox.CancelCurrent();
-                pasteProbeCtsBox.CancelCurrent();
                 statusInfoBar.IsOpen = false;
 
                 CustomWidgetAiProviderPreset preset = CustomWidgetAiGeneratorService.FindProviderPreset(providerId);
@@ -326,12 +311,12 @@ public static class CustomWidgetAiConfigDialogHelper
                 hasStagedDiscoveredVisionModels = false;
                 bool isCustomProvider = string.Equals(preset.Id, CustomWidgetAiGeneratorService.CustomProviderId, StringComparison.OrdinalIgnoreCase);
 
-                keyBox.Password = existing?.ApiKey ?? string.Empty;
-                lastPasswordValue = keyBox.Password.Trim();
-                lastPasswordLength = lastPasswordValue.Length;
+                keyBox.Password = string.Empty;
+                keyBox.PlaceholderText = existing is { ApiKey.Length: > 0 }
+                    ? T("CustomWidget.Renderer.Ai.OverwriteKeyPlaceholder") : "sk-…";
                 keyBox.Visibility = preset.RequiresApiKey ? Visibility.Visible : Visibility.Collapsed;
                 localNoKeyBanner.Visibility = preset.RequiresApiKey ? Visibility.Collapsed : Visibility.Visible;
-                keyHeaderLabel.Text = T(preset.RequiresApiKey ? "CustomWidget.AiConfig.ApiKeyHeader" : "CustomWidget.AiConfig.LocalEngineHeader");
+                keyHeaderLabel.Text = T(preset.RequiresApiKey ? "CustomWidget.AiConfig.ApiKeyHeader" : "CustomWidget.AiHelp.LocalHeader");
 
                 if (!string.IsNullOrWhiteSpace(preset.ConsoleUrl) &&
                     Uri.TryCreate(preset.ConsoleUrl, UriKind.Absolute, out Uri? consoleUri))
@@ -370,7 +355,6 @@ public static class CustomWidgetAiConfigDialogHelper
                                               visionMode != AiVisionSupportMode.Auto;
 
                 bool isConfigured = DeskBoxAiService.IsProviderConfigured(preset, existing);
-                dialog.PrimaryButtonText = T(preset.RequiresApiKey || isConfigured ? "Common.Save" : "CustomWidget.AiConfig.EnableLocalButton");
                 dialog.SecondaryButtonText = isConfigured
                     ? T(preset.RequiresApiKey ? "CustomWidget.Studio.KeyDialog.ClearButton" : "CustomWidget.AiConfig.DisableLocalButton")
                     : string.Empty;
@@ -466,136 +450,45 @@ public static class CustomWidgetAiConfigDialogHelper
         };
 
         bool isDialogClosed = false;
-        bool isTestingConnection = false;
-
-        async Task RunConnectionTestCoreAsync(bool isAutoPasteProbe)
+        AiProviderCredentialEntry ReadDraft()
         {
-            if (isDialogClosed)
-            {
-                return;
-            }
-            if (isTestingConnection)
-            {
-                if (!isAutoPasteProbe)
-                {
-                    activeOpCtsBox.CancelCurrent();
-                }
-                return;
-            }
-
-            string providerId = form.ResolveSelectedProviderId(providerCombo);
-            CustomWidgetAiProviderPreset preset = CustomWidgetAiGeneratorService.FindProviderPreset(providerId);
-            if (isAutoPasteProbe &&
-                string.Equals(preset.Id, CustomWidgetAiGeneratorService.CustomProviderId, StringComparison.OrdinalIgnoreCase) &&
-                string.IsNullOrWhiteSpace(endpointBox.Text))
-            {
-                return;
-            }
-            if (preset.RequiresApiKey && string.IsNullOrWhiteSpace(keyBox.Password))
-            {
-                if (!isAutoPasteProbe)
-                {
-                    ShowDialogStatus(InfoBarSeverity.Warning, T("CustomWidget.AiApi.Error.EnterApiKeyFirst"));
-                }
-                return;
-            }
-
-            string chosenModel = AiProviderConfigFormController.ReadModelComboText(modelCombo, preset, stagedFetchedModels);
-            AiThinkingMode chosenThinking = hideThinkingOption
-                ? DeskBoxAiService.ParseThinkingMode(CustomWidgetAiCredentialStore.Shared.Get(preset.Id)?.ThinkingMode)
-                : CustomWidgetAiGeneratorService.ParseThinkingMode(AiProviderConfigFormController.ReadThinkingWire(thinkingCombo));
-
-            CancellationToken token = activeOpCtsBox.Reset();
-            isTestingConnection = true;
-            testBtn.Content = CreateSpinnerRow(T("Common.Cancel"));
-            ShowDialogStatus(InfoBarSeverity.Informational, T("CustomWidget.AiConfig.TestingInProgress"));
-
-            try
-            {
-                AiConnectionTestResult testResult = await CustomWidgetAiGeneratorService.Shared.TestConnectionAsync(
-                    providerId,
-                    endpointOverride: endpointBox.Text,
-                    apiKeyOverride: keyBox.Password,
-                    modelOverride: chosenModel,
-                    thinkingOverride: chosenThinking,
-                    cancellationToken: token);
-
-                if (isDialogClosed || token.IsCancellationRequested)
-                {
-                    if (!isDialogClosed)
-                    {
-                        statusInfoBar.IsOpen = false;
-                    }
-                    return;
-                }
-
-                if (testResult.Success)
-                {
-                    ShowDialogStatus(InfoBarSeverity.Success, form.FormatTestSuccess(testResult));
-                }
-                else
-                {
-                    ShowDialogStatus(InfoBarSeverity.Error, form.FormatTestFailure(testResult));
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                if (!isDialogClosed)
-                {
-                    statusInfoBar.IsOpen = false;
-                }
-            }
-            catch (Exception ex)
-            {
-                if (!isDialogClosed)
-                {
-                    ShowDialogStatus(InfoBarSeverity.Error, ex.Message);
-                }
-            }
-            finally
-            {
-                isTestingConnection = false;
-                if (!isDialogClosed)
-                {
-                    testBtn.Content = CreateIconTextRow("\uE945", T("CustomWidget.AiConfig.TestConnection"));
-                }
-            }
+            var preset = DeskBoxAiService.FindProviderPreset(form.ResolveSelectedProviderId(providerCombo));
+            return form.BuildCandidate(preset.Id, keyBox.Password, endpointBox.Text,
+                AiProviderConfigFormController.ReadModelComboText(modelCombo, preset, stagedFetchedModels),
+                hideThinkingOption ? CustomWidgetAiCredentialStore.Shared.Get(preset.Id)?.ThinkingMode ?? "auto"
+                    : AiProviderConfigFormController.ReadThinkingWire(thinkingCombo),
+                AiProviderConfigFormController.ReadContextWindowWire(contextWindowCombo),
+                stagedFetchedModels, AiProviderConfigFormController.ReadVisionSupportWire(visionSupportCombo),
+                stagedDiscoveredVisionModels, hasStagedDiscoveredVisionModels);
         }
 
-        keyBox.PasswordChanged += async (_, _) =>
+        dialog.PrimaryButtonClick += async (_, args) =>
         {
-            if (syncingProviderFields || isDialogClosed)
+            var deferral = args.GetDeferral();
+            args.Cancel = true;
+            try
             {
-                return;
+                var draft = ReadDraft();
+                if (form.Validate(draft) is { } invalid)
+                {
+                    ShowDialogStatus(InfoBarSeverity.Warning, invalid);
+                    return;
+                }
+                var token = activeOpCtsBox.Reset();
+                ShowDialogStatus(InfoBarSeverity.Informational, T("CustomWidget.AiConfig.TestingInProgress"));
+                var result = await DeskBoxAiService.Shared.TestAndSaveProviderAsync(draft,
+                    () => !isDialogClosed && AiProviderConfigFormController.SameInputs(draft, ReadDraft()), token);
+                if (isDialogClosed || token.IsCancellationRequested) return;
+                if (result.Success) args.Cancel = false;
+                else ShowDialogStatus(InfoBarSeverity.Error, form.FormatTestFailure(result));
             }
-
-            int prevLen = lastPasswordLength;
-            string prevVal = lastPasswordValue;
-            string newVal = keyBox.Password?.Trim() ?? string.Empty;
-            int newLen = newVal.Length;
-            lastPasswordLength = newLen;
-            lastPasswordValue = newVal;
-
-            bool isBulkPaste = newLen >= 18 &&
-                               !string.Equals(prevVal, newVal, StringComparison.Ordinal) &&
-                               (prevLen == 0 ||
-                                newLen - prevLen >= 8 ||
-                                (prevLen >= 10 && !newVal.StartsWith(prevVal[..Math.Min(prevVal.Length, Math.Max(1, newLen - 2))], StringComparison.Ordinal)));
-            if (isBulkPaste)
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
             {
-                CancellationToken debounceToken = pasteProbeCtsBox.Reset();
-                try
-                {
-                    await Task.Delay(450, debounceToken);
-                    if (!debounceToken.IsCancellationRequested && !isDialogClosed)
-                    {
-                        await RunConnectionTestCoreAsync(isAutoPasteProbe: true);
-                    }
-                }
-                catch (OperationCanceledException)
-                {
-                }
+                App.Log($"[AiConfig] Could not save ({ex.GetType().Name}).");
+                if (!isDialogClosed) ShowDialogStatus(InfoBarSeverity.Error, T("CustomWidget.AiHelp.NotSaved"));
             }
+            finally { deferral.Complete(); }
         };
 
         bool isFetchingModels = false;
@@ -620,17 +513,15 @@ public static class CustomWidgetAiConfigDialogHelper
 
             try
             {
-                AiModelListResult listResult = await CustomWidgetAiGeneratorService.Shared.FetchAvailableModelsAsync(
-                    providerId,
-                    endpointOverride: endpointBox.Text,
-                    apiKeyOverride: keyBox.Password,
-                    cancellationToken: token,
-                    persistDiscoveredModels: false);
-                if (token.IsCancellationRequested || isDialogClosed)
+                var draft = ReadDraft();
+                if (form.Validate(draft) is { } invalid)
                 {
+                    ShowDialogStatus(InfoBarSeverity.Warning, invalid);
                     return;
                 }
-
+                var listResult = await AiProviderConfigFormController.FetchDraftModelsAsync(draft, token);
+                if (token.IsCancellationRequested || isDialogClosed || !AiProviderConfigFormController.SameInputs(draft, ReadDraft()))
+                    return;
                 if (listResult.Success && listResult.Models.Count > 0)
                 {
                     stagedFetchedModels = CustomWidgetAiCredentialStore.NormalizeModelCatalog(listResult.Models) ?? listResult.Models;
@@ -666,7 +557,7 @@ public static class CustomWidgetAiConfigDialogHelper
             {
                 if (!isDialogClosed)
                 {
-                    ShowDialogStatus(InfoBarSeverity.Warning, ex.Message);
+                    ShowDialogStatus(InfoBarSeverity.Warning, AiServiceFeedback.FromException(ex));
                 }
             }
             finally
@@ -679,18 +570,14 @@ public static class CustomWidgetAiConfigDialogHelper
             }
         };
 
-        testBtn.Click += async (_, _) => await RunConnectionTestCoreAsync(isAutoPasteProbe: false);
-
         dialog.Closing += (_, _) =>
         {
             isDialogClosed = true;
-            pasteProbeCtsBox.CancelCurrent();
             activeOpCtsBox.CancelCurrent();
         };
         dialog.Closed += (_, _) =>
         {
             isDialogClosed = true;
-            pasteProbeCtsBox.CancelCurrent();
             activeOpCtsBox.CancelCurrent();
         };
 
@@ -698,24 +585,7 @@ public static class CustomWidgetAiConfigDialogHelper
         string finalProviderId = form.ResolveSelectedProviderId(providerCombo);
         CustomWidgetAiProviderPreset finalPreset = CustomWidgetAiGeneratorService.FindProviderPreset(finalProviderId);
 
-        if (result == ContentDialogResult.Primary)
-        {
-            string rawThinkingWire = hideThinkingOption
-                ? (CustomWidgetAiCredentialStore.Shared.Get(finalPreset.Id)?.ThinkingMode ?? "auto")
-                : AiProviderConfigFormController.ReadThinkingWire(thinkingCombo);
-            form.SaveProviderSnapshot(
-                finalPreset.Id,
-                keyBox.Password,
-                endpointBox.Text,
-                AiProviderConfigFormController.ReadModelComboText(modelCombo, finalPreset, stagedFetchedModels),
-                rawThinkingWire,
-                AiProviderConfigFormController.ReadContextWindowWire(contextWindowCombo),
-                stagedFetchedModels,
-                AiProviderConfigFormController.ReadVisionSupportWire(visionSupportCombo),
-                stagedDiscoveredVisionModels,
-                hasStagedDiscoveredVisionModels);
-            return finalPreset.Id;
-        }
+        if (result == ContentDialogResult.Primary) return finalPreset.Id;
 
         if (result == ContentDialogResult.Secondary)
         {

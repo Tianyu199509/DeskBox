@@ -126,45 +126,38 @@ public sealed partial class AppUpdateService : IAppUpdateService
     public event Action<AppUpdateDownloadProgress>? DownloadProgressChanged;
     public event Action<AppUpdateDownloadResult>? DownloadCompleted;
 
-    private string? _lastDownloadedInstallerPath;
-    private string? _lastDownloadedVersion;
-    private string? _lastDownloadedSha256;
-    private int _downloadInProgress;
-    private volatile bool _installerHelperArmed;
+    private sealed record VerifiedDownload(string Path, string Version, string Sha256);
+    private VerifiedDownload? _download;
+    private const int Idle = 0, Downloading = 1, Installing = 2;
+    private int _transferState;
 
     public string? LastDownloadedInstallerPath
     {
         get
         {
-            string? path = _lastDownloadedInstallerPath;
-            if (!string.IsNullOrWhiteSpace(path) && !File.Exists(path))
+            var download = Volatile.Read(ref _download);
+            if (download is not null && !File.Exists(download.Path))
             {
-                _lastDownloadedInstallerPath = null;
-                _lastDownloadedSha256 = null;
+                Interlocked.CompareExchange(ref _download, null, download);
                 return null;
             }
 
-            return path;
+            return download?.Path;
         }
     }
-    public bool IsDownloadInProgress => Volatile.Read(ref _downloadInProgress) != 0;
+    public bool IsDownloadInProgress => Volatile.Read(ref _transferState) == Downloading;
 
-    public void ClearLastDownloadedInstaller()
-    {
-        _lastDownloadedInstallerPath = null;
-        _lastDownloadedVersion = null;
-        _lastDownloadedSha256 = null;
-    }
+    public void ClearLastDownloadedInstaller() => Volatile.Write(ref _download, null);
 
     // Retiring a downloaded installer must also reclaim its files: each
     // download lives in a version-scoped folder under the updates root, and
     // without this the folder grows by one installer with every release.
     // The expected-path guard pins the delete to that layout even if the
     // fields ever drift; the helper folder is never touched.
-    private void TryDeleteRetiredInstallerDirectory()
+    private void TryDeleteRetiredInstallerDirectory(VerifiedDownload retired)
     {
-        string? retiredPath = _lastDownloadedInstallerPath;
-        string? retiredVersion = _lastDownloadedVersion;
+        string retiredPath = retired.Path;
+        string retiredVersion = retired.Version;
         if (string.IsNullOrWhiteSpace(retiredPath) ||
             string.IsNullOrWhiteSpace(retiredVersion))
         {
@@ -444,7 +437,7 @@ public sealed partial class AppUpdateService : IAppUpdateService
         // One download at a time across all initiators (settings one-click
         // and the background auto-download); the loser gets a cancelled-kind
         // result, which every caller already treats as a quiet no-op.
-        if (Interlocked.Exchange(ref _downloadInProgress, 1) == 1)
+        if (Interlocked.CompareExchange(ref _transferState, Downloading, Idle) != Idle)
         {
             return AppUpdateDownloadResult.Failed(
                 AppUpdateDownloadFailureKind.Cancelled,
@@ -459,7 +452,7 @@ public sealed partial class AppUpdateService : IAppUpdateService
             // beats so the IPC push lane and the About page stop flooding.
             // Use a synchronous IProgress<T> wrapper so every throttled progress
             // tick completes inline before DownloadUpdateCoreAsync returns and
-            // before _downloadInProgress / DownloadCompleted fire (System.Progress<T>
+            // before IsDownloadInProgress / DownloadCompleted change (System.Progress<T>
             // posts to the thread pool when constructed off-UI, which allowed the
             // final 100% tick to land after DownloadCompleted).
             var throttle = new AppUpdateDownloadProgressThrottle();
@@ -476,16 +469,13 @@ public sealed partial class AppUpdateService : IAppUpdateService
             result = await DownloadUpdateCoreAsync(manifest, reportingProgress, cancellationToken);
             if (result.Success && !string.IsNullOrWhiteSpace(result.FilePath))
             {
-                _lastDownloadedInstallerPath = result.FilePath;
-                _lastDownloadedVersion = manifest.Version;
-                _lastDownloadedSha256 = string.IsNullOrWhiteSpace(manifest.Sha256)
-                    ? null
-                    : NormalizeSha256(manifest.Sha256);
+                Volatile.Write(ref _download, new VerifiedDownload(
+                    result.FilePath, manifest.Version, NormalizeSha256(manifest.Sha256)));
             }
         }
         finally
         {
-            Volatile.Write(ref _downloadInProgress, 0);
+            Volatile.Write(ref _transferState, Idle);
         }
 
         DownloadCompleted?.Invoke(result);
@@ -652,6 +642,28 @@ public sealed partial class AppUpdateService : IAppUpdateService
         bool silent = true,
         string? appCultureName = null)
     {
+        // Both the toast and the settings host can request the same handoff.
+        // Only the winner may stage a helper or replace its cached installer.
+        if (Interlocked.CompareExchange(ref _transferState, Installing, Idle) != Idle)
+        {
+            return AppUpdateInstallResult.Failed("An update is already in progress.");
+        }
+
+        bool started = false;
+        try
+        {
+            var result = StartInstallerHelperCore(installerPath, silent, appCultureName);
+            started = result.Success;
+            return result;
+        }
+        finally
+        {
+            if (!started) Volatile.Write(ref _transferState, Idle);
+        }
+    }
+
+    private AppUpdateInstallResult StartInstallerHelperCore(string installerPath, bool silent, string? appCultureName)
+    {
         if (string.IsNullOrWhiteSpace(installerPath) || !File.Exists(installerPath))
         {
             App.Log("[Update] StartInstallerHelper failed: downloaded installer does not exist.");
@@ -678,13 +690,9 @@ public sealed partial class AppUpdateService : IAppUpdateService
                 "The installer path is not inside DeskBox's managed update directory.");
         }
 
-        string? expectedSha256 =
-            !string.IsNullOrWhiteSpace(_lastDownloadedSha256) &&
-            !string.IsNullOrWhiteSpace(_lastDownloadedInstallerPath) &&
-            string.Equals(resolvedInstaller, Path.GetFullPath(_lastDownloadedInstallerPath), StringComparison.OrdinalIgnoreCase)
-                ? _lastDownloadedSha256
-                : null;
-        if (string.IsNullOrWhiteSpace(expectedSha256))
+        var download = Volatile.Read(ref _download);
+        if (download is null || string.IsNullOrWhiteSpace(download.Sha256) ||
+            !string.Equals(resolvedInstaller, Path.GetFullPath(download.Path), StringComparison.OrdinalIgnoreCase))
         {
             App.Log($"[Update] StartInstallerHelper refused: missing verified SHA-256 metadata for '{resolvedInstaller}'.");
             return AppUpdateInstallResult.Failed(
@@ -701,6 +709,15 @@ public sealed partial class AppUpdateService : IAppUpdateService
             ClearLastDownloadedInstaller();
             return AppUpdateInstallResult.Failed(
                 "The downloaded installer failed publisher signature verification. Please download the update again.");
+        }
+
+        if (!IsRemoteVersionNewer(GetCurrentAppVersion(), download.Version) ||
+            IsKnownBlockedVersion(download.Version) || IsRetiredByCheck(download, LastCheckResult) ||
+            !ReferenceEquals(download, Volatile.Read(ref _download)))
+        {
+            App.Log($"[Update] Refused stale or blocked installer for {download.Version}.");
+            ClearLastDownloadedInstaller();
+            return AppUpdateInstallResult.Failed("The update is no longer available. Check for updates again.");
         }
 
         string? appPath = AppExecutablePath.ResolveMainExecutablePath();
@@ -737,42 +754,20 @@ public sealed partial class AppUpdateService : IAppUpdateService
             startInfo.ArgumentList.Add("--installer");
             startInfo.ArgumentList.Add(resolvedInstaller);
             startInfo.ArgumentList.Add("--sha256");
-            startInfo.ArgumentList.Add(expectedSha256);
+            startInfo.ArgumentList.Add(download.Sha256);
             startInfo.ArgumentList.Add("--app");
             startInfo.ArgumentList.Add(appPath);
             startInfo.ArgumentList.Add("--install-dir");
             startInfo.ArgumentList.Add(installDirectory);
             if (silent)
             {
-                startInfo.ArgumentList.Add("--silent");
-                // The silent update's installer language follows the language
-                // the app is currently showing, so a user running DeskBox in
-                // English never gets the Chinese progress page replayed from
-                // a stale "Inno Setup: Language" value left by an old
-                // install. Never sent for interactive runs: a /LANG match
-                // suppresses Inno's Select Language dialog, which a manual
-                // Setup run must keep.
-                if (MapAppCultureToInstallerLanguage(appCultureName) is { } installerLanguage)
-                {
-                    startInfo.ArgumentList.Add("--installer-lang");
-                    startInfo.ArgumentList.Add(installerLanguage);
-                }
+                AddAutomaticInstallArguments(startInfo, download.Version, appCultureName);
             }
 
-            // Latch right before launch and clear if Process.Start fails so a
-            // failed helper start does not permanently suppress cleanup.
-            _installerHelperArmed = true;
-            if (Process.Start(startInfo) is null)
-            {
-                _installerHelperArmed = false;
-                return AppUpdateInstallResult.Failed("DeskBox.Updater.exe did not start.");
-            }
-
-            return AppUpdateInstallResult.Started();
+            return StartAndMonitorInstaller(startInfo);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
         {
-            _installerHelperArmed = false;
             int? nativeError = ex is System.ComponentModel.Win32Exception win32 ? win32.NativeErrorCode : null;
             App.Log(
                 $"[Update] StartInstallerHelper failed: exception={ex.GetType().Name} " +
@@ -784,6 +779,22 @@ public sealed partial class AppUpdateService : IAppUpdateService
             }
 
             return AppUpdateInstallResult.Failed(ex.Message);
+        }
+    }
+
+    internal static void AddAutomaticInstallArguments(ProcessStartInfo startInfo, string version, string? appCultureName)
+    {
+        if (!TryParseVersion(version, out Version target))
+            throw new InvalidOperationException("Invalid update version.");
+
+        // Keep --silent first for helpers predating version pinning.
+        startInfo.ArgumentList.Add("--silent");
+        startInfo.ArgumentList.Add("--target-version");
+        startInfo.ArgumentList.Add(target.ToString());
+        if (MapAppCultureToInstallerLanguage(appCultureName) is { } language)
+        {
+            startInfo.ArgumentList.Add("--installer-lang");
+            startInfo.ArgumentList.Add(language);
         }
     }
 
@@ -911,7 +922,7 @@ public sealed partial class AppUpdateService : IAppUpdateService
 
         string helperDirectory = Path.Combine(
             helperRoot,
-            FormattableString.Invariant($"{DateTimeOffset.UtcNow:yyyyMMddHHmmss}-{Environment.ProcessId}"));
+            FormattableString.Invariant($"{DateTimeOffset.UtcNow:yyyyMMddHHmmss}-{Environment.ProcessId}-{Guid.NewGuid():N}"));
         Directory.CreateDirectory(helperDirectory);
 
         foreach (var sourcePath in Directory.EnumerateFiles(appDirectory, "DeskBox.Updater.*", SearchOption.TopDirectoryOnly))
@@ -976,7 +987,9 @@ public sealed partial class AppUpdateService : IAppUpdateService
             return false;
         }
 
-        return remote > current;
+        // Setup and PE files use four fields, the feed normally uses three.
+        return (remote.Major, remote.Minor, Math.Max(0, remote.Build), Math.Max(0, remote.Revision))
+            .CompareTo((current.Major, current.Minor, Math.Max(0, current.Build), Math.Max(0, current.Revision))) > 0;
     }
 
     public static bool TryParseVersion(string? value, out Version version)
@@ -1326,35 +1339,25 @@ public sealed partial class AppUpdateService : IAppUpdateService
         // downloaded one). A periodic re-check offering the SAME version
         // must keep it — that is exactly the downloaded-but-not-yet-
         // installed state the 24h loop would otherwise strand.
-        if (result.IsUpdateAvailable && result.Manifest is { } offered &&
-            (_lastDownloadedVersion is null ||
-             !string.Equals(
-                 AppUpdateManifest.NormalizeVersionToken(offered.Version),
-                 AppUpdateManifest.NormalizeVersionToken(_lastDownloadedVersion),
-                 StringComparison.OrdinalIgnoreCase)))
+        var download = Volatile.Read(ref _download);
+        if (download is not null &&
+            (IsRetiredByCheck(download, result) || IsKnownBlockedVersion(download.Version)) &&
+            ReferenceEquals(Interlocked.CompareExchange(ref _download, null, download), download) &&
+            Volatile.Read(ref _transferState) == Idle)
         {
-            if (!_installerHelperArmed)
-            {
-                TryDeleteRetiredInstallerDirectory();
-            }
-
-            ClearLastDownloadedInstaller();
-        }
-        else if ((result.Status == AppUpdateCheckStatus.UpToDate ||
-                  (_lastDownloadedVersion is not null && IsKnownBlockedVersion(_lastDownloadedVersion))) &&
-                 _lastDownloadedInstallerPath is not null)
-        {
-            if (!_installerHelperArmed)
-            {
-                TryDeleteRetiredInstallerDirectory();
-            }
-
-            ClearLastDownloadedInstaller();
+            TryDeleteRetiredInstallerDirectory(download);
         }
 
         CheckCompleted?.Invoke(result);
         return result;
     }
+
+    private static bool IsRetiredByCheck(VerifiedDownload download, AppUpdateCheckResult? check) =>
+        check?.Status == AppUpdateCheckStatus.UpToDate ||
+        (check is { IsUpdateAvailable: true, Manifest: { } offer } &&
+         (!string.Equals(AppUpdateManifest.NormalizeVersionToken(offer.Version),
+             AppUpdateManifest.NormalizeVersionToken(download.Version), StringComparison.OrdinalIgnoreCase) ||
+          !string.Equals(NormalizeSha256(offer.Sha256), download.Sha256, StringComparison.OrdinalIgnoreCase)));
 
     private void RecordBlockedVersions(IReadOnlyCollection<string>? blockedVersions)
     {

@@ -6,6 +6,9 @@ public sealed class StartupRegistrationContractTests
 {
     private static readonly string[] StartupStatusKeys =
     [
+        "Settings.AutoStart.Conflict",
+        "Settings.AutoStart.Switch",
+        "Settings.AutoStart.Scheduled",
         "Settings.AutoStart.WindowsDisabled",
         "Settings.AutoStart.TaskDisabled",
         "Settings.AutoStart.Pending",

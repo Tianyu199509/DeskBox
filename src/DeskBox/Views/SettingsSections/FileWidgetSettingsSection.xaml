@@ -52,11 +52,11 @@
                     Spacing="8"
                     VerticalAlignment="Center">
                     <Button
-                        svc:Localized.AutomationNameKey="Common.Open"
+                        svc:Localized.AutomationNameKey="Tray.OpenManagedStorage"
                         x:Name="OpenManagedStoragePathButton"
                         Click="OpenManagedStoragePathButton_Click"
                         Style="{StaticResource ActionButtonStyle}"
-                        svc:Localized.Key="Common.Open"
+                        svc:Localized.Key="Tray.OpenManagedStorage"
                         svc:Localized.ToolTipKey="Settings.ManagedPath.OpenTooltip" />
                     <Button
                         svc:Localized.AutomationNameKey="Common.Change"
@@ -140,7 +140,7 @@
                 x:Name="DragBehaviorExpander"
                 HorizontalContentAlignment="Stretch"
                 IsExpanded="False"
-                svc:Localized.DescriptionKey="Settings.DragBehavior.Group.Description"
+                Description="{x:Bind ManagedStorage.DropActionDescription, Mode=OneWay}"
                 svc:Localized.HeaderKey="Settings.DragBehavior.Group.Title"
                 svc:InfoTip.TitleKey="Settings.DropAction.InfoTip.Title"
                 svc:InfoTip.BodyKey="Settings.DropAction.InfoTip.Description">
@@ -157,27 +157,20 @@
                     <toolkit:SettingsCard
                         x:Name="DragOutModifierTipCard"
                         HorizontalContentAlignment="Right"
-                        svc:Localized.DescriptionKey="Settings.DragOutTips.Modifier.Description"
-                        svc:Localized.HeaderKey="Settings.DragOutTips.Modifier.Title">
-                        <ToggleSwitch svc:Localized.AutomationNameKey="Settings.DragOutTips.Modifier.Title"
-                            x:Name="DragOutModifierTipToggle"
-                            MinWidth="0"
-                            VerticalAlignment="Center"
-                            OnContent=""
-                            OffContent=""
-                            IsOn="{x:Bind ManagedStorage.DragOutModifierTipEnabled, Mode=TwoWay}" />
-                    </toolkit:SettingsCard>
-
-                    <toolkit:SettingsCard
-                        HorizontalContentAlignment="Right"
-                        svc:Localized.DescriptionKey="Settings.DragOutTips.Result.Description"
-                        svc:Localized.HeaderKey="Settings.DragOutTips.Result.Title">
-                        <ToggleSwitch svc:Localized.AutomationNameKey="Settings.DragOutTips.Result.Title"
-                            MinWidth="0"
-                            VerticalAlignment="Center"
-                            OnContent=""
-                            OffContent=""
-                            IsOn="{x:Bind ManagedStorage.DragOutResultHintEnabled, Mode=TwoWay}" />
+                        svc:Localized.DescriptionKey="Settings.DragOutTips.Group.Description"
+                        svc:Localized.HeaderKey="Settings.DragOutTips.Group.Title">
+                        <controls:WrapFlowPanel HorizontalSpacing="14" VerticalSpacing="4">
+                            <CheckBox MinWidth="0" x:Name="DragOutModifierTipToggle"
+                                IsChecked="{x:Bind ManagedStorage.DragOutModifierTipEnabled, Mode=TwoWay}"
+                                svc:Localized.AutomationNameKey="Settings.DragOutTips.Modifier.Title">
+                                <TextBlock svc:Localized.Key="Settings.DragOutTips.Modifier.Title" />
+                            </CheckBox>
+                            <CheckBox MinWidth="0"
+                                IsChecked="{x:Bind ManagedStorage.DragOutResultHintEnabled, Mode=TwoWay}"
+                                svc:Localized.AutomationNameKey="Settings.DragOutTips.Result.Title">
+                                <TextBlock svc:Localized.Key="Settings.DragOutTips.Result.Title" />
+                            </CheckBox>
+                        </controls:WrapFlowPanel>
                     </toolkit:SettingsCard>
                 </toolkit:SettingsExpander.Items>
             </toolkit:SettingsExpander>
@@ -192,6 +185,32 @@
                 svc:Localized.DescriptionKey="Settings.DragBehavior.Win10Note.Description" />
 
             <!-- Row 3: 文件叠放 -->
+            <TextBlock
+                Margin="0,12,0,4"
+                Style="{StaticResource SettingsSubsectionTitleTextStyle}"
+                AutomationProperties.HeadingLevel="Level2"
+                svc:Localized.Key="Settings.FileWidget.Operations" />
+            <toolkit:SettingsCard
+                x:Name="FileMenuEntryCard"
+                Click="FileMenuEntryCard_Click"
+                IsClickEnabled="True"
+                svc:Localized.DescriptionKey="Settings.FileMenu.Description"
+                svc:Localized.HeaderKey="Settings.FileMenu.Title">
+                <toolkit:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE8FD;" />
+                </toolkit:SettingsCard.HeaderIcon>
+            </toolkit:SettingsCard>
+            <toolkit:SettingsCard
+                x:Name="FileDisplayEntryCard"
+                Click="FileDisplayEntryCard_Click"
+                HorizontalContentAlignment="Right"
+                IsClickEnabled="True"
+                svc:Localized.DescriptionKey="Settings.AppearanceDetail.Description"
+                svc:Localized.HeaderKey="Settings.AppearanceDetail.Title">
+                <toolkit:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE8A5;" />
+                </toolkit:SettingsCard.HeaderIcon>
+            </toolkit:SettingsCard>
             <toolkit:SettingsCard
                 Click="NestedSettingsButton_Click"
                 HorizontalContentAlignment="Right"
@@ -209,70 +228,115 @@
                     ItemsSource="{x:Bind FileStack.AvailableOpenModeOptions, Mode=OneWay}"
                     controls:SettingsComboBox.Value="{x:Bind FileStack.OpenMode, Mode=TwoWay}" />
             </toolkit:SettingsCard>
+        </StackPanel>
 
-            <!-- Row 4: 文件与图标显示 -->
+        <StackPanel x:Name="FileMenuSubPagePanel" Visibility="Collapsed" Margin="0,8,0,0" Spacing="4">
             <toolkit:SettingsCard
-                x:Name="FileDisplayEntryCard"
-                Click="FileDisplayEntryCard_Click"
                 HorizontalContentAlignment="Right"
-                IsClickEnabled="True"
-                svc:Localized.DescriptionKey="Settings.AppearanceDetail.Description"
-                svc:Localized.HeaderKey="Settings.AppearanceDetail.Title">
+                svc:Localized.HeaderKey="Settings.OpenMethod.Title">
                 <toolkit:SettingsCard.HeaderIcon>
-                    <FontIcon Glyph="&#xE8A5;" />
+                    <FontIcon Glyph="&#xE8E5;" />
                 </toolkit:SettingsCard.HeaderIcon>
+                <ComboBox
+                    svc:Localized.AutomationNameKey="Settings.OpenMethod.Title"
+                    MinWidth="{StaticResource SettingsControlMinWidth}"
+                    MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                    ItemsSource="{x:Bind Interaction.AvailableFileOpenMethodOptions, Mode=OneWay}"
+                    controls:SettingsComboBox.Value="{x:Bind Interaction.FileOpenMethod, Mode=TwoWay}" />
+            </toolkit:SettingsCard>
+            <toolkit:SettingsCard
+                HorizontalContentAlignment="Right"
+                svc:Localized.HeaderKey="Settings.FileWidget.FolderOpenBehavior.Title">
+                <toolkit:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE8B7;" />
+                </toolkit:SettingsCard.HeaderIcon>
+                <ComboBox
+                    svc:Localized.AutomationNameKey="Settings.FileWidget.FolderOpenBehavior.Title"
+                    MinWidth="{StaticResource SettingsControlMinWidth}"
+                    MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                    ItemsSource="{x:Bind FeatureWidgets.AvailableFolderOpenBehaviorOptionItems, Mode=OneWay}"
+                    controls:SettingsComboBox.Value="{x:Bind FeatureWidgets.FolderOpenBehavior, Mode=TwoWay}" />
+            </toolkit:SettingsCard>
+            <toolkit:SettingsCard
+                HorizontalContentAlignment="Right"
+                svc:Localized.DescriptionKey="Settings.FileItemContextMenu.Description"
+                svc:Localized.HeaderKey="Settings.FileItemContextMenu.Title"
+                svc:InfoTip.TitleKey="Settings.FileWidget.SystemContextMenu.InfoTip.Title"
+                svc:InfoTip.BodyKey="Settings.FileWidget.SystemContextMenu.InfoTip.Description">
+                <toolkit:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE8FD;" />
+                </toolkit:SettingsCard.HeaderIcon>
+                <ToggleSwitch svc:Localized.AutomationNameKey="Settings.FileItemContextMenu.Title"
+                    MinWidth="0"
+                    VerticalAlignment="Center"
+                    OnContent=""
+                    OffContent=""
+                    IsOn="{x:Bind Interaction.FileItemContextMenuEnabled, Mode=TwoWay}" />
+            </toolkit:SettingsCard>
+            <toolkit:SettingsCard
+                HorizontalContentAlignment="Right"
+                svc:Localized.DescriptionKey="Settings.FileMenu.ToolbarDescription"
+                svc:Localized.HeaderKey="Settings.FileMenu.Toolbar">
+                <toolkit:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE8C8;" />
+                </toolkit:SettingsCard.HeaderIcon>
+                <ComboBox x:Name="MenuLayout" MinWidth="{StaticResource SettingsControlMinWidth}"
+                    svc:Localized.AutomationNameKey="Settings.FileMenu.Toolbar"
+                    SelectionChanged="MenuLayout_SelectionChanged" />
             </toolkit:SettingsCard>
 
-            <!-- Row 5: 打开与右键菜单 -->
-            <toolkit:SettingsExpander
-                x:Name="FileOpenAndMenuExpander"
-                HorizontalContentAlignment="Stretch"
-                IsExpanded="False"
-                svc:Localized.DescriptionKey="Settings.FileWidget.OpenAndMenu.Description"
-                svc:Localized.HeaderKey="Settings.FileWidget.OpenAndMenu.Title">
-                <toolkit:SettingsExpander.HeaderIcon>
-                    <FontIcon Glyph="&#xE8B0;" />
-                </toolkit:SettingsExpander.HeaderIcon>
-                <toolkit:SettingsExpander.Items>
-                    <toolkit:SettingsCard
-                        HorizontalContentAlignment="Right"
-                        svc:Localized.DescriptionKey="Settings.OpenMethod.Description"
-                        svc:Localized.HeaderKey="Settings.OpenMethod.Title">
-                        <ComboBox
-                            svc:Localized.AutomationNameKey="Settings.OpenMethod.Title"
-                            MinWidth="{StaticResource SettingsControlMinWidth}"
-                            MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                            ItemsSource="{x:Bind Interaction.AvailableFileOpenMethodOptions, Mode=OneWay}"
-                            controls:SettingsComboBox.Value="{x:Bind Interaction.FileOpenMethod, Mode=TwoWay}" />
-                    </toolkit:SettingsCard>
+            <toolkit:SettingsCard
+                HorizontalContentAlignment="Right"
+                svc:Localized.HeaderKey="Settings.FileMenu.ArchiveTool"
+                svc:Localized.DescriptionKey="Settings.FileMenu.ArchiveDescription">
+                <toolkit:SettingsCard.HeaderIcon>
+                    <FontIcon x:Name="MenuArchiveIcon" Glyph="&#xE7B8;" />
+                </toolkit:SettingsCard.HeaderIcon>
+                <ComboBox x:Name="MenuArchiveTool" MinWidth="{StaticResource SettingsControlMinWidth}"
+                    MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                    svc:Localized.AutomationNameKey="Settings.FileMenu.ArchiveTool"
+                    SelectionChanged="MenuArchiveTool_SelectionChanged" />
+            </toolkit:SettingsCard>
 
-                    <toolkit:SettingsCard
-                        HorizontalContentAlignment="Right"
-                        svc:Localized.DescriptionKey="Settings.FileWidget.FolderOpenBehavior.Description"
-                        svc:Localized.HeaderKey="Settings.FileWidget.FolderOpenBehavior.Title">
-                        <ComboBox
-                            svc:Localized.AutomationNameKey="Settings.FileWidget.FolderOpenBehavior.Title"
-                            MinWidth="{StaticResource SettingsControlMinWidth}"
-                            MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                            ItemsSource="{x:Bind FeatureWidgets.AvailableFolderOpenBehaviorOptionItems, Mode=OneWay}"
-                            controls:SettingsComboBox.Value="{x:Bind FeatureWidgets.FolderOpenBehavior, Mode=TwoWay}" />
-                    </toolkit:SettingsCard>
-
-                    <toolkit:SettingsCard
-                        HorizontalContentAlignment="Right"
-                        svc:Localized.DescriptionKey="Settings.FileItemContextMenu.Description"
-                        svc:Localized.HeaderKey="Settings.FileItemContextMenu.Title"
-                        svc:InfoTip.TitleKey="Settings.FileWidget.SystemContextMenu.InfoTip.Title"
-                        svc:InfoTip.BodyKey="Settings.FileWidget.SystemContextMenu.InfoTip.Description">
-                        <ToggleSwitch svc:Localized.AutomationNameKey="Settings.FileItemContextMenu.Title"
-                            MinWidth="0"
-                            VerticalAlignment="Center"
-                            OnContent=""
-                            OffContent=""
-                            IsOn="{x:Bind Interaction.FileItemContextMenuEnabled, Mode=TwoWay}" />
-                    </toolkit:SettingsCard>
-                </toolkit:SettingsExpander.Items>
-            </toolkit:SettingsExpander>
+            <Grid x:Name="MenuEditor" Margin="0,12,0,0" ColumnSpacing="16" RowSpacing="12"
+                SizeChanged="MenuEditor_SizeChanged">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <StackPanel x:Name="MenuOptions" Spacing="8">
+                    <Grid>
+                        <controls:WrapFlowPanel HorizontalSpacing="8" VerticalSpacing="4" Margin="0,0,78,0">
+                            <ComboBox x:Name="MenuCategory" SelectionChanged="MenuCategory_SelectionChanged"
+                                svc:Localized.AutomationNameKey="Settings.FileMenu.Title" />
+                            <ComboBox x:Name="MenuExample" MinWidth="112" SelectionChanged="MenuExample_SelectionChanged"
+                                svc:Localized.AutomationNameKey="Settings.FileMenu.Preview" />
+                        </controls:WrapFlowPanel>
+                        <Button x:Name="MenuReset" HorizontalAlignment="Right" Click="MenuReset_Click"
+                            svc:Localized.Key="Common.Reset" />
+                    </Grid>
+                    <TextBlock x:Name="MenuHint" TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <ListView x:Name="MenuRows" AllowDrop="True" CanDragItems="True" CanReorderItems="True"
+                        SelectionMode="None" HorizontalContentAlignment="Stretch"
+                        DragItemsCompleted="MenuRows_DragItemsCompleted" />
+                </StackPanel>
+                <StackPanel x:Name="MenuPreviewPanel" Grid.Column="1" Spacing="8"
+                    Width="310" HorizontalAlignment="Left">
+                    <Grid>
+                        <TextBlock svc:Localized.Key="Settings.FileMenu.Preview" VerticalAlignment="Center"
+                            Style="{StaticResource BodyStrongTextBlockStyle}" />
+                    </Grid>
+                    <Border Padding="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" BorderThickness="1">
+                        <StackPanel x:Name="MenuPreview" Spacing="2" />
+                    </Border>
+                </StackPanel>
+            </Grid>
         </StackPanel>
 
         <!-- Sub-page: 文件与整理 > 文件与图标显示 -->
@@ -281,122 +345,10 @@
             Visibility="Collapsed"
             Margin="0,8,0,0"
             Spacing="4">
-            <toolkit:SettingsExpander
-                IsExpanded="True"
-                svc:Localized.HeaderKey="Settings.FileDisplay.Group.Layout">
-                <toolkit:SettingsExpander.HeaderIcon>
-                    <FontIcon Glyph="&#xE8A5;" />
-                </toolkit:SettingsExpander.HeaderIcon>
-                <toolkit:SettingsExpander.Items>
-                    <toolkit:SettingsCard
-                        HorizontalContentAlignment="Right"
-                        svc:Localized.DescriptionKey="Settings.IconSize.Description"
-                        svc:Localized.HeaderKey="Settings.IconSize.Title">
-                        <StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
-                            <TextBlock
-                                Style="{StaticResource SliderSettingValueTextStyle}"
-                                Text="{x:Bind Appearance.IconSizeValueText, Mode=OneWay}" />
-                            <Slider
-                                svc:Localized.AutomationNameKey="Settings.IconSize.Title"
-                                Maximum="56"
-                                Minimum="24"
-                                StepFrequency="2"
-                                Style="{StaticResource InlineMetricSliderStyle}"
-                                Value="{x:Bind Appearance.IconSize, Mode=TwoWay}"
-                                ManipulationMode="All"
-                                ManipulationStarted="AppearanceSlider_ManipulationStarted"
-                                ManipulationCompleted="AppearanceSlider_ManipulationCompleted"
-                                PointerPressed="AppearanceSlider_PointerPressed"
-                                PointerReleased="AppearanceSlider_PointerReleased"
-                                LostFocus="AppearanceSlider_LostFocus" />
-                        </StackPanel>
-                    </toolkit:SettingsCard>
-
-                    <toolkit:SettingsCard
-                        HorizontalContentAlignment="Right"
-                        svc:Localized.DescriptionKey="Settings.HorizontalSpacing.Description"
-                        svc:Localized.HeaderKey="Settings.HorizontalSpacing.Title">
-                        <StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
-                            <TextBlock
-                                Style="{StaticResource SliderSettingValueTextStyle}"
-                                Text="{x:Bind Appearance.HorizontalSpacingValueText, Mode=OneWay}" />
-                            <Slider
-                                svc:Localized.AutomationNameKey="Settings.HorizontalSpacing.Title"
-                                Maximum="1"
-                                Minimum="0"
-                                StepFrequency="0.02"
-                                Style="{StaticResource InlineMetricSliderStyle}"
-                                Value="{x:Bind Appearance.HorizontalSpacingScale, Mode=TwoWay}"
-                                ManipulationMode="All"
-                                ManipulationStarted="AppearanceSlider_ManipulationStarted"
-                                ManipulationCompleted="AppearanceSlider_ManipulationCompleted"
-                                PointerPressed="AppearanceSlider_PointerPressed"
-                                PointerReleased="AppearanceSlider_PointerReleased"
-                                LostFocus="AppearanceSlider_LostFocus" />
-                        </StackPanel>
-                    </toolkit:SettingsCard>
-
-                    <toolkit:SettingsCard
-                        HorizontalContentAlignment="Right"
-                        svc:Localized.DescriptionKey="Settings.VerticalSpacing.Description"
-                        svc:Localized.HeaderKey="Settings.VerticalSpacing.Title">
-                        <StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
-                            <TextBlock
-                                Style="{StaticResource SliderSettingValueTextStyle}"
-                                Text="{x:Bind Appearance.VerticalSpacingValueText, Mode=OneWay}" />
-                            <Slider
-                                svc:Localized.AutomationNameKey="Settings.VerticalSpacing.Title"
-                                Maximum="1"
-                                Minimum="0"
-                                StepFrequency="0.02"
-                                Style="{StaticResource InlineMetricSliderStyle}"
-                                Value="{x:Bind Appearance.VerticalSpacingScale, Mode=TwoWay}"
-                                ManipulationMode="All"
-                                ManipulationStarted="AppearanceSlider_ManipulationStarted"
-                                ManipulationCompleted="AppearanceSlider_ManipulationCompleted"
-                                PointerPressed="AppearanceSlider_PointerPressed"
-                                PointerReleased="AppearanceSlider_PointerReleased"
-                                LostFocus="AppearanceSlider_LostFocus" />
-                        </StackPanel>
-                    </toolkit:SettingsCard>
-
-                    <toolkit:SettingsCard
-                        HorizontalContentAlignment="Right"
-                        svc:Localized.DescriptionKey="Settings.FileNameWidth.Description"
-                        svc:Localized.HeaderKey="Settings.FileNameWidth.Title">
-                        <StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
-                            <TextBlock
-                                Style="{StaticResource SliderSettingValueTextStyle}"
-                                Text="{x:Bind Appearance.FileNameWidthValueText, Mode=OneWay}" />
-                            <Slider
-                                svc:Localized.AutomationNameKey="Settings.FileNameWidth.Title"
-                                Maximum="1"
-                                Minimum="0"
-                                StepFrequency="0.02"
-                                Style="{StaticResource InlineMetricSliderStyle}"
-                                Value="{x:Bind Appearance.FileNameWidthScale, Mode=TwoWay}"
-                                ManipulationMode="All"
-                                ManipulationStarted="AppearanceSlider_ManipulationStarted"
-                                ManipulationCompleted="AppearanceSlider_ManipulationCompleted"
-                                PointerPressed="AppearanceSlider_PointerPressed"
-                                PointerReleased="AppearanceSlider_PointerReleased"
-                                LostFocus="AppearanceSlider_LostFocus" />
-                        </StackPanel>
-                    </toolkit:SettingsCard>
-
-                    <toolkit:SettingsCard
-                        HorizontalContentAlignment="Right"
-                        svc:Localized.DescriptionKey="Settings.FileNameLines.Description"
-                        svc:Localized.HeaderKey="Settings.FileNameLines.Title">
-                        <ComboBox
-                            svc:Localized.AutomationNameKey="Settings.FileNameLines.Title"
-                            MinWidth="{StaticResource SettingsControlMinWidth}"
-                            MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                            ItemsSource="{x:Bind Appearance.AvailableFileNameLineCountOptions, Mode=OneWay}"
-                            controls:SettingsComboBox.Value="{x:Bind Appearance.FileNameLineCount, Mode=TwoWay}" />
-                    </toolkit:SettingsCard>
-                </toolkit:SettingsExpander.Items>
-            </toolkit:SettingsExpander>
+            <HyperlinkButton HorizontalAlignment="Left"
+                Tag="AppearanceDensitySettings"
+                Click="NestedSettingsButton_Click"
+                svc:Localized.Key="Settings.Density.Title" />
 
             <toolkit:SettingsExpander
                 IsExpanded="True"

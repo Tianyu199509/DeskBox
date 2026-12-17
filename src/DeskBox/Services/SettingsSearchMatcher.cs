@@ -42,6 +42,67 @@ internal static partial class SettingsSearchMatcher
         ["language", "locale", "i18n", "语言"]
     ];
 
+    // Only settings have header keys. Keep these aliases out of document,
+    // clipboard and command-palette matching, and out of the displayed copy.
+    internal static int GetSettingScore(
+        string? query,
+        string? headerKey,
+        string title,
+        string breadcrumb,
+        string description)
+    {
+        string term = (query ?? string.Empty).Trim().TrimEnd('?', '？');
+        int aliasScore = (headerKey, term) switch
+        {
+            ("Settings.GlobalHotkey.Title", "格子不见了" or "显示格子" or "隐藏格子" or "全局快捷键") => 1,
+            ("Settings.ManagedStorage.OrphanRow.Title", "格子不见了" or "未关联的收纳文件夹") => 2,
+            ("Settings.Displays.Title", "格子不见了" or "副屏" or "副屏拔了") => 3,
+            ("Settings.WidgetLayerMode.Title", "格子层级" or "前后顺序" or "不想挡住窗口") => 1,
+            ("Settings.ClickRaiseScope.Title", "点击格子时") => 1,
+            ("Settings.ShowDesktopBehavior.Title", "按 Win+D 后" or "Win+D") => 1,
+            ("Settings.Section.CapsuleMode", "收成小条") => 1,
+            ("Settings.ManagedPath.Title", "文件去哪了" or "收纳路径" or "默认收纳路径" or "打开收纳目录") => 1,
+            ("Settings.DragBehavior.Group.Title", "原文件别动" or "拖放行为" or "文件拖放行为") => 1,
+            ("Settings.Opacity.Title", "背景透明" or "全透明") => 1,
+            ("Settings.AutoStart.Title", "开机启动" or "开机就打开") => 1,
+            ("Settings.AutoStart.Health", "自启诊断") => 1,
+            ("Settings.SilentStartup.Title", "静默启动") => 1,
+            ("Settings.Theme.Title", "颜色模式" or "应用主题" or "浅色模式" or "深色模式") => 1,
+            ("Settings.Performance.Mode.Title", "性能与资源" or "缓存容量" or "空闲时压缩内存占用" or "空闲缓存回收") => 1,
+            ("Settings.Density.Title", "显示密度" or "图标与排版间距" or "图标间距") => 1,
+            ("Settings.Density.Scale.Title", "整体密度") => 1,
+            ("Settings.AppearanceDetail.Title", "文件与图标显示") => 1,
+            ("Settings.StorageOverview.GroupHeader", "文件与数据存放位置") => 1,
+            ("Settings.DragOutTips.Group.Title", "拖动按键提示" or "拖放结果提示") => 1,
+            ("Settings.Material.Title", "窗口材质与背景" or "格子材质与背景" or "背景材质") => 1,
+            ("Settings.MaterialIntensity.Title", "材质浓度") => 1,
+            ("Settings.Group.Animation.Title", "格子显示与隐藏动画" or "显示与隐藏动画") => 1,
+            ("Settings.WidgetSnap.Spacing.Title", "格子间距") => 1,
+            ("Settings.Interaction.Hover.Title", "格子操作按钮" or "格子标题栏按钮") => 1,
+            ("Settings.ShellContextMenu.Title", "桌面与资源管理器右键菜单") => 1,
+            ("Settings.Displays.NewWidgets.Header", "新格子的显示器") => 1,
+            ("Settings.FileMenu.Title", "打开方式" or "文件右键菜单" or "文件和文件夹的打开方式") => 1,
+            ("Settings.FileWidget.FolderOpenBehavior.Title", "文件夹打开方式") => 1,
+            ("Settings.ContentEditor.EnterBehavior.Title", "回车键行为") => 1,
+            ("Settings.Music.SpectrumLiveAudioCapture.Title", "实时音频频谱分析") => 1,
+            ("Settings.Glance.CurrentInstance.Title", "当前编辑的时光格子") => 1,
+            ("Settings.Clipboard.Enable.Title", "启用剪贴板格子") => 1,
+            ("Settings.Clipboard.Recording.Title", "不想记录复制内容") => 1,
+            ("Settings.Search.DesktopEntry.Handoff.Title", "桌面输入唤起方式" or "搜索窗口打开方式" or "格子内搜索" or "搜索弹窗") => 1,
+            ("Settings.Search.LocalScope.Title", "搜索内容与分类标签") => 1,
+            ("Settings.Search.ResultsView.Title", "结果视图与排序" or "默认排序方式" or "列表排序栏" or "结果分类筛选栏" or "默认展开详情侧栏" or "搜索结果显示与排序") => 1,
+            ("Settings.DataBackup.Manual.Title", "手动备份与恢复" or "换电脑") => 1,
+            ("Settings.CloudBackup.Scope.Title", "同步内容范围") => 1,
+            ("Settings.Restore.Title", "重置默认设置") => 1,
+            ("Settings.About.Diagnostics.Title", "故障排查与诊断") => 1,
+            ("Settings.DragDropPermission.Title", "拖拽诊断") => 1,
+            ("DesktopOrganization.Auto.Title", "自动分类") => 1,
+            _ => NoMatch
+        };
+
+        return Math.Min(aliasScore, GetScore(query, title, breadcrumb, description));
+    }
+
     internal static int GetScore(
         string? query,
         string title,
@@ -74,7 +135,8 @@ internal static partial class SettingsSearchMatcher
         ReadOnlySpan<string> terms,
         string title,
         string breadcrumb,
-        string description)
+        string description,
+        bool includeSynonyms = true)
     {
         if (terms.Length == 0)
         {
@@ -89,7 +151,7 @@ internal static partial class SettingsSearchMatcher
         for (int index = 0; index < terms.Length; index++)
         {
             string foldedTerm = FoldTurkishI(terms[index]);
-            int termScore = GetTermScore(foldedTerm, foldedTitle, foldedBreadcrumb, foldedDescription);
+            int termScore = GetTermScore(foldedTerm, foldedTitle, foldedBreadcrumb, foldedDescription, includeSynonyms);
             if (termScore == NoMatch)
             {
                 return NoMatch;
@@ -125,7 +187,8 @@ internal static partial class SettingsSearchMatcher
         string term,
         string title,
         string breadcrumb,
-        string description)
+        string description,
+        bool includeSynonyms)
     {
         int bestScore = GetDirectTermScore(term, title, breadcrumb, description);
         if (bestScore == 0)
@@ -134,7 +197,7 @@ internal static partial class SettingsSearchMatcher
         }
 
         // Bilingual synonym expansion: lets English queries match localized Chinese UI and vice versa.
-        for (int groupIndex = 0; groupIndex < SynonymGroups.Length; groupIndex++)
+        for (int groupIndex = 0; includeSynonyms && groupIndex < SynonymGroups.Length; groupIndex++)
         {
             string[] group = SynonymGroups[groupIndex];
             if (!GroupMatchesTerm(group, term))

@@ -404,8 +404,7 @@ public sealed class SearchSettingsSlice
     public static bool MatchesCategory(SearchResultItem item, string categoryId) => categoryId switch
     {
         CategoryAll => true,
-        CategoryApp => item.Kind == SearchResultKind.File &&
-                       FileCategoryHelper.Categorize(item.Title) == FileCategory.App,
+        CategoryApp => item.IsApplication,
         CategoryFile => item.Kind is SearchResultKind.File or SearchResultKind.Folder,
         CategoryFolder => item.Kind == SearchResultKind.Folder,
         CategoryImage => item.Kind == SearchResultKind.File &&
@@ -506,6 +505,9 @@ public sealed class SearchSettingsSlice
     /// <summary>Whether to show recommendations when the search popup opens.</summary>
     public bool SearchShowRecommendations { get; set; } = true;
 
+    /// <summary>Offer a temporary resume bubble and Tab shortcut on an empty search opening.</summary>
+    public bool SearchShowResumeBubble { get; set; } = true;
+
     /// <summary>
     /// Whether the search popup records and shows search history (recent queries
     /// and pinned favorites). When false, searches are not saved and the empty
@@ -594,22 +596,21 @@ public sealed class SearchSettingsSlice
     /// </summary>
     public string SearchCategoryLayout { get; set; } = DefaultCategoryLayout;
 
-    /// <summary>Desktop search widget submit handoff mode: "enter" (default) or "instant".</summary>
+    public const string DesktopHandoffInline = "inline";
     public const string DesktopHandoffEnter = "enter";
-
-    /// <summary>Desktop search widget instant handoff mode (syncs on pause/typing to launch SearchPopupWindow).</summary>
     public const string DesktopHandoffInstant = "instant";
+    public const string DefaultDesktopHandoffMode = DesktopHandoffInline;
 
-    /// <summary>Default desktop search widget handoff mode.</summary>
-    public const string DefaultDesktopHandoffMode = DesktopHandoffEnter;
-
-    /// <summary>Normalizes the desktop search widget handoff mode to "enter" or "instant".</summary>
+    // Honor both saved popup behaviors. Missing settings use inline results.
     public static string NormalizeDesktopHandoffMode(string? mode) =>
-        string.Equals(mode?.Trim(), DesktopHandoffInstant, StringComparison.OrdinalIgnoreCase)
-            ? DesktopHandoffInstant
-            : DesktopHandoffEnter;
+        mode?.Trim().ToLowerInvariant() switch
+        {
+            DesktopHandoffEnter => DesktopHandoffEnter,
+            DesktopHandoffInstant => DesktopHandoffInstant,
+            _ => DesktopHandoffInline
+        };
 
-    /// <summary>When the desktop search widget hands off to the global search popup: "enter" or "instant".</summary>
+    /// <summary>Display results in the widget, on Enter in a popup, or automatically in a popup.</summary>
     public string SearchDesktopHandoffMode { get; set; } = DefaultDesktopHandoffMode;
 
     /// <summary>Whether the desktop search widget displays pinned and recent search queries.</summary>

@@ -23,11 +23,11 @@ public sealed partial class TodoWidgetContent
     {
         if (sender is FrameworkElement { DataContext: TodoItemViewModel item })
         {
-            CopyTodoItemText(item);
+            _ = CopyTodoItemTextAsync(item);
         }
     }
 
-    private void CopyTodoItemText(TodoItemViewModel item)
+    private async Task CopyTodoItemTextAsync(TodoItemViewModel item)
     {
         string text = TodoClipboardFormatter.FormatSingle(item, App.Current.LocalizationService);
         if (string.IsNullOrWhiteSpace(text))
@@ -37,7 +37,7 @@ public sealed partial class TodoWidgetContent
 
         try
         {
-            SetClipboardText(text);
+            await SetClipboardTextAsync(text);
             ShowUndoToast(
                 App.Current.LocalizationService.T("Todo.Copied"),
                 clearUndoOnHide: false);
@@ -53,10 +53,10 @@ public sealed partial class TodoWidgetContent
 
     private void CopySelectedTodoItems()
     {
-        CopySelectedTodoItems(GetSelectedCopyItemsInVisibleOrder());
+        _ = CopySelectedTodoItemsAsync(GetSelectedCopyItemsInVisibleOrder());
     }
 
-    private void CopySelectedTodoItems(IReadOnlyList<TodoItemViewModel> selectedItems)
+    private async Task CopySelectedTodoItemsAsync(IReadOnlyList<TodoItemViewModel> selectedItems)
     {
         if (selectedItems.Count == 0)
         {
@@ -65,7 +65,7 @@ public sealed partial class TodoWidgetContent
 
         if (selectedItems.Count == 1)
         {
-            CopyTodoItemText(selectedItems[0]);
+            await CopyTodoItemTextAsync(selectedItems[0]);
             return;
         }
 
@@ -78,7 +78,7 @@ public sealed partial class TodoWidgetContent
 
         try
         {
-            SetClipboardText(text);
+            await SetClipboardTextAsync(text);
             ShowUndoToast(
                 localization.Format("Todo.CopiedCount", selectedItems.Count),
                 clearUndoOnHide: false);
@@ -92,28 +92,16 @@ public sealed partial class TodoWidgetContent
         }
     }
 
-    private static void SetClipboardText(string text)
+    private static async Task SetClipboardTextAsync(string text)
     {
         var dataPackage = new DataPackage
         {
             RequestedOperation = DataPackageOperation.Copy
         };
         dataPackage.SetText(text);
+        if (!await Platform.ClipboardAccess.TryWriteAsync(dataPackage))
+            throw new InvalidOperationException("Clipboard write failed.");
         DeskBoxClipboardWriteScope.MarkWrite(text: text);
-        Clipboard.SetContent(dataPackage);
-        try
-        {
-            // SetContent is the actual copy operation. Flush only transfers
-            // ownership to the system so the content can outlive this process;
-            // clipboard contention may make it throw even though the copy has
-            // already succeeded, so it must not turn success feedback into a
-            // false failure.
-            Clipboard.Flush();
-        }
-        catch (Exception ex)
-        {
-            App.Log($"[Todo] Clipboard content was set but flush failed: {ex.Message}");
-        }
     }
 
     private void ToggleTodoSelection(TodoItemViewModel item)
@@ -381,17 +369,7 @@ public sealed partial class TodoWidgetContent
             return false;
         }
 
-        DataPackageView dataView;
-        try
-        {
-            dataView = Clipboard.GetContent();
-        }
-        catch (Exception ex)
-        {
-            App.Log($"[Todo] Clipboard.GetContent failed: {ex.Message}");
-            return false;
-        }
-
+        var dataView = Platform.ClipboardAccess.TryGetContent();
         if (dataView is null)
         {
             return false;
@@ -399,8 +377,8 @@ public sealed partial class TodoWidgetContent
 
         try
         {
-            if (dataView.Contains(StandardDataFormats.StorageItems) ||
-                dataView.Contains(StandardDataFormats.Bitmap))
+            if (Platform.ClipboardAccess.Contains(dataView, StandardDataFormats.StorageItems) ||
+                Platform.ClipboardAccess.Contains(dataView, StandardDataFormats.Bitmap))
             {
                 using DroppedFileBatch batch = await DeskBoxDragData.TryGetDroppedFilesAsync(dataView);
                 if (batch.Files.Count > 0 && ViewModel is not null)
@@ -428,9 +406,9 @@ public sealed partial class TodoWidgetContent
                 }
             }
 
-            if (dataView.Contains(StandardDataFormats.Text))
+            if (Platform.ClipboardAccess.Contains(dataView, StandardDataFormats.Text))
             {
-                string text = await dataView.GetTextAsync();
+                string text = await Platform.ClipboardAccess.ReadTextAsync(dataView);
                 if (!string.IsNullOrWhiteSpace(text) && ViewModel is not null)
                 {
                     IReadOnlyList<TodoItemViewModel> createdItems = await ViewModel.AddPastedTextItemsWithUndoAsync(text);

@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+<defs>
+<linearGradient id="mist" x1="0" y1="0" x2="0.28" y2="1"><stop offset="0.00" stop-color="#ffffff"/><stop offset="0.50" stop-color="#e0edff"/><stop offset="1.00" stop-color="#a2bfe8"/></linearGradient>
+<linearGradient id="moon" x1="0" y1="0" x2="0.28" y2="1"><stop offset="0.00" stop-color="#fffae2"/><stop offset="0.50" stop-color="#ffe19a"/><stop offset="1.00" stop-color="#ffaf54"/></linearGradient>
+</defs>
+<g transform="translate(0 -2) scale(1)">
+<g transform="translate(39 1) scale(0.59)">
+<path fill="url(#moon)" d="M55 10A38 38 0 1 0 86 61Q87 57 82 59A30 30 0 0 1 52 15Q57 9 55 10Z"/>
+<path fill="url(#moon)" d="M73 13Q75 26 86 27Q75 29 73 41Q71 29 60 27Q71 25 73 13M59 35L61 40 66 42 61 44 59 49 57 44 52 42 57 40Z"/>
+</g>
+<g transform="translate(0 19) scale(0.78)">
+<path fill="url(#mist)" d="M23 65a19 19 0 0 1-1-38A26 26 0 0 1 72 32a16.5 16.5 0 0 1 1 33Z"/>
+<path d="M9 43Q11 31 25 31Q30 14 46 14" fill="none" stroke="#ffffff" stroke-opacity=".82" stroke-linecap="round" stroke-width="3"/>
+</g>
+</g>
+<g transform="translate(-3 10) scale(0.91)">
+<g transform="translate(25 76) scale(1)">
+<path fill="none" stroke="#48aeef" stroke-width="3.6" stroke-linecap="round" d="M0 -8V8M-7 -4L7 4M-7 4L7 -4"/>
+</g>
+<g transform="translate(47 83) scale(1)">
+<path fill="none" stroke="#48aeef" stroke-width="3.6" stroke-linecap="round" d="M0 -8V8M-7 -4L7 4M-7 4L7 -4"/>
+</g>
+<g transform="translate(69 76) scale(1)">
+<path fill="none" stroke="#48aeef" stroke-width="3.6" stroke-linecap="round" d="M0 -8V8M-7 -4L7 4M-7 4L7 -4"/>
+</g>
+</g>
+</svg>

@@ -157,11 +157,27 @@ internal static class StudioTurnResponseParser
         bool useNativeTools,
         CancellationToken cancellationToken,
         bool allowLocalProbe = false,
-        bool readOnly = false)
+        bool readOnly = false,
+        ISet<string>? suppliedContracts = null)
     {
         var sb = new StringBuilder(2048);
         if (string.Equals(request.Action, "inspectCapabilities", StringComparison.OrdinalIgnoreCase))
         {
+            if (await WidgetRemix.InspectMarketAsync(request.Query,cancellationToken) is { } templates)
+            {
+                if (request.CapabilityIds.Count==0) return templates;
+                sb.AppendLine(templates);
+            }
+            if (WidgetCompositionGuide.Lookup(request.Query) is string composition)
+            {
+                if (request.CapabilityIds.Count == 0) return composition;
+                sb.AppendLine(composition);
+            }
+            if (CustomWidgetDesign.IsDesignQuery(request.Query))
+            {
+                if (request.CapabilityIds.Count == 0) return CustomWidgetDesign.Guide;
+                sb.AppendLine(CustomWidgetDesign.ShortGuide);
+            }
             App.Log(
                 $"[StudioAI] AgenticAction action=inspectCapabilities nativeTools={useNativeTools} caps={string.Join(',', request.CapabilityIds)} queryChars={request.Query?.Length ?? 0}");
             var matched = new List<CustomWidgetCapabilitySpec>();
@@ -266,8 +282,12 @@ internal static class StudioTurnResponseParser
                 {
                     sb.Append("### ").Append(spec.Emoji).Append(' ').Append(spec.TitleEn)
                       .Append(" (`@").Append(spec.Id).AppendLine("`)");
+                    // Send an exact contract once per turn. A repeated lookup may follow context
+                    // compaction, so retain the compact contract and omit only the duplicate example.
                     sb.AppendLine(spec.CompactContractMarkdown.Trim());
-                    if (!string.IsNullOrWhiteSpace(spec.GoldenSnippetJson))
+                    bool includeExample = suppliedContracts?.Add(spec.Id) ?? true;
+                    if (includeExample && (matched.Count <= 2 || request.CapabilityIds.Contains(spec.Id, StringComparer.OrdinalIgnoreCase)) &&
+                        !string.IsNullOrWhiteSpace(spec.GoldenSnippetJson))
                     {
                         sb.AppendLine("```json");
                         sb.AppendLine(spec.GoldenSnippetJson.Trim());
@@ -376,7 +396,7 @@ internal static class StudioTurnResponseParser
     {
         if (!string.IsNullOrWhiteSpace(parsedReply))
         {
-            return parsedReply.Trim();
+            return StudioDiscussionTurn.MergeVisible(proseOutsideFences,parsedReply);
         }
 
         string candidateProse = (proseOutsideFences ?? string.Empty).Trim();
@@ -526,10 +546,9 @@ internal static class StudioTurnResponseParser
             StudioBriefUpdateSpec? briefUpdates = ParseBriefUpdatesElement(root);
             List<string> suggestions = ReadStringListProp(root, "suggestions", maxItems: 4);
             List<string> planChecklist = DeskBox.Services.Studio.StudioProcessTracePlanner.NormalizeChecklistItems(
-                ReadStringListProp(root, "planChecklist", maxItems: 5) is { Count: > 0 } pcl
+                ReadStringListProp(root, "planChecklist", maxItems: StudioWorkPlan.Limit + 1) is { Count: > 0 } pcl
                     ? pcl
-                    : ReadStringListProp(root, "checklist", maxItems: 5),
-                briefUpdates);
+                    : ReadStringListProp(root, "checklist", maxItems: StudioWorkPlan.Limit + 1));
             List<StudioClarifyQuestionSpec> clarifyQuestions = CustomWidgetStudioSessionStore.ParseClarifyQuestionsFromObject(root, maxQuestions: 3);
             string? sampleDataJson = root.TryGetProperty("sampleData", out JsonElement sampleEl) &&
                                      sampleEl.ValueKind == JsonValueKind.Object
@@ -760,10 +779,9 @@ internal static class StudioTurnResponseParser
                         briefUpdates = ParseBriefUpdatesElement(metaRoot);
                         suggestions = ReadStringListProp(metaRoot, "suggestions", maxItems: 4);
                         planChecklist = DeskBox.Services.Studio.StudioProcessTracePlanner.NormalizeChecklistItems(
-                            ReadStringListProp(metaRoot, "planChecklist", maxItems: 5) is { Count: > 0 } metaPcl
+                            ReadStringListProp(metaRoot, "planChecklist", maxItems: StudioWorkPlan.Limit + 1) is { Count: > 0 } metaPcl
                                 ? metaPcl
-                                : ReadStringListProp(metaRoot, "checklist", maxItems: 5),
-                            briefUpdates);
+                                : ReadStringListProp(metaRoot, "checklist", maxItems: StudioWorkPlan.Limit + 1));
                         clarifyQuestions = CustomWidgetStudioSessionStore.ParseClarifyQuestionsFromObject(metaRoot, maxQuestions: 3);
                         logicJsModeHint = GetStringProp(metaRoot, "logicJsMode").Trim().ToLowerInvariant();
                         if (metaRoot.TryGetProperty("deleteScript", out JsonElement delScriptEl))
@@ -1086,7 +1104,10 @@ internal static class StudioTurnResponseParser
 
         manifestJson = WidgetAiI18nTranslationService.ExtractInlineManifestLocalesAndStrip(manifestJson, turnLocales, out turnLocales);
         CustomWidgetLocaleCatalog? effectiveLocales = WidgetAiI18nTranslationService.MergeLocaleCatalogs(currentLocales, turnLocales);
-        manifestJson = CustomWidgetTemplates.SyncManifestScriptPropertyJson(manifestJson, effectiveLogicJs);
+        bool typedEvents = isInitialCreation && string.IsNullOrWhiteSpace(currentManifestJson) ||
+            !string.IsNullOrWhiteSpace(currentManifestJson) && CustomWidgetManifestParser.Parse(currentManifestJson).Manifest?.Script?.TypedEvents == true;
+        manifestJson = CustomWidgetTemplates.SyncManifestScriptPropertyJson(manifestJson, effectiveLogicJs, typedEvents);
+        if (typedEvents || isInitialCreation) manifestJson = WidgetFeatureRequirements.Stamp(manifestJson);
         manifestJson = PreservePriorLineageMetadataIfOmitted(currentManifestJson, manifestJson);
         manifestJson = ApplyEmojiAndMinVersion(manifestJson, preferredEmoji, isInitialCreation);
         manifestJson = CustomWidgetI18nEngine.AutoCompileIfLocalized(

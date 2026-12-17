@@ -95,7 +95,9 @@ public sealed partial class RecoveryOfferWindow : Window
             presenter.IsMinimizable = false;
         }
 
-        ResizeAndCenterForDisplay(windowId);
+        DialogPlacement.ResizeAndCenter(
+            _appWindow, windowId, Win32Helper.GetDpiScaleForWindow(_hWnd, RootGrid.XamlRoot),
+            DesiredWindowWidth, DesiredWindowHeight, WindowWorkAreaMargin);
 
         Closed += (_, _) =>
         {
@@ -123,26 +125,5 @@ public sealed partial class RecoveryOfferWindow : Window
         FreshStartButton.IsEnabled = false;
         _completion.TrySetResult(decision);
         Close();
-    }
-
-    private void ResizeAndCenterForDisplay(Microsoft.UI.WindowId windowId)
-    {
-        var workArea = DisplayArea.GetFromWindowId(windowId, DisplayAreaFallback.Primary).WorkArea;
-        double scale = Win32Helper.GetDpiScaleForWindow(_hWnd, RootGrid.XamlRoot);
-        int width = ToPhysicalPixels(DesiredWindowWidth, scale);
-        int height = ToPhysicalPixels(DesiredWindowHeight, scale);
-        int workAreaMargin = ToPhysicalPixels(WindowWorkAreaMargin, scale);
-        width = Math.Min(width, Math.Max(0, workArea.Width - workAreaMargin));
-        height = Math.Min(height, Math.Max(0, workArea.Height - workAreaMargin));
-
-        _appWindow.Resize(new Windows.Graphics.SizeInt32(width, height));
-        _appWindow.Move(new Windows.Graphics.PointInt32(
-            workArea.X + Math.Max(0, (workArea.Width - width) / 2),
-            workArea.Y + Math.Max(0, (workArea.Height - height) / 2)));
-    }
-
-    private static int ToPhysicalPixels(int logicalPixels, double scale)
-    {
-        return (int)Math.Round(logicalPixels * scale);
     }
 }

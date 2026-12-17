@@ -31,7 +31,9 @@ public sealed class ContextMenuWin11AlignmentContractTests
                      "Widget.MoveToRecycleBin",
                      "Widget.ShowInExplorer",
                      "Common.Properties",
-                     "Widget.MoreSystemOperations",
+                     "Widget.Menu.Classic",
+                     "Widget.Menu.Share",
+                     "Common.Paste",
                  })
         {
             Assert.Contains(key, builder, StringComparison.Ordinal);
@@ -39,99 +41,19 @@ public sealed class ContextMenuWin11AlignmentContractTests
     }
 
     [Fact]
-    public void ItemMenu_SingleColumn_ClassicOrder_EscapeHatchLast()
+    public void ItemMenu_UsesOnePopupAndNativeSubmenusWithAClassicEscape()
     {
-        string builder = ReadRepositoryFile(
-            "src/DeskBox/Controls/FileItemMenuBuilder.cs");
-
-        // Single-column MenuFlyout in the native classic layout (2026-10-21
-        // baseline-B decision): the open family leads (open, open with, open
-        // file location in Explorer's second slot), extension-style verbs
-        // follow (admin, extract, empty-bin, compress), then the stable tail
-        // — copy-as-path, cut/copy, create-shortcut/delete/rename — with
-        // properties and the system-menu escape hatch last. Scoped to the
-        // single-item builder region; helper definitions sit after both
-        // builders, so the row-helper literal order is pinned separately.
-        int singleStart = builder.IndexOf(
-            "public static MenuFlyout CreateItemFlyout(",
-            StringComparison.Ordinal);
-        int singleEnd = builder.IndexOf(
-            "public static MenuFlyout CreateMultiSelectionFlyout(",
-            StringComparison.Ordinal);
-        Assert.True(singleStart >= 0 && singleEnd > singleStart);
-        string single = builder[singleStart..singleEnd];
-
-        int openRow = single.IndexOf(
-            "AddOpenRow(flyout, item, actions);",
-            StringComparison.Ordinal);
-        int openWith = single.IndexOf(
-            "AddOpenWithRow(flyout, item, actions);",
-            StringComparison.Ordinal);
-        int showInExplorer = single.IndexOf(
-            "AddShowInExplorerRow(flyout, item, actions);",
-            StringComparison.Ordinal);
-        int admin = single.IndexOf(
-            "\"Widget.RunAsAdministrator\"",
-            StringComparison.Ordinal);
-        int extract = single.IndexOf(
-            "\"Widget.ExtractAll\"",
-            StringComparison.Ordinal);
-        int emptyBin = single.IndexOf(
-            "AddEmptyRecycleBinRow(flyout, actions);",
-            StringComparison.Ordinal);
-        int compress = single.IndexOf(
-            "AddCompressToZipRow(flyout, actions);",
-            StringComparison.Ordinal);
-        int copyPath = single.IndexOf(
-            "\"Widget.CopyPath\"",
-            StringComparison.Ordinal);
-        int cutCopy = single.IndexOf(
-            "AddCutCopyRows(flyout, actions);",
-            StringComparison.Ordinal);
-        int createShortcut = single.IndexOf(
-            "AddCreateShortcutRow(flyout, item, actions);",
-            StringComparison.Ordinal);
-        int deleteRow = single.IndexOf(
-            "AddDeleteRow(flyout, actions);",
-            StringComparison.Ordinal);
-        int renameRow = single.IndexOf(
-            "AddRenameRow(flyout, item, actions);",
-            StringComparison.Ordinal);
-        int properties = single.IndexOf(
-            "\"Common.Properties\"",
-            StringComparison.Ordinal);
-        int moreOptions = single.IndexOf(
-            "AddShowMoreOptionsRow(flyout, item, actions);",
-            StringComparison.Ordinal);
-
-        Assert.True(openRow >= 0 && openWith > openRow,
-            "Open family leads the menu");
-        Assert.True(showInExplorer > openWith,
-            "Open file location sits in Explorer's second-row slot");
-        Assert.True(admin > showInExplorer && extract > admin,
-            "Admin and extract stay in the extension-verb zone");
-        Assert.True(emptyBin > extract && compress > emptyBin,
-            "Empty Recycle Bin rides after the open family, before compress");
-        Assert.True(copyPath > compress,
-            "Copy as path opens the stable file tail");
-        Assert.True(cutCopy > copyPath && createShortcut > cutCopy &&
-            deleteRow > createShortcut && renameRow > deleteRow,
-            "Classic two-group tail: cut/copy, then create-shortcut/delete/rename");
-        Assert.True(properties > renameRow,
-            "Properties stays visible in the rows");
-        Assert.True(moreOptions > properties,
-            "Show more options is the last row");
-
-        // Row helper literal order: cut / copy together; rename lives in its
-        // own helper (moved out of the clipboard group by the classic
-        // two-group decision).
-        int cut = builder.IndexOf("\"Common.Cut\"", StringComparison.Ordinal);
-        int copy = builder.IndexOf("\"Common.Copy\"", StringComparison.Ordinal);
-        int renameHelper = builder.IndexOf(
-            "private static void AddRenameRow(",
-            StringComparison.Ordinal);
-        Assert.True(cut >= 0 && copy > cut && renameHelper > copy,
-            "Cut / copy pair, rename in its own classic-group helper");
+        string builder = ReadRepositoryFile("src/DeskBox/Controls/FileItemMenuBuilder.cs");
+        string presentation = ReadRepositoryFile("src/DeskBox/Controls/FileMenuPresentation.cs");
+        Assert.Contains("AddContextActions(flyout, actions, [item]", builder, StringComparison.Ordinal);
+        Assert.Contains("AddContextActions(flyout, actions, actions.GetSelectedItems()", builder, StringComparison.Ordinal);
+        Assert.Contains("FileMenuPresentation.Arrange(", builder, StringComparison.Ordinal);
+        Assert.Contains("FileMenuToolbarStyle", presentation, StringComparison.Ordinal);
+        Assert.Contains("Submenu(actions.Localize(\"Widget.MoreSystemOperations\")", presentation, StringComparison.Ordinal);
+        Assert.Contains("Submenu(actions.Localize(\"Widget.Menu.Apps\")", presentation, StringComparison.Ordinal);
+        Assert.Contains("more.Items.Add(classic)", presentation, StringComparison.Ordinal);
+        Assert.DoesNotContain("Settings.FileMenu.", builder + presentation, StringComparison.Ordinal);
+        Assert.DoesNotContain("CommandBarFlyout", presentation, StringComparison.Ordinal);
 
         // The retired CommandBarFlyout workarounds must not come back: the
         // AppBarElementContainer submenu wrapper, the chevron resource hack,
@@ -322,14 +244,18 @@ public sealed class ContextMenuWin11AlignmentContractTests
             "src/DeskBox/Controls/WidgetContents/" +
             "FileSurfaceContent.SelectionAndMenus.cs");
 
-        Assert.Contains(
-            "T(\"Widget.View\")",
-            surface,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "T(\"Widget.SortBy\")",
-            surface,
-            StringComparison.Ordinal);
+        Assert.Contains("PopulateExplorerMenu(flyout,", surface, StringComparison.Ordinal);
+        string explorer = ReadRepositoryFile(
+            "src/DeskBox/Controls/WidgetContents/FileSurfaceContent.ExplorerMenu.cs");
+        Assert.Contains("T(\"Widget.View\")", explorer, StringComparison.Ordinal);
+        Assert.Contains("T(\"Widget.SortBy\")", explorer, StringComparison.Ordinal);
+        Assert.Contains("T(\"ExplorerMenu.GroupBy\")", explorer, StringComparison.Ordinal);
+        int view = explorer.IndexOf("menu.Items.Add(view);", StringComparison.Ordinal);
+        int sort = explorer.IndexOf("menu.Items.Add(sort);", StringComparison.Ordinal);
+        int group = explorer.IndexOf("menu.Items.Add(groups);", StringComparison.Ordinal);
+        int create = explorer.IndexOf("menu.Items.Add(CreateNewSubMenu(", StringComparison.Ordinal);
+        Assert.True(view >= 0 && view < sort && sort < group && group < create);
+        Assert.DoesNotContain("T(\"Widget.ViewAndSort\")", explorer, StringComparison.Ordinal);
         Assert.Contains(
             "private MenuFlyoutSubItem CreateNewSubMenu",
             surface,
@@ -425,17 +351,16 @@ public sealed class ContextMenuWin11AlignmentContractTests
     [Fact]
     public void SearchResultsMenu_KeepsRunAsAdministratorEntry()
     {
-        string searchWindow = ReadRepositoryFile(
-            "src/DeskBox/Views/SearchPopupWindow.ResultsAndPreview.cs");
+        string results = ReadRepositoryFile("src/DeskBox/Views/SearchPopupWindow.ResultsAndPreview.cs");
+        string actions = ReadRepositoryFile("src/DeskBox/Views/SearchPopupWindow.FileMenu.cs");
+        string builder = ReadRepositoryFile("src/DeskBox/Controls/FileItemMenuBuilder.cs");
 
-        Assert.Contains(
-            "ElevatedFileLauncher.CanRunAsAdministrator(item.DetailPath",
-            searchWindow,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "Widget.RunAsAdministrator",
-            searchWindow,
-            StringComparison.Ordinal);
+        Assert.Contains("FileItemMenuBuilder.CreateItemFlyout(", results, StringComparison.Ordinal);
+        Assert.Contains("await SearchFileMenuSelection.CanElevateAsync(items[0])", results, StringComparison.Ordinal);
+        Assert.Contains("CanRunAsAdministrator: _ => canElevate", actions, StringComparison.Ordinal);
+        Assert.DoesNotContain("ElevatedFileLauncher.CanRunAsAdministrator(", actions, StringComparison.Ordinal);
+        Assert.Contains("QueueRunItemAsAdministrator(item, hideOnLaunch: true)", actions, StringComparison.Ordinal);
+        Assert.Contains("Widget.RunAsAdministrator", builder, StringComparison.Ordinal);
     }
 
     [Fact]

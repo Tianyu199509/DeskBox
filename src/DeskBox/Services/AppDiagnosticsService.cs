@@ -13,17 +13,19 @@ public sealed class AppDiagnosticsService : IDisposable
 {
     private DispatcherQueueTimer? _memoryDiagnosticTimer;
     private System.Threading.Timer? _uiWatchdogTimer;
-    private volatile bool _uiHeartbeatReceived;
-    private int _watchdogMissCount;
+    private readonly UiHeartbeat _heartbeat = new();
+    private readonly DispatcherQueueHandler _receiveHeartbeat;
+    private uint _uiThreadId;
     private int _lifecycleEventCount;
     private DateTimeOffset? _lastLifecycleEventAt;
     private string _lastLifecycleReason = string.Empty;
     private readonly DispatcherQueue _dispatcherQueue;
-    private bool _isDisposed;
+    private volatile bool _isDisposed;
 
     public AppDiagnosticsService(DispatcherQueue dispatcherQueue)
     {
         _dispatcherQueue = dispatcherQueue;
+        _receiveHeartbeat = ReceiveHeartbeat;
     }
 
     /// <summary>
@@ -31,15 +33,13 @@ public sealed class AppDiagnosticsService : IDisposable
     /// </summary>
     public void StartAll()
     {
+        if (_isDisposed || _uiWatchdogTimer is not null)
+        {
+            return;
+        }
+
         ScheduleMemoryDiagnostics();
-        if (PerformanceLogger.IsEnabled || App.IsVerboseLoggingEnabled)
-        {
-            StartUiThreadWatchdog();
-        }
-        else
-        {
-            App.Log("[Watchdog] Disabled; enable performance or verbose logging to opt in");
-        }
+        StartUiThreadWatchdog();
     }
 
     public int LifecycleEventCount => Volatile.Read(ref _lifecycleEventCount);
@@ -114,65 +114,73 @@ public sealed class AppDiagnosticsService : IDisposable
         PerformanceLogger.SampleMemory();
     }
 
-    /// <summary>
-    /// Starts a watchdog that detects when the UI thread is unresponsive.
-    /// A background timer sets a heartbeat flag every 15 seconds; the UI thread
-    /// clears it via DispatcherQueue.TryEnqueue. If the flag is still set on
-    /// the next tick, the UI thread was blocked for more than 15 seconds.
-    /// The interval trades wake-up cost against forensic granularity: the
-    /// watchdog is diagnostic-only and no recovery action depends on it.
-    /// </summary>
+    // The timer must keep running when the WinUI dispatcher is blocked. At
+    // most one callback can be outstanding, even during a prolonged hang.
     private void StartUiThreadWatchdog()
     {
-        _uiHeartbeatReceived = true;
+        _uiThreadId = Platform.Win32Helper.GetCurrentThreadId();
+        _uiWatchdogTimer = new System.Threading.Timer(
+            CheckHeartbeat, null, UiHeartbeat.IntervalMs, UiHeartbeat.IntervalMs);
+    }
 
-        _uiWatchdogTimer = new System.Threading.Timer(_ =>
+    private void CheckHeartbeat(object? state)
+    {
+        if (_isDisposed)
         {
+            return;
+        }
+
+        try
+        {
+            var sample = _heartbeat.Tick(Environment.TickCount64);
+            if (sample.Post)
+            {
+                bool posted = false;
+                try
+                {
+                    posted = _dispatcherQueue.TryEnqueue(_receiveHeartbeat);
+                }
+                finally
+                {
+                    if (!posted)
+                    {
+                        _heartbeat.Acknowledge(Environment.TickCount64);
+                    }
+                }
+                return;
+            }
+
+            if (!sample.Report || _isDisposed)
+            {
+                return;
+            }
+
+            int handles = 0;
             try
             {
-                if (!_uiHeartbeatReceived)
-                {
-                    int missCount = Interlocked.Increment(ref _watchdogMissCount);
-                    int handleCount = 0;
-                    try
-                    {
-                        using var proc = System.Diagnostics.Process.GetCurrentProcess();
-                        handleCount = proc.HandleCount;
-                    }
-                    catch { }
-
-                    App.Log($"[Watchdog] UI thread unresponsive (miss #{missCount}), " +
-                        $"handles={handleCount}, " +
-                        $"gen0={GC.CollectionCount(0)}, gen1={GC.CollectionCount(1)}, gen2={GC.CollectionCount(2)}, " +
-                        $"lastBreadcrumb={Platform.InteractionBreadcrumbRecorder.GetLatest() ?? "none"}");
-
-                    if (missCount == 5)
-                    {
-                        // A blocked UI thread cannot be repaired by forcing a collection.
-                        // In particular, waiting for WinUI/COM finalizers while the UI STA is
-                        // unresponsive can make the original stall harder to recover from.
-                        // Keep the watchdog diagnostic-only and let the runtime manage GC.
-                        App.Log("[Watchdog] 5 consecutive misses — diagnostics only; forced GC suppressed");
-                    }
-                }
-                else
-                {
-                    if (Interlocked.Exchange(ref _watchdogMissCount, 0) > 0)
-                    {
-                        App.Log("[Watchdog] UI thread recovered");
-                    }
-                }
-
-                _uiHeartbeatReceived = false;
-                _dispatcherQueue?.TryEnqueue(() => _uiHeartbeatReceived = true);
+                using var process = System.Diagnostics.Process.GetCurrentProcess();
+                handles = process.HandleCount;
             }
-            catch (Exception ex)
-            {
-                App.Log($"[Watchdog] Error: {ex.Message}");
-            }
-        }, null, TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(15));
+            catch { }
 
-        App.Log("[Watchdog] UI thread watchdog started (15s interval)");
+            var recent = Platform.InteractionBreadcrumbRecorder.Snapshot().TakeLast(8).ToArray();
+            App.Log($"[Watchdog] UI thread unresponsive (miss #{sample.Misses}), " +
+                $"uiTid={_uiThreadId} heartbeatDelayMs={sample.DelayMs} handles={handles}, " +
+                $"gen0={GC.CollectionCount(0)}, gen1={GC.CollectionCount(1)}, gen2={GC.CollectionCount(2)}, " +
+                $"lastBreadcrumb={recent.LastOrDefault() ?? "none"} prior={string.Join(" | ", recent.SkipLast(1))}");
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[Watchdog] Error: {ex.Message}");
+        }
+    }
+
+    private void ReceiveHeartbeat()
+    {
+        if (_heartbeat.Acknowledge(Environment.TickCount64) is long delay && !_isDisposed)
+        {
+            App.Log($"[Watchdog] UI thread recovered uiTid={_uiThreadId} heartbeatDelayMs={delay}");
+        }
     }
 
     public void Dispose()

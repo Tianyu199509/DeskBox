@@ -68,7 +68,7 @@ public sealed class AppSettingsFacadeNarrowingContractTests
             .ToArray();
 
         Assert.Single(renamed);
-        Assert.Equal(6, conditionallyIgnored.Length);
+        Assert.Equal(8, conditionallyIgnored.Length);
         Assert.Same(renamed[0], conditionallyIgnored.Single(p => p.Name == nameof(AppSettings.LegacyWidgetCapsuleModeEnabled)));
         Assert.Equal(nameof(AppSettings.LegacyWidgetCapsuleModeEnabled), renamed[0].Name);
         Assert.Equal(
@@ -78,7 +78,9 @@ public sealed class AppSettingsFacadeNarrowingContractTests
             new[]
             {
                 nameof(AppSettings.LegacyWidgetCapsuleModeEnabled),
+                nameof(AppSettings.FileIconProfile),
                 nameof(AppSettings.WidgetBackgroundMode),
+                nameof(AppSettings.WidgetMicaSource),
                 nameof(AppSettings.WidgetBackgroundUnifiedImage),
                 nameof(AppSettings.WidgetBackgroundPanoramaImage),
                 nameof(AppSettings.WidgetBackgroundDim),
@@ -89,12 +91,14 @@ public sealed class AppSettingsFacadeNarrowingContractTests
 
     private static HashSet<string> SerializeMemberNames()
     {
-        // Legacy prop and the schema-v10 background fields set non-default so
-        // every WhenWritingNull member is emitted too.
+        // Exercise both WhenWritingDefault and WhenWritingNull fields in the complete wire contract.
         var settings = new AppSettings
         {
+            AutoStartPreference = StartupPreference.Fast,
             LegacyWidgetCapsuleModeEnabled = true,
+            FileIconProfile = DeskBox.Contracts.FileIconProfile.FromPreset(DeskBox.Contracts.LayoutDensityKinds.DesktopLarge),
             WidgetBackgroundMode = "Panorama",
+            WidgetMicaSource = "BuiltIn",
             WidgetBackgroundUnifiedImage = "background.png",
             WidgetBackgroundPanoramaImage = "panorama.png",
             WidgetBackgroundDim = 42,

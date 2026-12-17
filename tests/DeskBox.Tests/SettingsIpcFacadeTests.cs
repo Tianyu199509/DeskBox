@@ -799,6 +799,13 @@ public sealed class SettingsIpcFacadeTests : IDisposable
         public Task<DesktopOrganizationUndoResult> AbandonDesktopOrganizationUndoAsync(string historyId) =>
             Task.FromResult(new DesktopOrganizationUndoResult(DesktopOrganizationUndoOutcome.Completed));
 
+        public Dictionary<string, string>? LastBorderReset { get; private set; }
+        public Task ResetWidgetBorderOverrides(Dictionary<string, string> expectedModes)
+        {
+            LastBorderReset = expectedModes;
+            return Task.CompletedTask;
+        }
+
         public bool? LastResetChromeInteractiveArg { get; private set; }
 
         public Task ResetWidgetChromeOverrides(bool interactive)
@@ -948,6 +955,16 @@ public sealed class SettingsIpcFacadeTests : IDisposable
 
         public Task<StartupOperationResult> GetAutoStartStatusAsync() =>
             Task.FromResult(AutoStartStatus);
+
+        public Task<StartupOperationResult> SetStartupPreferenceAsync(StartupPreference preference) =>
+            Task.FromResult(AutoStartStatus = AutoStartStatus with { Preference = preference });
+
+        public string? LastConfirmedStartupPath;
+        public Task<StartupOperationResult> SwitchAutoStartInstallationAsync(string confirmedPath)
+        {
+            LastConfirmedStartupPath = confirmedPath;
+            return SetAutoStartEnabledAsync(true);
+        }
 
         public Task<StartupOperationResult> SetAutoStartEnabledAsync(bool enabled)
         {
@@ -1328,10 +1345,21 @@ public sealed class SettingsIpcFacadeTests : IDisposable
             StartupOperationResult disabledAutoStart = await remote.SetAutoStartEnabledAsync(false);
             Assert.Equal(StartupRegistrationState.NotRegistered, disabledAutoStart.State);
             Assert.False(loop.AppActions.LastSetAutoStartEnabled);
+            var choice = await remote.SetStartupPreferenceAsync(StartupPreference.Compatible);
+            Assert.Equal(StartupPreference.Compatible, choice.Preference);
+            Assert.False(choice.IsEnabled);
 
             StartupOperationResult reenabledAutoStart = await remote.SetAutoStartEnabledAsync(true);
             Assert.Equal(StartupRegistrationState.Enabled, reenabledAutoStart.State);
             Assert.True(loop.AppActions.LastSetAutoStartEnabled);
+            const string oldPath = @"C:\旧版本\DeskBox.exe";
+            loop.AppActions.AutoStartStatus = new(StartupRegistrationState.PathMismatch)
+                { ConflictingExecutable = oldPath, CanSwitchInstallation = true };
+            var conflict = await remote.GetAutoStartStatusAsync();
+            Assert.True(conflict.CanSwitchInstallation);
+            Assert.Equal(oldPath, conflict.ConflictingExecutable);
+            Assert.True((await remote.SwitchAutoStartInstallationAsync(oldPath)).IsEnabled);
+            Assert.Equal(oldPath, loop.AppActions.LastConfirmedStartupPath);
 
             await loop.Server.SendEventAsync(SettingsIpcMethods.AppDisplayTopologyChanged, null);
             await topologyChanged.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -1752,6 +1780,9 @@ public sealed class SettingsIpcFacadeTests : IDisposable
             await remote.ApplyGroupPresentation(renameChange);
             Assert.Single(loop.Widget.GroupPresentations);
             Assert.Equal("Workstation", loop.Widget.GroupPresentations[0].Name);
+
+            await remote.ResetWidgetBorderOverrides(new() { ["widget-1"] = "None" });
+            Assert.Equal("None", loop.Widget.LastBorderReset!["widget-1"]);
 
             await remote.ResetWidgetChromeOverrides(interactive: true);
             Assert.True(loop.Widget.LastResetChromeInteractiveArg);

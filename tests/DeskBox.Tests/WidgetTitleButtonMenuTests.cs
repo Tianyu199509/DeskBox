@@ -3,20 +3,18 @@ namespace DeskBox.Tests;
 public sealed class WidgetTitleButtonMenuTests
 {
     [Fact]
-    public void TitleStyleMenu_ContainsGlobalMultiSelectButtonSubmenu()
+    public void TitleStyleMenu_OnlyChangesLocalChromeAndNeverGlobalButtonPreferences()
     {
         string root = FindRepositoryRoot();
-        string builder = File.ReadAllText(Path.Combine(
-            root,
-            "src/DeskBox/Services/WidgetChromeMenuBuilder.cs"));
-
-        Assert.Contains("Widget.TitleButtons.Title", builder, StringComparison.Ordinal);
-        Assert.Contains("new ToggleMenuFlyoutItem", builder, StringComparison.Ordinal);
-        Assert.Contains("SupportedWidgetHoverButtonActions", builder, StringComparison.Ordinal);
-        Assert.Contains("TryUpdateWidgetHoverButtonAction", builder, StringComparison.Ordinal);
-        Assert.Contains("settingsService.Settings.ShowHoverButtons = true", builder, StringComparison.Ordinal);
-        Assert.Contains("settingsService.SaveDebounced()", builder, StringComparison.Ordinal);
-
+        string builder = File.ReadAllText(Path.Combine(root, "src/DeskBox/Services/WidgetChromeMenuBuilder.cs"));
+        Assert.DoesNotContain("WidgetHoverButtonActions", builder);
+        Assert.DoesNotContain("App.Current", builder);
+        Assert.Contains("WidgetGroupChromePolicy.IsSupportedGroupMode", builder);
+        Assert.DoesNotContain("Widget.Group.ChromeLocked", builder);
+        Assert.Contains("panel.AddChoice", builder);
+        string settings = File.ReadAllText(Path.Combine(root, "src/DeskBox/Views/SettingsWindow.xaml"));
+        Assert.Contains("TitleAlignments", settings);
+        Assert.Contains("TitleAlignment, Mode=TwoWay", settings);
     }
 
     private static string FindRepositoryRoot()

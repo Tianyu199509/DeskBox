@@ -90,21 +90,100 @@ public sealed class WidgetSnapCalculatorTests
         Assert.False(match.UsesSpacing);
     }
 
-    [Fact]
-    public void Move_WorkAreaRightAndBottomEdgesUseZeroGap()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(5)]
+    [InlineData(32)]
+    public void Move_WorkAreaRightAndBottomEdgesUseConfiguredGap(int spacing)
     {
         WidgetMoveSnapResult result = WidgetSnapCalculator.ResolveMove(
             new RectInt32(901, 701, 100, 100),
             [],
             new RectInt32(0, 0, 1000, 800),
-            spacing: 5,
+            spacing,
             engageThreshold: 8,
             releaseThreshold: 12);
 
-        Assert.Equal(900, result.Bounds.X);
-        Assert.Equal(700, result.Bounds.Y);
+        Assert.Equal(900 - spacing, result.Bounds.X);
+        Assert.Equal(700 - spacing, result.Bounds.Y);
+        Assert.Equal(spacing > 0, AssertSnap(result.HorizontalMatch).UsesSpacing);
         Assert.Equal(IntPtr.Zero, AssertSnap(result.HorizontalMatch).TargetWindowHandle);
         Assert.Equal(IntPtr.Zero, AssertSnap(result.VerticalMatch).TargetWindowHandle);
+    }
+
+    [Fact]
+    public void Move_UsesWorkAreaOriginOnNegativeMonitorAndClearsStaleMonitorMatch()
+    {
+        var area = new RectInt32(-1920, 48, 1920, 1032);
+        var proposed = new RectInt32(-1919, 51, 200, 150);
+        var snapped = WidgetSnapCalculator.ResolveMove(proposed, [], area, 15, 12, 18);
+
+        Assert.Equal(-1905, snapped.Bounds.X);
+        Assert.Equal(63, snapped.Bounds.Y);
+        Assert.Equal(WidgetSnapEdge.Left, AssertSnap(snapped.HorizontalMatch).SourceEdge);
+        Assert.Equal(WidgetSnapEdge.Top, AssertSnap(snapped.VerticalMatch).SourceEdge);
+
+        var other = WidgetSnapCalculator.ResolveMove(
+            new RectInt32(0, 51, 200, 150), [], new RectInt32(0, 0, 1920, 1032),
+            15, 12, 18, snapped.HorizontalMatch, snapped.VerticalMatch);
+        Assert.Equal(15, other.Bounds.X);
+        Assert.Equal(51, other.Bounds.Y);
+        Assert.Null(other.VerticalMatch);
+    }
+
+    [Fact]
+    public void Move_WideGapStaysEngagedThroughMarginAndReleasesOnBothSides()
+    {
+        var area = new RectInt32(0, 0, 1000, 800);
+        WidgetMoveSnapResult Move(int x, WidgetSnapMatch? held = null) =>
+            WidgetSnapCalculator.ResolveMove(new RectInt32(x, 200, 100, 100), [], area,
+                spacing: 32, engageThreshold: 8, releaseThreshold: 12, stickyHorizontal: held);
+
+        Assert.Null(Move(41).HorizontalMatch);
+        var sticky = AssertSnap(Move(40).HorizontalMatch);
+        foreach (int x in new[] { 44, 32, 16, 0, -12 })
+        {
+            var result = Move(x, sticky);
+            Assert.Equal(32, result.Bounds.X);
+            Assert.Equal(32, AssertSnap(result.HorizontalMatch).Coordinate);
+        }
+        Assert.Null(Move(45, sticky).HorizontalMatch);
+        Assert.Null(Move(-13, sticky).HorizontalMatch);
+    }
+
+    [Fact]
+    public void Move_LimitedRoomCapsTheInsetWithoutChangingWidgetSize()
+    {
+        var result = WidgetSnapCalculator.ResolveMove(
+            new RectInt32(0, 0, 990, 800), [], new RectInt32(0, 0, 1000, 800),
+            spacing: 32, engageThreshold: 8, releaseThreshold: 12);
+        Assert.Equal(new RectInt32(5, 0, 990, 800), result.Bounds);
+    }
+
+    [Fact]
+    public void Resize_InsetAppliesOnlyToTheDraggedEdgeAndHonorsSizeLimits()
+    {
+        var area = new RectInt32(-1000, 40, 1000, 760);
+        foreach (var (edge, expected) in new[]
+        {
+            (WidgetSnapEdge.Left, -968), (WidgetSnapEdge.Top, 72),
+            (WidgetSnapEdge.Right, -32), (WidgetSnapEdge.Bottom, 768)
+        })
+        {
+            var match = AssertSnap(WidgetSnapCalculator.ResolveResizeEdge(
+                area, edge, [], area, spacing: 32, threshold: 8));
+            Assert.Equal(expected, match.Coordinate);
+            Assert.True(match.UsesSpacing);
+            Assert.Equal(edge, match.SourceEdge);
+            Assert.Equal(IntPtr.Zero, match.TargetWindowHandle);
+        }
+
+        Assert.Null(WidgetSnapCalculator.ResolveResizeEdge(
+            new RectInt32(-300, 700, 300, 100), WidgetSnapEdge.Bottom, [], area,
+            spacing: 32, threshold: 8, minimumSize: 90));
+        Assert.Null(WidgetSnapCalculator.ResolveResizeEdge(
+            new RectInt32(-300, 700, 290, 100), WidgetSnapEdge.Right, [], area,
+            spacing: 5, threshold: 8, maximumSize: 290));
     }
 
     [Fact]

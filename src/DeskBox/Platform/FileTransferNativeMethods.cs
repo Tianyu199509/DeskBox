@@ -75,6 +75,11 @@ internal static unsafe partial class FileTransferNativeMethods
         public uint FileAttributes;
     }
 
+    [LibraryImport("kernel32.dll", SetLastError = true, EntryPoint = "GetFileInformationByHandleEx")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static partial bool GetHistoryBasicInfo(
+        SafeFileHandle file, int informationClass, out FileBasicInfo info, int size);
+
     [LibraryImport("kernel32.dll", SetLastError = true, EntryPoint = "SetFileInformationByHandle")]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static partial bool SetFileBasicInfoByHandle(

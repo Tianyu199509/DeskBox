@@ -144,7 +144,8 @@ internal sealed class StudioPreviewGeometryProbe : IDisposable
 
     public static bool IsRuntimeRenderCode(string? code) =>
         string.Equals(code, RenderOverlapCode, StringComparison.Ordinal) ||
-        string.Equals(code, RenderClippedCode, StringComparison.Ordinal);
+        string.Equals(code, RenderClippedCode, StringComparison.Ordinal) ||
+        code?.StartsWith("visual.", StringComparison.Ordinal) == true;
 
     /// <summary>Pure geometry analysis over collected text boxes (no WinUI dependency).</summary>
     internal static IReadOnlyList<CustomWidgetHealthIssue> AnalyzeTextGeometry(
@@ -343,7 +344,11 @@ internal sealed class StudioPreviewGeometryProbe : IDisposable
             double width = content.ActualWidth;
             double height = content.ActualHeight;
             List<StudioProbeTextBox> boxes = CollectTextBoxes(content, content.Renderer.SnapshotElementIdsByElement());
-            issues = AnalyzeTextGeometry(boxes, width, height, _cultureProvider());
+            string culture = _cultureProvider() ?? "en-US";
+            issues = AnalyzeTextGeometry(boxes, width, height, culture);
+            var visual = WidgetPreviewInspection.Read(content, content.Renderer, content.ViewModel.Manifest, culture, visualOnly: true);
+            if (visual.Measured && !visual.Incomplete && visual.Visual.Findings.Count > 0)
+                issues = [.. issues, .. visual.Visual.ForStudio(culture)];
         }
         catch (Exception ex)
         {
@@ -365,7 +370,7 @@ internal sealed class StudioPreviewGeometryProbe : IDisposable
         return true;
     }
 
-    private static List<StudioProbeTextBox> CollectTextBoxes(
+    internal static List<StudioProbeTextBox> CollectTextBoxes(
         FrameworkElement root,
         IReadOnlyDictionary<FrameworkElement, string> idsByElement)
     {
@@ -469,6 +474,24 @@ internal sealed class StudioPreviewGeometryProbe : IDisposable
         };
 
         Rect bounds = element.TransformToVisual(root).TransformBounds(new Rect(offsetX, 0, glyphW, glyphH));
+        // Invisible text beyond the scroll viewport cannot cover a sibling footer.
+        // Intersect each nested viewport independently. Retain the original extent
+        // on non-scrollable axes so real clipping is still reported.
+        if (scrollsX || scrollsY)
+        {
+            for (var parent=VisualTreeHelper.GetParent(element); parent is not null && parent!=root;
+                 parent=VisualTreeHelper.GetParent(parent))
+            {
+                if (parent is not ScrollViewer sv) continue;
+                var slot=sv.TransformToVisual(root).TransformBounds(new Rect(0,0,sv.ActualWidth,sv.ActualHeight));
+                if (sv.HorizontalScrollMode==ScrollMode.Disabled || sv.HorizontalScrollBarVisibility==ScrollBarVisibility.Disabled)
+                    slot=new Rect(bounds.X,slot.Y,bounds.Width,slot.Height);
+                if (sv.VerticalScrollMode==ScrollMode.Disabled || sv.VerticalScrollBarVisibility==ScrollBarVisibility.Disabled)
+                    slot=new Rect(slot.X,bounds.Y,slot.Width,bounds.Height);
+                bounds=WidgetPreviewInspection.Intersection(slot,bounds);
+                if (bounds.Height<0.5 || bounds.Width<0.5) return -1;
+            }
+        }
         boxes.Add(new StudioProbeTextBox(
             bounds.X,
             bounds.Y,

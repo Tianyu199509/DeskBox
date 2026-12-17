@@ -650,9 +650,6 @@ internal static class ResilientJsonStore
         }
     }
 
-    private static bool IsUnableToRemoveReplacedFile(IOException exception) =>
-        exception.HResult == UnableToRemoveReplacedFileHResult;
-
     private static bool IsTransientReplaceConflict(IOException exception) =>
         exception.HResult == UnableToRemoveReplacedFileHResult ||
         exception.HResult == SharingViolationHResult;

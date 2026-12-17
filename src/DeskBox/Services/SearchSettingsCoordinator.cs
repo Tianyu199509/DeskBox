@@ -100,7 +100,8 @@ public sealed class SearchSettingsCoordinator : ISearchSettings, IDisposable
             search.SearchDesktopShowHistory,
             search.SearchDesktopShowRecentOpened,
             search.SearchDesktopPrivacyMask,
-            SearchSettingsSlice.NormalizeFileIndexProvider(search.SearchFileIndexProvider));
+            SearchSettingsSlice.NormalizeFileIndexProvider(search.SearchFileIndexProvider),
+            ShowResumeBubble: search.SearchShowResumeBubble);
     }
 
     private async Task DrainRequestsAsync(bool forShutdown = false)
@@ -134,6 +135,7 @@ public sealed class SearchSettingsCoordinator : ISearchSettings, IDisposable
         if (change.AdvancedSyntax is { } syntax) search.SearchEverythingAdvancedSyntaxEnabled = syntax;
         if (change.IncludeDeskBoxContent is { } content) search.SearchIncludeDeskBoxContent = content;
         if (change.ShowRecommendations is { } recommendations) search.SearchShowRecommendations = recommendations;
+        if (change.ShowResumeBubble is { } resumeBubble) search.SearchShowResumeBubble = resumeBubble;
         if (change.DefaultTab is { } tab)
         {
             search.SearchDefaultTab = SearchSettingsSlice.NormalizeDefaultTabId(tab);

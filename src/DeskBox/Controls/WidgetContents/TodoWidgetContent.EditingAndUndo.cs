@@ -418,9 +418,12 @@ public sealed partial class TodoWidgetContent
         {
             _inlineEditorBlurSubscribed = true;
             TodoEditTextBox.LostFocus += TodoEditTextBox_LostFocus;
+            TodoEditTextBox.TextChanged += InlineTitleChanged;
+            TodoEditTextBox.TextCompositionEnded += InlineTitleCompositionEnded;
         }
 
         _editingItem = item;
+        _renameSchedule = new TodoTitleSchedule(item, creating: false);
         _inlineEditOpenedAtTick = Environment.TickCount64;
         TodoInlineEditor.Title = App.Current.LocalizationService.T("Todo.Menu.Rename");
         TodoInlineEditor.Text = item.Text;
@@ -583,12 +586,15 @@ public sealed partial class TodoWidgetContent
     {
         bool wasVisible = TodoInlineEditor is { Visibility: Visibility.Visible };
         _editingItem = null;
+        _renameSchedule = null;
         _inlineEditOpenedAtTick = 0;
         if (TodoInlineEditor is null)
         {
             return;
         }
 
+        TodoInlineEditor.Accessory.Content = null;
+        TodoInlineEditor.Accessory.Visibility = Visibility.Collapsed;
         TodoInlineEditor.Visibility = Visibility.Collapsed;
         TodoInlineEditor.Text = string.Empty;
         TodoInlineEditor.Title = App.Current.LocalizationService.T("Todo.Menu.Edit");

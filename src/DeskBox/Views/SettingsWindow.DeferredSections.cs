@@ -16,10 +16,6 @@ public sealed partial class SettingsWindow
     {
         UpdateSearchSettingsActivity();
         UpdateBackupSettingsActivity();
-        if (_currentSettingsSection == "General")
-        {
-            RefreshAiSettingsEntrySummary();
-        }
         if (_currentSettingsSection == "AppearanceDetail")
         {
             AppearanceDetailSection.OrganizationSection.Refresh();
@@ -160,19 +156,26 @@ public sealed partial class SettingsWindow
                 fileSettings.Interaction = _interactionSettingsViewModel;
                 fileSettings.ManagedStorage = _managedStorageSettingsViewModel;
                 fileSettings.FileDisplay = _fileDisplaySettingsViewModel;
-                fileSettings.Appearance = _appearanceSettingsViewModel;
                 fileSettings.AppActions = _appActions;
                 fileSettings.OrganizationSection.Configure(_widgetActions, _appActions, _hWnd);
                 break;
             case AppearanceSettingsSection appearanceSettings:
                 appearanceSettings.ViewModel = ViewModel;
+                appearanceSettings.BorderManagementLink.Click += ManageBorderOverrides_Click;
+                appearanceSettings.MaterialGroup.Expanded += MaterialGroup_ExpansionChanged;
+                appearanceSettings.MaterialGroup.Collapsed += MaterialGroup_ExpansionChanged;
+                _settingsService.SettingsChanged += QueueBorderScopeRefresh;
+                RefreshBorderScope();
                 RefreshSystemAppearanceStates();
                 break;
             case GlanceWidgetSettingsSection glanceSettings:
                 glanceSettings.Configure(_widgetActions, _hWnd);
                 break;
             case CustomWidgetSettingsSection customWidgetSettings:
-                customWidgetSettings.Configure(_widgetActions, _hWnd, _localizationService);
+                customWidgetSettings.Configure(_widgetActions, _hWnd, _localizationService, _settingsService, _themeService);
+                customWidgetSettings.HostScroller = PageScroller;
+                customWidgetSettings.InstanceCountUpdated -= UpdateCustomWidgetsTabCount;
+                customWidgetSettings.InstanceCountUpdated += UpdateCustomWidgetsTabCount;
                 customWidgetSettings.SubPageChanged -= OnCustomWidgetSubPageChanged;
                 customWidgetSettings.SubPageChanged += OnCustomWidgetSubPageChanged;
                 customWidgetSettings.NavigateToAiSettingsRequested -= OnNavigateToAiSettingsRequested;
@@ -180,8 +183,6 @@ public sealed partial class SettingsWindow
                 break;
             case AiSettingsSection aiSettings:
                 aiSettings.Configure(_widgetActions, _hWnd, _localizationService);
-                aiSettings.AiConfigurationChanged -= AiSettingsSection_AiConfigurationChanged;
-                aiSettings.AiConfigurationChanged += AiSettingsSection_AiConfigurationChanged;
                 break;
             case DisplaySettingsSection displaySettings:
                 displaySettings.Configure(_widgetActions, _appActions);
@@ -204,6 +205,11 @@ public sealed partial class SettingsWindow
         if (sectionTag == "Interaction")
         {
             section.DataContext = _interactionSettingsViewModel;
+            if (section.FindName("TitleIconSettingsCard") is FrameworkElement titleIcon)
+                titleIcon.DataContext = _appearanceSettingsViewModel;
+            foreach (string cardName in new[] { "TitleAlignmentCard", "TitleFontCard", "TitleAlphaCard" })
+                if (section.FindName(cardName) is FrameworkElement card)
+                    card.DataContext = _appearanceSettingsViewModel;
             if (CapsuleModeSection is { } capsuleSettings)
             {
                 capsuleSettings.ViewModel = ViewModel;
@@ -300,7 +306,7 @@ public sealed partial class SettingsWindow
         UpdateResponsiveLayout(GetWindowWidth());
     }
 
-    private static FrameworkElement? FindSettingsSearchTargetWithLocation(
+    private FrameworkElement? FindSettingsSearchTargetWithLocation(
         DependencyObject root,
         string headerKey,
         HashSet<DependencyObject> visited,
@@ -334,7 +340,7 @@ public sealed partial class SettingsWindow
                         out SettingsExpander? nestedExpander,
                         out int nestedIndex) is { } target)
                 {
-                    expander.IsExpanded = true;
+                    ExpandForSettingsSearch(expander);
                     owningExpander = nestedExpander ?? expander;
                     expanderItemIndex = nestedExpander is not null ? nestedIndex : i;
                     return target;
@@ -478,14 +484,6 @@ public sealed partial class SettingsWindow
         _musicSettingsViewModel.ClearAutoDetectStatus();
     }
 
-    private void AiSettingsSection_AiConfigurationChanged(object? sender, EventArgs e)
-    {
-        if (!_isClosed)
-        {
-            RefreshAiSettingsEntrySummary();
-        }
-    }
-
     private void OnNavigateToAiSettingsRequested(object? sender, bool focusAgentHub)
     {
         if (_isClosed)
@@ -504,6 +502,14 @@ public sealed partial class SettingsWindow
     }
 
 
+    private void UpdateCustomWidgetsTabCount(int count)
+    {
+        if (_isClosed || FeatureWidgetsHubSelectorBar is not { } tabs || tabs.Items.Count < 2) return;
+        string title = _localizationService.T("CustomWidget.Settings.Title");
+        string caption = count > 0 ? $"{title} ({count})" : title;
+        if (tabs.Items[1].Text != caption) tabs.Items[1].Text = caption;
+    }
+
     private void OnCustomWidgetSubPageChanged(object? sender, EventArgs e)
     {
         if (_isClosed || !string.Equals(_currentSettingsSection, "CustomWidgetSettings", StringComparison.Ordinal))
@@ -512,7 +518,10 @@ public sealed partial class SettingsWindow
         }
 
         SyncFeatureWidgetsHubState("CustomWidgetSettings");
-        PageScroller.ChangeView(null, 0d, null, disableAnimation: true);
+        if (sender is CustomWidgetSettingsSection { IsDetailViewOpen: false } gallery)
+            gallery.RestoreGalleryPosition();
+        else
+            PageScroller.ChangeView(null, 0d, null, disableAnimation: true);
         if (TryGetSectionRoute("CustomWidgetSettings", out SettingsSectionRoute route))
         {
             SettingsNavigationView.IsBackButtonVisible =

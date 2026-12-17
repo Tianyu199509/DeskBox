@@ -9,12 +9,12 @@ public class FileNameLineCountContractTests
     public void AppearanceDensitySettings_ExposesHiddenSingleAndDoubleSelection()
     {
         string root = FindRepositoryRoot();
-        string fileWidgetXaml = File.ReadAllText(Path.Combine(root, "src/DeskBox/Views/SettingsSections/FileWidgetSettingsSection.xaml"));
+        string appearanceXaml = File.ReadAllText(Path.Combine(root, "src/DeskBox/Views/SettingsSections/AppearanceSettingsSection.xaml"));
         string editor = File.ReadAllText(Path.Combine(root, "src/DeskBox/Features/Appearance/AppearanceSettingsViewModel.cs"));
 
-        Assert.Contains("Settings.FileNameLines.Title", fileWidgetXaml, StringComparison.Ordinal);
-        Assert.Contains("Appearance.AvailableFileNameLineCountOptions", fileWidgetXaml, StringComparison.Ordinal);
-        Assert.Contains("{x:Bind Appearance.FileNameLineCount, Mode=TwoWay}", fileWidgetXaml, StringComparison.Ordinal);
+        Assert.Contains("Settings.FileNameLines.Title", appearanceXaml, StringComparison.Ordinal);
+        Assert.Contains("AvailableFileNameLineCountOptions", appearanceXaml, StringComparison.Ordinal);
+        Assert.Contains("{Binding FileLines, Mode=TwoWay}", appearanceXaml, StringComparison.Ordinal);
         Assert.Contains("Settings.FileNameLines.Hidden", editor, StringComparison.Ordinal);
         Assert.Contains("Settings.FileNameLines.Single", editor, StringComparison.Ordinal);
         Assert.Contains("Settings.FileNameLines.Double", editor, StringComparison.Ordinal);

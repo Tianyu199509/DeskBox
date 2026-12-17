@@ -466,6 +466,7 @@ public sealed class CustomWidgetCapabilityEcosystemTests
             StudioTurnResult turn = await generator.RunStudioTurnAsync(
                 providerId: "deepseek",
                 userMessage: "帮我做一个实时热榜格子",
+                turnIntent: StudioTurnIntent.Edit, // Here we are testing the post-confirmation HTTP preflight.
                 uiLanguage: "zh-CN",
                 pinnedCapabilityIds: ["http-and-rss-feeds"]);
 

@@ -15,7 +15,8 @@ public sealed partial class TodoWidgetContent
     private void DetailTitleTextBox_TextChanged(object sender, TextChangedEventArgs e)
     {
         QueueDetailTitleHeightUpdate();
-        ScheduleDetailTitleAutoSave();
+        if (DetailTitleTextBox is not null && !Helpers.ImeCompositionGuard.IsActivelyComposing(DetailTitleTextBox))
+            OnDetailTitleEdited();
     }
 
     private void QueueDetailTitleHeightUpdate()

@@ -128,8 +128,8 @@ public sealed class NeutralInteractionPaletteContractTests
             "\"PivotItemBackgroundSelected\"",
             helper,
             StringComparison.Ordinal);
-        // Weather reuses the shared entry point instead of its own copy.
-        Assert.Contains("ApplyNeutralPointerStates", weather, StringComparison.Ordinal);
+        // Weather now uses a single native button and a menu, with no local accent override.
+        Assert.Contains("new MenuFlyout()", weather, StringComparison.Ordinal);
         Assert.DoesNotContain("AccentResourceScope.Apply", weather, StringComparison.Ordinal);
     }
 

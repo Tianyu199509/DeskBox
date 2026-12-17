@@ -6,6 +6,9 @@ using DeskBox.Helpers;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Data;
+using Microsoft.UI.Xaml.Hosting;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using System.Numerics;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Windows.UI;
@@ -14,7 +17,7 @@ namespace DeskBox.Controls.WidgetContents;
 
 /// <summary>
 /// Weather widget content view. Adapts its layout based on the available size
-/// (Mini / Compact / Expanded) and supports switching between Today and Week views.
+/// (Mini / Compact / Wide / Expanded) and switches between overview, week and details.
 /// </summary>
 public sealed partial class WeatherWidgetContent : UserControl, IWidgetFullBleedCornerContent, IDisposable
 {
@@ -65,10 +68,10 @@ public sealed partial class WeatherWidgetContent : UserControl, IWidgetFullBleed
         _isViewLoaded && (s_keepAllLayoutsLoadedForAotSmoke || _viewModel.IsExpandedLayout);
 
     public bool IsExpandedHourlyForecastLoaded =>
-        IsExpandedLayoutLoaded && (s_keepAllLayoutsLoadedForAotSmoke || !_viewModel.IsWeekView);
+        IsExpandedLayoutLoaded && (s_keepAllLayoutsLoadedForAotSmoke || _viewModel.ForecastVisibility == Visibility.Visible);
 
     public bool IsExpandedWeekForecastLoaded =>
-        IsExpandedLayoutLoaded && (s_keepAllLayoutsLoadedForAotSmoke || _viewModel.IsWeekView);
+        IsExpandedLayoutLoaded && (s_keepAllLayoutsLoadedForAotSmoke || _viewModel.WeekForecastVisibility == Visibility.Visible);
 
     internal bool IsLoadingActive(Visibility loadingVisibility) =>
         loadingVisibility == Visibility.Visible;
@@ -77,7 +80,6 @@ public sealed partial class WeatherWidgetContent : UserControl, IWidgetFullBleed
     {
         UpdateRichSkinTextTheme();
         UpdateWeatherPalette();
-        ApplySegmentedAccent();
     }
 
     private void SubtreeLayout_Loaded(object sender, RoutedEventArgs e)
@@ -97,8 +99,6 @@ public sealed partial class WeatherWidgetContent : UserControl, IWidgetFullBleed
             return;
         }
 
-        UpdateWeatherViewSelection();
-        ApplySegmentedAccent();
         UpdateRefreshRotation();
     }
 
@@ -110,8 +110,6 @@ public sealed partial class WeatherWidgetContent : UserControl, IWidgetFullBleed
         }
 
         Bindings.Update();
-        UpdateWeatherViewSelection();
-        ApplySegmentedAccent();
         UpdateRefreshRotation();
     }
 
@@ -141,7 +139,6 @@ public sealed partial class WeatherWidgetContent : UserControl, IWidgetFullBleed
     }
 
     private bool _isViewLoaded;
-    private bool _isSynchronizingViewSelection;
     private CornerRadius? _hostContentCornerRadius;
     private bool _hostRoundsTopCorners = true;
 
@@ -166,8 +163,6 @@ public sealed partial class WeatherWidgetContent : UserControl, IWidgetFullBleed
         UpdateRichSkinTextTheme();
         ApplyRichSkinCornerRadius();
         UpdateWeatherPalette();
-        App.Current.ThemeService.AppearanceChanged -= OnThemeAppearanceChanged;
-        App.Current.ThemeService.AppearanceChanged += OnThemeAppearanceChanged;
         WindowsCompatibilityService.TextScaleFactorChanged -=
             WeatherWidgetContent_TextScaleFactorChanged;
         WindowsCompatibilityService.TextScaleFactorChanged +=
@@ -187,7 +182,6 @@ public sealed partial class WeatherWidgetContent : UserControl, IWidgetFullBleed
     private void WeatherWidgetContent_Unloaded(object sender, RoutedEventArgs e)
     {
         _isViewLoaded = false;
-        App.Current.ThemeService.AppearanceChanged -= OnThemeAppearanceChanged;
         WindowsCompatibilityService.TextScaleFactorChanged -=
             WeatherWidgetContent_TextScaleFactorChanged;
         try { _refreshRotationStoryboard?.Stop(); } catch { }
@@ -208,10 +202,6 @@ public sealed partial class WeatherWidgetContent : UserControl, IWidgetFullBleed
         Loaded -= WeatherWidgetContent_Loaded;
         Unloaded -= WeatherWidgetContent_Unloaded;
         ActualThemeChanged -= WeatherWidgetContent_ActualThemeChanged;
-        if (App.Current?.ThemeService is { } themeService)
-        {
-            themeService.AppearanceChanged -= OnThemeAppearanceChanged;
-        }
         WindowsCompatibilityService.TextScaleFactorChanged -=
             WeatherWidgetContent_TextScaleFactorChanged;
         StopAndClearRefreshStoryboard();
@@ -223,6 +213,7 @@ public sealed partial class WeatherWidgetContent : UserControl, IWidgetFullBleed
 
     internal void OnWindowVisibilityChanged(bool isVisible)
     {
+        _windowVisible = isVisible;
         if (!isVisible)
         {
             try { _refreshRotationStoryboard?.Stop(); } catch { }
@@ -261,42 +252,6 @@ public sealed partial class WeatherWidgetContent : UserControl, IWidgetFullBleed
     {
         _viewModel.UpdateSystemTextScaleFactor(
             WindowsCompatibilityService.ResolveSystemTextScaleFactor());
-    }
-
-    private void OnThemeAppearanceChanged()
-    {
-        if (!_isViewLoaded || _isDisposed)
-        {
-            return;
-        }
-
-        if (!DispatcherQueue.HasThreadAccess)
-        {
-            _ = DispatcherQueue.TryEnqueue(() =>
-            {
-                if (!_isViewLoaded || _isDisposed)
-                {
-                    return;
-                }
-
-                ApplySegmentedAccent();
-            });
-            return;
-        }
-
-        ApplySegmentedAccent();
-    }
-
-    private void ApplySegmentedAccent()
-    {
-        if (WeatherViewSegmented is null)
-        {
-            return;
-        }
-
-        // Same neutral pointer states every widget tab strip uses; this widget
-        // only needs that part because its style comes from XAML.
-        WidgetSegmentedStyleHelper.ApplyNeutralPointerStates(WeatherViewSegmented);
     }
 
     private void UpdateWeatherPalette()
@@ -372,14 +327,12 @@ public sealed partial class WeatherWidgetContent : UserControl, IWidgetFullBleed
         {
             ApplyRichSkinCornerRadius();
         }
-        else if (e.PropertyName == nameof(WeatherWidgetViewModel.IsWeekView))
+        else if (e.PropertyName == nameof(WeatherWidgetViewModel.IsDetailsView))
         {
             if (_isViewLoaded && !_isDisposed)
             {
                 Bindings.Update();
             }
-
-            UpdateWeatherViewSelection();
         }
         else if (e.PropertyName == nameof(WeatherWidgetViewModel.IsRefreshing))
         {
@@ -449,38 +402,93 @@ public sealed partial class WeatherWidgetContent : UserControl, IWidgetFullBleed
         _viewModel.UpdateAvailableSize(e.NewSize.Width, e.NewSize.Height);
     }
 
-    private void WeatherViewSegmented_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void WeatherViewButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_isViewLoaded &&
-            !_isSynchronizingViewSelection &&
-            DataContext is WeatherWidgetViewModel viewModel &&
-            WeatherViewSegmented is not null &&
-            WeatherViewSegmented.SelectedIndex >= 0)
-        {
-            viewModel.SetViewMode(useWeekView: WeatherViewSegmented.SelectedIndex == 1);
-        }
-    }
-
-    private void UpdateWeatherViewSelection()
-    {
-        if (WeatherViewSegmented is null)
+        if (!_isViewLoaded || _isDisposed || sender is not Button button)
         {
             return;
         }
 
-        int selectedIndex = _viewModel.IsWeekView ? 1 : 0;
-        if (WeatherViewSegmented.SelectedIndex != selectedIndex)
+        var flyout = new MenuFlyout();
+        AddPage(_viewModel.DayViewText, 0);
+        AddPage(_viewModel.WeekViewShortText, 1);
+        if (_viewModel.DetailsTabVisibility == Visibility.Visible)
         {
-            _isSynchronizingViewSelection = true;
-            try
-            {
-                WeatherViewSegmented.SelectedIndex = selectedIndex;
-            }
-            finally
-            {
-                _isSynchronizingViewSelection = false;
-            }
+            AddPage(_viewModel.DetailsLabel, 2);
         }
+        flyout.ShowAt(button, new FlyoutShowOptions { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight });
+
+        void AddPage(string label, int index)
+        {
+            var item = new RadioMenuFlyoutItem
+            {
+                Text = label,
+                GroupName = "WeatherPage",
+                IsChecked = index == SelectedWeatherPage
+            };
+            item.Click += (_, _) => SelectWeatherPage(index);
+            flyout.Items.Add(item);
+        }
+    }
+
+    private int SelectedWeatherPage => _viewModel.IsDetailsView ? 2 : _viewModel.IsWeekView ? 1 : 0;
+
+    private void SelectWeatherPage(int index)
+    {
+        if (!_isViewLoaded || _isDisposed)
+        {
+            return;
+        }
+
+        if (index == 2)
+        {
+            _viewModel.ShowDetails();
+        }
+        else
+        {
+            _viewModel.SetViewMode(useWeekView: index == 1);
+        }
+    }
+
+    private bool _windowVisible = true;
+    private long _lastArtMotion;
+
+    private void WeatherArt_Loaded(object sender, RoutedEventArgs e) => PlayArtMotion((Image)sender);
+
+    private void WeatherArt_PointerEntered(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
+        => PlayArtMotion((Image)sender);
+
+    private void PlayArtMotion(Image image)
+    {
+        // Animate only the hero, on the compositor. No timer or idle render loop.
+        long now = Environment.TickCount64;
+        if (_isDisposed || !_windowVisible || !_viewModel.UsesCirrus ||
+            !_viewModel.IsExpandedLayout || image.Source is null ||
+            now - _lastArtMotion < 1600 || !AreSystemAnimationsEnabled())
+        {
+            return;
+        }
+
+        _lastArtMotion = now;
+        ElementCompositionPreview.SetIsTranslationEnabled(image, true);
+        var visual = ElementCompositionPreview.GetElementVisual(image);
+        using var animation = visual.Compositor.CreateVector3KeyFrameAnimation();
+        animation.Duration = TimeSpan.FromMilliseconds(680);
+        animation.InsertKeyFrame(0, Vector3.Zero);
+        animation.InsertKeyFrame(0.42f, _viewModel.CurrentCondition switch
+        {
+            WeatherCodeMapper.WeatherCondition.Rain or WeatherCodeMapper.WeatherCondition.Drizzle => new Vector3(-2, 3, 0),
+            WeatherCodeMapper.WeatherCondition.Cloudy or WeatherCodeMapper.WeatherCondition.Fog => new Vector3(-4, 0, 0),
+            _ => new Vector3(0, -3, 0)
+        });
+        animation.InsertKeyFrame(1, Vector3.Zero);
+        visual.StartAnimation("Translation", animation);
+    }
+
+    private void CitySettings_Click(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel.Places is not { } places) WidgetSettingsMenuHelper.OpenWeatherSettings();
+        else WeatherPlaceFlyout.Show((FrameworkElement)sender, places, _viewModel.Strings, _viewModel);
     }
 
     private void RefreshButton_Click(object sender, RoutedEventArgs e)
@@ -553,11 +561,11 @@ public sealed partial class WeatherWidgetContent : UserControl, IWidgetFullBleed
         if (sender is ScrollViewer sv)
         {
             var props = e.GetCurrentPoint(sv).Properties;
-            // Vertical scroll only while Ctrl is held; plain wheel is left unhandled.
-            if (IsControlKeyDown() && props.MouseWheelDelta != 0)
+            if (!props.IsHorizontalMouseWheel && props.MouseWheelDelta != 0 && sv.ScrollableHeight > 0)
             {
-                double offset = sv.VerticalOffset - props.MouseWheelDelta * 2;
-                sv.ChangeView(null, offset, null);
+                double step = ReferenceEquals(sv, OverviewScroll) ? _viewModel.OverviewDayHeight : 27;
+                double offset = sv.VerticalOffset - props.MouseWheelDelta / 120.0 * step;
+                sv.ChangeView(null, Math.Clamp(offset, 0, sv.ScrollableHeight), null, disableAnimation: true);
                 e.Handled = true;
             }
         }
@@ -568,14 +576,15 @@ public sealed partial class WeatherWidgetContent : UserControl, IWidgetFullBleed
         if (sender is ScrollViewer sv)
         {
             var point = e.GetCurrentPoint(sv);
-            if (point.Properties.IsLeftButtonPressed)
+            if (point.Properties.IsLeftButtonPressed &&
+                point.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse &&
+                (sv.ScrollableWidth > 0 || sv.ScrollableHeight > 0))
             {
-                _forecastDragging = true;
+                _forecastDragging = sv.CapturePointer(e.Pointer);
                 _forecastDragStart = point.Position;
                 _forecastDragStartHOffset = sv.HorizontalOffset;
                 _forecastDragStartVOffset = sv.VerticalOffset;
-                sv.CapturePointer(e.Pointer);
-                e.Handled = true;
+                e.Handled = _forecastDragging;
             }
         }
     }

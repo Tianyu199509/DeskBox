@@ -57,7 +57,7 @@ public sealed partial class TodoWidgetViewModel
             dueDate = _draftDueDate;
             hasDueTime = DraftHasDueTime;
         }
-        else if (SelectedFilter == TodoFilter.Today || hasRecurrence)
+        else if (!ScheduleDraft.CanChooseDate && (SelectedFilter == TodoFilter.Today || hasRecurrence))
         {
             dueDate = TodoWidgetStore.NormalizeAllDayDueDate(_clock());
             hasDueTime = false;
@@ -79,6 +79,7 @@ public sealed partial class TodoWidgetViewModel
             out bool hasDueTime,
             out string? colorMarker,
             out string recurrenceMode);
+        var draft = ScheduleDraft.Snapshot();
         string initialTitle = InputText ?? string.Empty;
 
         _suppressDraftManualOverrideTracking = true;
@@ -121,6 +122,15 @@ public sealed partial class TodoWidgetViewModel
                 : 0
         };
         var viewModel = CreateItemViewModel(item);
+        DetailSchedule = new(viewModel, creating: true, draft) { HadSchedule = draft.Current.Due.HasValue };
+        if (draft.Current.CanSave && draft.Current.Due.HasValue)
+            WriteTitleSchedule(viewModel, draft.Current, now);
+        else if (draft.Current.Issue != Helpers.ScheduleIssue.None)
+        {
+            viewModel.DueDate = null;
+            viewModel.Recurrence = null;
+            viewModel.RecurrenceSeriesId = null;
+        }
         viewModel.BeginEdit();
         if (!string.IsNullOrEmpty(initialTitle))
         {
@@ -167,73 +177,19 @@ public sealed partial class TodoWidgetViewModel
             return null;
         }
 
+        if (DetailSchedule is { Creating: true })
+            return await SaveNewDetailTitleAsync(title, closeDetail, keepEditing: false);
+
         string normalizedTitle = NormalizeText(title);
-        if (!IsCreatingDetailItem)
-        {
-            if (!string.IsNullOrWhiteSpace(normalizedTitle))
-            {
-                await UpdateItemTextAsync(item.Id, normalizedTitle);
-            }
+        if (!string.IsNullOrWhiteSpace(normalizedTitle))
+            await UpdateItemTextAsync(item.Id, normalizedTitle);
 
-            if (closeDetail)
-            {
-                item.CancelEdit();
-                SelectedDetailItem = null;
-            }
-            else
-            {
-                item.IsEditing = false;
-            }
-
-            return item;
-        }
-
-        if (string.IsNullOrWhiteSpace(normalizedTitle))
-        {
-            item.CancelEdit();
-            IsCreatingDetailItem = false;
-            // A blank draft is never a valid detail selection. In dual-pane mode
-            // callers normally keep saved details open, but retaining an empty
-            // transient item here would leave a ghost detail that is not in Items.
-            SelectedDetailItem = null;
-
-            return null;
-        }
-
-        item.Text = normalizedTitle;
-        item.UpdatedAt = DateTimeOffset.UtcNow;
         if (closeDetail)
         {
             item.CancelEdit();
-        }
-        else
-        {
-            item.IsEditing = false;
-            if (string.IsNullOrWhiteSpace(item.EditText))
-            {
-                item.EditText = normalizedTitle;
-            }
-        }
-
-        if (NewTaskPosition == SettingsService.TodoNewTaskPositionBottom)
-        {
-            Items.Add(item);
-        }
-        else
-        {
-            Items.Insert(0, item);
-        }
-
-        IsCreatingDetailItem = false;
-        if (closeDetail)
-        {
             SelectedDetailItem = null;
         }
-
-        NormalizeSortOrders();
-        RefreshVisibleItems();
-        RefreshCountProperties();
-        await SaveAsync();
+        else item.IsEditing = false;
         return item;
     }
 

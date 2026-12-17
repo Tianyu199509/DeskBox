@@ -133,9 +133,15 @@ public partial class WidgetViewModel
         OnPropertyChanged(nameof(SortModeLabel));
     }
 
-    public void SetSortMode(WidgetSortMode mode)
+    public void SetSortMode(WidgetSortMode mode) => SetSortMode(mode, null);
+
+    internal void SetSortMode(WidgetSortMode mode, bool? descending)
     {
         using var _ = BeginInlineLayoutUndoScope();
+        if (mode == WidgetSortMode.Manual && GroupBy != FileGrouping.None)
+        {
+            SetGrouping(FileGrouping.None);
+        }
         (WidgetSortMode currentMode, bool currentDescending) = ResolveEffectiveFolderSortState();
         WidgetSortMode nextMode;
         bool nextDescending;
@@ -145,7 +151,8 @@ public partial class WidgetViewModel
             if (mode != WidgetSortMode.Manual)
             {
                 nextMode = mode;
-                nextDescending = !currentDescending;
+                nextDescending = descending ?? !currentDescending;
+                if (nextDescending == currentDescending) return;
             }
             else
             {
@@ -156,7 +163,7 @@ public partial class WidgetViewModel
         else
         {
             nextMode = mode;
-            nextDescending = false;
+            nextDescending = mode != WidgetSortMode.Manual && descending == true;
         }
 
         bool isSubfolder = TryGetCurrentSubfolderScopeKey(out string subfolderScopeKey);
@@ -614,22 +621,35 @@ public partial class WidgetViewModel
 
         try
         {
-            // Subfolder rename while navigated inside the widget: keep root intact and
-            // smoothly follow the renamed subfolder when it stays inside MappedFolderPath.
-            if (!IsAtMappedRoot &&
-                !string.IsNullOrWhiteSpace(MappedFolderPath) &&
-                DeskBox.Services.Storage.WidgetFolderIdentityService.ProbeLogicalDirectoryEntry(MappedFolderPath) ==
-                    DeskBox.Services.Storage.LogicalDirectoryEntryState.Present &&
-                FileService.TryIsPathUnderDirectoryResolved(newWatchedPath, GetMappedFolderTraversalPath(), out bool stillUnderRoot) &&
-                stillUnderRoot)
+            if (!IsAtMappedRoot && PathsEqual(CurrentFolderPath, oldWatchedPath))
             {
-                if (WidgetFileStackSettings.RebaseManagedFolderPaths(Config, oldWatchedPath, newWatchedPath))
+                string root = GetMappedFolderTraversalPath();
+                bool inside = await Task.Run(() =>
+                    FileService.TryIsPathUnderDirectoryResolved(newWatchedPath, root, out bool under) && under);
+                if (_isDisposed || !PathsEqual(CurrentFolderPath, oldWatchedPath))
                 {
-                    ApplyStackSettings();
-                    _settingsService.UpdateWidget(Config, notifySubscribers: false);
+                    return;
+                }
+                if (inside)
+                {
+                    if (WidgetFileStackSettings.RebaseManagedFolderPaths(Config, oldWatchedPath, newWatchedPath))
+                    {
+                        ApplyStackSettings();
+                        _settingsService.UpdateWidget(Config, notifySubscribers: false);
+                    }
+
+                    if (await NavigateToFolderAsync(newWatchedPath, visit: FolderVisit.Recovery))
+                    {
+                        return;
+                    }
                 }
 
-                await NavigateToFolderAsync(newWatchedPath, allowWhenEmbeddedNavigationDisabled: true);
+                await RecoverFolderLocationAsync(oldWatchedPath);
+                return;
+            }
+
+            if (!IsAtMappedRoot)
+            {
                 return;
             }
 
@@ -646,6 +666,11 @@ public partial class WidgetViewModel
 
     private async Task HandleWatchedRootUnavailableAsync(string unavailablePath)
     {
+        if (!_isDisposed && !IsAtMappedRoot)
+        {
+            await RecoverFolderLocationAsync(unavailablePath);
+        }
+
         if (_isDisposed || ExternalRootFolderSignalHandler is not { } handler)
         {
             return;
@@ -683,6 +708,7 @@ public partial class WidgetViewModel
         string? folderPath,
         CancellationToken cancellationToken = default)
     {
+        StopFolderEntryWatcher();
         _folderWatcher?.Stop();
         _publicFolderWatcher?.Stop();
 
@@ -708,6 +734,8 @@ public partial class WidgetViewModel
 
             await EnsurePrimaryFolderWatcher().StartAsync(watcherPath).WaitAsync(cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
+            await WatchFolderEntryAsync(folderPath);
+            cancellationToken.ThrowIfCancellationRequested();
 
             var (userDesktop, publicDesktop) = FileService.GetDesktopPaths();
             if (folderPath.Equals(userDesktop, StringComparison.OrdinalIgnoreCase))
@@ -719,6 +747,7 @@ public partial class WidgetViewModel
         {
             // Stop bumps each watcher's generation, preventing a slow probe from
             // attaching after this content switch has already been superseded.
+            StopFolderEntryWatcher();
             _folderWatcher?.Stop();
             _publicFolderWatcher?.Stop();
             throw;
@@ -732,8 +761,17 @@ public partial class WidgetViewModel
             return;
         }
 
+        StopFolderEntryWatcher();
         _folderWatcher?.Stop();
         _publicFolderWatcher?.Stop();
+    }
+
+    internal Task SuspendFolderWatchersForCloseAsync()
+    {
+        StopFolderEntryWatcher();
+        return _isDisposed ? Task.CompletedTask : Task.WhenAll(
+            _folderWatcher?.StopForManagedCloseAsync() ?? Task.CompletedTask,
+            _publicFolderWatcher?.StopForManagedCloseAsync() ?? Task.CompletedTask);
     }
 
     internal async Task ResumeFolderWatchersIfStoppedAsync()
@@ -745,7 +783,9 @@ public partial class WidgetViewModel
 
         string? activeFolder = CurrentFolderPath ?? MappedFolderPath;
         if (!string.IsNullOrWhiteSpace(activeFolder) &&
-            Directory.Exists(activeFolder) &&
+            (_folderWatcher is null || string.IsNullOrWhiteSpace(_folderWatcher.WatchedPath)) &&
+            await Task.Run(() => Directory.Exists(activeFolder)) &&
+            !_isDisposed && activeFolder == (CurrentFolderPath ?? MappedFolderPath) &&
             (_folderWatcher is null || string.IsNullOrWhiteSpace(_folderWatcher.WatchedPath)))
         {
             await ConfigureFolderWatchersAsync(activeFolder);

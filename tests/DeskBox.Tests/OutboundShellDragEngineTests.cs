@@ -141,8 +141,7 @@ public sealed class OutboundShellDragEngineTests
             "Widget.DragOutTip.AfterCopy.NoModifiers",
             FileSurfaceContent.GetDragOutResultHintKey(DataPackageOperation.Copy, win10FollowAllowed));
 
-        // D3: Win10 mouse drag-out now uses native SHDoDragDrop (supporting all three
-        // modes silently without #32768) and never prompts a one-click switch to Move.
+        // The result hint must not change the user's drag preference.
         var desktopSnapshot = new DropReleaseSnapshot(
             DropTargetWindowKind.ExplorerFileView,
             EscapePressed: false,

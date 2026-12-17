@@ -44,6 +44,13 @@ public partial class SettingsViewModel
             _localizationService.T("Settings.Weather.AutoLocation.Locating"));
         try
         {
+#if DESKBOX_STORE
+            if (!await WindowsLocationHelper.RequestStoreLocationFromUserAsync())
+            {
+                _weatherSettings.SetLocationStatus(_localizationService.T("Settings.Weather.AutoLocation.Failed"));
+                return;
+            }
+#endif
             var result = await WindowsLocationHelper.GetLocationAsync(_localizationService);
             if (result is not null)
             {
@@ -58,87 +65,61 @@ public partial class SettingsViewModel
         }
         catch (Exception ex)
         {
-            App.Log($"[SettingsViewModel] Location status refresh failed: {ex.Message}");
+            App.Log($"[SettingsViewModel] Location status refresh failed: {ex.GetType().Name}");
             _weatherSettings.SetLocationStatus(
                 _localizationService.T("Settings.Weather.AutoLocation.Failed"));
         }
     }
 
-    /// <summary>
-    /// Called from the AutoSuggestBox TextChanged event (code-behind).
-    /// Populates suggestions with nearby popular cities when empty,
-    /// or search results when the user types. The results are pushed into
-    /// the weather editor's binding surface.
-    /// </summary>
+    private string? _completedWeatherQuery;
+
+    internal void CancelWeatherCitySearch(bool clear = true)
+    {
+        _citySearchCts?.Cancel();
+        _completedWeatherQuery = null;
+        if (clear) _weatherSettings.ClearCitySuggestions();
+    }
+
+    internal void SubmitWeatherCity(string query, WeatherCitySearchResult? chosen)
+    {
+        if (chosen is null && _completedWeatherQuery != query) return;
+        var candidates = _weatherSettings.CitySuggestionItems.OfType<WeatherCitySearchResult>();
+        var selected = chosen ?? CitySearchService.UniqueExact(candidates);
+        if (selected is null || !candidates.Contains(selected)) return;
+        CancelWeatherCitySearch();
+        _weatherSettings.SelectCity(selected);
+    }
+
     internal async Task UpdateWeatherCitySuggestionsAsync(string query)
     {
-        // Cancel any pending search. The superseded search's source is
-        // disposed by that invocation's own finally once it unwinds on the
-        // canceled token — never inline here, because the pending search
-        // still holds and uses its token (audit P3).
-        _citySearchCts?.Cancel();
-        var search = new CancellationTokenSource();
+        CancelWeatherCitySearch();
+        var search = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token);
         _citySearchCts = search;
         var ct = search.Token;
         try
         {
-            // Empty query → show nearby popular cities
             if (string.IsNullOrWhiteSpace(query))
             {
-                _weatherSettings.SetCitySuggestions(
-                    Array.Empty<WeatherCitySearchResult>(), hasNoResults: false);
                 await PopulateWeatherNearbyCitiesAsync(ct);
                 return;
             }
-
-            // Non-empty but too short → clear and wait.
-            // P1-1: Single CJK character is valid (e.g., "京" → 北京).
-            bool hasCjk = query.Any(c => c >= '\u4e00' && c <= '\u9fff');
-            if (!hasCjk && query.Length < 2)
-            {
-                _weatherSettings.SetCitySuggestions(
-                    Array.Empty<WeatherCitySearchResult>(), hasNoResults: false);
-                return;
-            }
-
-            try
-            {
-                await Task.Delay(300, ct);
-
-                if (ct.IsCancellationRequested)
-                {
-                    return;
-                }
-
-                _citySearchService ??= new CitySearchService();
-                var language = _localizationService.CurrentCultureName;
-                var results = await _citySearchService.SearchAsync(
-                    query, language, _cachedLocationLat, _cachedLocationLon, ct);
-
-                if (ct.IsCancellationRequested)
-                {
-                    return;
-                }
-
-                _weatherSettings.SetCitySuggestions(results, hasNoResults: results.Count == 0);
-            }
-            catch (OperationCanceledException)
-            {
-                // Expected when a newer search supersedes this one.
-            }
-            catch (Exception ex)
-            {
-                App.Log($"[SettingsViewModel] City search failed: {ex.Message}");
-            }
+            _citySearchService ??= new CitySearchService();
+            var results = await _citySearchService.SuggestAsync(query, _localizationService.CurrentCultureName,
+                new WeatherPlaceBook(_settingsService), rows => _weatherSettings.SetCitySuggestions(rows, false),
+                ct, _cachedLocationLat, _cachedLocationLon);
+            ct.ThrowIfCancellationRequested();
+            _completedWeatherQuery = query;
+            _weatherSettings.SetCitySuggestions(results.Items,
+                results.Items.Count == 0 && CitySearchService.CanSearch(query), results.Offline);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            App.Log($"[SettingsViewModel] City search failed: {ex.GetType().Name}");
         }
         finally
         {
-            // This invocation owns the source it created; release it only
-            // after its own awaits settled (cancel-then-dispose ordering).
-            if (ReferenceEquals(_citySearchCts, search))
-            {
-                _citySearchCts = null;
-            }
+            if (ReferenceEquals(_citySearchCts, search)) _citySearchCts = null;
             search.Dispose();
         }
     }
@@ -149,9 +130,9 @@ public partial class SettingsViewModel
     /// SettingsHost cold start.
     /// </summary>
     internal Task EnsureWeatherNearbyCitiesInitializedAsync() =>
-        _locationInitialized
+        _locationInitialized || _citySearchCts is not null || _completedWeatherQuery is not null
             ? Task.CompletedTask
-            : PopulateWeatherNearbyCitiesAsync();
+            : UpdateWeatherCitySuggestionsAsync(string.Empty);
 
     /// <summary>
     /// Populates the editor's suggestions with nearby popular cities based
@@ -167,7 +148,7 @@ public partial class SettingsViewModel
             var language = _localizationService.CurrentCultureName;
 
             // Try to get user location (cached after first call)
-            if (!_locationInitialized)
+            if (!_locationInitialized && !_weatherSettings.IsManualLocationSelected)
             {
                 var locResult = await WindowsLocationHelper.GetLocationAsync(_localizationService);
                 cancellationToken.ThrowIfCancellationRequested();
@@ -193,7 +174,7 @@ public partial class SettingsViewModel
         }
         catch (Exception ex)
         {
-            App.Log($"[SettingsViewModel] Failed to populate nearby cities: {ex.Message}");
+            App.Log($"[SettingsViewModel] Failed to populate nearby cities: {ex.GetType().Name}");
         }
     }
 }

@@ -1,0 +1,200 @@
+using DeskBox.Models;
+using DeskBox.Services;
+using Windows.Graphics;
+
+namespace DeskBox.Tests;
+
+public sealed class WidgetCreationRevealTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "DeskBox.Tests", Guid.NewGuid().ToString("N"));
+    private readonly AppSettings _settings;
+    private readonly WidgetManager _manager;
+    private static readonly WidgetScreenInfo Main = new(1, "primary-panel", "main",
+        new(0, 0, 1920, 1080), new(0, 0, 1920, 1032), true, 1);
+    private static readonly WidgetScreenInfo Left = new(2, "left-panel", "left",
+        new(-1920, -200, 1920, 1080), new(-1920, -200, 1920, 1040), false, 1.5);
+    private readonly WidgetScreenInfo[] _screens = [Main, Left];
+
+    public WidgetCreationRevealTests()
+    {
+        var settings = new SettingsService(Path.Combine(_root, "settings"));
+        var files = new FileService();
+        var desktop = Directory.CreateDirectory(Path.Combine(_root, "desktop")).FullName;
+        _manager = new WidgetManager(settings, files, TestOrganizerServices.Create(settings, files),
+            new ThemeService(settings), new QuickCaptureService(new QuickCaptureStore(Path.Combine(_root, "quick"))),
+            () => desktop, recycleManagedFolderDeletes: false);
+        _settings = settings.Settings;
+        _settings.WidgetShell.WidgetLayerMode = "Dynamic";
+        _settings.WidgetShell.DynamicClickRaiseScope = "CurrentDisplay";
+        _settings.WidgetShell.WidgetCollapseBehavior = "Expanded";
+        _settings.WidgetShell.WidgetSnapSpacing = 5;
+        _settings.WidgetLayout.WidgetNewPlacementTarget = SettingsService.WidgetNewPlacementSpecificDisplay;
+        _settings.WidgetLayout.WidgetDefaultBoundScreenId = Left.StableId;
+    }
+
+    private WidgetConfig Add(string id, WidgetScreenInfo display, int x, int y)
+    {
+        var config = new WidgetConfig
+        {
+            Id = id, WidgetKind = WidgetKind.File, IsVisible = false,
+            ScreenBindingMode = WidgetScreenBindingMode.Pinned, BoundScreenId = display.StableId,
+            X = x, Y = y, Width = 280, Height = 400,
+            BoundsCoordinateVersion = WidgetConfig.CurrentBoundsCoordinateVersion
+        };
+        _settings.WidgetLayout.Widgets.Add(config);
+        return config;
+    }
+
+    [Theory]
+    [InlineData("Dynamic", "CurrentDisplay", false, true)]
+    [InlineData("Dynamic", "Single", false, false)]
+    [InlineData("Dynamic", "AllDisplays", true, true)]
+    [InlineData("QuickReveal", "Single", true, true)]
+    [InlineData("DesktopPinned", "CurrentDisplay", true, true)]
+    public void RevealScope_UsesLandingDisplayAndSeparatesForegroundFromVisibility(
+        string layer, string scope, bool all, bool raisePeer)
+    {
+        _settings.WidgetShell.WidgetLayerMode = layer;
+        _settings.WidgetShell.DynamicClickRaiseScope = scope;
+        var target = Add("new", Left, -1000, 12);
+        Add("peer", Left, -500, 0);
+        Add("other", Main, 0, 0);
+        Add("parked", Left, -1200, 0).IsDisabled = true;
+        Add("deleted", Left, -600, 0);
+        _settings.WidgetLayout.DeletedWidgetIds.Add("deleted");
+        Add("unsupported", Left, -1300, 0).WidgetKind = WidgetKind.SystemMonitor;
+        Add("disabled", Left, -1100, 0).WidgetKind = WidgetKind.Weather;
+        FeatureWidgetSettings.SetEnabled(_settings, WidgetKind.Weather, false);
+        Add("active", Main, 300, 300);
+        Add("inactive", Left, -1500, 100);
+        _settings.WidgetLayout.WidgetGroups.Add(new WidgetGroupConfig
+        {
+            MemberIds = ["active", "inactive"], ActiveMemberId = "active",
+            X = -1800, Y = 0, Width = 250, Height = 200,
+            ScreenBindingMode = WidgetScreenBindingMode.Pinned, BoundScreenId = Left.StableId
+        });
+        var plan = _manager.PlanCreationReveal([target], _screens);
+        Assert.Equal(all, plan.CoversAllDisplays);
+        Assert.True(plan.Participants.SetEquals(all ? ["new","active","peer","other"] : ["new","active","peer"]));
+        Assert.True(plan.Raise("new"));
+        Assert.Equal(raisePeer, plan.Raise("peer"));
+    }
+
+    [Fact]
+    public void NewWidget_ReservesHiddenPeersAndPendingHostsAtPhysicalScale()
+    {
+        Add("unavailable", Left, -456, -92).IsDisabled = true;
+        Add("other", Main, 0, 0);
+        var first = new WidgetConfig { Width = 280, Height = 400 };
+        _manager.ApplyNewWidgetPlacementCore(first, _screens);
+        Assert.Equal((-456d, -92d, 280d, 400d), (first.X, first.Y, first.Width, first.Height));
+        first.IsVisible = false;
+        _settings.WidgetLayout.Widgets.Add(first);
+        var second = new WidgetConfig { Width = 280, Height = 400 };
+        _manager.ApplyNewWidgetPlacementCore(second, _screens);
+        Assert.Equal((-884d, -92d), (second.X, second.Y));
+        Assert.Equal(Left.StableId, second.BoundScreenId);
+        Assert.Equal((-456d,-92d), (first.X,first.Y));
+        Assert.False(first.IsVisible);
+    }
+
+    [Fact]
+    public void Reenable_OnlyDisplacesCollidingUnlockedTargets()
+    {
+        var peer = Add("peer", Main, 100, 100);
+        var free = Add("free", Main, 900, 200);
+        var locked = Add("locked", Main, 100, 100);
+        locked.IsPositionLocked = true;
+        var target = Add("target", Main, 100, 100);
+        _manager.PlaceReenabledWidgets([target, free, locked], _screens);
+        Assert.Equal((385d, 100d), (target.X, target.Y));
+        Assert.Equal((100d, 100d), (peer.X, peer.Y));
+        Assert.Equal((100d, 100d), (locked.X, locked.Y));
+        Assert.Equal((900d, 200d), (free.X, free.Y));
+        Assert.Null(free.LastUserPlacementUtc);
+        Assert.NotNull(target.LastUserPlacementUtc);
+    }
+
+    [Fact]
+    public void UngroupedUnboundAndHiddenWidgetsStillReserveSpace()
+    {
+        _settings.WidgetLayout.WidgetNewPlacementTarget = SettingsService.WidgetNewPlacementMainDisplay;
+        var peer = Add("peer", Main, 1616, 72);
+        peer.ScreenBindingMode = WidgetScreenBindingMode.Unbound;
+        peer.BoundScreenId = null;
+        var next = new WidgetConfig { Width = 280, Height = 400 };
+        _manager.ApplyNewWidgetPlacementCore(next, _screens);
+        Assert.Equal((1616d,477d), (next.X,next.Y));
+        Assert.False(peer.IsVisible);
+        Assert.Null(peer.LastUserPlacementUtc);
+    }
+
+    [Fact]
+    public void OfflineTargetUsesFallbackDisplayAndUnknownTopologyDoesNotRevealUnrelatedScreens()
+    {
+        var target = Add("new", Left, -1000, 0);
+        Add("peer", Main, 100, 100);
+        Assert.True(_manager.PlanCreationReveal([target], [Main]).Participants.SetEquals(["new", "peer"]));
+        Assert.True(_manager.PlanCreationReveal([target], []).Participants.SetEquals(["new"]));
+        target.IsDisabled = true;
+        Assert.Empty(_manager.PlanCreationReveal([target], _screens).Participants);
+    }
+
+    [Fact]
+    public void HiddenGroup_UsesOneHostAndProtectsBothCapsuleAndExpandedArea()
+    {
+        Add("a", Left, -800, 100);
+        Add("b", Left, -300, 100);
+        _settings.WidgetLayout.WidgetGroups.Add(new WidgetGroupConfig
+        {
+            MemberIds = ["a","b"], ActiveMemberId = "a", IsVisible = false,
+            X = 1349, Y = 25, Width = 557, Height = 690,
+            BoundsCoordinateVersion = WidgetConfig.CurrentBoundsCoordinateVersion,
+            ScreenBindingMode = WidgetScreenBindingMode.Pinned, BoundScreenId = Main.StableId,
+            CollapseBehavior = "Smart"
+        });
+        var obstacles = _manager.CollectPlacementObstacles(_screens, useSavedPositions: true);
+        var compact = Assert.Single(obstacles, o => !o.ExpandedPreview);
+        var expanded = Assert.Single(obstacles, o => o.ExpandedPreview);
+        Assert.Equal(new RectInt32(1349,25,557,690), expanded.Bounds);
+        Assert.Equal(1349, compact.Bounds.X);
+        Assert.True(compact.Bounds.Height < expanded.Bounds.Height);
+        Assert.All(_settings.WidgetLayout.Widgets, w => Assert.Null(w.CompactPlacement));
+    }
+
+    [Fact]
+    public void Reenable_CompactCollisionMovesOnlyReturningCapsule()
+    {
+        var peer = Add("peer", Main, 100, 100);
+        var returning = Add("back", Main, 1200, 100);
+        WidgetCollapseBehaviorNames.SetOverride(returning, WidgetCollapseBehavior.Smart);
+        WidgetCompactBoundsCalculator.CapturePlacementCore(returning, new(100,100,280,52), Main.WorkArea, Main);
+        _manager.PlaceReenabledWidgets([returning], _screens);
+        Assert.Equal((1200d,100d), (returning.X, returning.Y));
+        Assert.Equal((100d,100d), (peer.X, peer.Y));
+        var capsule = Assert.IsType<WidgetCompactPlacement>(returning.CompactPlacement);
+        Assert.NotEqual((100d,100d), (capsule.X,capsule.Y));
+        Assert.Null(peer.CompactPlacement);
+    }
+
+    [Fact]
+    public void ExplicitOrganizationBoundsWin_AndSourceOverridesConfiguredDisplay()
+    {
+        var source = Add("source", Main, 1616, 72);
+        var next = new WidgetConfig { Width = 280, Height = 400 };
+        _manager.ApplyNewWidgetPlacementCore(next, _screens, new(SourceSurfaceId: source.Id));
+        Assert.Equal((1616d,477d), (next.X,next.Y));
+        Assert.Equal(Main.StableId, next.BoundScreenId);
+        var planned = new WidgetConfig();
+        _manager.ApplyNewWidgetPlacementCore(planned, _screens, new(new RectInt32(-1650, 32, 480, 390), source.Id));
+        Assert.Equal((-1650d,32d,320d,260d), (planned.X,planned.Y,planned.Width,planned.Height));
+        Assert.Equal(Left.StableId, planned.BoundScreenId);
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_root, recursive: true); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+}

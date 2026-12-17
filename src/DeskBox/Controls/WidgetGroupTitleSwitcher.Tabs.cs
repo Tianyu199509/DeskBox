@@ -281,6 +281,12 @@ public sealed partial class WidgetGroupTitleSwitcher
                 row.Header.Opacity = 1.0;
             }
 
+            // A tab must keep a readable identity even if its owner chose a
+            // transparent caption or hid its only icon. Navigation outranks decoration.
+            if (row.Icon.Visibility != Visibility.Visible || _tabHighContrast)
+                row.Title.Opacity = 1;
+            else
+                row.Title.Opacity *= row.CaptionOpacity;
             // Press and lift never scale the tab: scaled text re-rasterizes and
             // shimmers. Pressing is a fill change; lifting hands the tab to the
             // opaque drag proxy (see WidgetGroupTitleSwitcher.DragMotion.cs).
@@ -446,9 +452,6 @@ public sealed partial class WidgetGroupTitleSwitcher
 
         string displayMode = WidgetGroupTitleDisplayModes.Normalize(
             DisplayMode, allowFollowDefault: false);
-        bool showIcon = displayMode != WidgetGroupTitleDisplayModes.TextOnly &&
-            WidgetTitleIconModeNames.NormalizeMode(TitleIconMode) != WidgetTitleIconMode.Hidden;
-        bool showText = displayMode != WidgetGroupTitleDisplayModes.IconOnly || !showIcon;
 
         for (int index = 0; index < _presentation.Members.Count; index++)
         {
@@ -479,7 +482,13 @@ public sealed partial class WidgetGroupTitleSwitcher
             row.Icon.CustomEmoji = member.CustomTitleIconEmoji;
             row.Icon.CustomImageSource = WidgetTitleIconImageSourceFactory
                 .TryCreate(member.CustomTitleIconImagePath);
-            row.Icon.Mode = TitleIconMode;
+            // Each tab owns its caption. An active member hiding its icon must
+            // not hide the other members' icons or leave an icon-only tab empty.
+            string mode = member.TitleStyle?.IconMode ?? TitleIconMode;
+            bool showIcon = displayMode != WidgetGroupTitleDisplayModes.TextOnly &&
+                WidgetTitleIconModeNames.NormalizeMode(mode) != WidgetTitleIconMode.Hidden;
+            bool showText = displayMode != WidgetGroupTitleDisplayModes.IconOnly || !showIcon;
+            row.Icon.Mode = showIcon ? mode : WidgetTitleIconModeNames.Hidden;
             row.Icon.AccentColor = TitleIconAccentColor;
             row.Icon.IconSize = IconSize;
             row.Icon.Visibility = showIcon ? Visibility.Visible : Visibility.Collapsed;
@@ -487,7 +496,9 @@ public sealed partial class WidgetGroupTitleSwitcher
                 ? new Thickness(0, 0, 5, 0)
                 : new Thickness(0);
             row.Title.Text = member.Name;
-            row.Title.FontSize = CurrentTitle.FontSize;
+            row.CaptionOpacity = member.TitleStyle?.Text.Opacity ?? 1;
+            row.CaptionSize = member.TitleStyle?.Text.FontSize ?? 0;
+            row.Title.FontSize = row.CaptionSize > 0 ? row.CaptionSize : CurrentTitle.FontSize;
             row.Title.Visibility = showText ? Visibility.Visible : Visibility.Collapsed;
             ToolTipService.SetToolTip(row.Tab, member.Name);
             AutomationProperties.SetName(row.Tab, member.Name);
@@ -3129,6 +3140,8 @@ public sealed partial class WidgetGroupTitleSwitcher
         public ScaleTransform ScaleTransform { get; }
         public TranslateTransform DragTranslateTransform { get; }
         public WidgetTitleIcon Icon { get; }
+        public double CaptionSize { get; set; }
+        public double CaptionOpacity { get; set; } = 1;
         public TextBlock Title { get; }
         public ProgressRing Loading { get; }
         public Storyboard? ActiveTranslateStoryboard { get; set; }

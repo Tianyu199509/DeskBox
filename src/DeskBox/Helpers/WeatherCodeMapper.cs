@@ -10,6 +10,13 @@ namespace DeskBox.Helpers;
 /// </summary>
 public static class WeatherCodeMapper
 {
+    // Internal extensions outside the WMO code space. WMO 77 is snow grains.
+    public const int UnknownCode = -1;
+    public const int RainSnow = 1001;
+    public const int RainSnowShowers = 1002;
+
+    public static bool IsKnown(int code) => GetDescriptionKey(code) != "Weather.Condition.Unknown";
+
     /// <summary>
     /// Weather condition category, used to drive skin animations.
     /// </summary>
@@ -21,6 +28,7 @@ public static class WeatherCodeMapper
         Drizzle,
         Rain,
         Snow,
+        Sleet,
         Thunderstorm,
         Unknown
     }
@@ -36,13 +44,28 @@ public static class WeatherCodeMapper
     /// match is case-insensitive, and anything that is not a known bundled
     /// style (Emoji or an unknown value) falls back to the DeskBox artwork
     /// so callers stay crash-safe. This render-side fallback contract
-    /// intentionally differs from the settings layer's unknown→Flat
+    /// intentionally differs from the settings layer's unknown→Cirrus
     /// persistence default: the icon combo always writes canonical values,
     /// so an unknown value here means stale or hand-edited state, where the
     /// guaranteed-bundled root set is the safe pick.
     /// </summary>
     public static Uri GetIconUri(int code, bool isDay = true, string? style = null)
     {
+        if (!IsKnown(code))
+        {
+            return new Uri("ms-appx:///Assets/WeatherIcons/unknown.svg");
+        }
+
+        if (string.Equals(style, WeatherOptionKinds.IconStyleCirrus, StringComparison.OrdinalIgnoreCase))
+        {
+            string artwork = code switch
+            {
+                65 or 82 => "heavy-rain",
+                _ => GetMeteoconsIconName(code, isDay)
+            };
+            return new Uri($"ms-appx:///Assets/WeatherIcons/cirrus/{artwork}.svg");
+        }
+
         bool meteocons = style is not null &&
             (string.Equals(style, WeatherOptionKinds.IconStyleFlat, StringComparison.OrdinalIgnoreCase) ||
              string.Equals(style, WeatherOptionKinds.IconStyleLine, StringComparison.OrdinalIgnoreCase));
@@ -66,16 +89,16 @@ public static class WeatherCodeMapper
             2 => isDay ? "partly-cloudy-day" : "partly-cloudy-night",
             3 => "overcast",
             45 or 48 => isDay ? "fog-day" : "fog-night",
-            >= 51 and <= 57 => "drizzle",
-            66 or 67 => "sleet",
+            51 or 53 or 55 => "drizzle",
+            56 or 57 or 66 or 67 or RainSnow or RainSnowShowers => "sleet",
             >= 61 and <= 65 => "rain",
             >= 71 and <= 77 => "snow",
             80 => isDay ? "partly-cloudy-day-rain" : "partly-cloudy-night-rain",
             81 or 82 => "rain",
             85 or 86 => isDay ? "partly-cloudy-day-snow" : "partly-cloudy-night-snow",
-            95 => "thunderstorms",
+            95 or 97 => "thunderstorms",
             96 or 99 => "thunderstorms-hail",
-            _ => isDay ? "clear-day" : "clear-night"
+            _ => "unknown"
         };
     }
 
@@ -88,16 +111,16 @@ public static class WeatherCodeMapper
             2 => isDay ? "partly-cloudy-day" : "partly-cloudy-night",
             3 => "overcast",
             45 or 48 => "fog",
-            >= 51 and <= 57 => "drizzle",
-            66 or 67 => "sleet",
+            51 or 53 or 55 => "drizzle",
+            56 or 57 or 66 or 67 or RainSnow or RainSnowShowers => "sleet",
             >= 61 and <= 65 => "rain",
             >= 71 and <= 77 => "snow",
             80 => "rain-showers",
             81 or 82 => "rain",
             85 or 86 => "snow",
-            95 => "thunderstorms",
+            95 or 97 => "thunderstorms",
             96 or 99 => "thunderstorms-hail",
-            _ => isDay ? "clear-day" : "clear-night"
+            _ => "unknown"
         };
     }
 
@@ -111,10 +134,11 @@ public static class WeatherCodeMapper
             0 or 1 => WeatherCondition.Clear,
             2 or 3 => WeatherCondition.Cloudy,
             45 or 48 => WeatherCondition.Fog,
-            >= 51 and <= 57 => WeatherCondition.Drizzle,
-            >= 61 and <= 67 or >= 80 and <= 82 => WeatherCondition.Rain,
-            >= 71 and <= 77 or >= 85 and <= 86 => WeatherCondition.Snow,
-            >= 95 and <= 99 => WeatherCondition.Thunderstorm,
+            51 or 53 or 55 => WeatherCondition.Drizzle,
+            56 or 57 or 66 or 67 or RainSnow or RainSnowShowers => WeatherCondition.Sleet,
+            61 or 63 or 65 or 80 or 81 or 82 => WeatherCondition.Rain,
+            71 or 73 or 75 or 77 or 85 or 86 => WeatherCondition.Snow,
+            95 or 96 or 97 or 99 => WeatherCondition.Thunderstorm,
             _ => WeatherCondition.Unknown
         };
     }
@@ -134,123 +158,88 @@ public static class WeatherCodeMapper
             return -1;
         }
 
-        // Normalize: trim, lowercase for comparison
-        string d = description.Trim();
-
-        // Chinese descriptions (MSN returns these when locale is zh-CN)
+        string d = string.Join(" ", description.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            .ToLowerInvariant();
         return d switch
         {
-            // Clear / Sunny
-            "晴" or "Sunny" or "Clear" or "Clear sky" => 0,
-            "晴间多云" or "Mostly sunny" or "Mainly clear" => 1,
-            "多云" or "Partly cloudy" or "Partly Sunny" => 2,
-            "阴" or "Overcast" or "Cloudy" or "Mostly cloudy" or "Mostly Cloudy" => 3,
-
-            // Fog
-            "雾" or "Fog" or "Foggy" => 45,
-            "冻雾" or "Freezing fog" => 48,
-            "薄雾" or "Mist" or "Haze" => 45,
-
-            // Drizzle
-            "小雨" or "Light rain" or "Light drizzle" or "Drizzle" => 51,
-            "毛毛雨" or "Drizzle" => 51,
-
-            // Rain
-            "中雨" or "Moderate rain" => 63,
-            "大雨" or "Heavy rain" => 65,
-            "暴雨" or "Torrential rain" or "Very heavy rain" => 65,
-            "阵雨" or "Rain showers" or "Showers" or "Scattered showers" => 80,
-            "强阵雨" or "Heavy rain showers" or "Heavy showers" => 82,
-
-            // Freezing rain
-            "冻雨" or "Freezing rain" or "Ice rain" => 66,
-
-            // Snow
-            "小雪" or "Light snow" => 71,
-            "中雪" or "Moderate snow" => 73,
-            "大雪" or "Heavy snow" => 75,
-            "阵雪" or "Snow showers" => 85,
-            "强阵雪" or "Heavy snow showers" => 86,
-            "雨夹雪" or "Sleet" or "Rain and snow" => 77,
-            "米雪" or "Snow grains" => 77,
-
-            // Thunderstorm
-            "雷阵雨" or "Thundershowers" or "Thunderstorm" or "Thundershower" => 95,
-            "雷阵雨伴冰雹" or "Thunderstorm with hail" => 96,
-            "雷阵雨伴大冰雹" or "Thunderstorm with heavy hail" => 99,
-            "雷暴" or "Thunder" => 95,
-
-            // Mixed / other
-            "沙尘暴" or "Sandstorm" => 45,
-            "浮尘" or "Dust" => 45,
-            "扬沙" or "Sand" => 45,
-
-            // English MSN variants (for non-zh-CN locales)
-            "Mostly clear" => 1,
-            "Partly Cloudy" => 2,
-            "Scattered clouds" => 2,
-            "Light Rain" => 61,
-            "Moderate Rain" => 63,
-            "Heavy Rain" => 65,
-            "Light Snow" => 71,
-            "Moderate Snow" => 73,
-            "Heavy Snow" => 75,
-
-            _ => -1
+            "晴" or "sunny" or "clear" or "clear sky" => 0,
+            "晴间多云" or "mostly sunny" or "mainly clear" or "mostly clear" => 1,
+            "多云" or "partly cloudy" or "partly sunny" or "scattered clouds" => 2,
+            "阴" or "overcast" or "cloudy" or "mostly cloudy" => 3,
+            "雾" or "fog" or "foggy" or "薄雾" or "mist" or "haze" or
+                "沙尘暴" or "sandstorm" or "浮尘" or "dust" or "扬沙" or "sand" => 45,
+            "冻雾" or "freezing fog" => 48,
+            "light drizzle" or "毛毛雨" or "drizzle" => 51,
+            "moderate drizzle" => 53,
+            "heavy drizzle" => 55,
+            "freezing drizzle" or "light freezing drizzle" => 56,
+            "heavy freezing drizzle" => 57,
+            "雨夹雪" or "sleet" or "rain and snow" or "light rain and snow" or
+                "heavy rain and snow" or "rain/snow" or "rain mixed with snow" or
+                "snow and rain" or "wintry mix" or "rain and snow mix" => RainSnow,
+            "阵雨夹雪" or "rain and snow showers" or "light rain and snow showers" or
+                "heavy rain and snow showers" or "rain/snow showers" or "sleet showers" => RainSnowShowers,
+            "小雨" or "light rain" => 61,
+            "中雨" or "rain" or "moderate rain" => 63,
+            "大雨" or "heavy rain" or "暴雨" or "torrential rain" or "very heavy rain" => 65,
+            "冻雨" or "freezing rain" or "light freezing rain" or "ice rain" => 66,
+            "heavy freezing rain" => 67,
+            "小雪" or "light snow" => 71,
+            "中雪" or "moderate snow" or "snow" => 73,
+            "大雪" or "heavy snow" => 75,
+            "米雪" or "snow grains" => 77,
+            "阵雨" or "rain showers" or "showers" or "scattered showers" or
+                "light rain showers" or "light showers" or "isolated showers" => 80,
+            "moderate rain showers" => 81,
+            "强阵雨" or "heavy rain showers" or "heavy showers" => 82,
+            "阵雪" or "snow showers" or "light snow showers" or "snow flurries" or "flurries" => 85,
+            "强阵雪" or "heavy snow showers" => 86,
+            "雷阵雨" or "thundershowers" or "thunderstorm" or "thunderstorms" or
+                "thundershower" or "雷暴" or "thunder" or "scattered thunderstorms" => 95,
+            "雷阵雨伴冰雹" or "thunderstorm with hail" => 96,
+            "强雷暴" or "heavy thunderstorm" or "severe thunderstorms" => 97,
+            "雷阵雨伴大冰雹" or "thunderstorm with heavy hail" => 99,
+            _ => UnknownCode
         };
     }
 
-    /// <summary>
-    /// Returns the best-effort WMO code from an MSN description, falling back to the
-    /// MSN icon code mapping if description matching fails.
-    /// MSN icon codes loosely map to WMO: 1=clear, 2-4=cloudy, 5-11=rain, 13-14=snow, etc.
-    /// </summary>
-    public static int MsnDescriptionOrIconToWmoCode(string description, int msnIcon)
+    // MSN icons can be shared by steady precipitation and showers. Prefer
+    // the specific caption, then the second caption, then a known symbol.
+    public static int MsnDescriptionOrIconToWmoCode(string? description, int msnIcon,
+        string? alternate = null, string? symbol = null)
     {
-        int fromDesc = DescriptionToWmoCode(description);
-        if (fromDesc >= 0)
+        int code = DescriptionToWmoCode(description ?? string.Empty);
+        if (code < 0)
         {
-            return fromDesc;
+            code = DescriptionToWmoCode(alternate ?? string.Empty);
+        }
+        if (code >= 0)
+        {
+            return code;
         }
 
-        // Fallback: MSN icon code → approximate WMO code
+        if (symbol is { Length: 5 } && symbol[0] is 'd' or 'n')
+        {
+            code = symbol[1..] switch
+            {
+                "0000" => 0, "1000" => 1, "2000" => 2, "3000" or "4000" => 3,
+                "3100" => 80, "4100" => 61, "3120" => 85, "4120" => 71,
+                "3110" => RainSnowShowers, "4110" => RainSnow,
+                _ => UnknownCode
+            };
+            if (code >= 0) return code;
+        }
+
         return msnIcon switch
         {
-            1 => 0,       // Sunny
-            2 => 1,       // Mostly sunny
-            3 => 2,       // Partly cloudy
-            4 => 3,       // Cloudy / Overcast
-            5 => 45,      // Fog
-            6 => 45,      // Haze / Smoke
-            7 => 51,      // Light rain
-            8 => 63,      // Rain
-            9 => 65,      // Heavy rain
-            10 => 66,     // Freezing rain
-            11 => 80,     // Rain showers
-            12 => 71,     // Light snow
-            13 => 73,     // Snow
-            14 => 75,     // Heavy snow
-            15 => 77,     // Sleet
-            16 => 85,     // Snow showers
-            17 => 95,     // Thunderstorm
-            18 => 96,     // Thunderstorm with hail
-            19 => 45,     // Blowing snow / dust
-            20 => 45,     // Dust
-            21 => 51,     // Mist / drizzle
-            22 => 45,     // Smoke
-            23 => 63,     // Windy rain
-            24 => 3,      // Mostly cloudy
-            25 => 45,     // Fog
-            26 => 2,      // Partly cloudy (night)
-            27 => 0,      // Clear (night)
-            28 => 1,      // Mostly clear (night)
-            29 => 29,     // Pass through for night-specific
-            30 => 2,      // Partly cloudy night
-            31 => 0,      // Clear night
-            32 => 1,      // Mostly clear night
-            33 => 2,      // Partly cloudy night
-            34 => 3,      // Mostly cloudy night
-            _ => -1
+            1 or 28 => 0,
+            2 or 29 => 1,
+            3 or 30 => 2,
+            4 or 5 or 31 or 32 => 3,
+            19 or 46 => 61,
+            20 or 47 => 71,
+            75 or 76 => RainSnow,
+            _ => UnknownCode
         };
     }
 
@@ -271,8 +260,9 @@ public static class WeatherCodeMapper
             >= 71 and <= 77 => "\uE753",
             >= 80 and <= 82 => "\uE753",
             85 or 86 => "\uE753",
-            95 or 96 or 99 => "\uE945",
-            _ => isDay ? "\uE706" : "\uE708"
+            95 or 96 or 97 or 99 => "\uE945",
+            RainSnow or RainSnowShowers => "\uE753",
+            _ => "\uE9CE"
         };
     }
 
@@ -312,7 +302,10 @@ public static class WeatherCodeMapper
             86 => "Weather.Condition.86",
             95 => "Weather.Condition.95",
             96 => "Weather.Condition.96",
+            97 => "Weather.Condition.97",
             99 => "Weather.Condition.99",
+            RainSnow => "Weather.Condition.RainSnow",
+            RainSnowShowers => "Weather.Condition.RainSnowShowers",
             _ => "Weather.Condition.Unknown"
         };
     }

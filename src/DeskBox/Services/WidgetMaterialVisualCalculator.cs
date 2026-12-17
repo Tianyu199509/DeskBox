@@ -228,11 +228,11 @@ internal static class WidgetMaterialVisualCalculator
         var endBase = isDark
             ? Windows.UI.Color.FromArgb(0xFF, 0x16, 0x18, 0x1C)
             : Windows.UI.Color.FromArgb(0xFF, 0xF3, 0xF3, 0xF3);
-        var startColor = BlendColors(
+        var startColor = DeskBox.Helpers.AccentColorHelper.BlendOpaqueRgb(
             startBase,
             palette.Primary,
             isDark ? 0.44 : 0.34);
-        var endColor = BlendColors(
+        var endColor = DeskBox.Helpers.AccentColorHelper.BlendOpaqueRgb(
             endBase,
             palette.Secondary,
             isDark ? 0.34 : 0.24);
@@ -257,11 +257,11 @@ internal static class WidgetMaterialVisualCalculator
         double accentMix,
         double overlayMix)
     {
-        var mixed = BlendColors(baseColor, accentColor, accentMix);
+        var mixed = DeskBox.Helpers.AccentColorHelper.BlendOpaqueRgb(baseColor, accentColor, accentMix);
         var overlay = isDark
             ? Windows.UI.Color.FromArgb(0xFF, 0x2B, 0x2F, 0x36)
             : Windows.UI.Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF);
-        return BlendColors(mixed, overlay, overlayMix);
+        return DeskBox.Helpers.AccentColorHelper.BlendOpaqueRgb(mixed, overlay, overlayMix);
     }
 
     private static Windows.UI.Color ApplySurfaceOpacity(
@@ -272,17 +272,4 @@ internal static class WidgetMaterialVisualCalculator
             color.R,
             color.G,
             color.B);
-
-    private static Windows.UI.Color BlendColors(
-        Windows.UI.Color from,
-        Windows.UI.Color to,
-        double amount)
-    {
-        amount = Math.Clamp(amount, 0.0, 1.0);
-        return Windows.UI.Color.FromArgb(
-            0xFF,
-            (byte)Math.Round(from.R + ((to.R - from.R) * amount)),
-            (byte)Math.Round(from.G + ((to.G - from.G) * amount)),
-            (byte)Math.Round(from.B + ((to.B - from.B) * amount)));
-    }
 }

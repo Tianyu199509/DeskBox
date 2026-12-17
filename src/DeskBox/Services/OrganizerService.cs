@@ -197,6 +197,11 @@ public sealed class OrganizerService
                 }
             }
 
+            // A successful shell copy alone cannot prove that an entire folder
+            // belongs to this operation. Only admit brand-new destinations.
+            var absentFolders = move ? null : await Task.Run(() => plans
+                .Where(p => Directory.Exists(p.SourcePath) && FolderCopyReceipt.DestinationAbsent(p))
+                .Select(p => p.DestinationPath).ToHashSet(StringComparer.OrdinalIgnoreCase), cancellationToken);
             var results = await _fileService.ExecuteTransferPlanAsync(
                 plans,
                 move,
@@ -213,7 +218,7 @@ public sealed class OrganizerService
                         results);
                 }
 
-                await RebaseMovedShortcutsOffThreadAsync(results);
+                await UpdateMovedFileMetadataAsync(results);
             }
 
             (IReadOnlyList<FileService.FileTransferResult> undoableResults, bool allMergesUndoable) = move
@@ -225,7 +230,8 @@ public sealed class OrganizerService
             // Capture undo receipts off the UI thread: each is a native
             // open+stat pair, and a 2000-item drop would otherwise freeze
             // the caller for seconds after the transfer already finished.
-            // Copy imports can never be undone, so they skip the cost.
+            // Durable history is reserved for moves. A widget can also keep
+            // bounded, session-local receipts of non-merging copies.
             bool canSafelyUndo = move && allMergesUndoable && undoableResults.Count > 0;
             var receipts = canSafelyUndo
                 ? await CaptureUndoReceiptsAsync(undoableResults)
@@ -266,6 +272,11 @@ public sealed class OrganizerService
             {
                 History = historyEntry,
                 CompletedItems = completedItems,
+                NewCopies = !move && results.All(r => !r.HadOverwrite && r.MergedLeafResults is null)
+                    ? results.Select(r => r with
+                    {
+                        FreshFolderCopy = absentFolders?.Contains(r.DestinationPath) == true
+                    }).ToArray() : [],
                 SkippedItemCount = (results as FileService.FileTransferBatchResult)?.SkippedSourcePaths.Count ?? 0
             };
         }
@@ -289,7 +300,7 @@ public sealed class OrganizerService
                             completedResults);
                     }
 
-                    await RebaseMovedShortcutsOffThreadAsync(completedResults);
+                    await UpdateMovedFileMetadataAsync(completedResults);
                 }
 
                 (IReadOnlyList<FileService.FileTransferResult> undoablePartialResults, bool allPartialMergesUndoable) =
@@ -476,7 +487,7 @@ public sealed class OrganizerService
                     await _desktopIconPositions.RestoreAfterMoveToDesktopAsync(results);
                 }
 
-                await RebaseMovedShortcutsOffThreadAsync(results);
+                await UpdateMovedFileMetadataAsync(results);
             }
 
             bool canUndoDesktopMove = !results.Any(static r => r.HadOverwrite);
@@ -531,7 +542,7 @@ public sealed class OrganizerService
                     await _desktopIconPositions.RestoreAfterMoveToDesktopAsync(completed);
                 }
 
-                await RebaseMovedShortcutsOffThreadAsync(completed);
+                await UpdateMovedFileMetadataAsync(completed);
                 bool canUndoPartialDesktopMove = !completed.Any(static r => r.HadOverwrite);
                 var partialReceipts = canUndoPartialDesktopMove
                     ? await CaptureUndoReceiptsAsync(completed)
@@ -583,12 +594,24 @@ public sealed class OrganizerService
         }
     }
 
-    private static Task RebaseMovedShortcutsOffThreadAsync(
+    private Task UpdateMovedFileMetadataAsync(
         IReadOnlyList<FileService.FileTransferResult> results)
     {
         if (results.Count == 0)
         {
             return Task.CompletedTask;
+        }
+
+        // Only completed moves reach this point. Tag bookkeeping must never
+        // turn a successful file operation into a rollback or a duplicate retry.
+        try
+        {
+            if (FileTagCatalog.CarryMoves(_settingsService.Settings.WidgetLayout.Widgets, results))
+                _settingsService.SaveDebounced(notifySubscribers: false);
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[FileTags] Could not update moved identities: {ex.GetType().Name}");
         }
 
         (string SourcePath, string DestinationPath)[] movedPairs = results
@@ -650,6 +673,20 @@ public sealed class OrganizerService
             return;
         }
 
+        if (Interlocked.CompareExchange(ref historyEntry.ReplayInProgress, 1, 0) != 0)
+            throw new InvalidOperationException("This move is already being undone.");
+        try
+        {
+            await UndoFileMoveCoreAsync(historyEntry);
+        }
+        finally
+        {
+            Volatile.Write(ref historyEntry.ReplayInProgress, 0);
+        }
+    }
+
+    private async Task UndoFileMoveCoreAsync(OrganizationHistoryEntry historyEntry)
+    {
         // Only not-yet-restored items participate: a retry after a partial
         // failure must never move an already-restored item again (its undo
         // target is gone, and re-running it against whatever reappeared at
@@ -668,9 +705,17 @@ public sealed class OrganizerService
             // A replacement that later occupies the destination path fails
             // this check; legacy entries without a receipt have no automatic
             // undo at all rather than a freshly captured identity.
-            if (!FileService.UndoReceiptStillMatches(
-                    item.DestinationPath,
-                    item.DestinationIdentity))
+            bool StillOwned()
+            {
+                if (!FileService.UndoReceiptStillMatches(item.DestinationPath, item.DestinationIdentity))
+                    return false;
+                string? proof = item.DestinationIdentity?.ReplayProof;
+                return proof is null || proof == FolderCopyReceipt.MoveProof(
+                    item.DestinationPath, item.SourcePath,
+                    includeParent: proof.StartsWith("p1:", StringComparison.Ordinal) || proof.StartsWith("p2:", StringComparison.Ordinal),
+                    legacy: proof.StartsWith("p1:", StringComparison.Ordinal) || proof.StartsWith("m1:", StringComparison.Ordinal));
+            }
+            if (!await Task.Run(StillOwned))
             {
                 throw new InvalidOperationException(
                     $"The undo target changed on disk and can no longer be " +
@@ -684,7 +729,10 @@ public sealed class OrganizerService
             }
 
             string restorePath = FileService.GetAvailablePath(item.SourcePath, reservedPaths);
-            pending.Add((item, new FileService.FileTransferPlan(item.DestinationPath, restorePath)));
+            pending.Add((item, new FileService.FileTransferPlan(item.DestinationPath, restorePath)
+            {
+                VerifyBeforeMove = () => StillOwned() && FileService.DestinationIsVacant(restorePath)
+            }));
         }
 
         var plans = pending.Select(pair => pair.Plan).ToList();
@@ -704,7 +752,7 @@ public sealed class OrganizerService
                     await _desktopIconPositions.RestoreAfterMoveToDesktopAsync(results);
                 }
 
-                await RebaseMovedShortcutsOffThreadAsync(results);
+                await UpdateMovedFileMetadataAsync(results);
             }
         }
         catch (Exception ex)
@@ -723,7 +771,7 @@ public sealed class OrganizerService
                         await _desktopIconPositions.RestoreAfterMoveToDesktopAsync(partial.CompletedResults);
                     }
 
-                    await RebaseMovedShortcutsOffThreadAsync(partial.CompletedResults);
+                    await UpdateMovedFileMetadataAsync(partial.CompletedResults);
                 }
                 foreach (FileService.FileTransferResult result in partial.CompletedResults)
                 {
@@ -768,7 +816,8 @@ public sealed class OrganizerService
         string widgetName,
         IReadOnlyList<FileService.FileTransferResult> results,
         IReadOnlyDictionary<string, HashSet<string>?>? preExistingMergeSnapshots = null,
-        string? sourceWidgetId = null)
+        string? sourceWidgetId = null,
+        string actionType = OrganizationActionType.ManagedDrop)
     {
         if (results.Count == 0)
         {
@@ -787,7 +836,7 @@ public sealed class OrganizerService
             return null;
         }
 
-        await RebaseMovedShortcutsOffThreadAsync(movedResults);
+        await UpdateMovedFileMetadataAsync(movedResults);
         if (_desktopIconPositions is not null)
         {
             await _desktopIconPositions.RelocateMovesAsync(movedResults);
@@ -805,7 +854,7 @@ public sealed class OrganizerService
         var entry = CreateHistoryEntry(
             widget.Id,
             widgetName,
-            OrganizationActionType.ManagedDrop,
+            actionType,
             move: true,
             (canSafelyUndo ? undoableResults : movedResults).Select(result => new OrganizationHistoryItem
             {
@@ -1131,8 +1180,13 @@ public sealed class OrganizerService
             {
                 if (!map.ContainsKey(result.DestinationPath))
                 {
-                    map[result.DestinationPath] = FileService.CaptureUndoReceiptIdentity(
-                        result.DestinationPath);
+                    var identity = FileService.CaptureUndoReceiptIdentity(result.DestinationPath);
+                    if (identity is not null)
+                    {
+                        identity.ReplayProof = FolderCopyReceipt.MoveProof(result.DestinationPath, result.SourcePath);
+                        if (identity.ReplayProof is null) identity = null;
+                    }
+                    map[result.DestinationPath] = identity;
                 }
             }
 

@@ -241,15 +241,16 @@ public sealed class CustomWidgetCompilerAndGridGeometryTests
             i => string.Equals(i.Code, "layout.vertical_overflow", StringComparison.Ordinal));
         Assert.Equal(0, report.VerticalOverflowPx);
 
-        // Stage width clamps across standard and wide widget sizes without starving the AI pane
+        // The default 35% split stays stable as the model changes widget dimensions.
         double standardStage = CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(availableWidth: 1100, widgetWidth: 340);
         double wideStage = CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(availableWidth: 1100, widgetWidth: 640);
         double narrowWindowStage = CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(availableWidth: 960, widgetWidth: 600);
 
-        Assert.InRange(standardStage, 276, 460);
-        Assert.InRange(wideStage, 276, 560);
-        Assert.True(wideStage > standardStage);
-        Assert.True(narrowWindowStage <= 560);
+        Assert.Equal(385, standardStage);
+        Assert.Equal(standardStage, wideStage);
+        Assert.Equal(336, narrowWindowStage);
+        Assert.Equal(StudioWorkspaceLayout.MinStage,
+            CustomWidgetWorkshopFlow.ResolvePreviewStageWidth(availableWidth: 800, widgetWidth: 640));
     }
 
     [Fact]

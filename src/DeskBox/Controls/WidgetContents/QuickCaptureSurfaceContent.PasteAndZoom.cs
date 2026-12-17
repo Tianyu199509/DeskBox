@@ -134,15 +134,7 @@ public sealed partial class QuickCaptureSurfaceContent
 
     private async Task<bool> TryPasteIntoListAsync()
     {
-        DataPackageView? dataView;
-        try
-        {
-            dataView = Clipboard.GetContent();
-        }
-        catch
-        {
-            return false;
-        }
+        var dataView = Platform.ClipboardAccess.TryGetContent();
 
         if (dataView is null)
         {
@@ -160,9 +152,9 @@ public sealed partial class QuickCaptureSurfaceContent
                 }
             }
 
-            if (dataView.Contains(StandardDataFormats.Text))
+            if (Platform.ClipboardAccess.Contains(dataView, StandardDataFormats.Text))
             {
-                string text = (await dataView.GetTextAsync())?.Trim() ?? string.Empty;
+                string text = (await Platform.ClipboardAccess.ReadTextAsync(dataView))?.Trim() ?? string.Empty;
                 if (!string.IsNullOrWhiteSpace(text))
                 {
                     QuickCaptureWriteResult res = await ViewModel.AddDetailedItemWithResultAsync(

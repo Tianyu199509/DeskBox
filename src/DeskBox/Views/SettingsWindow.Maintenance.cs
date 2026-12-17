@@ -602,6 +602,10 @@ public sealed partial class SettingsWindow
                     rows.Length,
                     ViewModel.FormatBytes(snapshots.Sum(snapshot => snapshot.SizeBytes)),
                     snapshots[0].CreatedAtUtc.ToLocalTime().ToString("g"));
+            if (AutomaticBackupEntryCard is { } card)
+            {
+                card.Description = BackupSnapshotSummaryText.Text;
+            }
         }
         catch (Exception ex)
         {
@@ -712,7 +716,7 @@ public sealed partial class SettingsWindow
         {
             XamlRoot = SettingsRoot.XamlRoot,
             Title = _localizationService.T("Settings.Dialog.RestoreTitle"),
-            PrimaryButtonText = _localizationService.T("Common.Restore"),
+            PrimaryButtonText = _localizationService.T("Common.Reset"),
             CloseButtonText = _localizationService.T("Common.Cancel"),
             DefaultButton = ContentDialogButton.Close,
             Content = new TextBlock

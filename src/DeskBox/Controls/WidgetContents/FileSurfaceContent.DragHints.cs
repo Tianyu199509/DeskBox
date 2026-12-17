@@ -16,7 +16,6 @@ public sealed partial class FileSurfaceContent
     // payload is built synchronously inside DragStarting. The source
     // availability check runs at pointer-down so the common drag never yields.
     private const long PressedDragAvailabilityTtlMs = 2_000;
-    private const int MaxSynchronousLocalAvailabilityPaths = 32;
 
     private readonly record struct PressedDragAvailability(
         string[] Paths,
@@ -41,34 +40,15 @@ public sealed partial class FileSurfaceContent
                 DesktopOutboundDropCoordinator.AreAllSourcesAvailableAsync(paths));
     }
 
-    /// <summary>
-    /// Returns true when every source is known to be available without
-    /// waiting, so DragStarting can build the payload and its visual
-    /// synchronously. False means "unknown" (network or a pending probe),
-    /// never "missing": the caller then falls back to the bounded async check.
-    /// </summary>
-    private bool TryConfirmDragSourcesWithoutWaiting(IReadOnlyList<string> paths)
+    private Task<bool> TakeDragAvailability(IReadOnlyList<string> paths)
     {
-        PressedDragAvailability? pressed = _pressedDragAvailability;
+        var pressed = _pressedDragAvailability;
         _pressedDragAvailability = null;
-        if (paths.Count == 0)
-        {
-            return false;
-        }
-
-        if (pressed is { } press &&
-            press.Check.IsCompletedSuccessfully &&
-            press.Check.Result &&
+        return pressed is { } press &&
             Environment.TickCount64 - press.StartedAtTick64 < PressedDragAvailabilityTtlMs &&
-            IsSameDragPathSet(press.Paths, paths))
-        {
-            return true;
-        }
-
-        // The press probe may still be running when a drag starts within a few
-        // milliseconds. Local disks answer immediately (the same synchronous
-        // check 1.6.2 made on every drag); anything else keeps the async path.
-        return AreConfirmedLocalSourcesPresent(paths);
+            IsSameDragPathSet(press.Paths, paths)
+            ? press.Check
+            : DesktopOutboundDropCoordinator.AreAllSourcesAvailableAsync(paths);
     }
 
     internal static bool IsSameDragPathSet(IReadOnlyList<string> pressed, IReadOnlyList<string> dragged)
@@ -80,33 +60,6 @@ public sealed partial class FileSurfaceContent
 
         var pressedSet = new HashSet<string>(pressed, StringComparer.OrdinalIgnoreCase);
         return pressedSet.SetEquals(dragged);
-    }
-
-    internal static bool AreConfirmedLocalSourcesPresent(IReadOnlyList<string> paths)
-    {
-        if (paths.Count == 0 || paths.Count > MaxSynchronousLocalAvailabilityPaths)
-        {
-            return false;
-        }
-
-        try
-        {
-            foreach (string path in paths)
-            {
-                if (string.IsNullOrWhiteSpace(path) ||
-                    !DesktopOutboundDropCoordinator.IsConfirmedLocalSource(path) ||
-                    !(File.Exists(path) || Directory.Exists(path)))
-                {
-                    return false;
-                }
-            }
-
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-        {
-            return false;
-        }
     }
 
     internal static void TrySetFileDragPreview(Action setPreview)

@@ -476,7 +476,9 @@ public sealed class EverythingSearchService : IDisposable, ISearchConnectionClie
         cancellationToken.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(_isDisposed, this);
         _lastInstallation = installation;
-        if (!EverythingInstallationDetector.IsValidExecutablePath(installation.ExecutablePath, providerMode))
+        string? executable = installation.ExecutablePath;
+        if (string.IsNullOrWhiteSpace(executable) ||
+            !EverythingInstallationDetector.IsValidExecutablePath(executable, providerMode))
         {
             PublishSnapshot(CreateSnapshot(
                 EverythingConnectionState.NotInstalled,
@@ -487,12 +489,11 @@ public sealed class EverythingSearchService : IDisposable, ISearchConnectionClie
 
         try
         {
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = installation.ExecutablePath,
-                WorkingDirectory = Path.GetDirectoryName(installation.ExecutablePath),
-                UseShellExecute = true
-            });
+            var launch = await ShellLaunchService.LaunchRunner.RunAsync(
+                () => DeskBox.Platform.Win32Helper.OpenWithDefaultVerbLocally(
+                    executable, Path.GetDirectoryName(executable) ?? string.Empty),
+                cancellationToken).ConfigureAwait(false);
+            if (!launch.Started || !launch.Value) return false;
             await Task.Delay(TimeSpan.FromMilliseconds(800), cancellationToken).ConfigureAwait(false);
             EverythingConnectionSnapshot snapshot = await RefreshConnectionAsync(
                 allowIpcProbe: _settingsService.Settings.SearchEverythingEnabled,

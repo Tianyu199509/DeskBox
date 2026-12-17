@@ -290,6 +290,73 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
         }
     }
 
+    private TodoRecognitionSettings _recognition = TodoRecognitionSettings.Default;
+
+    private void UpdateRecognition(TodoRecognitionSettings value)
+    {
+        if (!_syncingRecognition && _recognition != value)
+        {
+            RunWrite(() => _settings.SetRecognition(value));
+        }
+    }
+
+    private bool _syncingRecognition;
+
+    private void RefreshRecognition()
+    {
+        _syncingRecognition = true;
+        try
+        {
+            _recognition = _settings.ReadRecognition();
+            OnPropertyChanged(nameof(RecognizeTime));
+            OnPropertyChanged(nameof(MorningTime));
+            OnPropertyChanged(nameof(NoonTime));
+            OnPropertyChanged(nameof(AfternoonTime));
+            OnPropertyChanged(nameof(EveningTime));
+            OnPropertyChanged(nameof(BedtimeTime));
+        }
+        finally
+        {
+            _syncingRecognition = false;
+        }
+    }
+
+    public bool RecognizeTime
+    {
+        get => _recognition.Enabled;
+        set => UpdateRecognition(_recognition with { Enabled = value });
+    }
+
+    public TimeSpan MorningTime
+    {
+        get => TimeSpan.FromMinutes(_recognition.Morning);
+        set => UpdateRecognition(_recognition with { Morning = (int)value.TotalMinutes });
+    }
+
+    public TimeSpan NoonTime
+    {
+        get => TimeSpan.FromMinutes(_recognition.Noon);
+        set => UpdateRecognition(_recognition with { Noon = (int)value.TotalMinutes });
+    }
+
+    public TimeSpan AfternoonTime
+    {
+        get => TimeSpan.FromMinutes(_recognition.Afternoon);
+        set => UpdateRecognition(_recognition with { Afternoon = (int)value.TotalMinutes });
+    }
+
+    public TimeSpan EveningTime
+    {
+        get => TimeSpan.FromMinutes(_recognition.Evening);
+        set => UpdateRecognition(_recognition with { Evening = (int)value.TotalMinutes });
+    }
+
+    public TimeSpan BedtimeTime
+    {
+        get => TimeSpan.FromMinutes(_recognition.Bedtime);
+        set => UpdateRecognition(_recognition with { Bedtime = (int)value.TotalMinutes });
+    }
+
     public bool CanEditAllDayReminderTime =>
         RemindersEnabled && AllDayRemindersEnabled;
 
@@ -690,7 +757,7 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
         }
     }
 
-    public string ListTextSizeValueText => $"{ListTextSize:0.#}pt";
+    public string ListTextSizeValueText => $"{ListTextSize:0.#}px";
 
     public double ContentTextSize
     {
@@ -732,7 +799,7 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
         }
     }
 
-    public string ContentTextSizeValueText => $"{ContentTextSize:0.#}pt";
+    public string ContentTextSizeValueText => $"{ContentTextSize:0.#}px";
 
     public string TextSizeSummaryText =>
         $"{ListTextSizeValueText} · {ContentTextSizeValueText}";
@@ -1094,6 +1161,7 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
             return;
         }
 
+        RefreshRecognition();
         TodoReminderSettings reminder = _settings.Read();
         TodoLayoutSettings layout = _settings.ReadLayout();
         TodoTabSettings tabs = _settings.ReadTabs();

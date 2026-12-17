@@ -260,6 +260,27 @@ public sealed partial class FileService
                            "FileService.OpenItem.LocalDefaultVerb",
                            $"kind={kind}"))
                 {
+                    if (isShortcut && shellLink && !isElevated &&
+                        shortcutProbe.Status == ShortcutTargetStatus.Existing && !shortcutProbe.TargetIsDirectory &&
+                        shortcutMetadata?.TargetPath is { Length: >= 260 } fullTarget &&
+                        fullTarget.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var launch = Win32Helper.LaunchLongExecutableShortcut(itemPath, fullTarget);
+                        trace?.Mark("long-shortcut", $"result={launch}");
+                        result = launch switch
+                        {
+                            LongShortcutLaunchResult.Started => OpenItemResult.OpenedOrHandled,
+                            LongShortcutLaunchResult.WorkingDirectoryTooLong => OpenItemResult.ShortcutWorkingDirectoryTooLong,
+                            // Preserve Shell prompts and cancellation. Never retry a protected
+                            // link by dispatching the extracted executable on its own.
+                            LongShortcutLaunchResult.UseShell => Win32Helper.OpenWithDefaultVerbLocally(
+                                ownerHwnd, itemPath, launchDirectory)
+                                ? OpenItemResult.OpenedOrHandled : OpenItemResult.LongShortcutLaunchFailed,
+                            _ => OpenItemResult.LongShortcutLaunchFailed
+                        };
+                        return result;
+                    }
+
                     ShellLaunchOutcome outcome = ShellLaunchOutcome.Failed;
                     // When a local .lnk stores a non-empty WorkingDirectory whose
                     // directory was deleted, Windows CShellLink ignores outer

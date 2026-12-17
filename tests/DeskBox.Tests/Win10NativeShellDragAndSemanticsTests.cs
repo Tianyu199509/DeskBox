@@ -5,7 +5,6 @@ using DeskBox.Controls;
 using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.Platform;
-using DeskBox.Platform.DragDrop;
 using DeskBox.Services;
 using DeskBox.Services.DragDrop;
 using Microsoft.UI.Input;
@@ -205,202 +204,8 @@ public sealed class Win10NativeShellDragAndSemanticsTests : IDisposable
     }
 
     [Fact]
-    public void Win10ShellDropSource_HonorsEscapeDropAnd300msInputStarvationWatchdog()
+    public void SpecialMediaPreferCopyOnDragOut()
     {
-        long nowTick = 10_000;
-        bool physicalButtonDown = true;
-        var source = new Win10ShellDropSource(
-            isSecondaryButtonDrag: false,
-            watchdogMs: 300,
-            tickProvider: () => nowTick,
-            isPhysicalButtonDownProvider: () => physicalButtonDown);
-
-        Assert.Equal(
-            Win10ShellDropSource.DRAGDROP_S_USEDEFAULTCURSORS,
-            source.GiveFeedback(1));
-
-        Assert.Equal(
-            Win10ShellDropSource.S_OK,
-            source.QueryContinueDrag(fEscapePressed: 0, grfKeyState: Win10ShellDropSource.MkLButton));
-
-        // Escape cancels immediately
-        Assert.Equal(
-            Win10ShellDropSource.DRAGDROP_S_CANCEL,
-            source.QueryContinueDrag(fEscapePressed: 1, grfKeyState: Win10ShellDropSource.MkLButton));
-
-        // Normal mouse release drops immediately
-        Assert.Equal(
-            Win10ShellDropSource.DRAGDROP_S_DROP,
-            source.QueryContinueDrag(fEscapePressed: 0, grfKeyState: 0));
-
-        // Capture starvation: OLE still reports MK_LBUTTON held while hardware button is UP
-        physicalButtonDown = false;
-        Assert.Equal(
-            Win10ShellDropSource.S_OK,
-            source.QueryContinueDrag(fEscapePressed: 0, grfKeyState: Win10ShellDropSource.MkLButton));
-
-        // Brief glitch (< 300ms) followed by button down resets watchdog
-        nowTick += 150;
-        Assert.Equal(
-            Win10ShellDropSource.S_OK,
-            source.QueryContinueDrag(fEscapePressed: 0, grfKeyState: Win10ShellDropSource.MkLButton));
-        physicalButtonDown = true;
-        Assert.Equal(
-            Win10ShellDropSource.S_OK,
-            source.QueryContinueDrag(fEscapePressed: 0, grfKeyState: Win10ShellDropSource.MkLButton));
-
-        // Sustained button-up for >= 300ms triggers clean cancel and sets WatchdogAborted
-        physicalButtonDown = false;
-        nowTick += 100;
-        Assert.Equal(
-            Win10ShellDropSource.S_OK,
-            source.QueryContinueDrag(fEscapePressed: 0, grfKeyState: Win10ShellDropSource.MkLButton));
-        nowTick += 300;
-        Assert.Equal(
-            Win10ShellDropSource.DRAGDROP_S_CANCEL,
-            source.QueryContinueDrag(fEscapePressed: 0, grfKeyState: Win10ShellDropSource.MkLButton));
-        Assert.True(source.WatchdogAborted);
-        Assert.Equal(8, source.QueryContinueCalls);
-        Assert.Equal(1, source.GiveFeedbackCalls);
-        Assert.Equal(Win10ShellDropSource.MkLButton, source.LastKeyState);
-    }
-
-    [Fact]
-    public void Win10DragImageHelper_StructLayoutMatchesWin64Sdk_AndAttachesToGuardedDataObject()
-    {
-        if (IntPtr.Size == 8)
-        {
-            Assert.Equal(32, Marshal.SizeOf<Win10DragImageHelper.NativeShDragImage>());
-        }
-
-        Directory.CreateDirectory(_tempRoot);
-        string filePath = Path.Combine(_tempRoot, "preview.txt");
-        File.WriteAllText(filePath, "drag-image");
-
-        bool attached = false;
-        Exception? threadError = null;
-        var staThread = new Thread(() =>
-        {
-            try
-            {
-                nint inner = NativeShellFileDragProvider.CreateShellDataObject([filePath]);
-                nint guard = FileDragSourceGuardDataObject.CreateTargetAwareInterfacePointer(inner);
-                try
-                {
-                    attached = Win10DragImageHelper.TryAttachDragImage(
-                        guard,
-                        [filePath],
-                        IntPtr.Zero);
-                }
-                finally
-                {
-                    FileDragSourceGuardDataObject.ReleaseInterfacePointer(guard);
-                    NativeShellFileDragProvider.ReleaseInterface(inner);
-                }
-            }
-            catch (Exception ex)
-            {
-                threadError = ex;
-            }
-        });
-        staThread.SetApartmentState(ApartmentState.STA);
-        staThread.Start();
-        Assert.True(staThread.Join(TimeSpan.FromSeconds(10)));
-        Assert.Null(threadError);
-        Assert.True(attached);
-    }
-
-    [Fact]
-    public void OutboundDragRoutePolicy_DefaultsWin10ToWinRtXaml_OptInDiagnosticShell_AndProtectsSpecialMedia()
-    {
-        // WinUI 3 Mouse-in-Pointer starves in-process SHDoDragDrop of WM_MOUSEMOVE,
-        // so Win10 non-elevated drags default to WinRtXaml (StartDragAsync) and only
-        // route to Win10NativeShell when explicitly forced for diagnostics.
-        Assert.False(OutboundDragRoutePolicy.ShouldUseWin10NativeShellForProcess(
-            isElevatedOverride: false,
-            isWindows11OrLaterOverride: false,
-            forceOverride: false,
-            disableOverride: false));
-        Assert.True(OutboundDragRoutePolicy.ShouldUseWin10NativeShellForProcess(
-            isElevatedOverride: false,
-            isWindows11OrLaterOverride: false,
-            forceOverride: true,
-            disableOverride: false));
-        Assert.False(OutboundDragRoutePolicy.ShouldUseWin10NativeShellForProcess(
-            isElevatedOverride: true,
-            isWindows11OrLaterOverride: false,
-            forceOverride: true,
-            disableOverride: false));
-
-        Assert.Equal(
-            OutboundDragDriverKind.WinRtXaml,
-            OutboundDragRoutePolicy.ResolveDriverKind(
-                isElevated: false,
-                isWindows11OrLater: false,
-                PointerDeviceType.Mouse));
-        Assert.Equal(
-            OutboundDragDriverKind.WinRtXaml,
-            OutboundDragRoutePolicy.ResolveDriverKind(
-                isElevated: false,
-                isWindows11OrLater: false,
-                PointerDeviceType.Touchpad));
-        Assert.Equal(
-            OutboundDragDriverKind.Win10NativeShell,
-            OutboundDragRoutePolicy.ResolveDriverKind(
-                isElevated: false,
-                isWindows11OrLater: false,
-                PointerDeviceType.Mouse,
-                forceWin10ShellDrag: true));
-        Assert.Equal(
-            OutboundDragDriverKind.WinRtXaml,
-            OutboundDragRoutePolicy.ResolveDriverKind(
-                isElevated: false,
-                isWindows11OrLater: false,
-                PointerDeviceType.Touch,
-                forceWin10ShellDrag: true));
-        Assert.Equal(
-            OutboundDragDriverKind.WinRtXaml,
-            OutboundDragRoutePolicy.ResolveDriverKind(
-                isElevated: false,
-                isWindows11OrLater: true,
-                PointerDeviceType.Mouse));
-        Assert.Equal(
-            OutboundDragDriverKind.ElevatedPointer,
-            OutboundDragRoutePolicy.ResolveDriverKind(
-                isElevated: true,
-                isWindows11OrLater: false,
-                PointerDeviceType.Mouse,
-                forceWin10ShellDrag: true));
-
-        Assert.Equal(
-            new NativeOleDragEffects(OutboundDragRoutePolicy.DropEffectAll, 0),
-            OutboundDragRoutePolicy.ResolveNativeOleDragEffects(
-                SettingsService.ManagedDragOutActionFollowWindows,
-                isProtectedCopyOnly: false,
-                isDefaultCopySpecialMedia: false,
-                hasAppExecutionAlias: false));
-        Assert.Equal(
-            new NativeOleDragEffects(OutboundDragRoutePolicy.DropEffectAll, OutboundDragRoutePolicy.DropEffectCopy),
-            OutboundDragRoutePolicy.ResolveNativeOleDragEffects(
-                SettingsService.ManagedDragOutActionMove,
-                isProtectedCopyOnly: false,
-                isDefaultCopySpecialMedia: true,
-                hasAppExecutionAlias: false));
-        Assert.Equal(
-            new NativeOleDragEffects(OutboundDragRoutePolicy.DropEffectCopyLink, OutboundDragRoutePolicy.DropEffectCopy),
-            OutboundDragRoutePolicy.ResolveNativeOleDragEffects(
-                SettingsService.ManagedDragOutActionMove,
-                isProtectedCopyOnly: true,
-                isDefaultCopySpecialMedia: false,
-                hasAppExecutionAlias: false));
-        Assert.Equal(
-            new NativeOleDragEffects(OutboundDragRoutePolicy.DropEffectLink, OutboundDragRoutePolicy.DropEffectLink),
-            OutboundDragRoutePolicy.ResolveNativeOleDragEffects(
-                SettingsService.ManagedDragOutActionMove,
-                isProtectedCopyOnly: false,
-                isDefaultCopySpecialMedia: false,
-                hasAppExecutionAlias: true));
-
         // D3: Special media (UNC / WeChat cache) defaults to Copy on drag-out even under Move/FollowWindows
         Assert.Equal(
             DataPackageOperation.Copy,
@@ -561,7 +366,7 @@ public sealed class Win10NativeShellDragAndSemanticsTests : IDisposable
     }
 
     [Fact]
-    public void ActiveDeskBoxDragRegistry_TracksCollapsedStackAndNativeShellMetadata()
+    public void ActiveDeskBoxDragRegistry_TracksCollapsedStackMetadata()
     {
         Directory.CreateDirectory(_tempRoot);
         string a = Path.Combine(_tempRoot, "a.txt");
@@ -576,14 +381,12 @@ public sealed class Win10NativeShellDragAndSemanticsTests : IDisposable
                 [a, b],
                 fromStackPopover: false,
                 sourceStackKey: null,
-                stackReorderKey: "stack-docs",
-                isNativeShellDrag: true);
+                stackReorderKey: "stack-docs");
 
             Assert.True(ActiveDeskBoxDragRegistry.IsActiveCollapsedStackDrag([a, b]));
             Assert.True(ActiveDeskBoxDragRegistry.TryMatchDetailed([a, b], out var matched));
             Assert.Equal("widget-1", matched.WidgetId);
             Assert.Equal("stack-docs", matched.StackReorderKey);
-            Assert.True(matched.IsNativeShellDrag);
         }
         finally
         {
@@ -735,16 +538,14 @@ public sealed class Win10NativeShellDragAndSemanticsTests : IDisposable
             paths: [draggedFile],
             fromStackPopover: true,
             sourceStackKey: "stack-alpha",
-            stackReorderKey: null,
-            isNativeShellDrag: true);
+            stackReorderKey: null);
 
         try
         {
             var tracker = new StackPopoverDropClaimTracker();
             tracker.OnNativeDragEnter();
 
-            // Simulate synchronous NativeDropTarget::Drop inside SHDoDragDrop modal loop:
-            // capture snapshot and mark claimed BEFORE SHDoDragDrop exits and End() runs.
+            // Capture the claim before the source completes.
             Assert.True(tracker.TryBeginNativeDropIntent(
                 [draggedFile],
                 gestureId: 42,
@@ -753,19 +554,17 @@ public sealed class Win10NativeShellDragAndSemanticsTests : IDisposable
             Assert.True(pendingDrop.IsDeskBoxOwnedSource);
             Assert.True(pendingDrop.FromStackPopover);
             Assert.NotNull(pendingDrop.CapturedSelfDrag);
-            Assert.True(pendingDrop.CapturedSelfDrag!.Value.IsNativeShellDrag);
             Assert.Equal("stack-alpha", pendingDrop.CapturedSelfDrag.Value.SourceStackKey);
 
             ActiveDeskBoxDragRegistry.MarkClaimedByDeskBoxDropTarget(sessionId, "widget-a");
 
-            // Now SHDoDragDrop returns and CompleteDragItemsSession calls End():
+            // CompleteDragItemsSession calls End before the queued import runs.
             ActiveDeskBoxDragRegistry.End(sessionId, out string? claimedByWidgetId);
             Assert.Equal("widget-a", claimedByWidgetId);
             Assert.False(ActiveDeskBoxDragRegistry.TryMatchDetailed([draggedFile], out _));
 
             // Deferred UI turn still holds the captured self-drag metadata cleanly.
             Assert.True(tracker.TryClaimDeferredNativeDrop(pendingDrop, [draggedFile]));
-            Assert.True(pendingDrop.CapturedSelfDrag.Value.IsNativeShellDrag);
             Assert.Equal("widget-a", pendingDrop.CapturedSelfDrag.Value.WidgetId);
             tracker.CompletePendingNativeDrop();
         }
@@ -773,34 +572,6 @@ public sealed class Win10NativeShellDragAndSemanticsTests : IDisposable
         {
             ActiveDeskBoxDragRegistry.End(sessionId);
         }
-    }
-
-    [Fact]
-    public void Win10DragImageHelper_FinalizeDragBitmapColorKey_AvoidsMagentaFringeFor32BitAlphaIcons()
-    {
-        // Modern 32-bit premultiplied alpha icon on transparent black background:
-        // must keep 0x00000000 pixels intact and select CLR_NONE (0xFFFFFFFF).
-        uint[] alphaIconPixels =
-        [
-            0x00000000u, 0x00000000u,
-            0x80402010u, 0xFF112233u,
-        ];
-        uint alphaColorKey = Win10DragImageHelper.FinalizeDragBitmapColorKey(alphaIconPixels);
-        Assert.Equal(Win10DragImageHelper.ColorKeyNone, alphaColorKey);
-        Assert.Equal(0x00000000u, alphaIconPixels[0]);
-        Assert.Equal(0x80402010u, alphaIconPixels[2]);
-
-        // Legacy 0-alpha icon: untouched zero pixels are backfilled with ColorKeyMagenta.
-        uint[] legacyIconPixels =
-        [
-            0x00000000u, 0x00112233u,
-            0x00000000u, 0x00AABBCCu,
-        ];
-        uint legacyColorKey = Win10DragImageHelper.FinalizeDragBitmapColorKey(legacyIconPixels);
-        Assert.Equal(0x00FF00FFu, legacyColorKey);
-        Assert.Equal(0x00FF00FFu, legacyIconPixels[0]);
-        Assert.Equal(0x00112233u, legacyIconPixels[1]);
-        Assert.Equal(0x00FF00FFu, legacyIconPixels[2]);
     }
 
     [Fact]
@@ -1038,142 +809,23 @@ public sealed class Win10NativeShellDragAndSemanticsTests : IDisposable
     }
 
     [Fact]
-    public void Win10NativeShellDragVisualPolicy_KeepsShellVisualEnabledOnWin10WhileSuppressingWin11XamlDuplicates()
+    public void XamlOwnsTheVisualOnlyDuringAnInternalDrag()
     {
         // Win11 WinRT XAML drag draws its own XAML preview -> suppress IDropTargetHelper.
         Assert.True(DeskBox.Controls.WidgetContents.FileSurfaceContent.ShouldSuppressNativeShellDragVisual(
-            isWin10NativeShellDragActive: false,
             hasActiveDragSession: true,
             isSurfaceReorderDragActive: false,
             isStackPopoverDragActive: false,
             isDeskBoxFileDragSnapshot: false));
         Assert.True(DeskBox.Controls.WidgetContents.FileSurfaceContent.ShouldSuppressNativeShellDragVisual(
-            isWin10NativeShellDragActive: false,
             hasActiveDragSession: false,
             isSurfaceReorderDragActive: false,
             isStackPopoverDragActive: true,
             isDeskBoxFileDragSnapshot: true));
 
-        // Win10 native SHDoDragDrop disables WinUI CanDrag -> IDropTargetHelper MUST stay active.
         Assert.False(DeskBox.Controls.WidgetContents.FileSurfaceContent.ShouldSuppressNativeShellDragVisual(
-            isWin10NativeShellDragActive: true,
-            hasActiveDragSession: true,
-            isSurfaceReorderDragActive: false,
-            isStackPopoverDragActive: true,
-            isDeskBoxFileDragSnapshot: true));
-
-        // Process-wide registry flags accurately distinguish Win10 native Shell drags per widget.
-        Directory.CreateDirectory(_tempRoot);
-        string dragged = Path.Combine(_tempRoot, "win10-visual.txt");
-        File.WriteAllText(dragged, "visual");
-        string sessionId = Guid.NewGuid().ToString("N");
-        try
-        {
-            ActiveDeskBoxDragRegistry.Begin(
-                sessionId,
-                widgetId: "widget-win10",
-                paths: [dragged],
-                fromStackPopover: false,
-                isNativeShellDrag: true);
-            Assert.True(ActiveDeskBoxDragRegistry.HasActiveNativeShellDrag);
-            Assert.True(ActiveDeskBoxDragRegistry.IsActiveNativeShellDragFromWidget("widget-win10"));
-            Assert.False(ActiveDeskBoxDragRegistry.IsActiveNativeShellDragFromWidget("widget-other"));
-        }
-        finally
-        {
-            ActiveDeskBoxDragRegistry.End(sessionId);
-        }
-
-        Assert.False(ActiveDeskBoxDragRegistry.HasActiveNativeShellDrag);
-        Assert.False(ActiveDeskBoxDragRegistry.IsActiveNativeShellDragFromWidget("widget-win10"));
-    }
-
-    [Fact]
-    public void Win10DragImageHelper_MultiFileBadgeAndEndToEndDropTargetHelper_ProducesVisibleDragWindow()
-    {
-        // 1. Multi-file count badge renders opaque accent blue + white glyph pixels on 32-bit DIBs.
-        uint[] canvas = new uint[76 * 76];
-        Win10DragImageHelper.DrawMultiFileCountBadge(canvas, 76, 76, itemCount: 5, useAlphaChannel: true);
-        int accentPixels = canvas.Count(static p => p == 0xFF0078D4u);
-        int whitePixels = canvas.Count(static p => p == 0xFFFFFFFFu);
-        Assert.True(accentPixels > 50, $"Expected accent pill pixels, got {accentPixels}");
-        Assert.True(whitePixels > 20, $"Expected white border/glyph pixels, got {whitePixels}");
-
-        // 2. End-to-end Shell attachment + IDropTargetHelper::DragEnter on guarded data object.
-        Directory.CreateDirectory(_tempRoot);
-        string fileA = Path.Combine(_tempRoot, "a.txt");
-        string fileB = Path.Combine(_tempRoot, "b.txt");
-        File.WriteAllText(fileA, "first");
-        File.WriteAllText(fileB, "second");
-
-        Win10DragImageAttachResult attachResult = default;
-        bool hasDragWindow = false;
-        bool dragEntered = false;
-        nint dragWindowHandle = 0;
-        bool dragFullWindowsEnabled = false;
-        Exception? threadError = null;
-        var staThread = new Thread(() =>
-        {
-            try
-            {
-                nint inner = NativeShellFileDragProvider.CreateShellDataObject([fileA, fileB]);
-                nint guard = FileDragSourceGuardDataObject.CreateTargetAwareInterfacePointer(inner);
-                try
-                {
-                    attachResult = Win10DragImageHelper.TryAttachDragImageWithDiagnostics(
-                        guard,
-                        [fileA, fileB],
-                        IntPtr.Zero);
-
-                    var dummyTarget = new NativeDropTarget(Win32Helper.GetDesktopWindow());
-                    try
-                    {
-                        bool entered = NativeDropImageManager.TryDragEnter(
-                            dummyTarget,
-                            Win32Helper.GetDesktopWindow(),
-                            guard,
-                            new NativeDropTarget.POINT { X = 240, Y = 240 },
-                            NativeDropEffectPolicy.Move);
-                        dragEntered = entered;
-                        if (entered)
-                        {
-                            NativeDropImageManager.Show(dummyTarget, visible: true);
-                            hasDragWindow = NativeDropDescriptionWriter.HasDragWindow(guard);
-                            dragWindowHandle = NativeDropDescriptionWriter.TryGetDragWindowHandleForDiagnostics(guard);
-                            dragFullWindowsEnabled = NativeDropDescriptionWriter.IsDragFullWindowsEnabled();
-                            NativeDropImageManager.DragLeave(dummyTarget);
-                        }
-                    }
-                    finally
-                    {
-                        dummyTarget.Dispose();
-                    }
-                }
-                finally
-                {
-                    FileDragSourceGuardDataObject.ReleaseInterfacePointer(guard);
-                    NativeShellFileDragProvider.ReleaseInterface(inner);
-                }
-            }
-            catch (Exception ex)
-            {
-                threadError = ex;
-            }
-        });
-        staThread.SetApartmentState(ApartmentState.STA);
-        staThread.Start();
-        Assert.True(staThread.Join(TimeSpan.FromSeconds(10)));
-        Assert.Null(threadError);
-        Assert.True(attachResult.Attached);
-        Assert.True(attachResult.HResult >= 0, $"Unexpected attach HRESULT: 0x{attachResult.HResult:X8}");
-        Assert.True(attachResult.SizePx >= 48);
-        Assert.Equal(2, attachResult.ItemCount);
-        Assert.True(dragEntered, "IDropTargetHelper::DragEnter must accept the guarded data object");
-        // The shell drag window exists regardless of the machine's "show window contents
-        // while dragging" policy (off by default on CI server images), so probe the handle
-        // directly instead of the policy-gated HasDragWindow.
-        Assert.NotEqual(0, dragWindowHandle);
-        Assert.Equal(dragFullWindowsEnabled, hasDragWindow);
+            hasActiveDragSession: false, isSurfaceReorderDragActive: false,
+            isStackPopoverDragActive: false, isDeskBoxFileDragSnapshot: false));
     }
 
     private static uint ReadDword(nint hGlobal)

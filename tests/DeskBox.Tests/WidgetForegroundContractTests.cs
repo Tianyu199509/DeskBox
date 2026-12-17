@@ -72,7 +72,7 @@ public sealed class WidgetForegroundContractTests
     {
         Assert.Contains(
             "WidgetForegroundMenuBuilder.Create",
-            Read("src/DeskBox/Views/ContentWidgetWindow.Commands.cs"),
+            Read("src/DeskBox/Views/ContentWidgetWindow.AppearancePanel.cs"),
             StringComparison.Ordinal);
     }
 

@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using DeskBox.Models;
 
 namespace DeskBox.Services;
@@ -10,7 +11,7 @@ namespace DeskBox.Services;
 /// from cross-node/behavioral bug reports, routes per-round thinking mode, and builds compact
 /// <c>#id</c> view outlines and dataflow spotlights.
 /// </summary>
-public static class StudioTurnStageRouter
+public static partial class StudioTurnStageRouter
 {
     private static readonly JsonDocumentOptions PermissiveDocOptions = new()
     {
@@ -34,27 +35,6 @@ public static class StudioTurnStageRouter
         "add ", "support ", "change to ", "replace with ", "include "
     ];
 
-    private static readonly string[] ExplicitDirectBuildPhrases =
-    [
-        "直接生成", "直接做", "直接开始", "开始构建", "按所选方案", "按默认方案", "不用确认", "无需确认",
-        "build directly", "just build", "start building", "confirmed plan"
-    ];
-
-    private static readonly string[] MinimalistSelfContainedPhrases =
-    [
-        "极简", "最简", "简单", "minimal", "minimalist", "simple"
-    ];
-
-    private static readonly string[] ExternalOrOpenScopeDomainKeywords =
-    [
-        "热点", "热搜", "热榜", "榜单", "资讯", "新闻", "头条", "日报",
-        "股票", "行情", "A股", "港股", "美股", "基金", "加密货币", "币价", "汇率",
-        "天气", "空气质量", "赛事", "比分", "票房", "监控", "看板", "仪表盘",
-        "trending", "news", "stock", "market", "crypto", "weather", "dashboard", "monitor", "feed"
-    ];
-
-    internal static bool MentionsOpenScopeDomain(string prompt) => ContainsAny(prompt, ExternalOrOpenScopeDomainKeywords);
-
     public static bool IsDiagnosticComplaintOnly(string? prompt)
     {
         if (string.IsNullOrWhiteSpace(prompt))
@@ -76,13 +56,20 @@ public static class StudioTurnStageRouter
         return ContainsAny(trimmed, PureComplaintKeywords);
     }
 
+    // Unambiguous cosmetic requests can be projected onto one selected element. An action
+    // repair or combined request may also need to change a script, binding or sibling.
+    [GeneratedRegex(@"^(?:(?:请|帮我|把|让|将|这个|这段|这里|选中的|按钮|文字|文本|数字|标题|卡片|字体|字号|字|颜色|背景|间距|再|稍微|改成|改为|换成|改|调成|调|变|设为|调整为|更)\s*)*(?:加粗|变细|大一点|小一点|大一些|小一些|突出一点|紧凑一点|宽松一点|居中|左对齐|右对齐|放大|缩小|[红橙黄绿蓝紫灰黑白粉青]色|\d{2}(?:px|号))$|^(?:please )?(?:make (?:it|this) |change (?:it|this) to )?(?:bold|larger|smaller|bigger|red|blue|green|centered|more prominent)$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex LocalAppearance();
+
     public static bool ShouldEnforceHardSubtreeGuard(string? targetNodePath, string? userPrompt)
     {
-        // Treat targetNodePath as a soft focus hint in the prompt rather than a hard edit-rejection lock
-        // so cross-element/state/script fixes (e.g. clicking a broken button or card) are never blocked.
-        _ = targetNodePath;
-        _ = userPrompt;
-        return false;
+        if (StudioWorkspaceEngine.ExtractCleanNodeSelector(targetNodePath) is not { Length: > 1 } path ||
+            !path.StartsWith('#') || string.IsNullOrWhiteSpace(userPrompt)) return false;
+        string text = userPrompt.Trim().TrimEnd('。', '.', '!', '！');
+        if (text.Length > 100 || ContainsAny(text, ["整体", "全局", "所有", "全部", "整个", "全局配色",
+            "主题", "全都", "一起", "whole", "all ", "theme", "global", "entire"])) return false;
+        return LocalAppearance().IsMatch(text) || WidgetAppearanceEdit.Requested(text);
     }
 
     public static bool ShouldPreferInitialClarification(
@@ -109,43 +96,7 @@ public static class StudioTurnStageRouter
             }
         }
 
-        string trimmed = userPrompt.Trim();
-        if (ContainsAny(trimmed, ExplicitDirectBuildPhrases))
-        {
-            return false;
-        }
-
-        if (ContainsAny(trimmed, MinimalistSelfContainedPhrases) &&
-            !ContainsAny(trimmed, ExternalOrOpenScopeDomainKeywords))
-        {
-            return false;
-        }
-
-        bool hasExplicitUrl = trimmed.Contains("https://", StringComparison.OrdinalIgnoreCase) ||
-                              trimmed.Contains("http://", StringComparison.OrdinalIgnoreCase);
-
-        int cjkCount = CountCjkChars(trimmed);
-        int clauseSeparators = CountClauseSeparators(trimmed);
-
-        // Detailed multi-clause specifications (such as Start Gallery inspiration cards) have concrete structure & interactions
-        bool isDetailedSpec = (cjkCount >= 46 || trimmed.Length >= 120) && clauseSeparators >= 2;
-        if (isDetailedSpec && (!ContainsAny(trimmed, ExternalOrOpenScopeDomainKeywords) || hasExplicitUrl || cjkCount >= 56))
-        {
-            return false;
-        }
-
-        // Broad/open-ended one-liners or live-data topics without explicit feed/URL/breakdown benefit from fast Turn-0 confirmation
-        if (cjkCount > 0 ? cjkCount <= 36 : trimmed.Length <= 80)
-        {
-            return true;
-        }
-
-        if (ContainsAny(trimmed, ExternalOrOpenScopeDomainKeywords) && !hasExplicitUrl && clauseSeparators <= 2)
-        {
-            return true;
-        }
-
-        return false;
+        return WidgetCreationIntent.NeedsDecision(userPrompt,false);
     }
 
     public static AiThinkingMode ResolveAdaptiveStudioThinkingMode(
@@ -341,32 +292,5 @@ public static class StudioTurnStageRouter
             }
         }
         return false;
-    }
-
-    private static int CountCjkChars(ReadOnlySpan<char> text)
-    {
-        int count = 0;
-        for (int i = 0; i < text.Length; i++)
-        {
-            char c = text[i];
-            if ((c >= '\u4E00' && c <= '\u9FFF') || (c >= '\u3400' && c <= '\u4DBF'))
-            {
-                count++;
-            }
-        }
-        return count;
-    }
-
-    private static int CountClauseSeparators(ReadOnlySpan<char> text)
-    {
-        int count = 0;
-        for (int i = 0; i < text.Length; i++)
-        {
-            if (text[i] is '，' or '；' or '。' or '：' or ',' or ';' or ':')
-            {
-                count++;
-            }
-        }
-        return count;
     }
 }

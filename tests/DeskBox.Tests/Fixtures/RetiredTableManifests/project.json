@@ -1,0 +1,103 @@
+{
+  "schemaVersion": 1,
+  "id": "deskbox.project",
+  "name": "${$i18n.widgetName}",
+  "defaultSize": {
+    "width": 460,
+    "height": 410
+  },
+  "collections": {
+    "tasks": {
+      "maxItems": 1000
+    }
+  },
+  "root": "body",
+  "elements": {
+    "project": {
+      "type": "Table",
+      "collection": "tasks",
+      "searchable": true,
+      "allowAdd": true,
+      "allowImport": true,
+      "pageSize": 5,
+      "columns": [
+        {
+          "key": "task",
+          "header": "${$i18n.task}",
+          "editable": true,
+          "priority": 10,
+          "width": "2*"
+        },
+        {
+          "key": "owner",
+          "header": "${$i18n.owner}",
+          "editable": true,
+          "priority": 2
+        },
+        {
+          "key": "hours",
+          "header": "${$i18n.hours}",
+          "type": "number",
+          "align": "right",
+          "editable": true,
+          "aggregate": "sum",
+          "priority": 4
+        },
+        {
+          "key": "status",
+          "header": "${$i18n.status}",
+          "type": "status",
+          "options": [
+            "waiting",
+            "active",
+            "done"
+          ],
+          "color": "${$item.status == 'done' ? 'success' : ($item.status == 'active' ? 'accent' : 'secondary')}",
+          "editable": true,
+          "priority": 9
+        }
+      ]
+    },
+    "hint": {
+      "type": "Text",
+      "when": "${$settings.showHint}",
+      "text": "${$i18n.widgetDescription}",
+      "style": "caption",
+      "wrap": true
+    },
+    "body": {
+      "type": "Stack",
+      "spacing": 8,
+      "children": [
+        "hint",
+        "project"
+      ],
+      "padding": "12"
+    }
+  },
+  "version": "1.0.0",
+  "author": "DeskBox",
+  "origin": "official",
+  "icon": "📋",
+  "description": "${$i18n.widgetDescription}",
+  "settings": [
+    {
+      "key": "showHint",
+      "type": "toggle",
+      "label": "${$i18n.hint}",
+      "default": false
+    }
+  ],
+  "capsule": {
+    "glyph": "📋",
+    "title": "${$i18n.widgetName}",
+    "summary": "${$i18n.widgetDescription}"
+  },
+  "minAppVersion": "1.6.4",
+  "requiredFeatures": [
+    "table.aggregate",
+    "table.columns",
+    "table.edit",
+    "table.tools"
+  ]
+}

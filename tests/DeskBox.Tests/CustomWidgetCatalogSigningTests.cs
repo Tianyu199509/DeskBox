@@ -310,7 +310,7 @@ public sealed class CustomWidgetCatalogSigningTests
             var signedOverride = new CustomWidgetRemotePromptDocument
             {
                 SchemaVersion = 1,
-                PromptVersion = 3,
+                PromptVersion = CustomWidgetRemotePromptService.BuiltInPromptVersion + 1,
                 ExtraDesignRules = "- SIGNED_OTA_RULE: Keep tabular numerals crisp."
             };
             byte[] preimage = CustomWidgetCatalogSignatureVerifier.BuildPromptPreimageBytes(signedOverride);

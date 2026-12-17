@@ -44,13 +44,19 @@ internal static class AppRecommendationIdentity
             return item.RecommendationKey;
         }
 
-        string key = ResolveKeys(item.DetailPath, item.Title).CanonicalKey;
+        string key = ResolveKeys(item.DetailPath, item.Title, item.AppUserModelId).CanonicalKey;
         item.RecommendationKey = key;
         return key;
     }
 
-    public static Keys ResolveKeys(string? detailPath, string title)
+    public static Keys ResolveKeys(string? detailPath, string title, string? appUserModelId = null)
     {
+        if (!string.IsNullOrWhiteSpace(appUserModelId))
+        {
+            string appKey = $"app:{appUserModelId.ToLowerInvariant()}";
+            return new Keys(appKey, appKey, null, $"name:{NormalizeWhitespace(title).ToLowerInvariant()}");
+        }
+
         string? normalizedDetailPath = string.IsNullOrWhiteSpace(detailPath)
             ? null
             : NormalizePath(detailPath);

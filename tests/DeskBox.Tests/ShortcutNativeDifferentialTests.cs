@@ -317,6 +317,64 @@ public sealed class ShortcutNativeDifferentialTests : IDisposable
     }
 
     [Fact]
+    public void AppsFolderShortcut_MissingLocalHintStillDispatchesTheOriginalShellLink()
+    {
+        string link = CreatePidlShortcut("apps.lnk", "shell:AppsFolder");
+        string staleHint = Path.Combine(_tempRoot, "scoop", "current", "app.exe");
+
+        var result = ShortcutTargetProbe.Probe(link, staleHint);
+
+        Assert.Equal(ShortcutTargetStatus.Unverifiable, result.Status);
+        Assert.Equal(ShortcutTargetKind.UriOrShellNamespace, result.Kind);
+        Assert.False(result.IsBroken);
+    }
+
+    [Fact]
+    public void JunctionTraversalFailure_IsNotProofThatTheTargetIsMissing()
+    {
+        var link = CreatePathShortcut("probe.lnk", CreateTarget("real.exe"));
+        string junction = Path.Combine(_tempRoot, "j");
+        Assert.True(TestJunction.TryCreate(junction, _tempRoot));
+        try
+        {
+            // Exceed the Windows reparse depth limit with a real file still at
+            // the destination. Exists returns false for this I/O error too.
+            string hint = Path.Combine(_tempRoot, string.Concat(Enumerable.Repeat(@"j\", 65)), "real.exe");
+            Assert.False(File.Exists(hint));
+            // Windows may expose the link's effective path even when the hint
+            // cannot be traversed. In either case repair UI would be incorrect.
+            var result = ShortcutTargetProbe.Probe(link, hint);
+            Assert.False(result.IsBroken);
+        }
+        finally
+        {
+            Directory.Delete(junction, recursive: false);
+        }
+    }
+
+    [Fact]
+    public void JunctionShortcut_TracksTheCurrentTargetAndDetectsRealDeletion()
+    {
+        string version = Directory.CreateDirectory(Path.Combine(_tempRoot, "1.0")).FullName;
+        string current = Path.Combine(_tempRoot, "current");
+        Assert.True(TestJunction.TryCreate(current, version));
+        try
+        {
+            string target = Path.Combine(current, "app.exe");
+            string physical = Path.Combine(version, "app.exe");
+            File.WriteAllText(physical, "test");
+            string link = CreatePathShortcut("scoop.lnk", target);
+            Assert.Equal(ShortcutTargetStatus.Existing, ShortcutTargetProbe.Probe(link, target).Status);
+            File.Delete(physical);
+            Assert.True(ShortcutTargetProbe.Probe(link, target).IsBroken);
+        }
+        finally
+        {
+            Directory.Delete(current, recursive: false);
+        }
+    }
+
+    [Fact]
     public void StoredRaw_NamespaceLinkWithUnavailableDescriptionRetainsIconAndArguments()
     {
         string path = CreatePidlShortcut("virtual.lnk", "shell:ControlPanelFolder", link =>
@@ -925,6 +983,88 @@ public sealed class ShortcutNativeDifferentialTests : IDisposable
         {
             throw new Xunit.Sdk.XunitException($"{apartment} test thread failed: {failure}");
         }
+    }
+
+    [Fact]
+    public void LongShortcut_UsesTheExactExtendedImageAndOnlyShortensArgvZero()
+    {
+        string parent = DirectoryOfLength(400);
+        const string fileName = "长路径 test app.exe";
+        string target = Path.Combine(parent, fileName);
+        File.WriteAllBytes(target, [0]);
+        const string args = "--label \"two words\"  \"\"";
+        var command = Win32Helper.BuildLongShortcutCommand(target, args);
+
+        Assert.Equal(@"\\?\" + target, command.ApplicationName);
+        Assert.Equal($"\"{fileName}\" {args}", command.CommandLine);
+        Assert.Equal($"\"{fileName}\"", Win32Helper.BuildLongShortcutCommand(target, "").CommandLine);
+    }
+
+    [Fact]
+    public void LongShortcut_ValidatesThePidlAndPreservesStoredArguments()
+    {
+        string target = Path.Combine(DirectoryOfLength(248), "very long application name.exe");
+        File.WriteAllBytes(target, [0]);
+        const string arguments = "--input \"文件 1.txt\" --empty \"\"";
+        string link = CreatePidlShortcut("external.lnk", target, shell =>
+        {
+            shell.SetWorkingDirectory(_tempRoot);
+            shell.SetArguments(arguments);
+        });
+
+        Assert.True(ShellLinkVtableInterop.TryReadLongExecutableLink(
+            link, target, out string directory, out string actualArgs, out int show));
+        Assert.Equal(_tempRoot, directory);
+        Assert.Equal(arguments, actualArgs);
+        Assert.Equal(1, show);
+        Assert.False(ShellLinkVtableInterop.TryReadLongExecutableLink(
+            link, target[..259], out _, out _, out _));
+        Assert.False(ShellLinkVtableInterop.TryReadLongExecutableLink(
+            link, target + ".exe", out _, out _, out _));
+    }
+
+    [Theory]
+    [InlineData("marked-link")]
+    [InlineData("marked-executable")]
+    [InlineData("runas")]
+    [InlineData("environment")]
+    [InlineData("virtual")]
+    [InlineData("wrong-target")]
+    public void LongShortcut_LeavesSpecialLinksAndAttachmentsToTheShell(string kind)
+    {
+        string target = Path.Combine(DirectoryOfLength(248), "long application name.exe");
+        File.WriteAllBytes(target, [0]);
+        string link = CreatePidlShortcut("check.lnk", kind == "virtual" ? "shell:AppsFolder" : target);
+        if (kind is "runas" or "environment")
+        {
+            byte[] bytes = File.ReadAllBytes(link);
+            bytes[21] |= kind == "runas" ? (byte)0x20 : (byte)0x02; // RUNAS_USER / HAS_EXP_SZ
+            File.WriteAllBytes(link, bytes);
+        }
+        if (kind.StartsWith("marked-", StringComparison.Ordinal))
+        {
+            string marked = kind == "marked-link" ? link : target;
+            File.WriteAllText(marked + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n");
+        }
+        if (kind == "wrong-target")
+        {
+            target += ".exe";
+            File.WriteAllBytes(target, [0]);
+        }
+
+        Assert.Equal(LongShortcutLaunchResult.UseShell, Win32Helper.LaunchLongExecutableShortcut(link, target));
+    }
+
+    [Fact]
+    public void LongShortcut_NoUsableWorkingDirectoryAliasDoesNotLaunchInAnUnrelatedFolder()
+    {
+        string parent = DirectoryOfLength(400);
+        string target = Path.Combine(parent, "program.exe");
+        File.WriteAllBytes(target, [0]);
+        string link = CreatePidlShortcut("no-working-dir.lnk", target);
+        Assert.Empty(ShellLinkVtableInterop.TryGetShortShellPath(parent));
+        Assert.Equal(LongShortcutLaunchResult.WorkingDirectoryTooLong,
+            Win32Helper.LaunchLongExecutableShortcut(link, target));
     }
 
     private string DirectoryOfLength(int length)

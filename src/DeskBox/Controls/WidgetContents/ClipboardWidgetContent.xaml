@@ -1183,13 +1183,6 @@
                     FontWeight="SemiBold"
                     Text="{x:Bind ViewModel.EmptyStateTitle, Mode=OneWay}"
                     TextAlignment="Center" />
-                <TextBlock
-                    HorizontalAlignment="Center"
-                    FontSize="{x:Bind ViewModel.SecondaryTextSize, Mode=OneWay}"
-                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                    Text="{x:Bind ViewModel.EmptyStateSubtitle, Mode=OneWay}"
-                    TextAlignment="Center"
-                    TextWrapping="Wrap" />
             </StackPanel>
         </Grid>
 

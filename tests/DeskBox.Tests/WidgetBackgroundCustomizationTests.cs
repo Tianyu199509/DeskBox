@@ -242,11 +242,13 @@ public sealed class WidgetBackgroundCustomizationTests : IDisposable
     [Fact]
     public void TheWidgetMenu_ExposesTheBackgroundCustomizer()
     {
-        Assert.Contains(
-            "Widget.CustomBackground.MenuLabel",
-            File.ReadAllText(TestPaths.FromRepository(
-                "src/DeskBox/Views/ContentWidgetWindow.Commands.cs")),
-            StringComparison.Ordinal);
+        string commands = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Views/ContentWidgetWindow.Commands.cs"));
+        string panel = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Views/ContentWidgetWindow.AppearancePanel.cs"));
+        Assert.Contains("BuildAppearancePanel(", commands, StringComparison.Ordinal);
+        Assert.Contains("QuickSettings.Background", panel, StringComparison.Ordinal);
+        Assert.Contains("BuildWidgetBackgroundCustomizer(flyout,", panel, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -289,10 +291,10 @@ public sealed class WidgetBackgroundCustomizationTests : IDisposable
     {
         string manager = File.ReadAllText(TestPaths.FromRepository(
             "src/DeskBox/Services/WidgetManager.cs"));
-        Assert.Contains(
-            "DeleteWidgetAssets",
-            manager,
-            StringComparison.Ordinal);
+        string storage = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Services/WidgetManager.Storage.cs"));
+        Assert.Contains("await RemoveWidgetArtifactsAsync(widgetId);", manager, StringComparison.Ordinal);
+        Assert.Contains("WidgetTitleIconAssetStore.Current.DeleteWidgetAssets(widgetId)", storage, StringComparison.Ordinal);
     }
 
     [Fact]

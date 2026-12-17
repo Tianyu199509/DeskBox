@@ -49,30 +49,12 @@ internal static class WidgetSnapCalculator
         engageThreshold = Math.Max(0, engageThreshold);
         releaseThreshold = Math.Max(engageThreshold, releaseThreshold);
 
-        WidgetSnapMatch? horizontal = ResolveStickyMoveMatch(
-            proposedBounds.X,
-            releaseThreshold,
-            stickyHorizontal,
-            horizontal: true) ??
-            ResolveBestMoveMatch(
-                proposedBounds,
-                targets,
-                workArea,
-                spacing,
-                engageThreshold,
-                horizontal: true);
-        WidgetSnapMatch? vertical = ResolveStickyMoveMatch(
-            proposedBounds.Y,
-            releaseThreshold,
-            stickyVertical,
-            horizontal: false) ??
-            ResolveBestMoveMatch(
-                proposedBounds,
-                targets,
-                workArea,
-                spacing,
-                engageThreshold,
-                horizontal: false);
+        WidgetSnapMatch? horizontal = ResolveMoveAxis(
+            proposedBounds, targets, workArea, spacing, engageThreshold, releaseThreshold,
+            stickyHorizontal, horizontal: true);
+        WidgetSnapMatch? vertical = ResolveMoveAxis(
+            proposedBounds, targets, workArea, spacing, engageThreshold, releaseThreshold,
+            stickyVertical, horizontal: false);
 
         return new WidgetMoveSnapResult(
             new RectInt32(
@@ -90,7 +72,9 @@ internal static class WidgetSnapCalculator
         IReadOnlyList<WidgetSnapTarget> targets,
         RectInt32? workArea,
         int spacing,
-        int threshold)
+        int threshold,
+        int? minimumSize = null,
+        int? maximumSize = null)
     {
         spacing = Math.Max(0, spacing);
         threshold = Math.Max(0, threshold);
@@ -100,65 +84,63 @@ internal static class WidgetSnapCalculator
             targets,
             workArea,
             spacing,
+            workAreaInset: spacing,
             sourceEdge,
             threshold,
             ref best);
-        return best?.Match;
+        if (best is not { Match: var match })
+        {
+            return null;
+        }
+
+        // The opposite edge stays anchored. Only highlight a position the
+        // actual window can reach without violating the resize limits.
+        int size = sourceEdge switch
+        {
+            WidgetSnapEdge.Left => proposedBounds.X + proposedBounds.Width - match.Coordinate,
+            WidgetSnapEdge.Right => match.Coordinate - proposedBounds.X,
+            WidgetSnapEdge.Top => proposedBounds.Y + proposedBounds.Height - match.Coordinate,
+            WidgetSnapEdge.Bottom => match.Coordinate - proposedBounds.Y,
+            _ => 0
+        };
+        return size >= (minimumSize ?? 1) && size <= (maximumSize ?? int.MaxValue) ? match : null;
     }
 
-    private static WidgetSnapMatch? ResolveBestMoveMatch(
+    private static WidgetSnapMatch? ResolveMoveAxis(
         RectInt32 source,
         IReadOnlyList<WidgetSnapTarget> targets,
         RectInt32? workArea,
         int spacing,
-        int threshold,
+        int engageThreshold,
+        int releaseThreshold,
+        WidgetSnapMatch? sticky,
         bool horizontal)
     {
-        SnapCandidate? best = null;
-        if (horizontal)
+        // Leave room on both sides when a widget nearly fills the work area.
+        int inset = 0;
+        if (workArea is { } area)
         {
-            EvaluateEdgeCandidates(
-                source,
-                targets,
-                workArea,
-                spacing,
-                WidgetSnapEdge.Left,
-                threshold,
-                ref best);
-            EvaluateEdgeCandidates(
-                source,
-                targets,
-                workArea,
-                spacing,
-                WidgetSnapEdge.Right,
-                threshold,
-                ref best);
-        }
-        else
-        {
-            EvaluateEdgeCandidates(
-                source,
-                targets,
-                workArea,
-                spacing,
-                WidgetSnapEdge.Top,
-                threshold,
-                ref best);
-            EvaluateEdgeCandidates(
-                source,
-                targets,
-                workArea,
-                spacing,
-                WidgetSnapEdge.Bottom,
-                threshold,
-                ref best);
+            int slack = horizontal ? area.Width - source.Width : area.Height - source.Height;
+            inset = Math.Clamp(slack / 2, 0, spacing);
         }
 
+        if (ResolveStickyMoveMatch(source, workArea, inset, releaseThreshold, sticky, horizontal) is { } held)
+        {
+            return held;
+        }
+
+        SnapCandidate? best = null;
+        EvaluateEdgeCandidates(source, targets, workArea, spacing, inset,
+            horizontal ? WidgetSnapEdge.Left : WidgetSnapEdge.Top, engageThreshold, ref best);
+        EvaluateEdgeCandidates(source, targets, workArea, spacing, inset,
+            horizontal ? WidgetSnapEdge.Right : WidgetSnapEdge.Bottom, engageThreshold, ref best);
         return best?.Match;
     }
 
     private static WidgetSnapMatch? ResolveStickyMoveMatch(
-        int proposedOrigin,
+        RectInt32 source,
+        RectInt32? workArea,
+        int workAreaInset,
         int releaseThreshold,
         WidgetSnapMatch? sticky,
         bool horizontal)
@@ -169,6 +151,19 @@ internal static class WidgetSnapCalculator
             return null;
         }
 
+        if (match.TargetWindowHandle == IntPtr.Zero)
+        {
+            if (workArea is not { } area)
+            {
+                return null;
+            }
+
+            var current = CreateWorkAreaCandidate(source, area, match.SourceEdge, workAreaInset).Match;
+            return current.Coordinate == match.Coordinate && current.Delta <= releaseThreshold
+                ? current : null;
+        }
+
+        int proposedOrigin = horizontal ? source.X : source.Y;
         int delta = Math.Abs(proposedOrigin - match.ResolvedOrigin);
         return delta <= releaseThreshold
             ? match with { Delta = delta }
@@ -180,6 +175,7 @@ internal static class WidgetSnapCalculator
         IReadOnlyList<WidgetSnapTarget> targets,
         RectInt32? workArea,
         int spacing,
+        int workAreaInset,
         WidgetSnapEdge sourceEdge,
         int threshold,
         ref SnapCandidate? best)
@@ -198,7 +194,7 @@ internal static class WidgetSnapCalculator
         if (workArea is { } area)
         {
             ConsiderCandidate(
-                CreateWorkAreaCandidate(source, area, sourceEdge),
+                CreateWorkAreaCandidate(source, area, sourceEdge, workAreaInset),
                 threshold,
                 ref best);
         }
@@ -323,26 +319,27 @@ internal static class WidgetSnapCalculator
     private static SnapCandidate CreateWorkAreaCandidate(
         RectInt32 source,
         RectInt32 workArea,
-        WidgetSnapEdge sourceEdge)
+        WidgetSnapEdge sourceEdge,
+        int inset)
     {
-        int coordinate = sourceEdge switch
-        {
-            WidgetSnapEdge.Left => workArea.X,
-            WidgetSnapEdge.Right => workArea.X + workArea.Width,
-            WidgetSnapEdge.Top => workArea.Y,
-            WidgetSnapEdge.Bottom => workArea.Y + workArea.Height,
-            _ => 0
-        };
+        int boundary = GetEdgeCoordinate(workArea, sourceEdge);
+        int direction = sourceEdge is WidgetSnapEdge.Left or WidgetSnapEdge.Top ? 1 : -1;
+        int coordinate = boundary + direction * inset;
+        // The whole margin is a snap target. Dragging all the way to the physical
+        // edge must not release the guide when the gap exceeds the snap threshold.
+        int distanceInside = (GetEdgeCoordinate(source, sourceEdge) - boundary) * direction;
+        int delta = Math.Max(-distanceInside, distanceInside - inset);
         return CreateCandidate(
             source,
             sourceEdge,
             sourceEdge,
             coordinate,
             IntPtr.Zero,
-            usesSpacing: false,
+            usesSpacing: inset > 0,
             priority: 0,
             perpendicularGap: 0,
-            perpendicularCenterDistance: 0);
+            perpendicularCenterDistance: 0,
+            distanceToTarget: Math.Max(0, delta));
     }
 
     private static SnapCandidate CreateCandidate(
@@ -354,9 +351,9 @@ internal static class WidgetSnapCalculator
         bool usesSpacing,
         int priority,
         int perpendicularGap,
-        int perpendicularCenterDistance)
+        int perpendicularCenterDistance,
+        int? distanceToTarget = null)
     {
-        int currentCoordinate = GetEdgeCoordinate(source, sourceEdge);
         int resolvedOrigin = sourceEdge switch
         {
             WidgetSnapEdge.Left => coordinate,
@@ -365,7 +362,7 @@ internal static class WidgetSnapCalculator
             WidgetSnapEdge.Bottom => coordinate - source.Height,
             _ => 0
         };
-        int delta = Math.Abs(currentCoordinate - coordinate);
+        int delta = distanceToTarget ?? Math.Abs(GetEdgeCoordinate(source, sourceEdge) - coordinate);
         return new SnapCandidate(
             new WidgetSnapMatch(
                 sourceEdge,

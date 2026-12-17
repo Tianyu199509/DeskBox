@@ -72,7 +72,12 @@ public sealed record CustomWidgetSettingDefinition(
     IReadOnlyList<CustomWidgetOptionSpec> Options,
     string? Accept = null,
     string? Placeholder = null,
-    string Description = "");
+    string Description = "")
+{
+    public double? Minimum { get; init; }
+    public double? Maximum { get; init; }
+    public double? Step { get; init; }
+}
 
 public sealed record CustomWidgetGradientStopSpec(
     double Offset,
@@ -119,7 +124,15 @@ public sealed record CustomWidgetTableColumnSpec(
     string Width = "*",
     string Align = "left",
     string? Color = null,
-    string? Format = null);
+    string? Format = null)
+{
+    public string CellType { get; init; } = "text";
+    public bool Editable { get; init; }
+    public int Priority { get; init; }
+    public string? Aggregate { get; init; }
+    public IReadOnlyList<string> Choices { get; init; } = [];
+    public bool Numeric => CellType is "currency" or "number" or "percent" or "progress";
+}
 
 public sealed record CustomWidgetChartSeriesSpec(
     string Name,
@@ -247,7 +260,12 @@ public sealed record CustomWidgetActionSpec(
 
 public sealed record CustomWidgetScriptSpec(
     string Entry = "logic.js",
-    int TickIntervalMs = 0);
+    int TickIntervalMs = 0)
+{
+    // Opt-in for newly authored widgets. Existing packages keep string-valued events.
+    public bool TypedEvents { get; init; }
+    public bool VisualTick { get; init; }
+}
 
 public sealed record CustomWidgetCapsuleActionSpec(
     string Icon = "\uE710",
@@ -280,9 +298,13 @@ public sealed record CustomWidgetNodeSpec
     public string NodePath { get; init; } = "$.view";
     public string? Id { get; init; }
     public string? When { get; init; }
+    public string? EnabledWhen { get; init; }
 
     // Layout & Free Raw Styling properties
     public string Orientation { get; init; } = "vertical";
+    /// <summary>Opt-in breakpoint in container DIPs. Zero leaves the original layout intact.</summary>
+    public double CollapseBelow { get; init; }
+    internal bool MeasureIntrinsicRow { get; init; }
     public double? Flex { get; init; }
     public double Spacing { get; init; } = 8;
     public bool HasExplicitSpacing { get; init; }
@@ -335,11 +357,13 @@ public sealed record CustomWidgetNodeSpec
     public string? Placeholder { get; init; }
     public string? Value { get; init; }
     public string? Bind { get; init; }
+    public string? BindEnd { get; init; }
     public string? Icon { get; init; }
     public string? Tooltip { get; init; }
     public string Style { get; init; } = "body";
     public string Color { get; init; } = "default";
     public string Variant { get; init; } = "standard";
+    internal bool HasExplicitVariant { get; init; }
     public int MaxLines { get; init; }
     public bool Strikethrough { get; init; }
     public bool AnimateChange { get; init; }
@@ -416,6 +440,10 @@ public sealed record CustomWidgetNodeSpec
     public string? PinTrailingGroup { get; init; }
 
     // Table properties
+    public bool TableSearchable { get; init; }
+    public bool TableAllowAdd { get; init; }
+    public bool TableAllowImport { get; init; }
+    public int TablePageSize { get; init; }
     public IReadOnlyList<CustomWidgetTableColumnSpec> TableColumns { get; init; } = [];
     public bool ShowHeader { get; init; } = true;
     public bool Striped { get; init; }
@@ -664,10 +692,21 @@ public sealed record CustomWidgetManifest
     public string? UpdatedAtUtc { get; init; }
     public IReadOnlyList<string> Tags { get; init; } = [];
     public IReadOnlyList<string> Capabilities { get; init; } = [];
+
+    // Templates use capability IDs, while older authored manifests may use the action name
+    // or just declare the action. This check controls guidance only, never permissions.
+    internal bool UsesAiService() =>
+        Capabilities.Any(static id => string.Equals(id, "ai-run", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(id, "ai.run", StringComparison.OrdinalIgnoreCase)) ||
+        EnumerateAllActions().Any(static action => string.Equals(action.Type, "ai.run", StringComparison.OrdinalIgnoreCase));
+
     public CustomWidgetSizeSpec MinSize { get; init; } = new(
         (int)DeskBox.Services.SettingsService.MinWidgetWidth,
         (int)DeskBox.Services.SettingsService.MinWidgetHeight);
     public CustomWidgetSizeSpec DefaultSize { get; init; } = new(360, 460);
+    public CustomWidgetDesign Design { get; init; } = CustomWidgetDesign.Default;
+    internal IReadOnlyDictionary<string,WidgetComponentOrigin>? ComponentOrigins { get; init; }
+    internal DeskBox.Services.WidgetComputedPlan FormulaPlan { get; init; } = DeskBox.Services.WidgetComputedPlan.Empty;
     public CustomWidgetAutoSizeSpec AutoSize { get; init; } = CustomWidgetAutoSizeSpec.None;
     public IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> I18n { get; init; } = EmptyI18nCatalog;
     public string? I18nBaseLocale { get; init; }

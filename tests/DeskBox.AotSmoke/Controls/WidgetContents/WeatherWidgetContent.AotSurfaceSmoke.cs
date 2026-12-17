@@ -46,7 +46,7 @@ public sealed partial class WeatherWidgetContent
                     StringComparison.Ordinal) &&
                 string.Equals(
                     last.SurfaceTemperatureText,
-                    expectedTemperatureText,
+                    expectedTemperatureText.Replace("°C", "°", StringComparison.Ordinal),
                     StringComparison.Ordinal) &&
                 string.Equals(
                     last.WindValueText,
@@ -78,12 +78,12 @@ public sealed partial class WeatherWidgetContent
                 "The real Weather view switch is unavailable.");
         }
 
-        WeatherViewSegmented.SelectedIndex = useWeekView ? 1 : 0;
+        SelectWeatherPage(useWeekView ? 1 : 0);
         await Task.Yield();
-        if (_viewModel.IsWeekView != useWeekView)
+        if (_viewModel.IsWeekView != useWeekView || WeatherPageLabel.Text != _viewModel.SelectedPageLabel)
         {
             throw new InvalidOperationException(
-                "The real Weather segmented control did not update the view model.");
+                "The weather page selection did not update both the model and button.");
         }
     }
 
@@ -121,7 +121,7 @@ public sealed partial class WeatherWidgetContent
                     StringComparison.Ordinal) &&
                 string.Equals(
                     last.SurfaceTemperatureText,
-                    expectedTemperatureText,
+                    expectedTemperatureText.Replace("°C", "°", StringComparison.Ordinal),
                     StringComparison.Ordinal) &&
                 !string.IsNullOrWhiteSpace(last.CurrentDescription) &&
                 string.Equals(
@@ -213,7 +213,7 @@ public sealed partial class WeatherWidgetContent
             _viewModel.HasData,
             _viewModel.LayoutMode,
             _viewModel.IsWeekView,
-            WeatherViewSegmented.SelectedIndex,
+            WeatherPageLabel.Text == _viewModel.SelectedPageLabel ? SelectedWeatherPage : -1,
             RichBackdrop.Visibility == Visibility.Visible,
             RichBackdropTop.Color.ToString(),
             RichBackdropBottom.Color.ToString(),

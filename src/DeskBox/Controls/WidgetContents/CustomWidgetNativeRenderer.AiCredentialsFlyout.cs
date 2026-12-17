@@ -12,7 +12,7 @@ public sealed partial class CustomWidgetNativeRenderer
 {
     internal static bool NeedsGlobalAiSetupBanner(CustomWidgetViewModel viewModel)
     {
-        if (!viewModel.Manifest.Capabilities.Contains("ai.run", StringComparer.OrdinalIgnoreCase)) return false;
+        if (!viewModel.UsesAiService) return false;
         using var runtime = viewModel.AcquireAiRuntime();
         return !runtime.Service.HasAnyConfiguredProvider();
     }
@@ -84,69 +84,60 @@ public sealed partial class CustomWidgetNativeRenderer
         };
     }
 
+    private bool _inlineAiNotice;
+    private bool _aiActionsOnly;
+    private string? _aiFailure;
+
+    internal static string? AiFailure(CustomWidgetViewModel vm) =>
+        vm.UsesAiService &&
+        vm.State.TryGetValue("aiStatus", out var status) && status == "error" &&
+        vm.State.TryGetValue("aiError", out var error) && !string.IsNullOrWhiteSpace(error)
+            ? error : null;
+
     private FrameworkElement BuildGlobalAiSetupBanner(string? cultureName)
     {
-        string bannerCulture = cultureName ?? _viewModel.ActiveCultureName;
-        string aiHeader = LocalizationService.TranslateForCulture(bannerCulture, "Settings.AiSettings.EntryCard.Header");
-        string promptText = LocalizationService.FormatForCulture(
-            bannerCulture,
-            "CustomWidget.Secret.BannerRequiredFormat",
-            aiHeader);
-
-        var row = new Grid { ColumnSpacing = 8 };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        var aiIcon = new FontIcon
+        string culture = cultureName ?? _viewModel.ActiveCultureName;
+        if (_aiActionsOnly) return BuildAiRecoveryActions(culture);
+        return new InfoBar
         {
-            Glyph = "\uE945",
-            FontSize = 13,
-            Foreground = ResolveSemanticBrush("warning"),
-            VerticalAlignment = VerticalAlignment.Center
+            IsOpen = true,
+            IsClosable = false,
+            Severity = InfoBarSeverity.Warning,
+            Message = _aiFailure ?? AiServiceFeedback.Text("Missing", culture),
+            Content = BuildAiRecoveryActions(culture),
+            CornerRadius = CornerMedium
         };
-        Grid.SetColumn(aiIcon, 0);
-        row.Children.Add(aiIcon);
+    }
 
-        var tb = new TextBlock
+    private FrameworkElement BuildAiRecoveryActions(string culture)
+    {
+        var actions = new CustomWidgetWrapPanel
         {
-            Text = promptText,
-            FontSize = CaptionFontSize,
-            Foreground = ResolveForegroundBrush("default"),
-            VerticalAlignment = VerticalAlignment.Center,
-            TextTrimming = TextTrimming.CharacterEllipsis
+            HorizontalSpacing = 6, VerticalSpacing = 5, Margin = new Thickness(0, 0, 0, 10)
         };
-        Grid.SetColumn(tb, 1);
-        row.Children.Add(tb);
+        Button Action(string label) => new()
+        {
+            Content = label, FontSize = CaptionFontSize, MinHeight = 24,
+            Padding = new Thickness(8, 3, 8, 3), CornerRadius = CornerSmall
+        };
+        var configure = Action(LocalizationService.TranslateForCulture(culture, "Settings.Nav.AiSettings"));
+        StyleAccentCommitButton(configure);
+        configure.Click += (_, _) => SettingsNavigationRequested?.Invoke("AiSettings");
+        actions.Children.Add(configure);
 
-        var configBtn = new Button
+        if (_aiFailure is not null && !NeedsGlobalAiSetupBanner(_viewModel) && _viewModel.PreviewRuntime is null)
         {
-            Content = LocalizationService.TranslateForCulture(bannerCulture, "CustomWidget.Workshop.Composer.QuickSetupApi"),
-            FontSize = CaptionFontSize,
-            Padding = new Thickness(10, 3, 10, 3),
-            MinHeight = 24,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        StyleAccentCommitButton(configBtn);
-        configBtn.CornerRadius = CornerSmall;
-        configBtn.Click += (_, _) =>
-        {
-            SettingsNavigationRequested?.Invoke("AiSettings");
-        };
-        Grid.SetColumn(configBtn, 2);
-        row.Children.Add(configBtn);
-
-        return new Border
-        {
-            Padding = new Thickness(10, 6, 8, 6),
-            CornerRadius = CornerMedium,
-            Background = GetOrCreateSolidBrush(
-                IsDark ? Color.FromArgb(36, 245, 158, 11) : Color.FromArgb(26, 245, 158, 11)),
-            BorderThickness = new Thickness(1),
-            BorderBrush = GetOrCreateSolidBrush(
-                IsDark ? Color.FromArgb(90, 251, 191, 36) : Color.FromArgb(80, 217, 119, 6)),
-            Child = row
-        };
+            var check = Action(LocalizationService.TranslateForCulture(culture, "CustomWidget.AiConfig.TestConnection"));
+            check.Click += async (_, _) =>
+            {
+                check.IsEnabled = false;
+                try { await _viewModel.RecheckAiServiceAsync(); }
+                catch (Exception ex) { App.Log($"[WidgetAI] Connection check failed ({ex.GetType().Name})."); }
+                finally { check.IsEnabled = true; }
+            };
+            actions.Children.Add(check);
+        }
+        return actions;
     }
 
     public static void ShowSecretSettingsPopover(

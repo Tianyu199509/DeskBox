@@ -402,9 +402,10 @@ public sealed class WidgetSurfaceLayoutUndoTests : IDisposable
         string commitReorder = SliceBetween(
             surfaceSource,
             "private void CommitSurfaceReorder(",
-            "private void ApplyDropVisual(");
+            "\n    }");
         Assert.Contains("BeginInteractiveLayoutUndoBatch(", commitReorder, StringComparison.Ordinal);
         Assert.Contains("CommitInteractiveLayoutUndoBatch(", commitReorder, StringComparison.Ordinal);
+        Assert.Contains("RevertAndClearInteractiveLayoutUndoBatch(", commitReorder, StringComparison.Ordinal);
 
         string itemVisualsSource = File.ReadAllText(
             TestPaths.FromRepository("src/DeskBox/Controls/WidgetContents/FileSurfaceContent.ItemVisuals.cs"));

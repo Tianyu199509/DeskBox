@@ -9,6 +9,7 @@ namespace DeskBox.Contracts;
 /// </summary>
 public static class PerformanceOptionKinds
 {
+    public const string ModeResponsive = "Responsive";
     public const string ModeBalanced = "Balanced";
     public const string ModeResourceSaver = "ResourceSaver";
     public const string ModeCustom = "Custom";
@@ -47,9 +48,11 @@ public static class PerformanceOptionKinds
     public static string NormalizeMode(string? mode) =>
         string.Equals(mode, ModeResourceSaver, StringComparison.OrdinalIgnoreCase)
             ? ModeResourceSaver
-            : string.Equals(mode, ModeCustom, StringComparison.OrdinalIgnoreCase)
-                ? ModeCustom
-                : ModeBalanced;
+            : string.Equals(mode, ModeResponsive, StringComparison.OrdinalIgnoreCase)
+                ? ModeResponsive
+                : string.Equals(mode, ModeCustom, StringComparison.OrdinalIgnoreCase)
+                    ? ModeCustom
+                    : ModeBalanced;
 
     public static string NormalizeCacheBudget(string? cacheBudget) =>
         string.Equals(cacheBudget, CacheBudgetSmall, StringComparison.OrdinalIgnoreCase)

@@ -608,6 +608,7 @@ public sealed partial class WidgetManager
         return string.Join(
             '|',
             settings.WidgetCompactContentMode,
+            WidgetCompactBoundsCalculator.EffectiveHeight(settings.WidgetShell),
             settings.WidgetCompactHideSensitiveContent,
             widthMode,
             candidateWidths);
@@ -813,6 +814,7 @@ public sealed partial class WidgetManager
                 SettingsService.NormalizeWidgetCompactWidthMode(
                     _settingsService.Settings.WidgetCompactWidthMode) ==
                 SettingsService.WidgetCompactWidthModeAligned,
+            compactHeight: WidgetCompactBoundsCalculator.EffectiveHeight(_settingsService.Settings.WidgetShell),
             heightContentMode: _settingsService.Settings.WidgetCompactContentMode);
     }
 

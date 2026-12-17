@@ -66,7 +66,7 @@ public enum SettingsChangeKind
 /// </summary>
 public sealed class SettingsService
 {
-    public const double DefaultWidgetOpacity = 0.80;
+    public const double DefaultWidgetOpacity = Contracts.WidgetMaterialKinds.DefaultOpacity;
     public const double MinWidgetOpacity = 0.0;
     public const double MaxWidgetOpacity = 1.0;
     public const double DefaultWidgetMaterialIntensity = 0.65;
@@ -307,7 +307,7 @@ public sealed class SettingsService
     public const double MinWidgetHeight = 25;
     public const double DefaultIconSize = 30;
     public const double MinIconSize = 24;
-    public const double MaxIconSize = 56;
+    public const double MaxIconSize = 96;
     public const double DefaultTextSize = 11.5;
     public const double MinTextSize = QuickCaptureOptionKinds.MinTextSize;
     public const double MaxTextSize = QuickCaptureOptionKinds.MaxTextSize;
@@ -400,6 +400,7 @@ public const int DefaultSearchMaxResults = 100;
                 [nameof(AppSettings.Language)] = DefaultPreferencePreservationReason.UserChoice,
                 [nameof(AppSettings.AutoStart)] = DefaultPreferencePreservationReason.SystemIntegration,
                 [nameof(AppSettings.AutoStartDefaultApplied)] = DefaultPreferencePreservationReason.SystemIntegration,
+                [nameof(AppSettings.AutoStartPreference)] = DefaultPreferencePreservationReason.SystemIntegration,
                 [nameof(AppSettings.AutoStartMode)] = DefaultPreferencePreservationReason.SystemIntegration,
                 [nameof(AppSettings.FeatureWidgetEnabledStates)] = DefaultPreferencePreservationReason.UserChoice,
                 [nameof(AppSettings.QuickCaptureEnabled)] = DefaultPreferencePreservationReason.UserChoice,
@@ -586,6 +587,7 @@ public const int DefaultSearchMaxResults = 100;
         // Schema-v10 background fields reset through the slice so the
         // facade-access ratchet stays untouched.
         WidgetShellSettingsSlice backgroundShell = settings.WidgetShell;
+        backgroundShell.WidgetMicaSource = null;
         backgroundShell.WidgetBackgroundMode = null;
         backgroundShell.WidgetBackgroundUnifiedImage = null;
         backgroundShell.WidgetBackgroundPanoramaImage = null;
@@ -630,6 +632,13 @@ public const int DefaultSearchMaxResults = 100;
         settings.WidgetCompactCollapseDelayMs = SensitiveWidgetCompactCollapseDelayMs;
         settings.WidgetCompactMediaCornerMode = WidgetCompactMediaCornerFollowWidget;
         settings.WidgetTitleIconMode = WidgetTitleIconModeColor;
+        settings.WidgetShell.WidgetTitleAlignment = "Left";
+        settings.WidgetShell.WidgetTitleFontSize = 0;
+        settings.WidgetShell.WidgetTitleOpacity = 1;
+        settings.WidgetShell.WidgetCompactHeight = 0;
+        settings.WidgetShell.WidgetCompactHeightIsCustom = false;
+        settings.WidgetShell.WidgetCompactCustomHeight = 0;
+        settings.WidgetShell.FileGridSnapEnabled = false;
         settings.WidgetOpacity = DefaultWidgetOpacity;
         settings.IconSize = DefaultIconSize;
         settings.TextSize = DefaultTextSize;
@@ -637,6 +646,7 @@ public const int DefaultSearchMaxResults = 100;
         settings.LayoutDensity = LayoutDensityStandard;
         settings.HorizontalSpacingScale = DefaultHorizontalSpacingScale;
         settings.VerticalSpacingScale = DefaultVerticalSpacingScale;
+        settings.FileWidget.FileIconProfile = null;
         settings.FileNameWidthScale = DefaultFileNameWidthScale;
         settings.FileNameLineCount = DefaultFileNameLineCount;
         settings.ShowFileExtensions = false;
@@ -686,6 +696,12 @@ public const int DefaultSearchMaxResults = 100;
         settings.TodoDefaultReminderOffsetMinutes = DefaultTodoReminderOffsetMinutes;
         settings.Todo.TodoAllDayReminderEnabled = true;
         settings.Todo.TodoAllDayReminderTimeMinutes = DefaultTodoAllDayReminderTimeMinutes;
+        settings.Todo.TodoRecognizeTime = true;
+        settings.Todo.TodoMorningMinutes = 540;
+        settings.Todo.TodoNoonMinutes = 720;
+        settings.Todo.TodoAfternoonMinutes = 900;
+        settings.Todo.TodoEveningMinutes = 1200;
+        settings.Todo.TodoBedtimeMinutes = 1320;
         settings.TodoUseWideDetailPane = true;
         settings.TodoLayoutMode = TodoLayoutModeAuto;
         settings.TodoAutoSelectFirstInWideLayout = true;
@@ -697,6 +713,8 @@ public const int DefaultSearchMaxResults = 100;
         settings.Music.MusicShowCapsuleLyrics = true;
         settings.Music.MusicSpectrumStyle = MusicSpectrumStyleAuto;
         settings.Music.MusicSpectrumLiveAudioCapture = false;
+settings.Weather.WeatherPlaces = [];
+settings.Weather.WeatherDefaultPlaceId = string.Empty;
 settings.WeatherAutoLocation = true;
 settings.WeatherCityName = string.Empty;
 settings.WeatherLatitude = 0;
@@ -705,7 +723,7 @@ settings.WeatherTemperatureUnit = WeatherTemperatureUnitCelsius;
 settings.WeatherWindSpeedUnit = WeatherWindSpeedUnitKmh;
 settings.WeatherDefaultView = WeatherDefaultViewToday;
 settings.WeatherSkin = WeatherSkinStandard;
-settings.WeatherIconStyle = WeatherIconStyleFluent;
+settings.WeatherIconStyle = WeatherOptionKinds.DefaultIconStyle;
 settings.WeatherDataSource = WeatherDataSourceMsn;
 settings.WeatherShowForecast = true;
 settings.WeatherShowSunrise = true;
@@ -725,6 +743,7 @@ settings.WeatherRefreshIntervalMinutes = 60;
         settings.Search.SearchFileIndexProvider = SearchSettingsSlice.DefaultFileIndexProvider;
         settings.SearchEverythingAdvancedSyntaxEnabled = false;
         settings.SearchShowRecommendations = true;
+        settings.Search.SearchShowResumeBubble = true;
         settings.SearchMaxResults = DefaultSearchMaxResults;
         settings.SearchDefaultTab = "all";
         settings.SearchSaveHistory = true;
@@ -779,10 +798,13 @@ settings.WeatherRefreshIntervalMinutes = 60;
         settings.GlobalHotkeyModifiers = DefaultGlobalHotkeyModifiers;
         settings.GlobalHotkeyKey = DefaultGlobalHotkeyKey;
         settings.DesktopDoubleClickEnabled = false;
-        settings.Core.EnableShellContextMenu = true;
+        settings.Core.EnableShellContextMenu = !AppDistributionService.Current.IsMicrosoftStore;
         settings.DoubleClickToOpen = true;
         settings.FileWidgetFolderOpenBehavior = FileWidgetFolderOpenBehaviorNames.Explorer;
         settings.FileItemSystemContextMenuEnabled = false;
+        settings.FileWidget.FileMenuToolbarLayout = FileMenuPreferences.Labels;
+        settings.FileWidget.FileMenuEntries = [];
+        settings.FileWidget.FileMenuArchiveTool = ArchiveToolIds.Auto;
         settings.HideShortcutArrowOverlay = true;
         settings.ResizeSnapEnabled = true;
         settings.WidgetSnapSpacing = DefaultWidgetSnapSpacing;
@@ -1518,6 +1540,8 @@ settings.FocusClickedWidgetOnRaise = false;
         parsed.DesktopOrganization.DesktopOrganizationRules is null ||
         parsed.WidgetShell.WidgetCapsuleBarOrder is null ||
         parsed.WidgetShell.WidgetCapsuleFreePlacements is null ||
+        parsed.Weather.WeatherPlaces is null ||
+        parsed.Weather.WeatherPlaces.Any(place => place is null) ||
         parsed.Clipboard.ClipboardExcludedApps is null;
 
     public static void ApplyDefaultClipboardPreferences(
@@ -1605,6 +1629,7 @@ settings.FocusClickedWidgetOnRaise = false;
             return false;
         }
 
+        WeatherPlaceBook.Normalize(parsed.Weather);
         AppSettings before;
         bool appearanceOrAnimationOnly;
         lock (_lock)
@@ -2395,6 +2420,7 @@ settings.FocusClickedWidgetOnRaise = false;
         parsed.HasResolvedInitialFileWidgetSetup = before.HasResolvedInitialFileWidgetSetup;
         parsed.Core.AutoStart = before.Core.AutoStart;
         parsed.Core.AutoStartMode = before.Core.AutoStartMode;
+        parsed.Core.AutoStartPreference = before.Core.AutoStartPreference;
         parsed.Core.AutoStartDefaultApplied = before.Core.AutoStartDefaultApplied;
         parsed.FullyElevatedNoticeAcknowledgedUtcTicks = before.FullyElevatedNoticeAcknowledgedUtcTicks;
         parsed.HasCompletedOnboarding = before.HasCompletedOnboarding;
@@ -2710,6 +2736,12 @@ settings.FocusClickedWidgetOnRaise = false;
         }
 
         changed |= WidgetForegroundSettings.NormalizeGlobal(settings);
+        var widgetShell = settings.WidgetShell;
+        if (MicaSourceKinds.Stored(widgetShell.WidgetMicaSource) != widgetShell.WidgetMicaSource)
+        {
+            widgetShell.WidgetMicaSource = null;
+            changed = true;
+        }
         changed |= WidgetBackgroundCustomization.NormalizeGlobal(settings);
 
         if (settings.WidgetBorderColorMode is not (
@@ -3023,6 +3055,7 @@ settings.FocusClickedWidgetOnRaise = false;
             changed = true;
         }
 
+        changed |= WidgetTitleStyle.Normalize(settings.WidgetShell);
         string normalizedTitleIconMode = NormalizeWidgetTitleIconModeSetting(settings.WidgetTitleIconMode);
         if (!string.Equals(settings.WidgetTitleIconMode, normalizedTitleIconMode, StringComparison.Ordinal))
         {
@@ -3118,6 +3151,7 @@ settings.FocusClickedWidgetOnRaise = false;
             changed = true;
         }
 
+        changed |= FileIconProfileMigration.Normalize(settings);
         string resolvedLayoutDensity = settings.LayoutDensity == LayoutDensityCustom
             ? LayoutDensityCustom
             : ResolveLayoutDensityPreset(settings);
@@ -3175,19 +3209,11 @@ settings.FocusClickedWidgetOnRaise = false;
             : defaultValue;
     }
 
-    public static double NormalizeIconSize(double value)
-    {
-        return double.IsFinite(value)
-            ? Math.Clamp(value, MinIconSize, MaxIconSize)
-            : DefaultIconSize;
-    }
+    public static double NormalizeIconSize(double value) =>
+        NormalizeScale(value, DefaultIconSize, MinIconSize, MaxIconSize);
 
-    public static double NormalizeTextSize(double value)
-    {
-        return double.IsFinite(value)
-            ? Math.Clamp(value, MinTextSize, MaxTextSize)
-            : DefaultTextSize;
-    }
+    public static double NormalizeTextSize(double value) =>
+        NormalizeScale(value, DefaultTextSize, MinTextSize, MaxTextSize);
 
     private static bool NormalizeOptionalTextSize(double value, Action<double> assign)
     {
@@ -3246,6 +3272,11 @@ settings.FocusClickedWidgetOnRaise = false;
             return;
         }
 
+        if (Contracts.LayoutDensityKinds.IsDesktop(preset))
+        {
+            settings.FileWidget.FileIconProfile = Contracts.FileIconProfile.FromPreset(preset);
+            return;
+        }
         settings.IconSize = values.IconSize;
         settings.TextSize = values.TextSize;
         settings.LayoutDensityScale = values.DensityScale;
@@ -3264,7 +3295,8 @@ settings.FocusClickedWidgetOnRaise = false;
             settings.LayoutDensityScale,
             settings.HorizontalSpacingScale,
             settings.VerticalSpacingScale,
-            settings.FileNameWidthScale);
+            settings.FileNameWidthScale,
+            settings.FileNameLineCount);
     }
 
     private static bool NearlyEqual(double left, double right) =>
@@ -3555,6 +3587,7 @@ settings.FocusClickedWidgetOnRaise = false;
             widget.Metadata ??= [];
             changed |= PruneWidgetFileAddedAtEntries(widget);
 
+            changed |= WidgetTitleStyle.Normalize(widget);
             if (widget.IconSizeOverride is { } iconSizeOverride)
             {
                 double normalizedIconSize = NormalizeIconSize(iconSizeOverride);
@@ -4860,7 +4893,7 @@ settings.FocusClickedWidgetOnRaise = false;
 
     internal static bool NormalizeWeatherSettings(AppSettings settings)
     {
-        bool changed = false;
+        bool changed = WeatherPlaceBook.Normalize(settings.Weather);
 
         string normalizedTempUnit = settings.WeatherTemperatureUnit is WeatherTemperatureUnitFahrenheit
             ? WeatherTemperatureUnitFahrenheit

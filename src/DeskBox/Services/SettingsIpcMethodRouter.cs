@@ -525,6 +525,16 @@ public sealed class SettingsIpcMethodRouter
                 await _widget.ClearPerWidgetBackgrounds();
                 return (true, SerializeLayout(_settings), null);
 
+            case SettingsIpcMethods.AppearanceResetWidgetBorderOverrides:
+                if (_widget is null) return unavailable(method);
+                if (SettingsIpcPayload.Decode(payload, SettingsIpcJsonContext.Default.DictionaryStringString)
+                    is not { Count: > 0 } borderOverrides)
+                {
+                    return (false, null, "missing border overrides");
+                }
+                await _widget.ResetWidgetBorderOverrides(borderOverrides);
+                return (true, SerializeLayout(_settings), null);
+
             case SettingsIpcMethods.AppearanceResetWidgetChromeOverrides:
                 if (_widget is null) return unavailable(method);
                 await _widget.ResetWidgetChromeOverrides(SettingsIpcPayload.DecodeBoolean(payload));
@@ -863,6 +873,18 @@ public sealed class SettingsIpcMethodRouter
 
             // ── App facade (batch 3c-2) ──────────────────────────────
 
+            default:
+                return await DispatchApplicationServicesAsync(method, payload, cancellationToken);
+        }
+    }
+
+    private async Task<(bool Ok, string? Payload, string? Error)> DispatchApplicationServicesAsync(
+        string method,
+        string? payload,
+        CancellationToken cancellationToken)
+    {
+        switch (method)
+        {
             case SettingsIpcMethods.AppShutdownForRestart:
                 if (_appActions is null) return unavailable(method);
                 _ = _appActions.ShutdownForRestartAsync();
@@ -1062,6 +1084,19 @@ public sealed class SettingsIpcMethodRouter
                 if (_appActions is null) return unavailable(method);
                 return (true, SettingsIpcPayload.Encode(
                     await _appActions.GetAutoStartStatusAsync(),
+                    SettingsIpcJsonContext.Default.StartupOperationResult), null);
+
+            case SettingsIpcMethods.AppSetStartupPreference:
+                if (_appActions is null || !Enum.TryParse<StartupPreference>(payload, out var startupPreference) ||
+                    !Enum.IsDefined(startupPreference)) return unavailable(method);
+                return (true, SettingsIpcPayload.Encode(
+                    await _appActions.SetStartupPreferenceAsync(startupPreference),
+                    SettingsIpcJsonContext.Default.StartupOperationResult), null);
+
+            case SettingsIpcMethods.AppSwitchAutoStartInstallation:
+                if (_appActions is null || string.IsNullOrWhiteSpace(payload)) return unavailable(method);
+                return (true, SettingsIpcPayload.Encode(
+                    await _appActions.SwitchAutoStartInstallationAsync(payload),
                     SettingsIpcJsonContext.Default.StartupOperationResult), null);
 
             case SettingsIpcMethods.AppSetAutoStartEnabled:

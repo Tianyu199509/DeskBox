@@ -70,6 +70,11 @@ public sealed class RemoteSettingsWidgetActions : ISettingsWidgetActions
             SettingsIpcMethods.AppearanceClearPerWidgetBackgrounds,
             string.Empty);
 
+    public Task ResetWidgetBorderOverrides(Dictionary<string, string> expectedModes) =>
+        SendLayoutWrite(
+            SettingsIpcMethods.AppearanceResetWidgetBorderOverrides,
+            SettingsIpcPayload.Encode(expectedModes, SettingsIpcJsonContext.Default.DictionaryStringString));
+
     public Task ResetWidgetChromeOverrides(bool interactive) =>
         SendLayoutWrite(
             SettingsIpcMethods.AppearanceResetWidgetChromeOverrides,
@@ -101,13 +106,10 @@ public sealed class RemoteSettingsWidgetActions : ISettingsWidgetActions
             // Best effort: pull the slice directly when the response carried none.
             (bool fetchOk, string? fetched, _) = await _client.RequestAsync(
                 SettingsIpcMethods.WidgetLayoutRead);
-            if (fetchOk && !string.IsNullOrEmpty(fetched) &&
-                _settingsService.ApplyExternalLayout(fetched))
-            {
-                return;
-            }
-
-            _onWriteFailure?.Invoke();
+            bool refreshed = fetchOk && !string.IsNullOrEmpty(fetched) &&
+                _settingsService.ApplyExternalLayout(fetched);
+            // Refreshing the mirror after a rejection cannot make the write succeed.
+            if (!ok || !refreshed) _onWriteFailure?.Invoke();
         }
         catch (Exception ex)
         {

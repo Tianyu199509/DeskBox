@@ -15,6 +15,48 @@
     mc:Ignorable="d">
 
     <UserControl.Resources>
+        <ItemsPanelTemplate x:Key="ExplorerTilesPanel">
+            <ItemsWrapGrid Orientation="Horizontal" Loaded="ExplorerTiles_Loaded" />
+        </ItemsPanelTemplate>
+        <!-- The button owns the 32/40 DIP hit target. Only the centered ink
+             receives a background, including in the shell's title slot. -->
+        <Style x:Key="FolderPathButtonStyle" TargetType="Button" BasedOn="{StaticResource WidgetTitleActionButtonStyle}">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid Background="Transparent">
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal" />
+                                    <VisualState x:Name="PointerOver">
+                                        <VisualState.Setters>
+                                            <Setter Target="PathInk.Background" Value="{ThemeResource SubtleFillColorSecondaryBrush}" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <VisualState.Setters>
+                                            <Setter Target="PathInk.Background" Value="{ThemeResource SubtleFillColorTertiaryBrush}" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Disabled">
+                                        <VisualState.Setters>
+                                            <Setter Target="PathInk.Opacity" Value="0.5" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                            <Border x:Name="PathInk" MinWidth="28" MinHeight="28"
+                                HorizontalAlignment="Center" VerticalAlignment="Center"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="4">
+                                <ContentPresenter Content="{TemplateBinding Content}" HorizontalAlignment="Center"
+                                    VerticalAlignment="Center" />
+                            </Border>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="FileIconLoadingPlaceholderStyle" TargetType="ContentControl">
             <Setter Property="HorizontalAlignment" Value="Center" />
             <Setter Property="VerticalAlignment" Value="Center" />
@@ -543,6 +585,16 @@
         KeyDown="Root_KeyDown"
         CharacterReceived="Root_CharacterReceived">
         <VisualStateManager.VisualStateGroups>
+            <!-- Keep the panel template in XAML. NativeAOT can project a
+                 resource lookup as FrameworkTemplate instead of ItemsPanelTemplate. -->
+            <VisualStateGroup x:Name="ExplorerLayoutStates">
+                <VisualState x:Name="ExplorerRows" />
+                <VisualState x:Name="ExplorerTiles">
+                    <VisualState.Setters>
+                        <Setter Target="ItemsList.ItemsPanel" Value="{StaticResource ExplorerTilesPanel}" />
+                    </VisualState.Setters>
+                </VisualState>
+            </VisualStateGroup>
             <VisualStateGroup x:Name="ImportOperationStates">
                 <VisualState x:Name="ImportPreparingState">
                     <VisualState.Setters>
@@ -593,80 +645,43 @@
         <Grid Grid.Row="0">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
+            <!-- Independent fallback for groups, overlay chrome and long paths.
+                 The same interactive strip can occupy the title's free space. -->
             <Border
                 x:Name="FolderNavigationBar"
                 Grid.Row="0"
-                Height="34"
-                Margin="3,0"
+                MinHeight="32"
+                Margin="4,0"
                 Background="Transparent"
-                CornerRadius="7"
-                Visibility="{Binding FolderNavigationVisibility}">
-                <Grid>
-                    <Border
-                        Background="{ThemeResource SystemControlAcrylicElementBrush}"
-                        CornerRadius="7"
-                        IsHitTestVisible="False"
-                        Opacity="0.24" />
-                    <Grid
-                        Margin="2,1"
-                        ColumnDefinitions="*,Auto"
-                        ColumnSpacing="5">
-                        <Button
-                            x:Name="FolderNavigationUpButton"
-                            Grid.Column="0"
-                            Width="Auto"
-                            Height="28"
-                            MinWidth="0"
-                            Padding="0"
-                            HorizontalAlignment="Stretch"
-                            HorizontalContentAlignment="Stretch"
-                            AllowDrop="True"
-                            DragOver="FolderNavigationUpButton_DragOver"
-                            DragLeave="FolderNavigationTarget_DragLeave"
-                            Drop="FolderNavigationUpButton_Drop"
-                            Click="FolderNavigationUpButton_Click"
-                            Style="{StaticResource WidgetTitleActionButtonStyle}">
-                            <Grid ColumnDefinitions="28,*" ColumnSpacing="5">
-                                <FontIcon
-                                    Grid.Column="0"
-                                    FontSize="12"
-                                    Glyph="&#xE74A;" />
-                                <TextBlock
-                                    x:Name="FolderNavigationText"
-                                    Grid.Column="1"
-                                    VerticalAlignment="Center"
-                                    FontSize="{Binding ListLabelFontSize}"
-                                    Text="{Binding CurrentFolderDisplayName}"
-                                    TextTrimming="CharacterEllipsis"
-                                    ToolTipService.ToolTip="{Binding CurrentFolderRelativePath}" />
-                            </Grid>
-                        </Button>
-                        <Button
-                            x:Name="FolderNavigationRootButton"
-                            Grid.Column="1"
-                            Width="28"
-                            Height="28"
-                            Margin="0,0,4,0"
-                            Padding="0"
-                            AllowDrop="True"
-                            DragOver="FolderNavigationRootButton_DragOver"
-                            DragLeave="FolderNavigationTarget_DragLeave"
-                            Drop="FolderNavigationRootButton_Drop"
-                            Click="FolderNavigationRootButton_Click"
-                            Style="{StaticResource WidgetTitleActionButtonStyle}">
-                            <PathIcon
-                                Width="16"
-                                Height="16"
-                                Data="M6 15.5c0 .28.22.5.5.5H11c1.64 0 2.9-.62 3.75-1.57A5.2 5.2 0 0 0 16 11c0-1.23-.41-2.48-1.25-3.43A4.9 4.9 0 0 0 11 6H5.7l2.65-2.65a.5.5 0 1 0-.7-.7l-3.5 3.5a.5.5 0 0 0 0 .7l3.5 3.5a.5.5 0 0 0 .7-.7L5.71 7H11c1.36 0 2.35.5 3 1.24.66.74 1 1.74 1 2.76s-.34 2.02-1 2.76A3.9 3.9 0 0 1 11 15H6.5a.5.5 0 0 0-.5.5" />
-                        </Button>
-                    </Grid>
-                </Grid>
-            </Border>
+                Visibility="Collapsed" />
 
-            <Grid x:Name="FileItemsViewport" Grid.Row="1">
+            <Grid x:Name="FileFilterBar" Grid.Row="1" Visibility="Collapsed"
+                Margin="4,0,4,3" ColumnSpacing="2" SizeChanged="FileFilterBar_SizeChanged">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel x:Name="FileFilterChoices" Orientation="Horizontal" Spacing="2" />
+                <Button x:Name="FileFilterMore" Grid.Column="1" MinWidth="30" Height="30" Padding="6,0"
+                    Style="{StaticResource SubtleButtonStyle}" Click="FileFilterMore_Click">
+                    <FontIcon Glyph="&#xE70D;" FontSize="12" />
+                </Button>
+            </Grid>
+
+            <Grid x:Name="ExplorerHeader" Grid.Row="2" VerticalAlignment="Top" Height="32"
+                Visibility="Collapsed" ColumnSpacing="10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+            </Grid>
+            <Grid x:Name="FileItemsViewport" Grid.Row="2">
 
             <ProgressRing
                 Width="24"
@@ -842,6 +857,9 @@
                 KeyDown="ItemRenameTextBox_KeyDown"
                 LostFocus="ItemRenameTextBox_LostFocus" />
 
+            <TextBlock x:Name="FilteredEmpty" Visibility="Collapsed" IsHitTestVisible="False"
+                Margin="12" HorizontalAlignment="Center" VerticalAlignment="Center"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" TextAlignment="Center" />
             <TextBlock
                 x:Name="EmptyState"
                 x:Load="False"
@@ -856,37 +874,6 @@
                 TextAlignment="Center"
                 TextWrapping="Wrap"
                 Visibility="Collapsed" />
-
-            <Border
-                x:Name="DropOverlay"
-                Margin="3"
-                Padding="18"
-                Background="{ThemeResource LayerFillColorDefaultBrush}"
-                BorderBrush="{ThemeResource ControlStrongStrokeColorDefaultBrush}"
-                BorderThickness="1"
-                CornerRadius="{StaticResource WidgetCornerRadiusLarge}"
-                IsHitTestVisible="False"
-                Opacity="0"
-                Visibility="Collapsed">
-                <Grid>
-                    <StackPanel
-                        HorizontalAlignment="Center"
-                        VerticalAlignment="Center"
-                        Spacing="8">
-                        <FontIcon
-                            x:Name="DropOverlayIcon"
-                            HorizontalAlignment="Center"
-                            FontSize="24"
-                            Glyph="&#xE898;" />
-                        <TextBlock
-                            x:Name="DropOverlayText"
-                            MaxWidth="260"
-                            FontWeight="SemiBold"
-                            TextAlignment="Center"
-                            TextWrapping="Wrap" />
-                    </StackPanel>
-                </Grid>
-            </Border>
 
             </Grid>
         </Grid>

@@ -129,7 +129,7 @@ public sealed partial class SearchHistoryService
     /// </summary>
     public void RecordQuery(string? query)
     {
-        if (string.IsNullOrWhiteSpace(query))
+        if (string.IsNullOrWhiteSpace(query) || Session.MatchesDraft(query) || !SearchSessionMemory.CanRememberQuery(query))
         {
             return;
         }
@@ -218,10 +218,13 @@ public sealed partial class SearchHistoryService
             return false;
         }
 
-        bool changed;
+        bool changed = false;
         lock (_gate)
         {
-            changed = _data.Recent.RemoveAll(
+            _choiceGeneration++;
+            if (KeywordFor(query) is { } keyword)
+                changed = _data.ApplicationChoices.RemoveAll(c => c.Keyword == keyword) > 0;
+            changed |= _data.Recent.RemoveAll(
                 existing => string.Equals(existing, query.Trim(), StringComparison.OrdinalIgnoreCase)) > 0;
         }
 
@@ -289,13 +292,11 @@ public sealed partial class SearchHistoryService
     /// </summary>
     public void ClearRecentHistory()
     {
+        Session.Clear();
         lock (_gate)
         {
-            if (_data.Recent.Count == 0)
-            {
-                return;
-            }
-
+            _choiceGeneration++;
+            _data.ApplicationChoices.Clear();
             _data.Recent.Clear();
         }
 
@@ -306,8 +307,11 @@ public sealed partial class SearchHistoryService
 
     public void ClearAllHistory()
     {
+        Session.Clear();
         lock (_gate)
         {
+            _choiceGeneration++;
+            _data.ApplicationChoices.Clear();
             _data.Recent.Clear();
             _data.Favorites.Clear();
             _data.RecentResults.Clear();
@@ -366,6 +370,9 @@ public sealed partial class SearchHistoryService
                 data.Recent ??= [];
                 data.Favorites ??= [];
                 data.RecentResults ??= [];
+                data.ApplicationChoices = (data.ApplicationChoices ?? [])
+                    .Where(c => c is { Keyword.Length: 64, Identity.Length: > 0, Weight: > 0 and <= 8, UpdatedTicks: > 0 })
+                    .Take(MaxApplicationChoices).ToList();
                 data.Recent.RemoveAll(string.IsNullOrWhiteSpace);
                 data.Favorites.RemoveAll(string.IsNullOrWhiteSpace);
                 data.RecentResults.RemoveAll(static r => r is null || string.IsNullOrWhiteSpace(r.Title));
@@ -459,7 +466,8 @@ public sealed partial class SearchHistoryService
             {
                 Recent = [.. _data.Recent],
                 Favorites = [.. _data.Favorites],
-                RecentResults = [.. _data.RecentResults]
+                RecentResults = [.. _data.RecentResults],
+                ApplicationChoices = [.. _data.ApplicationChoices]
             };
         }
     }
@@ -511,6 +519,7 @@ public sealed partial class SearchHistoryService
         public List<string> Recent { get; set; } = [];
         public List<string> Favorites { get; set; } = [];
         public List<PersistedResult> RecentResults { get; set; } = [];
+        public List<ApplicationChoice> ApplicationChoices { get; set; } = [];
     }
 
     private sealed class PersistedResult
@@ -520,6 +529,7 @@ public sealed partial class SearchHistoryService
         public string Title { get; set; } = string.Empty;
         public string? Subtitle { get; set; }
         public string? DetailPath { get; set; }
+        public string? AppUserModelId { get; set; }
         public string? Glyph { get; set; }
         public string? TodoWidgetId { get; set; }
         public string? TodoItemId { get; set; }
@@ -536,6 +546,7 @@ public sealed partial class SearchHistoryService
             Title = item.Title,
             Subtitle = item.Subtitle,
             DetailPath = item.DetailPath,
+            AppUserModelId = item.AppUserModelId,
             Glyph = item.Glyph,
             TodoWidgetId = item.TodoWidgetId,
             TodoItemId = item.TodoItemId,
@@ -550,6 +561,7 @@ public sealed partial class SearchHistoryService
             Title = Title,
             Subtitle = Subtitle,
             DetailPath = DetailPath,
+            AppUserModelId = AppUserModelId,
             Glyph = Glyph,
             TodoWidgetId = TodoWidgetId,
             TodoItemId = TodoItemId,

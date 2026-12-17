@@ -72,7 +72,7 @@ public partial class App
         _quiescenceWorkingSetTrimTracker.ConfigureQuietDuration(GetIdleWorkingSetTrimDelay());
 
     // EmptyWorkingSet only moves cold physical pages to the OS standby list and
-    // advances s_workingSetTrimEpoch (never s_memoryCleanupEpoch), so collapsed
+    // advances s_workingSetTrimEpoch, so collapsed
     // capsules are neither re-measured nor hibernated by a working-set trim.
     // Never suppress working-set trim merely because a collapsed capsule is on
     // the desktop with KeepCapsuleContentWarm enabled.

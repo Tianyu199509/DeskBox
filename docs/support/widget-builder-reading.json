@@ -1,0 +1,116 @@
+{
+  "schemaVersion": 1,
+  "id": "custom.builder-demo",
+  "name": "阅读打卡",
+  "icon": "📘",
+  "defaultSize": {
+    "width": 390,
+    "height": 300
+  },
+  "root": "body",
+  "elements": {
+    "body": {
+      "type": "Stack",
+      "children": [
+        "summary",
+        "rate",
+        "commands"
+      ],
+      "padding": "lg",
+      "spacing": "md"
+    },
+    "summary": {
+      "type": "Card",
+      "children": [
+        "label",
+        "amount",
+        "progress"
+      ],
+      "spacing": "sm",
+      "padding": "md"
+    },
+    "label": {
+      "type": "Text",
+      "text": "今天已读 · 目标 50 页",
+      "wrapText": true
+    },
+    "amount": {
+      "type": "Text",
+      "text": "${state.pages} 页",
+      "wrapText": true,
+      "style": "hero"
+    },
+    "progress": {
+      "type": "ProgressBar",
+      "progress": "${computed.percent}",
+      "max": 100
+    },
+    "rate": {
+      "type": "Text",
+      "text": "今日进度  ${computed.percent}%",
+      "wrapText": true
+    },
+    "commands": {
+      "type": "Grid",
+      "children": [
+        "plus",
+        "reset"
+      ],
+      "spacing": "sm",
+      "columns": "*,*",
+      "collapseBelow": 340
+    },
+    "plus": {
+      "type": "Button",
+      "text": "再读 5 页",
+      "column": 0,
+      "row": 0,
+      "onClick": {
+        "type": "state.increment",
+        "value": 5,
+        "key": "state.pages"
+      },
+      "variant": "accent",
+      "horizontalAlignment": "stretch"
+    },
+    "reset": {
+      "type": "Button",
+      "text": "清零",
+      "column": 1,
+      "row": 0,
+      "onClick": {
+        "type": "state.set",
+        "value": 0,
+        "key": "state.pages"
+      },
+      "horizontalAlignment": "stretch"
+    }
+  },
+  "capsule": {
+    "glyph": "📘",
+    "title": "阅读打卡",
+    "summary": "阅读打卡"
+  },
+  "design": {
+    "density": "standard",
+    "accent": "indigo",
+    "surface": "default",
+    "corners": "soft",
+    "motion": "expressive",
+    "typography": "display",
+    "icons": "prominent",
+    "material": "tinted"
+  },
+  "state": {
+    "pages": 12
+  },
+  "computed": {
+    "percent": "state.pages * 2"
+  },
+  "minAppVersion": "1.6.3",
+  "requiredFeatures": [
+    "computed",
+    "design",
+    "layout.collapse"
+  ]
+}

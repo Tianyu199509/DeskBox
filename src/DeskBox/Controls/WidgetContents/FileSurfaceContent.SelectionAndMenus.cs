@@ -594,21 +594,41 @@ public sealed partial class FileSurfaceContent
 
     private MenuFlyout CreateItemFlyout(WidgetItem item)
     {
-        return FileItemMenuBuilder.CreateItemFlyout(
-            item,
-            CreateFileItemMenuActions());
+        return BuildTaggableMenu([item], multi: false);
     }
 
-    private MenuFlyout CreateMultiSelectionFlyout()
+    private MenuFlyout CreateMultiSelectionFlyout() => BuildTaggableMenu(GetSelectedItems().ToArray(), multi: true);
+
+    private MenuFlyout BuildTaggableMenu(WidgetItem[] items, bool multi)
     {
-        return FileItemMenuBuilder.CreateMultiSelectionFlyout(
-            CreateFileItemMenuActions());
+        var actions = CreateFileItemMenuActions();
+        var commands = new List<MenuFlyoutItemBase>();
+        if (!multi && items[0].IsFolder && !IsItemInStackPopover(items[0]))
+            commands.AddRange(FolderCommands(items[0]));
+        WidgetHostContextMenuOpeningEventArgs? host = null;
+        string? directory = ViewModel.CurrentFolderPath;
+        if (items.Length > 0 && !string.IsNullOrEmpty(directory) &&
+            items.All(x => x is not WidgetStackItem && !string.IsNullOrEmpty(x.Path)))
+        {
+            commands.Add(WidgetMenuPanels.Link(T("Tags.Title"), "\uE8EC", () =>
+            {
+                if (host?.OpenStackOptions is not null && CanFilter &&
+                    FolderNavigationPathPolicy.ArePathsEqual(directory, ViewModel.CurrentFolderPath) &&
+                    !TryBlockTransferMutation(items))
+                    host.OpenStackOptions(CreateTagPanel(items));
+            }));
+        }
+        actions = actions with { AdditionalCommands = commands };
+        var menu = multi ? FileItemMenuBuilder.CreateMultiSelectionFlyout(actions)
+            : FileItemMenuBuilder.CreateItemFlyout(items[0], actions);
+        host = new WidgetHostContextMenuOpeningEventArgs(menu);
+        HostContextMenuOpening?.Invoke(this, host);
+        return menu;
     }
 
     private FileItemMenuActions CreateFileItemMenuActions()
     {
         return new FileItemMenuActions(
-            CreateMenuItem,
             T,
             ActivateItemAsync,
             cut => RunAsync(
@@ -623,10 +643,10 @@ public sealed partial class FileSurfaceContent
                 }
             },
             ShowFileProperties,
-            CanMoveItemsBackToDesktop,
-            _ => MoveSelectedItemsBackToDesktopAsync(),
             items => DeleteItemsAsync(items),
             GetSelectedItems,
+            CanMoveItemsBackToDesktop,
+            _ => MoveSelectedItemsBackToDesktopAsync(),
             CanCreateManualStack: ViewModel.FileStacksEnabled,
             items =>
             {
@@ -660,7 +680,16 @@ public sealed partial class FileSurfaceContent
             CompressSelectionAsync,
             CreateItemShortcutAsync: CreateItemShortcutAsync,
             EmptyRecycleBinAsync: EmptyRecycleBinAsync,
-            AcquireMenuCloseRenameHandoff: AcquireMenuCloseRenameHandoff);
+            AcquireMenuCloseRenameHandoff: AcquireMenuCloseRenameHandoff,
+            Preferences: FileMenuPreferences.Read(_settingsService.Settings.FileWidget),
+            CanPasteFiles: CanPasteFilesIntoFolder,
+            PasteIntoFolderAsync: folder => RunAsync(() => PasteDataPackageAsync(TryGetClipboardContent(), true, folder)),
+            ShareAsync: ShareFilesAsync,
+            CanInvokeExtension: items => !_isDisposed && !TryBlockTransferMutation(items),
+            OnShellFailure: ShowFileMenuFailure)
+        {
+            RunArchiveCommandAsync = RunArchiveCommandAsync
+        };
     }
 
     private IDisposable AcquireMenuCloseRenameHandoff()
@@ -701,56 +730,9 @@ public sealed partial class FileSurfaceContent
         }
     }
 
-    private OpenWithMenuPayload? GetOpenWithMenuItems(WidgetItem item)
-    {
-        if (item.IsFolder ||
-            !ShellOpenWithHelper.SupportsOpenWith(item.Path))
-        {
-            return null;
-        }
-
-        IReadOnlyList<CachedOpenWithAppDescriptor> apps;
-        try
-        {
-            apps = ShellOpenWithHelper.GetRecommendedAppDescriptors(item.Path);
-        }
-        catch
-        {
-            apps = [];
-        }
-
-        var items = new List<MenuFlyoutItemBase>();
-        foreach (CachedOpenWithAppDescriptor app in apps)
-        {
-            string capturedAssocName = app.AssocName;
-            string capturedUiName = app.UiName;
-            var appItem = new MenuFlyoutItem { Text = capturedUiName };
-            appItem.Click += (_, _) =>
-            {
-                if (!ShellOpenWithHelper.TryInvokeRecommendedApp(item.Path, capturedAssocName, capturedUiName))
-                {
-                    ShowFeedback(new WidgetFeedbackRequest(
-                        T("Widget.Error.OperationIncomplete"),
-                        WidgetFeedbackSeverity.Warning,
-                        "open-with"));
-                }
-            };
-            items.Add(appItem);
-        }
-
-        if (apps.Count > 0)
-        {
-            items.Add(new MenuFlyoutSeparator());
-        }
-
-        var chooseApp = new MenuFlyoutItem
-        {
-            Text = T("Widget.OpenWith.ChooseApp"),
-            Icon = new FontIcon { Glyph = "" }
-        };
-        chooseApp.Click += (_, _) =>
-        {
-            UiDispatch.PostAfterCallback(async () =>
+    private OpenWithMenuPayload? GetOpenWithMenuItems(WidgetItem item) =>
+        FileOpenWithMenuBuilder.Build(item, Root, T("Widget.OpenWith.ChooseApp"),
+            async () =>
             {
                 if (_isDisposed)
                 {
@@ -770,88 +752,10 @@ public sealed partial class FileSurfaceContent
                         WidgetFeedbackSeverity.Warning,
                         "open-with-choose"));
                 }
-            });
-        };
-        items.Add(chooseApp);
-
-        bool disposed = false;
-
-        // Prefetch app icons in the background: extraction starts the moment
-        // the menu is built (right-click), so by the time the user hovers
-        // Open With the icons are already decoded — opening the menu itself
-        // never waits on icon I/O. Entries without an icon location stay
-        // text-only, matching the native menu's tolerance.
-        if (apps.Count > 0 &&
-            Root.DispatcherQueue is { } iconDispatcher)
-        {
-            var iconPairs = new List<(MenuFlyoutItem Item, CachedOpenWithAppDescriptor App)>();
-            int appIndex = 0;
-            foreach (MenuFlyoutItemBase entry in items)
-            {
-                if (entry is MenuFlyoutItem menuItem &&
-                    appIndex < apps.Count &&
-                    (!string.IsNullOrWhiteSpace(apps[appIndex].IconSourcePath) ||
-                     apps[appIndex].AssocName.Contains('!', StringComparison.Ordinal)))
-                {
-                    iconPairs.Add((menuItem, apps[appIndex]));
-                }
-
-                if (entry is MenuFlyoutItem)
-                {
-                    appIndex++;
-                }
-            }
-
-            if (iconPairs.Count > 0)
-            {
-                double rasterScale = Root.XamlRoot?.RasterizationScale ?? 1.0;
-                int targetPixelSize = (int)Math.Clamp(Math.Round(20.0 * rasterScale), 20, 48);
-                _ = Task.Run(async () =>
-                {
-                    foreach ((MenuFlyoutItem item2, CachedOpenWithAppDescriptor app)
-                             in iconPairs)
-                    {
-                        if (disposed)
-                        {
-                            return;
-                        }
-
-                        byte[]? png = await ShellOpenWithHelper
-                            .ResolveDescriptorIconPngBytesAsync(app, targetPixelSize)
-                            .ConfigureAwait(false);
-                        if (png is null || disposed)
-                        {
-                            continue;
-                        }
-
-                        Microsoft.UI.Xaml.Media.Imaging.BitmapImage? image =
-                            await IconHelper.CreateBitmapImageAsync(
-                                iconDispatcher,
-                                png,
-                                targetPixelSize);
-                        if (image is null || disposed)
-                        {
-                            continue;
-                        }
-
-                        iconDispatcher.TryEnqueue(() =>
-                        {
-                            if (disposed)
-                            {
-                                return;
-                            }
-
-                            item2.Icon = new ImageIcon { Source = image };
-                        });
-                    }
-                });
-            }
-        }
-
-        return new OpenWithMenuPayload(
-            items,
-            () => disposed = true);
-    }
+            },
+            () => ShowFeedback(new WidgetFeedbackRequest(
+                T("Widget.Error.OperationIncomplete"), WidgetFeedbackSeverity.Warning, "open-with")),
+            _lifetimeCancellation.Token);
 
     private static bool CanExtractArchiveItem(WidgetItem item) =>
         !item.IsFolder &&
@@ -899,7 +803,7 @@ public sealed partial class FileSurfaceContent
 
         // Compressing an archive itself is a no-op almost nobody wants;
         // Explorer still offers it, the grid keeps the menu lean.
-        bool singleZipArchive = items.Count == 1 &&
+        bool singleZipArchive = items.Count == 1 && !items[0].IsFolder &&
             string.Equals(
                 Path.GetExtension(items[0].Path),
                 ".zip",
@@ -978,6 +882,54 @@ public sealed partial class FileSurfaceContent
     /// itself (a link source nests exactly the way Explorer's verb does, and
     /// Windows resolves the chain on open).
     /// </summary>
+    internal static void CreateShortcutNextToItem(WidgetItem item, string description)
+    {
+        string? directory = Path.GetDirectoryName(item.Path);
+        if (string.IsNullOrWhiteSpace(directory))
+        {
+            return;
+        }
+
+        bool isDirectory = Directory.Exists(item.Path);
+        string linkPath = FileService.GetAvailablePath(
+            Path.Combine(directory, GetShortcutDisplayName(item.Path, isDirectory)));
+
+        if (!isDirectory &&
+            ShortcutHelper.IsShortcutPath(item.Path) &&
+            File.Exists(item.Path))
+        {
+            DropStagingFileOps.CopyShortcutFilePreservingStreams(
+                item.Path,
+                linkPath);
+            ShortcutHelper.InvalidateStoredMetadataCache(linkPath);
+        }
+        else if (item.NamespaceShortcutKind != NamespaceShortcutKind.None &&
+            !string.IsNullOrWhiteSpace(item.NamespaceShortcutParsingName))
+        {
+            ShortcutHelper.CreateShellNamespaceShortcut(
+                linkPath,
+                item.NamespaceShortcutParsingName,
+                description);
+        }
+        else if (isDirectory)
+        {
+            ShortcutHelper.CreateOrUpdateFolderShortcut(
+                linkPath,
+                item.Path,
+                description);
+        }
+        else
+        {
+            // No icon override: the system renders the target's own icon
+            // with the shortcut overlay, matching Explorer's native verb.
+            DragDropPermissionService.CreateOrUpdateShortcut(
+                linkPath,
+                item.Path,
+                string.Empty,
+                iconPath: null);
+        }
+    }
+
     private async Task CreateItemShortcutAsync(WidgetItem item)
     {
         if (TryBlockTransferMutation(new[] { item }) ||
@@ -988,51 +940,7 @@ public sealed partial class FileSurfaceContent
 
         try
         {
-            string? directory = Path.GetDirectoryName(item.Path);
-            if (string.IsNullOrWhiteSpace(directory))
-            {
-                return;
-            }
-
-            bool isDirectory = Directory.Exists(item.Path);
-            string linkPath = FileService.GetAvailablePath(
-                Path.Combine(directory, GetShortcutDisplayName(item.Path, isDirectory)));
-
-            if (!isDirectory &&
-                ShortcutHelper.IsShortcutPath(item.Path) &&
-                File.Exists(item.Path))
-            {
-                DropStagingFileOps.CopyShortcutFilePreservingStreams(
-                    item.Path,
-                    linkPath);
-                ShortcutHelper.InvalidateStoredMetadataCache(linkPath);
-            }
-            else if (item.NamespaceShortcutKind != NamespaceShortcutKind.None &&
-                !string.IsNullOrWhiteSpace(item.NamespaceShortcutParsingName))
-            {
-                ShortcutHelper.CreateShellNamespaceShortcut(
-                    linkPath,
-                    item.NamespaceShortcutParsingName,
-                    T("Widget.CreateShortcut"));
-            }
-            else if (isDirectory)
-            {
-                ShortcutHelper.CreateOrUpdateFolderShortcut(
-                    linkPath,
-                    item.Path,
-                    T("Widget.CreateShortcut"));
-            }
-            else
-            {
-                // No icon override: the system renders the target's own icon
-                // with the shortcut overlay, matching Explorer's native verb.
-                DragDropPermissionService.CreateOrUpdateShortcut(
-                    linkPath,
-                    item.Path,
-                    string.Empty,
-                    iconPath: null);
-            }
-
+            CreateShortcutNextToItem(item, T("Widget.CreateShortcut"));
             await RunAsync(() => ViewModel.RefreshFolderContentsAsync());
         }
         catch (Exception ex)
@@ -1354,133 +1262,7 @@ public sealed partial class FileSurfaceContent
         var hostItems = new WidgetHostContextMenuOpeningEventArgs(flyout);
         HostContextMenuOpening?.Invoke(this, hostItems);
 
-        var view = new MenuFlyoutSubItem
-        {
-            Text = T("Widget.View"),
-            Icon = new FontIcon { Glyph = "\uE8CB" }
-        };
-        var iconView = new ToggleMenuFlyoutItem
-        {
-            Text = T("Widget.IconView"),
-            IsChecked = ViewModel.IsIconMode
-        };
-        iconView.Click += (_, _) =>
-        {
-            if (!ViewModel.IsIconMode)
-            {
-                ToggleViewButton_Click(this, new RoutedEventArgs());
-            }
-        };
-        view.Items.Add(iconView);
-
-        var listView = new ToggleMenuFlyoutItem
-        {
-            Text = T("Widget.ListView"),
-            IsChecked = ViewModel.IsListMode
-        };
-        listView.Click += (_, _) =>
-        {
-            if (!ViewModel.IsListMode)
-            {
-                ToggleViewButton_Click(this, new RoutedEventArgs());
-            }
-        };
-        view.Items.Add(listView);
-        view.Items.Add(CreateIconSizeMenu());
-        flyout.Items.Add(view);
-
-        var sortBy = new MenuFlyoutSubItem
-        {
-            Text = T("Widget.SortBy"),
-            Icon = new FontIcon { Glyph = "\uE8CB" }
-        };
-        AddSortItem(
-            sortBy,
-            "Widget.Sort.Manual",
-            WidgetSortMode.Manual);
-        AddSortItem(
-            sortBy,
-            "Widget.Sort.Name",
-            WidgetSortMode.Name);
-        AddSortItem(
-            sortBy,
-            "Widget.Sort.Size",
-            WidgetSortMode.Size);
-        AddSortItem(
-            sortBy,
-            "Widget.Sort.Type",
-            WidgetSortMode.Type);
-        AddSortItem(
-            sortBy,
-            "Widget.Sort.DateModified",
-            WidgetSortMode.DateModified);
-        flyout.Items.Add(sortBy);
-
-        MenuFlyoutItem refresh =
-            CreateMenuItem("Common.Refresh", "\uE72C");
-        refresh.KeyboardAcceleratorTextOverride = "F5";
-        refresh.Click += async (_, _) =>
-        {
-            flyout.Hide();
-            await RunAsync(RefreshAsync);
-        };
-        flyout.Items.Add(refresh);
-
-        flyout.Items.Add(new MenuFlyoutSeparator());
-
-        MenuFlyoutItem paste =
-            CreateMenuItem("Common.Paste", "\uE77F");
-        paste.KeyboardAcceleratorTextOverride = "Ctrl+V";
-        paste.IsEnabled = hasMappedFolder && CanPasteFromClipboard();
-        paste.Click += async (_, _) =>
-        {
-            flyout.Hide();
-            await RunAsync(PasteFromClipboardAsync);
-        };
-        flyout.Items.Add(paste);
-
-        flyout.Items.Add(new MenuFlyoutSeparator());
-
-        flyout.Items.Add(CreateNewSubMenu(hasMappedFolder));
-
-        flyout.Items.Add(new MenuFlyoutSeparator());
-
-        if (hostItems.TitleStyleItem is not null)
-        {
-            flyout.Items.Add(hostItems.TitleStyleItem);
-        }
-        flyout.Items.Add(CreateStackSettingsMenu());
-
-        MenuFlyoutItem openFolder = CreateMenuItem(
-            "Widget.OpenStorageFolder",
-            "\uE838");
-        openFolder.IsEnabled = hasMappedFolder;
-        openFolder.Click += (_, _) =>
-        {
-            flyout.Hide();
-            if (hasMappedFolder && mappedFolderPath is not null)
-            {
-                // Keep the configured junction/symlink path for persistence,
-                // but hand Explorer the physical target. RedirectionGuard can
-                // reject ShellExecute's traversal of a user-created mount
-                // point even though the target itself is accessible.
-                string pathToOpen = FileService.TryResolveExistingPathForTraversal(
-                        mappedFolderPath,
-                        out string resolvedPath)
-                    ? resolvedPath
-                    : mappedFolderPath;
-                ShellLaunchService.FireAndForgetOpenPath(
-                    pathToOpen,
-                    _hostWindowHandle);
-            }
-        };
-        flyout.Items.Add(openFolder);
-
-        if (hostItems.CloseWidgetItem is not null)
-        {
-            flyout.Items.Add(new MenuFlyoutSeparator());
-            flyout.Items.Add(hostItems.CloseWidgetItem);
-        }
+        PopulateExplorerMenu(flyout, hostItems, mappedFolderPath, hasMappedFolder);
         return flyout;
     }
 
@@ -1691,12 +1473,16 @@ public sealed partial class FileSurfaceContent
         };
         foreach (double size in FileWidgetIconSizePolicy.Steps)
         {
-            var item = new ToggleMenuFlyoutItem
+            var item = new RadioMenuFlyoutItem
             {
                 Text = $"{size:0}",
                 IsChecked = Math.Abs(ViewModel.EffectiveIconSize - size) < 0.01
             };
-            item.Click += (_, _) => ViewModel.SetIconSizeOverride(size);
+            item.Click += (_, _) =>
+            {
+                if (ViewModel.IsListMode) ViewModel.SetExplorerView(ExplorerView.Icons, size);
+                else ViewModel.SetIconSizeOverride(size);
+            };
             menu.Items.Add(item);
         }
 
@@ -1801,304 +1587,16 @@ public sealed partial class FileSurfaceContent
             return popoverItem;
         }
 
-        return ViewModel.Items.FirstOrDefault(item =>
+        var created = ViewModel.Items.FirstOrDefault(item =>
             item is not WidgetStackItem &&
             string.Equals(item.Path, createdPath, StringComparison.OrdinalIgnoreCase));
-    }
-
-    private void AddSortItem(
-        MenuFlyoutSubItem parent,
-        string localizationKey,
-        WidgetSortMode mode)
-    {
-        var item = new ToggleMenuFlyoutItem
+        if (created is not null && ViewModel.IsFiltered && !ViewModel.DisplayedItems.Contains(created))
         {
-            Text = T(localizationKey),
-            IsChecked = ViewModel.EffectiveSortMode == mode
-        };
-        item.Click += (_, _) =>
-        {
-            if (mode != WidgetSortMode.Manual)
-            {
-                ViewModel.ClearStackDisplayOrderOverride();
-            }
-
-            ViewModel.SetSortMode(mode);
-        };
-        parent.Items.Add(item);
-    }
-
-    private MenuFlyoutSubItem CreateStackSettingsMenu()
-    {
-        var menu = new MenuFlyoutSubItem
-        {
-            Text = T("Widget.Stack.Menu"),
-            Icon = new FontIcon { Glyph = "\uE8B7" }
-        };
-        var followDefaults = new ToggleMenuFlyoutItem
-        {
-            Text = T("Widget.Stack.FollowDefaults"),
-            IsChecked = ViewModel.FileStacksFollowGlobalDefaults
-        };
-        followDefaults.Click += (_, _) =>
-        {
-            followDefaults.IsChecked = true;
-            ApplyStackProjectionChange(
-                ViewModel.ClearFileStackOverrides);
-        };
-        menu.Items.Add(followDefaults);
-
-        var enabled = new ToggleMenuFlyoutItem
-        {
-            Text = T("Widget.Stack.EnableForWidget"),
-            IsChecked = ViewModel.FileStacksEnabled
-        };
-        enabled.Click += (_, _) =>
-            ApplyStackProjectionChange(() =>
-                ViewModel.SetFileStacksEnabledOverride(enabled.IsChecked));
-        menu.Items.Add(enabled);
-        menu.Items.Add(CreateStackOpenModeMenu());
-        menu.Items.Add(new MenuFlyoutSeparator());
-
-        var defaultGrouping = new ToggleMenuFlyoutItem
-        {
-            Text = T("Widget.Stack.UseDefaultGrouping"),
-            IsChecked = ViewModel.FileStackGroupByFollowsGlobal,
-            IsEnabled = ViewModel.FileStacksEnabled
-        };
-        defaultGrouping.Click += (_, _) =>
-        {
-            defaultGrouping.IsChecked = true;
-            ApplyStackProjectionChange(() =>
-                ViewModel.SetFileStackGroupByOverride(null));
-        };
-        menu.Items.Add(defaultGrouping);
-        AddStackGroupingItem(
-            menu,
-            SettingsService.FileStackGroupByKind,
-            "Settings.FileStacks.GroupBy.Kind");
-        AddStackGroupingItem(
-            menu,
-            SettingsService.FileStackGroupByDateModified,
-            "Settings.FileStacks.GroupBy.DateModified");
-        AddStackGroupingItem(
-            menu,
-            SettingsService.FileStackGroupByCustom,
-            "Settings.FileStacks.GroupBy.Custom");
-
-        menu.Items.Add(new MenuFlyoutSeparator());
-        menu.Items.Add(CreateStackThresholdMenu());
-        menu.Items.Add(CreateStackOrderMenu());
-        if (ViewModel.HasDisabledStacks)
-        {
-            menu.Items.Add(new MenuFlyoutSeparator());
-            var restore = new MenuFlyoutSubItem
-            {
-                Text = T("Widget.Stack.RestoreGroups"),
-                Icon = new FontIcon { Glyph = "\uE8EE" }
-            };
-            Dictionary<string, string> names =
-                WidgetFileStackSettings.GetStackNameOverrides(
-                    ViewModel.Config);
-            foreach (string key in
-                     WidgetFileStackSettings.GetDisabledStacks(
-                         ViewModel.Config))
-            {
-                string label = GetDisabledStackDisplayName(key, names);
-                var restoreItem = new MenuFlyoutItem
-                {
-                    Text = label
-                };
-                restoreItem.Click += (_, _) =>
-                    ApplyStackProjectionChange(() =>
-                        ViewModel.SetStackDisabled(key, false));
-                restore.Items.Add(restoreItem);
-            }
-            menu.Items.Add(restore);
+            // Keep New → inline rename usable even if the current filter excludes the new file.
+            ResetSelectionForStackProjectionChange();
+            ViewModel.SelectFilter(null);
         }
-
-        menu.Items.Add(new MenuFlyoutSeparator());
-        MenuFlyoutItem editRules = CreateMenuItem(
-            "Settings.FileStacks.Custom.Rules.Title",
-            "\uE713");
-        editRules.Click += (_, _) =>
-            App.Current.ShowSettings("FileStackSettings");
-        menu.Items.Add(editRules);
-
-        return menu;
-    }
-
-    private void AddStackGroupingItem(
-        MenuFlyoutSubItem menu,
-        string groupBy,
-        string localizationKey)
-    {
-        var item = new ToggleMenuFlyoutItem
-        {
-            Text = T(localizationKey),
-            IsChecked =
-                !ViewModel.FileStackGroupByFollowsGlobal &&
-                string.Equals(
-                    ViewModel.FileStackGroupBy,
-                    groupBy,
-                    StringComparison.Ordinal)
-        };
-        item.Click += (_, _) =>
-            ApplyStackProjectionChange(() =>
-                ViewModel.SetFileStackGroupByOverride(groupBy));
-        menu.Items.Add(item);
-    }
-
-    private MenuFlyoutSubItem CreateStackThresholdMenu()
-    {
-        var menu = new MenuFlyoutSubItem
-        {
-            Text = T("Settings.FileStacks.Threshold.Title")
-        };
-        var useDefault = new ToggleMenuFlyoutItem
-        {
-            Text = T("Widget.Stack.UseDefaultThreshold"),
-            IsChecked = ViewModel.FileStackThresholdFollowsGlobal,
-            IsEnabled = ViewModel.FileStacksEnabled
-        };
-        useDefault.Click += (_, _) =>
-        {
-            useDefault.IsChecked = true;
-            ApplyStackProjectionChange(() =>
-                ViewModel.SetFileStackThresholdOverride(null));
-        };
-        menu.Items.Add(useDefault);
-        menu.Items.Add(new MenuFlyoutSeparator());
-        foreach (int threshold in new[] { 2, 3, 5 })
-        {
-            var item = new ToggleMenuFlyoutItem
-            {
-                Text = _localizationService.Format(
-                    "Settings.FileStacks.Threshold.Option",
-                    threshold),
-                IsChecked =
-                    !ViewModel.FileStackThresholdFollowsGlobal &&
-                    ViewModel.FileStackThreshold == threshold,
-                IsEnabled = ViewModel.FileStacksEnabled
-            };
-            item.Click += (_, _) =>
-                ApplyStackProjectionChange(() =>
-                    ViewModel.SetFileStackThresholdOverride(threshold));
-            menu.Items.Add(item);
-        }
-
-        return menu;
-    }
-
-    private MenuFlyoutSubItem CreateStackOrderMenu()
-    {
-        var menu = new MenuFlyoutSubItem
-        {
-            Text = T("Settings.FileStacks.OrderBy.Title")
-        };
-        var useDefault = new ToggleMenuFlyoutItem
-        {
-            Text = T("Widget.Stack.UseDefaultOrder"),
-            IsChecked = ViewModel.FileStackOrderByFollowsGlobal,
-            IsEnabled = ViewModel.FileStacksEnabled
-        };
-        useDefault.Click += (_, _) =>
-        {
-            useDefault.IsChecked = true;
-            ApplyStackProjectionChange(() =>
-                ViewModel.SetFileStackOrderByOverride(null));
-        };
-        menu.Items.Add(useDefault);
-        menu.Items.Add(new MenuFlyoutSeparator());
-        AddStackOrderItem(
-            menu,
-            SettingsService.FileStackOrderByWidget,
-            "Settings.FileStacks.OrderBy.Widget");
-        AddStackOrderItem(
-            menu,
-            SettingsService.FileStackOrderByName,
-            "Settings.FileStacks.OrderBy.Name");
-        AddStackOrderItem(
-            menu,
-            SettingsService.FileStackOrderByDateAdded,
-            "Settings.FileStacks.OrderBy.DateAdded");
-        AddStackOrderItem(
-            menu,
-            SettingsService.FileStackOrderByDateModified,
-            "Settings.FileStacks.OrderBy.DateModified");
-        return menu;
-    }
-
-    private MenuFlyoutSubItem CreateStackOpenModeMenu()
-    {
-        var menu = new MenuFlyoutSubItem
-        {
-            Text = T("Settings.FileStacks.OpenMode.Title")
-        };
-        var useDefault = new ToggleMenuFlyoutItem
-        {
-            Text = T("Widget.Stack.UseDefaultOpenMode"),
-            IsChecked = ViewModel.FileStackOpenModeFollowsGlobal
-        };
-        useDefault.Click += (_, _) =>
-        {
-            useDefault.IsChecked = true;
-            ViewModel.SetFileStackOpenModeOverride(null);
-        };
-        menu.Items.Add(useDefault);
-        menu.Items.Add(new MenuFlyoutSeparator());
-
-        AddStackOpenModeItem(
-            menu,
-            SettingsService.FileStackOpenModeInline,
-            "Settings.FileStacks.OpenMode.Inline");
-        AddStackOpenModeItem(
-            menu,
-            SettingsService.FileStackOpenModePopover,
-            "Settings.FileStacks.OpenMode.Popover");
-        return menu;
-    }
-
-    private void AddStackOpenModeItem(
-        MenuFlyoutSubItem menu,
-        string openMode,
-        string localizationKey)
-    {
-        var item = new ToggleMenuFlyoutItem
-        {
-            Text = T(localizationKey),
-            IsChecked =
-                !ViewModel.FileStackOpenModeFollowsGlobal &&
-                string.Equals(
-                    ViewModel.FileStackOpenMode,
-                    openMode,
-                    StringComparison.Ordinal)
-        };
-        item.Click += (_, _) =>
-            ViewModel.SetFileStackOpenModeOverride(openMode);
-        menu.Items.Add(item);
-    }
-
-    private void AddStackOrderItem(
-        MenuFlyoutSubItem menu,
-        string orderBy,
-        string localizationKey)
-    {
-        var item = new ToggleMenuFlyoutItem
-        {
-            Text = T(localizationKey),
-            IsChecked =
-                !ViewModel.FileStackOrderByFollowsGlobal &&
-                string.Equals(
-                    ViewModel.FileStackOrderBy,
-                    orderBy,
-                    StringComparison.Ordinal),
-            IsEnabled = ViewModel.FileStacksEnabled
-        };
-        item.Click += (_, _) =>
-            ApplyStackProjectionChange(() =>
-                ViewModel.SetFileStackOrderByOverride(orderBy));
-        menu.Items.Add(item);
+        return created;
     }
 
     private MenuFlyout CreateStackFlyout(WidgetStackItem stack)
@@ -2197,7 +1695,7 @@ public sealed partial class FileSurfaceContent
             "\uE8C8");
         copyPaths.Click += (_, _) =>
         {
-            CopyPathsToClipboard(stack.Members);
+            _ = RunAsync(() => CopyPathsToClipboardAsync(stack.Members));
         };
         flyout.Items.Add(copyPaths);
         flyout.Items.Add(new MenuFlyoutSeparator());
@@ -2205,11 +1703,12 @@ public sealed partial class FileSurfaceContent
         MenuFlyoutItem editRules = CreateMenuItem(
             "Settings.FileStacks.Custom.Rules.Title",
             "\uE713");
-        editRules.Click += (_, _) =>
-            App.Current.ShowSettings("FileStackSettings");
+        editRules.Click += (_, _) => OpenStackRules();
         flyout.Items.Add(editRules);
         return flyout;
     }
+
+    private static void OpenStackRules() => App.Current.ShowSettings("FileStackSettings");
 
     private string GetDisabledStackDisplayName(
         string key,
@@ -2267,10 +1766,10 @@ public sealed partial class FileSurfaceContent
 
     private void CopySelectedPathsToClipboard()
     {
-        CopyPathsToClipboard(GetSelectedItems());
+        _ = RunAsync(() => CopyPathsToClipboardAsync(GetSelectedItems()));
     }
 
-    private void CopyPathsToClipboard(
+    private async Task CopyPathsToClipboardAsync(
         IEnumerable<WidgetItem> items)
     {
         string[] paths = items
@@ -2287,11 +1786,12 @@ public sealed partial class FileSurfaceContent
         string text = string.Join(Environment.NewLine, paths);
         var package = new DataPackage();
         package.SetText(text);
-        DeskBoxClipboardWriteScope.MarkWrite(
-            text: text,
-            paths: paths);
-        Clipboard.SetContent(package);
-        Clipboard.Flush();
+        if (!await Platform.ClipboardAccess.TryWriteAsync(package))
+        {
+            ShowFeedback(new(T("Widget.Error.ClipboardWrite"), WidgetFeedbackSeverity.Error, "file-copy-path"));
+            return;
+        }
+        DeskBoxClipboardWriteScope.MarkWrite(text: text, paths: paths);
         ShowFeedback(new WidgetFeedbackRequest(
             _localizationService.Format(
                 "Widget.CopyPathCount",

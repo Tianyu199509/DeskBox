@@ -44,6 +44,8 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
 
     /// <summary>Flat results for the active query, in engine relevance order.</summary>
     private List<SearchResultItem> _allResults = [];
+    private Task _userQueryTask = Task.CompletedTask;
+    private string? _appliedQuery;
 
     /// <summary>Empty-state pool: launchable application recommendations.</summary>
     private readonly List<SearchResultItem> _emptyStateItems = [];
@@ -73,6 +75,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         _settingsService = settingsService;
         _localizationService = localizationService;
         _historyService = historyService;
+        _searchEngine.History = historyService;
         _fileMetaService = fileMetaService;
         _recommendationLayoutService = recommendationLayoutService
             ?? new Services.SearchRecommendationLayoutService();
@@ -257,11 +260,27 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         }
 
         ResultFilter = SearchResultFilter.All;
-        _ = SearchAsync(value, SearchRefreshKind.UserQuery);
+        _appliedQuery = null;
+        var restore = _pendingRestore;
+        _pendingRestore = null;
+        _completedAction = false;
+        _userQueryTask = SearchAsync(value, SearchRefreshKind.UserQuery, restore);
+    }
+
+    // The previous rows stay visible while typing. Enter must await the query
+    // in the text box and never execute a row left over from an older query.
+    internal async Task<bool> EnsureQueryResultsAsync(string query)
+    {
+        Query = query;
+        long generation = Volatile.Read(ref _searchGeneration);
+        await _userQueryTask;
+        return !_isDisposed && generation == Volatile.Read(ref _searchGeneration) &&
+               string.Equals(query, _appliedQuery, StringComparison.Ordinal) && SelectedItem is not null;
     }
 
     partial void OnSelectedTabChanged(SearchTabItem? value)
     {
+        _tabFromResume = false;
         UpdateTabSelectionState(value);
         RebuildCurrentResults();
     }
@@ -356,56 +375,39 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         {
             try
             {
-                var previousByPath = _recentContentItems
-                    .Where(existing => existing.IconResolved && !string.IsNullOrWhiteSpace(existing.DetailPath))
-                    .GroupBy(existing => existing.DetailPath!, StringComparer.OrdinalIgnoreCase)
+                var previousByKey = _recentContentItems
+                    .Where(existing => existing.IconResolved)
+                    .GroupBy(Services.SearchResultRanker.GetIdentityKey, StringComparer.OrdinalIgnoreCase)
                     .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
 
                 var deduplicator = new Helpers.AppRecommendationDeduplicator();
                 var engineItems = await _searchEngine.GetRecommendationsAsync(token);
-                foreach (var recommendation in engineItems.Where(IsApplicationRecommendation))
+                // Apply the same filter to recent launches so an uninstaller
+                // cannot reappear on the home screen through history.
+                foreach (var recommendation in engineItems.Concat(_historyService.RecentResults))
                 {
                     token.ThrowIfCancellationRequested();
-                    if (deduplicator.TryAccept(
-                            recommendation.DetailPath,
-                            recommendation.Title,
-                            recommendation.ResolvedIdentityKeys,
-                            out string canonicalKey))
+                    if (!recommendation.IsApplication || Services.SearchApplication.IsUninstaller(recommendation.Title))
                     {
-                        var item = ToResultItem(recommendation);
-                        item.RecommendationKey = canonicalKey;
-                        if (!string.IsNullOrWhiteSpace(item.DetailPath) &&
-                            previousByPath.TryGetValue(item.DetailPath, out SearchResultItem? cached))
-                        {
-                            item.Icon = cached.Icon;
-                            item.IconResolved = cached.IconResolved;
-                        }
-
-                        loadedItems.Add(item);
+                        continue;
                     }
-                }
 
-                // Real app launches are useful secondary evidence, but widget shortcuts
-                // remain first because the engine intentionally returns them first.
-                foreach (var recent in _historyService.RecentResults.Where(IsApplicationRecommendation))
-                {
-                    token.ThrowIfCancellationRequested();
-                    if (deduplicator.TryAccept(
-                            recent.DetailPath,
-                            recent.Title,
-                            out string canonicalKey))
+                    var keys = recommendation.ResolvedIdentityKeys ?? Helpers.AppRecommendationIdentity.ResolveKeys(
+                        recommendation.DetailPath, recommendation.Title, recommendation.AppUserModelId);
+                    if (!deduplicator.TryAccept(recommendation.DetailPath, recommendation.Title, keys, out string canonicalKey))
                     {
-                        var item = ToResultItem(recent);
-                        item.RecommendationKey = canonicalKey;
-                        if (!string.IsNullOrWhiteSpace(item.DetailPath) &&
-                            previousByPath.TryGetValue(item.DetailPath, out SearchResultItem? cached))
-                        {
-                            item.Icon = cached.Icon;
-                            item.IconResolved = cached.IconResolved;
-                        }
-
-                        loadedItems.Add(item);
+                        continue;
                     }
+
+                    var item = ToResultItem(recommendation);
+                    item.RecommendationKey = canonicalKey;
+                    if (previousByKey.TryGetValue(Services.SearchResultRanker.GetIdentityKey(item), out SearchResultItem? cached))
+                    {
+                        item.Icon = cached.Icon;
+                        item.IconResolved = cached.IconResolved;
+                    }
+
+                    loadedItems.Add(item);
                 }
             }
             catch (OperationCanceledException)
@@ -1126,6 +1128,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         Title = rec.Title,
         Subtitle = rec.Subtitle,
         DetailPath = rec.DetailPath,
+        AppUserModelId = rec.AppUserModelId,
         Glyph = rec.Glyph,
         ActionId = rec.ActionId,
         TodoWidgetId = rec.TodoWidgetId,
@@ -1136,19 +1139,12 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         HistoryQuery = rec.HistoryQuery
     };
 
-    private static bool IsApplicationRecommendation(SearchRecommendationItem item) =>
-        item.Kind == SearchResultKind.File &&
-        FileCategoryHelper.Categorize(item.Title) == FileCategory.App;
-
-    private static bool IsApplicationRecommendation(SearchResultItem item) =>
-        item.Kind == SearchResultKind.File &&
-        FileCategoryHelper.Categorize(item.Title) == FileCategory.App;
-
     /// <summary>
     /// Performs search with debouncing, then rebuilds the tab bar from the flat
     /// result pool and kicks off lazy metadata enrichment.
     /// </summary>
-    private async Task SearchAsync(string query, SearchRefreshKind refreshKind)
+    private async Task SearchAsync(string query, SearchRefreshKind refreshKind,
+        Services.SearchPosition? restore = null)
     {
         CancelCurrentSearch();
         long generation = Interlocked.Increment(ref _searchGeneration);
@@ -1225,7 +1221,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
                     Services.SearchEngineService.InitialFileResultPageSize,
                     _nextFileResultOffset),
                 SearchRefreshKind.LoadMore => Services.SearchEngineService.FileResultPageSize,
-                _ => Services.SearchEngineService.InitialFileResultPageSize
+                _ => Math.Max(Services.SearchEngineService.InitialFileResultPageSize, restore?.LoadedFiles ?? 0)
             };
             SearchResponse response = await _searchEngine.SearchPageAsync(
                 query,
@@ -1239,6 +1235,8 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             }
 
             ApplySearchResponse(response, token, refreshKind);
+            if (restore is not null) RestoreResultSelection(restore);
+            _appliedQuery = query;
         }
         catch (OperationCanceledException)
         {
@@ -1348,7 +1346,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             TotalResultCount = response.TotalResultCount;
             _nextFileResultOffset = response.NextFileResultOffset;
             StatusText = GetSearchStatusText(response);
-            RebuildTabs();
+            RebuildTabs(newQueryResults: refreshKind == SearchRefreshKind.UserQuery && _appliedQuery is null);
             RebuildCurrentResults(preserveSelection: refreshKind != SearchRefreshKind.UserQuery);
         }
         finally
@@ -1559,8 +1557,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
     {
         if (_isDisposed ||
             item.IconResolved ||
-            item.Kind is not (SearchResultKind.File or SearchResultKind.Folder) ||
-            string.IsNullOrWhiteSpace(item.DetailPath))
+            !Services.FileMetaService.CanEnrich(item))
         {
             return Task.CompletedTask;
         }
@@ -1653,26 +1650,28 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         return true;
     }
 
+    private SearchTabItem? ResolveQueryTab(string requestedId)
+    {
+        // The engine already applied the inline scope. A second category can hide every hit.
+        if (IsQueryActive && Services.SearchQuerySyntaxParser.Parse(Query).HasScopeFilter)
+            requestedId = SearchSettingsSlice.CategoryAll;
+        return Tabs.FirstOrDefault(tab => tab.Id == requestedId);
+    }
+
     /// <summary>
     /// Rebuilds top-level category pills according to <see cref="SearchSettingsSlice.SearchCategoryBarMode"/>
     /// and the user's ordered <see cref="SearchSettingsSlice.SearchCategoryLayout"/>:
     /// - Enabled category tabs stay visible in their configured order while results are shown.
     /// - "hidden": hides the category bar completely and keeps the unified "all" pool active.
     /// </summary>
-    private void RebuildTabs()
+    private void RebuildTabs(bool newQueryResults = false)
     {
         string? previousTabId = SelectedTab?.Id;
         string categoryMode = NormalizeCategoryBarMode(
             _settingsService.Settings.Search.SearchCategoryBarMode);
-        bool hasInlineScope = IsQueryActive &&
-                              Services.SearchQuerySyntaxParser.Parse(Query).HasScopeFilter;
         string preferredTabId = IsQueryActive && previousTabId is null or "home"
             ? NormalizeDefaultTab(_settingsService.Settings.Search.SearchDefaultTab)
             : previousTabId ?? string.Empty;
-        if (categoryMode == "hidden" || hasInlineScope)
-        {
-            preferredTabId = SearchSettingsSlice.CategoryAll;
-        }
 
         List<TabSpec> desiredSpecs = [];
         if (IsQueryActive)
@@ -1720,28 +1719,22 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             {
                 tab.Count = ActivePool.Count(tab.Predicate);
             }
-
-            if (SelectedTab is null || !Tabs.Contains(SelectedTab))
-            {
-                SelectedTab = Tabs.FirstOrDefault(t => t.Id == preferredTabId) ?? Tabs.FirstOrDefault();
-            }
-            else
-            {
-                UpdateTabSelectionState(SelectedTab);
-            }
-
-            UpdateShouldShowCategoryBar(categoryMode);
-            return;
         }
-
-        // Full rebuild (structure changed or first build).
-        Tabs.Clear();
-        foreach (TabSpec spec in desiredSpecs)
+        else
         {
-            AddTab(spec.Id, spec.NameKey, spec.Glyph, spec.Predicate, spec.SupportsFileSort);
+            Tabs.Clear();
+            foreach (TabSpec spec in desiredSpecs)
+            {
+                AddTab(spec.Id, spec.NameKey, spec.Glyph, spec.Predicate, spec.SupportsFileSort);
+            }
         }
 
-        SelectedTab = Tabs.FirstOrDefault(t => t.Id == preferredTabId) ?? Tabs.FirstOrDefault();
+        var selected = ResolveQueryTab(preferredTabId) ?? Tabs.FirstOrDefault();
+        // An inherited category may narrow a new query only while it still has matches.
+        // Keep explicit selections and background refreshes stable.
+        if (newQueryResults && _tabFromResume && selected is { Count: 0 } && ActivePool.Count > 0)
+            selected = Tabs[0];
+        SelectedTab = selected;
         UpdateTabSelectionState(SelectedTab);
         UpdateShouldShowCategoryBar(categoryMode);
         if (SelectedTab is null)
@@ -1820,6 +1813,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             ? (idx - 1 + Tabs.Count) % Tabs.Count
             : (idx + 1) % Tabs.Count;
         SelectedTab = Tabs[idx];
+        RememberTab(SelectedTab.Id);
     }
 
     /// <summary>Returns a localized type label for a search result.</summary>
@@ -1833,6 +1827,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         SearchResultKind.Action => SearchSettingsSlice.IsSettingsActionItem(item)
             ? _localizationService.T("Search.Tab.Settings")
             : _localizationService.T("Search.Type.Action"),
+        SearchResultKind.PackagedApp => _localizationService.T("Search.Type.App"),
         SearchResultKind.File => FileCategoryHelper.Categorize(item.Title) switch
         {
             FileCategory.App => _localizationService.T("Search.Type.App"),
@@ -1973,8 +1968,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
     private bool MatchesResultFilter(SearchResultItem item) => ResultFilter switch
     {
         SearchResultFilter.FilesAndFolders => item.Kind is SearchResultKind.File or SearchResultKind.Folder,
-        SearchResultFilter.Apps => item.Kind == SearchResultKind.File &&
-                                   FileCategoryHelper.Categorize(item.Title) == FileCategory.App,
+        SearchResultFilter.Apps => item.IsApplication,
         SearchResultFilter.Images => item.Kind == SearchResultKind.File &&
                                      FileCategoryHelper.Categorize(item.Title) == FileCategory.Image,
         SearchResultFilter.Documents => item.Kind == SearchResultKind.File &&
@@ -2102,23 +2096,26 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
     /// <summary>
     /// Executes the default action for a specific item.
     /// </summary>
-    public bool ExecuteItem(SearchResultItem item)
+    public bool ExecuteItem(SearchResultItem item, bool batch = false)
     {
         switch (item.Kind)
         {
+            case SearchResultKind.PackagedApp:
             case SearchResultKind.File:
-                if (!string.IsNullOrWhiteSpace(item.DetailPath))
+                if (item.LaunchTarget is { Length: > 0 } filePath)
                 {
-                    string filePath = item.DetailPath;
                     // Search execution handlers run inside KeyDown / DoubleTapped
                     // / PointerReleased callback frames; dispatch through
                     // FileService.OpenItemAsync after leaving the input frame so
                     // Shell/COM work runs on the bounded STA pool off the UI
                     // thread, and pass IntPtr.Zero because HidePopupCallback
                     // immediately hides the popup window.
+                    var choice = _settingsService.Settings.Search.SearchSaveHistory && IsQueryActive &&
+                        CurrentResults.Contains(item) && !batch
+                        ? _historyService.PrepareApplicationChoice(Query, item) : null;
                     DeskBox.Platform.UiDispatch.PostAfterCallback(() =>
                     {
-                        _ = OpenSearchFileItemAsync(filePath);
+                        _ = OpenSearchFileItemAsync(filePath, choice);
                     });
                     CommitExecution(item);
                     HidePopupCallback?.Invoke();
@@ -2167,6 +2164,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
                 return true;
 
             case SearchResultKind.Clipboard:
+                _completedAction = true;
                 if (!string.IsNullOrWhiteSpace(item.ClipboardItemId))
                 {
                     // Never persist clipboard queries or items into search-history.json.
@@ -2243,7 +2241,14 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
 
     private void CommitExecution(SearchResultItem item, bool recordResult = true)
     {
-        if (_settingsService.Settings.SearchSaveHistory)
+        _completedAction = item.IsApplication || item.Kind is not (SearchResultKind.File or SearchResultKind.Folder);
+        if (item.CalculationValue is { } value)
+        {
+            _historyService.Session.AcceptCalculation(Query, value);
+            return;
+        }
+        if (_settingsService.Settings.SearchSaveHistory &&
+            (string.IsNullOrEmpty(Query) || Services.SearchSessionMemory.CanRememberQuery(Query)))
         {
             _historyService.RecordQuery(Query);
             if (recordResult)
@@ -2253,11 +2258,96 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         }
     }
 
+    // Drafts are editor state, not queries. Keep them out of Everything,
+    // provider refreshes, result selection and the search history.
+    internal WidgetKind? QuickCreateKind { get; private set; }
+
+    internal Func<Helpers.TodoSchedule, bool, Task>? SaveScheduledTodo { get; init; }
+    internal Helpers.TodoScheduleDraft ScheduleDraft { get; private set; } = new();
+    internal bool SuppressNaturalTodo { get; set; }
+
+    internal bool TryBeginQuickCreate(string input, out string body)
+    {
+        body = input;
+        if (QuickCreateKind.HasValue) return false;
+        var kind = Services.SearchQuerySyntaxParser.SplitQuickCreateInput(input, out string remainder);
+        var draft = new Helpers.TodoScheduleDraft();
+        if (!kind.HasValue)
+        {
+            if (SuppressNaturalTodo || !_settingsService.Settings.Todo.TodoRecognizeTime ||
+                !Helpers.TodoNaturalDateParser.HasRequest(input) || !CanBeginQuickCreate(WidgetKind.Todo) ||
+                Services.SearchQuerySyntaxParser.Parse(input).HasScopeFilter) return false;
+            draft.Update(input, DateTimeOffset.Now, _settingsService.Settings.Todo);
+            if (!draft.Current.ShouldLatch) return false;
+            kind = WidgetKind.Todo;
+        }
+        else if (!CanBeginQuickCreate(kind.Value)) return false;
+        else if (kind == WidgetKind.Todo)
+            draft.Update(remainder, DateTimeOffset.Now, _settingsService.Settings.Todo);
+
+        _completedAction = false;
+        ScheduleDraft = draft;
+        QuickCreateKind = kind;
+        body = remainder;
+        ClearSearch();
+        return true;
+    }
+
+    internal void EndQuickCreate()
+    {
+        QuickCreateKind = null;
+        ScheduleDraft = new();
+        SuppressNaturalTodo = false;
+    }
+
+    internal void UpdateSchedule(string? body)
+    {
+        if (QuickCreateKind == WidgetKind.Todo)
+            ScheduleDraft.Update(body, DateTimeOffset.Now, _settingsService.Settings.Todo);
+    }
+
+    internal bool CanBeginQuickCreate(WidgetKind kind) => _searchEngine.CanQuickCreate(kind, isExplicitPrefix: true);
+
+    internal bool CanSubmitQuickCreate(string? body)
+    {
+        UpdateSchedule(body);
+        return QuickCreateKind is { } kind && !string.IsNullOrWhiteSpace(body) && CanBeginQuickCreate(kind)
+            && (kind != WidgetKind.Todo || ScheduleDraft.Current.CanSave);
+    }
+
+    internal bool TrySubmitQuickCreate(string body, bool openAfterSave)
+    {
+        if (!CanSubmitQuickCreate(body)) return false;
+
+        if (QuickCreateKind == WidgetKind.Todo && SaveScheduledTodo is { } save)
+        {
+            _completedAction = true;
+            Session.DiscardDraft(WidgetKind.Todo);
+            _ = save(ScheduleDraft.Current, openAfterSave);
+            return true;
+        }
+
+        // The body is literal, even if it starts with another command.
+        string command = QuickCreateKind == WidgetKind.Todo ? "quick-todo" : "quick-note";
+        string suffix = openAfterSave ? "-open:" : ":";
+        InvokeAction(command + suffix + body.Trim());
+        return true;
+    }
+
     /// <summary>
     /// Invokes a top-level action (used by the horizontal quick-action buttons).
     /// </summary>
     public void InvokeAction(string actionId)
     {
+        if (actionId.StartsWith("quick-todo", StringComparison.Ordinal) ||
+            actionId.StartsWith("quick-note", StringComparison.Ordinal))
+        {
+            _completedAction = true;
+            // Saving an unrelated result via Ctrl+T/N must not discard a paused draft.
+            if (QuickCreateKind.HasValue || Session.MatchesDraft(actionId[(actionId.IndexOf(':') + 1)..]))
+                Session.DiscardDraft(QuickCreateKind ?? (actionId.StartsWith("quick-todo", StringComparison.Ordinal)
+                    ? WidgetKind.Todo : WidgetKind.QuickCapture));
+        }
         ExecuteAction(actionId);
     }
 
@@ -2283,6 +2373,8 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             }
 
             ActiveScopeBadgeText = string.Empty;
+            _appliedQuery = null;
+            _userQueryTask = Task.CompletedTask;
             _allResults = [];
             _nextFileResultOffset = 0;
             IsQueryActive = false;
@@ -2315,6 +2407,9 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
     /// </summary>
     public void OnPopupHidden()
     {
+        _completedAction = false;
+        _pendingRestore = null;
+        EndQuickCreate();
         Interlocked.Increment(ref _searchGeneration);
         CancelCurrentSearch();
         _resultRefreshCts?.Cancel();
@@ -2338,6 +2433,8 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             }
 
             ActiveScopeBadgeText = string.Empty;
+            _appliedQuery = null;
+            _userQueryTask = Task.CompletedTask;
             _allResults = [];
             _nextFileResultOffset = 0;
             SelectedItem = null;
@@ -2507,7 +2604,8 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         }
     }
 
-    private static async Task OpenSearchFileItemAsync(string filePath)
+    private async Task OpenSearchFileItemAsync(string filePath,
+        Services.SearchHistoryService.PendingChoice? choice = null)
     {
         try
         {
@@ -2515,6 +2613,9 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
                 await DeskBox.Services.ShellLaunchService.OpenPathAsync(
                     filePath,
                     IntPtr.Zero).ConfigureAwait(false);
+            if (result == DeskBox.Services.FileService.OpenItemResult.OpenedOrHandled &&
+                choice is { } confirmed && _settingsService.Settings.Search.SearchSaveHistory)
+                _historyService.ConfirmApplicationChoice(confirmed);
             if (result != DeskBox.Services.FileService.OpenItemResult.OpenedOrHandled &&
                 result != DeskBox.Services.FileService.OpenItemResult.ShortcutDeleted)
             {

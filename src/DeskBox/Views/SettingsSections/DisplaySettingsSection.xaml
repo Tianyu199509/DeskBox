@@ -21,92 +21,71 @@
             IsClosable="True"
             IsOpen="False" />
 
-        <Border
-            x:Name="PreviewArea"
-            Style="{StaticResource SettingsGroupStyle}"
-            CornerRadius="6">
+        <TextBlock
+            x:Name="PreviewHint"
+            Margin="0,0,0,4"
+            TextWrapping="Wrap"
+            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+            svc:Localized.Key="Settings.Displays.PreviewHint" />
+
+        <Border x:Name="PreviewArea" Style="{StaticResource SettingsGroupStyle}" CornerRadius="4">
             <StackPanel>
-                <Border Padding="20,18,20,18">
-                    <Viewbox
-                        x:Name="PreviewViewbox"
-                        MaxHeight="260"
-                        HorizontalAlignment="Stretch"
-                        Stretch="Uniform">
-                        <Canvas x:Name="DisplayPreviewCanvas" />
-                    </Viewbox>
-                </Border>
-
-                <Border
-                    x:Name="WorkspaceFooterDivider"
-                    Height="1" />
-
-                <Grid
-                    x:Name="ScreenDetailBar"
-                    MinHeight="56"
-                    Padding="16,10"
-                    ColumnSpacing="12">
+                <Canvas
+                    x:Name="DisplayPreviewCanvas"
+                    FlowDirection="LeftToRight"
+                    Height="224"
+                    SizeChanged="DisplayPreviewCanvas_SizeChanged" />
+                <Grid x:Name="DisplayActions" Margin="18,0,18,15" ColumnSpacing="12" RowSpacing="0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-
-                    <Grid Grid.Column="0" VerticalAlignment="Center">
-                        <TextBlock
-                            x:Name="SelectPromptText"
-                            Style="{StaticResource SettingDescriptionTextStyle}"
-                            Visibility="Collapsed"
-                            svc:Localized.Key="Settings.Displays.SelectPrompt" />
-
-                        <Grid
-                            x:Name="SelectedScreenInfoPanel"
-                            ColumnSpacing="14"
-                            Visibility="Collapsed">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <FontIcon
-                                x:Name="SelectedScreenIcon"
-                                Grid.Column="0"
-                                VerticalAlignment="Center"
-                                FontSize="16"
-                                Glyph="&#xE7F4;" />
-                            <StackPanel
-                                Grid.Column="1"
-                                VerticalAlignment="Center"
-                                Spacing="2">
-                                <TextBlock
-                                    x:Name="SelectedScreenTitleText"
-                                    Style="{StaticResource SettingTitleTextStyle}" />
-                                <TextBlock
-                                    x:Name="SelectedScreenDescriptionText"
-                                    Style="{StaticResource SettingDescriptionTextStyle}" />
-                            </StackPanel>
-                        </Grid>
-                    </Grid>
-
-                    <controls:WrapFlowPanel
-                        Grid.Column="1"
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <CheckBox
+                        x:Name="ShowPositions"
                         VerticalAlignment="Center"
+                        Click="ShowPositions_Click"
+                        svc:Localized.Key="Settings.Displays.ShowPositions" />
+                    <controls:WrapFlowPanel
+                        x:Name="MonitorButtons"
+                        Grid.Column="1"
+                        HorizontalAlignment="Right"
                         HorizontalSpacing="8"
                         VerticalSpacing="8">
                         <Button
-                            x:Name="MoveAllWidgetsButton"
-                            Style="{StaticResource ActionButtonStyle}"
-                            Click="MoveAllWidgetsButton_Click"
-                            Visibility="Collapsed"
-                            svc:Localized.AutomationNameKey="Settings.Displays.MoveAll"
-                            svc:Localized.Key="Settings.Displays.MoveAll" />
-                        <Button
                             x:Name="IdentifyMonitorsButton"
-                            Style="{StaticResource ActionButtonStyle}"
+                            MinWidth="128"
                             Click="IdentifyButton_Click"
                             svc:Localized.AutomationNameKey="Settings.Displays.Identify"
                             svc:Localized.Key="Settings.Displays.Identify" />
+                        <Button
+                            Click="OpenDisplaySettings_Click"
+                            svc:Localized.AutomationNameKey="Settings.Displays.OpenSystem">
+                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                <TextBlock svc:Localized.Key="Settings.Displays.OpenSystem" />
+                                <FontIcon FontSize="12" Glyph="&#xE8A7;" />
+                            </StackPanel>
+                        </Button>
                     </controls:WrapFlowPanel>
                 </Grid>
             </StackPanel>
         </Border>
+
+        <toolkit:SettingsCard x:Name="SelectedScreenCard" HorizontalContentAlignment="Right">
+            <toolkit:SettingsCard.HeaderIcon>
+                <FontIcon Glyph="&#xE7F4;" />
+            </toolkit:SettingsCard.HeaderIcon>
+            <Button
+                x:Name="MoveAllWidgetsButton"
+                Style="{StaticResource ActionButtonStyle}"
+                Click="MoveAllWidgetsButton_Click"
+                Visibility="Collapsed"
+                svc:Localized.AutomationNameKey="Settings.Displays.MoveAll"
+                svc:Localized.Key="Settings.Displays.MoveAll" />
+        </toolkit:SettingsCard>
 
         <toolkit:SettingsCard
             x:Name="NewWidgetsCard"
@@ -133,7 +112,7 @@
             svc:InfoTip.TitleKey="Settings.Displays.BindingInfoTip.Title"
             svc:InfoTip.BodyKey="Settings.Displays.BindingInfoTip.Description">
             <toolkit:SettingsExpander.HeaderIcon>
-                <FontIcon Glyph="&#xE80A;" />
+                <FontIcon Glyph="&#xE770;" />
             </toolkit:SettingsExpander.HeaderIcon>
             <toolkit:SettingsExpander.Items>
                 <toolkit:SettingsCard
@@ -172,7 +151,7 @@
             </toolkit:SettingsExpander.Items>
         </toolkit:SettingsExpander>
 
-        <StackPanel x:Name="WidgetListPanel" Spacing="6">
+        <StackPanel x:Name="WidgetListPanel" Margin="0,20,0,0" Spacing="8">
             <Grid ColumnSpacing="12">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />

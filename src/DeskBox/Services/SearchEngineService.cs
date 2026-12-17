@@ -36,7 +36,8 @@ public sealed class SearchEngineService : IDisposable
     private DeskBoxSearchDocument[] _deskBoxContentSnapshot = [];
     private SettingsCatalogItem[]? _cachedSettingsCatalog;
     private string? _cachedSettingsCatalogCulture;
-    private (string FullPath, string WidgetName, Helpers.AppRecommendationIdentity.Keys Keys)[]? _cachedFileWidgetShortcuts;
+    private SearchApplication[]? _cachedFileWidgetShortcuts;
+    internal SearchApplicationCatalog ApplicationCatalog { get; init; } = SearchApplicationCatalog.Default;
     private long _fileWidgetShortcutCacheTickMs = long.MinValue;
     private Task? _deskBoxContentRefreshTask;
     private long _deskBoxContentLastRefreshMs = long.MinValue;
@@ -72,6 +73,8 @@ public sealed class SearchEngineService : IDisposable
         CustomWidgetDataStore.StoreChanged += OnCustomWidgetStoreChanged;
         RegisterActiveInstance(this);
     }
+
+    internal SearchHistoryService? History { get; set; }
 
     public EverythingSearchService EverythingProvider => _everythingSearchService;
 
@@ -268,6 +271,8 @@ public sealed class SearchEngineService : IDisposable
         string effectiveQuery = parsed.EffectiveQuery;
 
         var searchSlice = _settingsService.Settings.Search;
+        string? preferred = searchSlice.SearchSaveHistory && parsed.Scope is SearchInlineScope.None or SearchInlineScope.Apps
+            ? History?.PreferredApplication(parsed.RawQuery) : null;
         SearchCategoryGate categoryGate = BuildCategoryGate(_settingsService.Settings);
         bool queryEverything = SearchQuerySyntaxParser.NeedsFileProvider(parsed.Scope) &&
                                !string.IsNullOrWhiteSpace(effectiveQuery) &&
@@ -304,7 +309,7 @@ public sealed class SearchEngineService : IDisposable
             (parsed.HasScopeFilter || categoryGate.App)
                 ? MeasureProviderAsync(
                     "local-apps",
-                    () => Task.Run(() => SearchLocalApps(parsed, cancellationToken), cancellationToken))
+                    () => Task.Run(() => SearchLocalAppsAsync(parsed, preferred, cancellationToken), cancellationToken))
                 : Task.FromResult(new MeasuredProviderResult<IReadOnlyList<SearchResultItem>>(
                     [],
                     0,
@@ -355,11 +360,13 @@ public sealed class SearchEngineService : IDisposable
             localAppResults,
             deskBoxResults,
             actions,
+            preferred,
             stopwatch.Elapsed);
         App.Log(
             $"[Search] Query completed chars={query.Trim().Length} " +
             $"everythingMs={measuredFile.ElapsedMilliseconds} " +
             $"deskboxMs={measuredDeskBox.ElapsedMilliseconds} " +
+            $"localAppsMs={measuredLocalApps.ElapsedMilliseconds} " +
             $"totalMs={stopwatch.ElapsedMilliseconds} " +
             $"fileOffset={normalizedOffset}->{response.NextFileResultOffset} " +
             $"files={response.MaterializedFileResultCount}/{response.TotalFileResultCount} " +
@@ -374,6 +381,7 @@ public sealed class SearchEngineService : IDisposable
         IReadOnlyList<SearchResultItem> localAppResults,
         IReadOnlyList<SearchResultItem> deskBoxResults,
         IReadOnlyList<SearchResultItem> actions,
+        string? preferred,
         TimeSpan elapsed)
     {
         IEnumerable<SearchResultItem> combined = filePage.Items
@@ -399,7 +407,8 @@ public sealed class SearchEngineService : IDisposable
             combined,
             rankQuery,
             int.MaxValue,
-            _frecencyBoostProvider);
+            _settingsService.Settings.Search.SearchSaveHistory ? _frecencyBoostProvider : null,
+            preferred);
 
         bool hasHighPriorityTopHit = rankedItems.Any(item => item.RelevanceScore >= 10000);
         int localMatchCount = rankedItems.Count;
@@ -587,6 +596,9 @@ public sealed class SearchEngineService : IDisposable
             case SearchResultKind.Folder:
                 return gate.Folder;
 
+            case SearchResultKind.PackagedApp:
+                return gate.App;
+
             case SearchResultKind.File:
                 return FileCategoryHelper.Categorize(item.Title) switch
                 {
@@ -641,17 +653,13 @@ public sealed class SearchEngineService : IDisposable
         CancellationToken cancellationToken = default)
     {
         return await Task.Run(
-            () => BuildApplicationRecommendations(cancellationToken),
+            () => BuildApplicationRecommendationsAsync(cancellationToken),
             cancellationToken);
     }
 
-    private const long StartMenuShortcutCacheTtlMilliseconds = 180_000;
     private const long FileWidgetShortcutCacheTtlMilliseconds = 30_000;
-    private static readonly object s_startMenuShortcutCacheLock = new();
-    private static long s_startMenuShortcutCacheTickMs = long.MinValue;
-    private static (string FullPath, Helpers.AppRecommendationIdentity.Keys Keys)[] s_startMenuShortcutCache = [];
 
-    private (string FullPath, string WidgetName, Helpers.AppRecommendationIdentity.Keys Keys)[] GetOrScanFileWidgetShortcuts(
+    private SearchApplication[] GetOrScanFileWidgetShortcuts(
         CancellationToken cancellationToken)
     {
         long nowTick = Environment.TickCount64;
@@ -664,8 +672,8 @@ public sealed class SearchEngineService : IDisposable
             }
         }
 
-        var scanned = new List<(string FullPath, string WidgetName, Helpers.AppRecommendationIdentity.Keys Keys)>();
-        var deduplicator = new Helpers.AppRecommendationDeduplicator();
+        var scanned = new List<SearchApplication>();
+        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         void TryCollectShortcut(string path, string widgetName)
         {
@@ -686,18 +694,10 @@ public sealed class SearchEngineService : IDisposable
                 return;
             }
 
-            string fileName = Path.GetFileName(fullPath);
-            if (!deduplicator.TryAcceptWithKeys(
-                    fullPath,
-                    fileName,
-                    precomputedKeys: null,
-                    out Helpers.AppRecommendationIdentity.Keys keys,
-                    out _))
+            if (seenPaths.Add(fullPath))
             {
-                return;
+                scanned.Add(new SearchApplication(Path.GetFileName(fullPath), fullPath, null, widgetName));
             }
-
-            scanned.Add((fullPath, widgetName, keys));
         }
 
         foreach (var widget in _settingsService.Settings.WidgetLayout.Widgets
@@ -712,7 +712,7 @@ public sealed class SearchEngineService : IDisposable
 
             if (!string.IsNullOrWhiteSpace(widget.MappedFolderPath))
             {
-                foreach (string shortcut in EnumerateShortcutFilesSafely(
+                foreach (string shortcut in SearchApplicationCatalog.EnumerateShortcutFilesSafely(
                              widget.MappedFolderPath, recursive: false, cancellationToken))
                 {
                     TryCollectShortcut(shortcut, widget.Name);
@@ -733,57 +733,81 @@ public sealed class SearchEngineService : IDisposable
         return snapshot;
     }
 
-    private IReadOnlyList<SearchResultItem> SearchLocalApps(
+    private async Task<IReadOnlyList<SearchResultItem>> SearchLocalAppsAsync(
         ParsedSearchQuery parsed,
+        string? preferred,
         CancellationToken cancellationToken)
     {
-        bool listAllInAppScope = parsed.Scope == SearchInlineScope.Apps &&
-                                 string.IsNullOrWhiteSpace(parsed.EffectiveQuery);
-        if (!listAllInAppScope && string.IsNullOrWhiteSpace(parsed.EffectiveQuery))
+        bool listAll = parsed.Scope == SearchInlineScope.Apps && string.IsNullOrWhiteSpace(parsed.EffectiveQuery);
+        if (!listAll && string.IsNullOrWhiteSpace(parsed.EffectiveQuery))
         {
             return [];
         }
 
-        IReadOnlyList<SearchRecommendationItem> candidates = BuildApplicationRecommendations(cancellationToken);
-        var results = new List<SearchResultItem>();
-        int rankOrdinal = 0;
-
-        foreach (SearchRecommendationItem candidate in candidates)
+        string[] terms = parsed.EffectiveQuery.Split((char[]?)null,
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        bool matchExtension = parsed.EffectiveQuery.Contains('.');
+        var candidates = await GetApplicationsAsync(cancellationToken).ConfigureAwait(false);
+        var matches = new List<(SearchApplication App, double Relevance, bool NameMatched)>();
+        foreach (SearchApplication app in candidates)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (string.IsNullOrWhiteSpace(candidate.DetailPath))
+            if (listAll)
+            {
+                matches.Add((app, Math.Max(30, 88 - matches.Count), false));
+                continue;
+            }
+
+            // A shared "Start menu" label or .lnk suffix must not match the whole catalog.
+            int score = SettingsSearchMatcher.GetScore(terms, app.Name, string.Empty,
+                matchExtension ? app.Title : string.Empty, includeSynonyms: false);
+            bool nameMatched = score != SettingsSearchMatcher.NoMatch;
+            if (!nameMatched && app.WidgetName is not null)
+            {
+                // A widget label can find its contents but is not a launch-name match.
+                score = SettingsSearchMatcher.GetScore(terms, app.Name, app.WidgetName, string.Empty, includeSynonyms: false);
+            }
+
+            if (preferred is not null && (app.AppUserModelId is { } id
+                    ? preferred.StartsWith("app:", StringComparison.OrdinalIgnoreCase) &&
+                      preferred.AsSpan(4).Equals(id, StringComparison.OrdinalIgnoreCase)
+                    : preferred.StartsWith("path:", StringComparison.OrdinalIgnoreCase) &&
+                      preferred.AsSpan(5).Equals(app.Path, StringComparison.OrdinalIgnoreCase)))
+            {
+                // The catalog has a TTL. Don't promote a removed shortcut while it ages out.
+                if (app.Path is not null && !File.Exists(app.Path)) continue;
+                matches.Add((app, 105, true));
+            }
+            else if (score != SettingsSearchMatcher.NoMatch)
+            {
+                matches.Add((app, SettingsSearchMatcher.ConvertMatchScoreToSearchRelevance(score) + 4, nameMatched));
+            }
+        }
+
+        string startMenuLabel = _localizationService.T("Search.Recommend.StartMenu");
+        var deduplicator = new Helpers.AppRecommendationDeduplicator();
+        var results = new List<SearchResultItem>(matches.Count);
+        // Match aliases first. Otherwise a differently named shortcut to the same
+        // executable can suppress an exact match before the user even types.
+        foreach (var (app, relevance, nameMatched) in matches
+                     .OrderByDescending(match => match.NameMatched)
+                     .ThenByDescending(match => match.Relevance)
+                     .ThenBy(match => match.App.Kind == SearchResultKind.PackagedApp))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!deduplicator.TryAccept(app.Path, app.Title, app.Keys, out _))
             {
                 continue;
             }
 
-            string appName = Path.GetFileNameWithoutExtension(candidate.Title);
-            double relevance;
-            if (listAllInAppScope)
-            {
-                relevance = Math.Max(30, 88 - rankOrdinal);
-                rankOrdinal++;
-            }
-            else
-            {
-                int matchScore = SettingsSearchMatcher.GetScore(
-                    parsed.EffectiveQuery,
-                    appName,
-                    candidate.Subtitle ?? string.Empty,
-                    candidate.Title);
-                if (matchScore == SettingsSearchMatcher.NoMatch)
-                {
-                    continue;
-                }
-
-                relevance = SettingsSearchMatcher.ConvertMatchScoreToSearchRelevance(matchScore) + 4;
-            }
-
             results.Add(new SearchResultItem
             {
-                Kind = SearchResultKind.File,
-                Title = candidate.Title,
-                Subtitle = candidate.Subtitle ?? Path.GetDirectoryName(candidate.DetailPath),
-                DetailPath = candidate.DetailPath,
+                Kind = app.Kind,
+                Title = app.Title,
+                Subtitle = app.WidgetName ?? startMenuLabel,
+                DetailPath = app.Path,
+                AppUserModelId = app.AppUserModelId,
+                IsIndexedAppNameMatch = nameMatched,
                 RelevanceScore = relevance
             });
         }
@@ -791,248 +815,46 @@ public sealed class SearchEngineService : IDisposable
         return results;
     }
 
-    private IReadOnlyList<SearchRecommendationItem> BuildApplicationRecommendations(
+    private async Task<IReadOnlyList<SearchRecommendationItem>> BuildApplicationRecommendationsAsync(
         CancellationToken cancellationToken)
     {
+        const int maxStartMenuApps = 40;
         var recommendations = new List<SearchRecommendationItem>();
         var deduplicator = new Helpers.AppRecommendationDeduplicator();
-
-        void AddShortcut(
-            string path,
-            string subtitle,
-            Helpers.AppRecommendationIdentity.Keys? precomputedKeys = null,
-            bool skipExistsCheck = false)
+        string startMenuLabel = _localizationService.T("Search.Recommend.StartMenu");
+        int startMenuCount = 0;
+        foreach (SearchApplication app in await GetApplicationsAsync(cancellationToken).ConfigureAwait(false))
         {
-            if (cancellationToken.IsCancellationRequested ||
-                !path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+            cancellationToken.ThrowIfCancellationRequested();
+            if (SearchApplication.IsUninstaller(app.Name) ||
+                !deduplicator.TryAccept(app.Path, app.Title, app.Keys, out _))
             {
-                return;
-            }
-
-            if (!skipExistsCheck && !File.Exists(path))
-            {
-                return;
-            }
-
-            string fullPath;
-            if (skipExistsCheck)
-            {
-                fullPath = path;
-            }
-            else
-            {
-                try
-                {
-                    fullPath = Path.GetFullPath(path);
-                }
-                catch
-                {
-                    return;
-                }
-            }
-
-            string fileName = Path.GetFileName(fullPath);
-            if (!deduplicator.TryAcceptWithKeys(
-                    fullPath,
-                    fileName,
-                    precomputedKeys,
-                    out Helpers.AppRecommendationIdentity.Keys resolvedKeys,
-                    out _))
-            {
-                return;
+                continue;
             }
 
             recommendations.Add(new SearchRecommendationItem
             {
-                Kind = SearchResultKind.File,
-                Title = fileName,
-                Subtitle = subtitle,
-                DetailPath = fullPath,
-                ResolvedIdentityKeys = resolvedKeys
+                Kind = app.Kind,
+                Title = app.Title,
+                Subtitle = app.WidgetName ?? startMenuLabel,
+                DetailPath = app.Path,
+                AppUserModelId = app.AppUserModelId,
+                ResolvedIdentityKeys = app.Keys
             });
-        }
-
-        // The user's widgets are an explicit curation signal, so every shortcut shown
-        // by an enabled file widget comes before generic Start menu applications.
-        foreach (var entry in GetOrScanFileWidgetShortcuts(cancellationToken))
-        {
-            AddShortcut(
-                entry.FullPath,
-                entry.WidgetName,
-                precomputedKeys: entry.Keys,
-                skipExistsCheck: true);
-        }
-
-        string startMenuLabel = _localizationService.T("Search.Recommend.StartMenu");
-        const int MaxStartMenuApps = 40;
-        int startMenuCount = 0;
-        foreach (var entry in GetOrScanStartMenuShortcuts(cancellationToken))
-        {
-            int before = recommendations.Count;
-            AddShortcut(
-                entry.FullPath,
-                startMenuLabel,
-                precomputedKeys: entry.Keys,
-                skipExistsCheck: true);
-            if (recommendations.Count > before && ++startMenuCount >= MaxStartMenuApps)
+            if (app.WidgetName is null && ++startMenuCount >= maxStartMenuApps)
             {
-                return recommendations;
+                break;
             }
         }
 
         return recommendations;
     }
 
-    private static (string FullPath, Helpers.AppRecommendationIdentity.Keys Keys)[] GetOrScanStartMenuShortcuts(
-        CancellationToken cancellationToken)
+    private async Task<IEnumerable<SearchApplication>> GetApplicationsAsync(CancellationToken cancellationToken)
     {
-        long nowTick = Environment.TickCount64;
-        lock (s_startMenuShortcutCacheLock)
-        {
-            if (s_startMenuShortcutCache.Length > 0 &&
-                nowTick - s_startMenuShortcutCacheTickMs < StartMenuShortcutCacheTtlMilliseconds)
-            {
-                return s_startMenuShortcutCache;
-            }
-        }
-
-        string[] startMenuRoots =
-        [
-            Environment.GetFolderPath(Environment.SpecialFolder.Programs),
-            Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms),
-            Environment.GetFolderPath(Environment.SpecialFolder.StartMenu),
-            Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu)
-        ];
-
-        var visitedDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var deduplicator = new Helpers.AppRecommendationDeduplicator();
-        var scanned = new List<(string FullPath, Helpers.AppRecommendationIdentity.Keys Keys)>(64);
-        const int MaxCachedStartMenuCandidates = 72;
-
-        foreach (string root in startMenuRoots
-                     .Where(path => !string.IsNullOrWhiteSpace(path))
-                     .Distinct(StringComparer.OrdinalIgnoreCase))
-        {
-            foreach (string shortcut in EnumerateShortcutFilesSafely(
-                         root,
-                         recursive: true,
-                         cancellationToken,
-                         visitedDirectories)
-                     .OrderBy(Path.GetFileName, StringComparer.CurrentCultureIgnoreCase))
-            {
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    return scanned.ToArray();
-                }
-
-                string fullPath;
-                try
-                {
-                    fullPath = Path.GetFullPath(shortcut);
-                }
-                catch
-                {
-                    continue;
-                }
-
-                string fileName = Path.GetFileName(fullPath);
-                if (!deduplicator.TryAcceptWithKeys(
-                        fullPath,
-                        fileName,
-                        precomputedKeys: null,
-                        out Helpers.AppRecommendationIdentity.Keys keys,
-                        out _))
-                {
-                    continue;
-                }
-
-                scanned.Add((fullPath, keys));
-                if (scanned.Count >= MaxCachedStartMenuCandidates)
-                {
-                    break;
-                }
-            }
-
-            if (scanned.Count >= MaxCachedStartMenuCandidates)
-            {
-                break;
-            }
-        }
-
-        var snapshot = scanned.ToArray();
-        if (!cancellationToken.IsCancellationRequested && snapshot.Length > 0)
-        {
-            lock (s_startMenuShortcutCacheLock)
-            {
-                s_startMenuShortcutCache = snapshot;
-                s_startMenuShortcutCacheTickMs = Environment.TickCount64;
-            }
-        }
-
-        return snapshot;
-    }
-
-    private static IEnumerable<string> EnumerateShortcutFilesSafely(
-        string root,
-        bool recursive,
-        CancellationToken cancellationToken,
-        HashSet<string>? sharedVisitedDirectories = null)
-    {
-        if (!FileService.TryResolveExistingPathForTraversal(
-                root,
-                out string resolvedRoot))
-        {
-            yield break;
-        }
-
-        var pending = new Stack<string>();
-        pending.Push(resolvedRoot);
-        var visited = sharedVisitedDirectories ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        while (pending.Count > 0 && !cancellationToken.IsCancellationRequested)
-        {
-            string current = pending.Pop();
-            if (!FileService.TryResolveExistingPathForTraversal(
-                    current,
-                    out string resolvedCurrent) ||
-                !visited.Add(resolvedCurrent))
-            {
-                continue;
-            }
-
-            current = resolvedCurrent;
-            string[] files;
-            try
-            {
-                files = Directory.GetFiles(current, "*.lnk", SearchOption.TopDirectoryOnly);
-            }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
-            {
-                continue;
-            }
-
-            foreach (string file in files)
-            {
-                yield return file;
-            }
-
-            if (!recursive)
-            {
-                continue;
-            }
-
-            try
-            {
-                foreach (string directory in Directory.GetDirectories(current))
-                {
-                    pending.Push(directory);
-                }
-            }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
-            {
-                // Keep results already found in accessible Start menu folders.
-            }
-        }
+        Task<SearchApplication[]> menu = ApplicationCatalog.GetAsync(cancellationToken);
+        SearchApplication[] widgets = GetOrScanFileWidgetShortcuts(cancellationToken);
+        return widgets.Concat(await menu.ConfigureAwait(false));
     }
 
     private async Task<IReadOnlyList<SearchResultItem>> SearchDeskBoxAndClipboardAsync(
@@ -1553,38 +1375,24 @@ public sealed class SearchEngineService : IDisposable
         return expanded;
     }
 
-    private bool CanOfferTodoQuickCreate(bool isExplicitPrefix)
+    private bool CanOfferTodoQuickCreate(bool isExplicitPrefix) =>
+        CanQuickCreate(WidgetKind.Todo, isExplicitPrefix);
+
+    private bool CanOfferNoteQuickCreate(bool isExplicitPrefix) =>
+        CanQuickCreate(WidgetKind.QuickCapture, isExplicitPrefix);
+
+    internal bool CanQuickCreate(WidgetKind kind, bool isExplicitPrefix)
     {
         AppSettings settings = _settingsService.Settings;
-        if (!settings.Search.SearchQuickCreateTodoEnabled)
+        bool enabled = kind switch
         {
-            return false;
-        }
+            WidgetKind.Todo => settings.Search.SearchQuickCreateTodoEnabled,
+            WidgetKind.QuickCapture => settings.Search.SearchQuickCreateNoteEnabled,
+            _ => false
+        };
 
-        if (FeatureWidgetSettings.IsEnabled(settings, WidgetKind.Todo))
-        {
-            return true;
-        }
-
-        return isExplicitPrefix &&
-               !settings.FeatureWidgetEnabledStates.ContainsKey(nameof(WidgetKind.Todo));
-    }
-
-    private bool CanOfferNoteQuickCreate(bool isExplicitPrefix)
-    {
-        AppSettings settings = _settingsService.Settings;
-        if (!settings.Search.SearchQuickCreateNoteEnabled)
-        {
-            return false;
-        }
-
-        if (FeatureWidgetSettings.IsEnabled(settings, WidgetKind.QuickCapture))
-        {
-            return true;
-        }
-
-        return isExplicitPrefix &&
-               !settings.FeatureWidgetEnabledStates.ContainsKey(nameof(WidgetKind.QuickCapture));
+        return enabled && (FeatureWidgetSettings.IsEnabled(settings, kind) ||
+            (isExplicitPrefix && !settings.FeatureWidgetEnabledStates.ContainsKey(kind.ToString())));
     }
 
     private SearchResultItem CreateQuickTodoActionItem(
@@ -1592,7 +1400,8 @@ public sealed class SearchEngineService : IDisposable
         double relevanceScore,
         bool isFallback)
     {
-        string displayTodo = TruncateText(todoText, 80);
+        var schedule = Helpers.TodoNaturalDateParser.Parse(todoText, DateTimeOffset.Now, _settingsService.Settings.Todo);
+        string displayTodo = TruncateText(schedule.Title, 80);
         string template = _localizationService.T("Search.QuickTodo.Format");
         string title = string.IsNullOrWhiteSpace(template) ||
                        string.Equals(template, "Search.QuickTodo.Format", StringComparison.Ordinal)
@@ -1610,7 +1419,8 @@ public sealed class SearchEngineService : IDisposable
         {
             Kind = SearchResultKind.Action,
             Title = title,
-            Subtitle = subtitle,
+            Subtitle = schedule is { Due: { } date, Issue: Helpers.ScheduleIssue.None }
+                ? $"{(schedule.Timed ? date.ToString("g") : date.ToString("d"))} · {subtitle}" : subtitle,
             ActionId = $"quick-todo:{todoText}",
             Glyph = "\uE9D5",
             RelevanceScore = relevanceScore,
@@ -2306,7 +2116,7 @@ public sealed class SearchEngineService : IDisposable
         // 1. Inline Calculator (top-hit card when user types e.g. "=128*3.5" or "(1920-660)/2").
         if (parsed.Scope == SearchInlineScope.None &&
             _settingsService.Settings.Search.SearchIncludeCalculator &&
-            SearchCalculatorEvaluator.TryEvaluate(parsed.RawQuery, out SearchCalculationResult calc))
+            SearchCalculatorEvaluator.TryEvaluate(parsed.RawQuery, out SearchCalculationResult calc, History?.Session.Answer))
         {
             string copyHint = _localizationService.T("Search.Calculator.CopyHint");
             if (string.Equals(copyHint, "Search.Calculator.CopyHint", StringComparison.Ordinal))
@@ -2320,6 +2130,7 @@ public sealed class SearchEngineService : IDisposable
                 Title = $"= {calc.FormattedValue}",
                 Subtitle = $"{calc.NormalizedExpression} · {copyHint}",
                 ActionId = $"copy-calc:{calc.FormattedValue}",
+                CalculationValue = calc.NumericValue,
                 Glyph = "\uE8EF",
                 RelevanceScore = 12000,
                 PreviewText = $"{calc.NormalizedExpression}\n= {calc.FormattedValue}"
@@ -2508,8 +2319,9 @@ public sealed class SearchEngineService : IDisposable
                     var matchedSettings = catalog
                         .Select(entry => (
                             Entry: entry,
-                            Score: SettingsSearchMatcher.GetScore(
+                            Score: SettingsSearchMatcher.GetSettingScore(
                                 effectiveQuery,
+                                entry.HeaderKey,
                                 entry.Title,
                                 entry.Breadcrumb,
                                 entry.Description)))
@@ -2610,7 +2422,7 @@ public sealed class SearchEngineService : IDisposable
             SettingsPrefix + "Section.Interaction",
         "WidgetGroups" => SettingsPrefix + "Section.WidgetGroups",
         "Displays" => SettingsPrefix + "Displays.Title",
-        "AppearanceDetail" or "DesktopOrganizationSettings" or "FileStorageSettings" or "FileDisplaySettings" or "ManagedStorage" =>
+        "AppearanceDetail" or "DesktopOrganizationSettings" or "FileStorageSettings" or "FileMenuSettings" or "FileDisplaySettings" or "ManagedStorage" =>
             SettingsPrefix + "Appearance.DetailTitle",
         "FileStackSettings" => SettingsPrefix + "FileStacks.PageTitle",
         "FeatureWidgets" => SettingsPrefix + "Section.FeatureWidgets",
@@ -2642,6 +2454,7 @@ public sealed class SearchEngineService : IDisposable
             (SearchResultKind.QuickCapture, _localizationService.T("Search.Group.Notes")),
             (SearchResultKind.CustomWidget, _localizationService.T("CustomWidget.Title")),
             (SearchResultKind.Clipboard, _localizationService.T("Search.Type.Clipboard")),
+            (SearchResultKind.PackagedApp, _localizationService.T("Search.Tab.App")),
             (SearchResultKind.File, _localizationService.T("Search.Group.Files")),
             (SearchResultKind.Folder, _localizationService.T("Search.Group.Folders"))
         };

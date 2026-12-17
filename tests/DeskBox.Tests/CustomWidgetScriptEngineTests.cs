@@ -8,6 +8,60 @@ namespace DeskBox.Tests;
 public sealed class CustomWidgetScriptEngineTests
 {
     [Fact]
+    public void PartialScriptSnapshotCannotReplaceTheFullCollection()
+    {
+        var compiled = CustomWidgetScriptEngine.Compile("""
+            export function change(ctx) {
+                ctx.state.saved = true;
+                ctx.collections.prepend('logs', { text: 'new' });
+            }
+            """);
+        Assert.True(compiled.IsSuccess, compiled.ErrorMessage);
+        var result = CustomWidgetScriptEngine.Execute(compiled.Compiled!, "change",
+            new CustomWidgetScriptExecutionInput
+            {
+                MaxCollectionItems = 1,
+                Collections = new Dictionary<string, List<CustomWidgetRecord>>
+                {
+                    ["logs"] = [new() { Id = "a" }, new() { Id = "b" }]
+                }
+            });
+        Assert.False(result.IsSuccess);
+        Assert.Contains("partial script snapshot", result.ErrorMessage);
+        Assert.Empty(result.DirtyCollections);
+        Assert.Empty(result.StateSet);
+    }
+
+    [Fact]
+    public void FrozenClockAcrossInvocationsDoesNotReuseRowIdsOrRemoveOlderEntries()
+    {
+        var compiled = CustomWidgetScriptEngine.Compile("""
+            export function add(ctx) { ctx.collections.prepend('logs', { amount: 250 }); }
+            export function undo(ctx) { ctx.collections.remove('logs', ctx.collections.get('logs')[0].id); }
+            export function all(ctx) { ctx.collections.remove('logs', r => Number(r.amount) === 250); }
+            """);
+        Assert.True(compiled.IsSuccess, compiled.ErrorMessage);
+        List<CustomWidgetRecord> Run(string operation, List<CustomWidgetRecord> rows)
+        {
+            var result = CustomWidgetScriptEngine.Execute(compiled.Compiled!, operation, new CustomWidgetScriptExecutionInput
+            {
+                ClockOverride = DateTimeOffset.FromUnixTimeMilliseconds(1700000000000),
+                Collections = new Dictionary<string, List<CustomWidgetRecord>> { ["logs"] = rows }
+            });
+            Assert.True(result.IsSuccess, result.ErrorMessage);
+            return result.DirtyCollections["logs"];
+        }
+
+        var first = Run("add", []);
+        var second = Run("add", first);
+        Assert.Equal(2, second.Select(row => row.Id).Distinct().Count());
+        Assert.Equal(first[0].Id, Assert.Single(Run("undo", second)).Id);
+        second[0].Id = second[1].Id;
+        Assert.Single(Run("undo", second));
+        Assert.Empty(Run("all", second));
+    }
+
+    [Fact]
     public void NativeEngine_IsAvailable_AndSupportsEs2023AndAsyncMicrotasks()
     {
         bool available = CustomWidgetScriptEngine.IsNativeEngineAvailable(out string? reason);

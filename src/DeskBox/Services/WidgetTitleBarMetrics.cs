@@ -24,7 +24,8 @@ public static class WidgetTitleBarMetricsCalculator
         double titleIconSize,
         double titleTextSize,
         bool includeInnerPadding,
-        WidgetChromeMode chromeMode = WidgetChromeMode.Standard)
+        WidgetChromeMode chromeMode = WidgetChromeMode.Standard,
+        double fontSizeOverride = 0)
     {
         bool compact = chromeMode == WidgetChromeMode.Compact;
         titleIconSize = compact
@@ -33,6 +34,11 @@ public static class WidgetTitleBarMetricsCalculator
         titleTextSize = compact
             ? Math.Clamp(Math.Round(titleTextSize), SettingsService.MinTextSize, SettingsService.MaxTextSize)
             : Math.Clamp(Math.Round(titleTextSize) - 1, 12, 18);
+
+        titleTextSize = Math.Max(12, titleTextSize);
+        double size = Contracts.WidgetLayoutOptions.FontSize(fontSizeOverride);
+        if (size > 0)
+            titleTextSize = size;
 
         double buttonSize = compact
             ? Math.Clamp(titleIconSize + 10, 22, 28)

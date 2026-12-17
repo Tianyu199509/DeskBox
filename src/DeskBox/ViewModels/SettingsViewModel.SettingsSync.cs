@@ -42,7 +42,7 @@ private void OnLanguageChanged()
     _quickCaptureSettingsEditor.RefreshLocalization();
     _todoSettings.RefreshLocalization();
     _weatherSettings.RefreshLocalization();
-    _weatherSettings.ClearCitySuggestions();
+    CancelWeatherCitySearch();
     // The performance editor's option tables and the decorative-animation
     // summary re-localize themselves (batch 50).
     _performanceSettings.RefreshLocalization();
@@ -181,6 +181,7 @@ private void OnLanguageChanged()
             }
         }
         OnPropertyChanged(nameof(AutoStartStatusText));
+        RefreshStartupDetails();
         // The global-hotkey card text lives on the interaction editor now;
         // the shell refreshes it through the editor push instead of shell
         // property notifications.

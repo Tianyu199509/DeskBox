@@ -55,12 +55,6 @@ public sealed partial class TodoWidgetViewModel
 
     private static double Lerp(double min, double max, double t) => min + ((max - min) * t);
 
-    private static Thickness UniformThickness(double value)
-    {
-        double rounded = Math.Round(value);
-        return new Thickness(rounded);
-    }
-
     private TodoItemViewModel? FindGeneratedOccurrence(TodoItemViewModel item)
     {
         return string.IsNullOrWhiteSpace(item.Item.GeneratedNextItemId)
@@ -460,7 +454,6 @@ public sealed partial class TodoWidgetViewModel
         OnPropertyChanged(nameof(EmptyStateVisibility));
         OnPropertyChanged(nameof(IsAllTasksCompletedEmptyState));
         OnPropertyChanged(nameof(EmptyStateTitle));
-        OnPropertyChanged(nameof(EmptyStateText));
         OnPropertyChanged(nameof(ListHeaderText));
     }
 
@@ -517,7 +510,6 @@ public sealed partial class TodoWidgetViewModel
         OnPropertyChanged(nameof(ImportantFilterCountVisibility));
         OnPropertyChanged(nameof(CompletedFilterCountVisibility));
         OnPropertyChanged(nameof(EmptyStateTitle));
-        OnPropertyChanged(nameof(EmptyStateText));
         OnPropertyChanged(nameof(ClearCompletedText));
         OnPropertyChanged(nameof(ItemsLeftText));
         OnPropertyChanged(nameof(UndoActionText));
@@ -547,7 +539,6 @@ public sealed partial class TodoWidgetViewModel
         OnPropertyChanged(nameof(DetailResizePanesText));
         OnPropertyChanged(nameof(DetailResizeTitleEditorText));
         OnPropertyChanged(nameof(WideDetailEmptyTitle));
-        OnPropertyChanged(nameof(WideDetailEmptyText));
         OnPropertyChanged(nameof(DeleteText));
         OnPropertyChanged(nameof(ColorMarkerText));
         OnPropertyChanged(nameof(RedColorText));
@@ -753,18 +744,6 @@ public sealed partial class TodoWidgetViewModel
         TodoFilter.Completed => _showCompletedTab,
         _ => _showAllTab
     };
-
-    private static DateTimeOffset WithEndOfDay(DateTimeOffset date)
-    {
-        return new DateTimeOffset(
-            date.Year,
-            date.Month,
-            date.Day,
-            23,
-            59,
-            0,
-            date.Offset);
-    }
 
     private int CompareVisibleItemsForFilter(
         TodoItemViewModel? left,
@@ -1009,6 +988,8 @@ public sealed partial class TodoWidgetViewModel
         string leftMode = TodoRecurrenceMode.Normalize(left?.Mode);
         string rightMode = TodoRecurrenceMode.Normalize(right?.Mode);
         return string.Equals(leftMode, rightMode, StringComparison.Ordinal) &&
+               left?.IntervalDays == right?.IntervalDays &&
+               left?.WeekdayMask == right?.WeekdayMask &&
                Nullable.Equals(left?.AnchorDueDate, right?.AnchorDueDate);
     }
 

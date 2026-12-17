@@ -136,7 +136,9 @@ public sealed partial class SearchPopupWindow
                                       await DesktopOutboundDropCoordinator.HasLocalSourceDisappearedAsync(draggedPaths);
                 shouldSuppressDesktop = dropResult != DataPackageOperation.None ||
                                         droppedOnShellSurface;
-                shouldAutoHide = (dropResult != DataPackageOperation.None || sourceMovedOut) && !keepOpen;
+                bool completed = dropResult != DataPackageOperation.None || sourceMovedOut;
+                if (completed && IsPopupVisible) _viewModel.Session.MarkDropped(draggedPaths);
+                shouldAutoHide = completed && !keepOpen;
             }
         }
         catch (Exception ex)
@@ -191,7 +193,7 @@ public sealed partial class SearchPopupWindow
         bool prepared = FileItemDragPackage.TryPreparePaths(
             args.Data,
             paths,
-            candidatePaths => fileService?.GetStorageItems(candidatePaths) ?? [],
+            (data, selected) => FileItemDragPackage.ProvideStorageItems(data, selected, fileService),
             list => list.Count == 1
                 ? Path.GetFileName(list[0])
                 : list.Count.ToString(),
@@ -269,6 +271,7 @@ public sealed partial class SearchPopupWindow
                 forceCopyOnly,
                 originTag: "search-results",
                 useSecondaryDragButton: candidate.IsRightButtonDrag);
+            if (dropSucceeded && IsPopupVisible) _viewModel.Session.MarkDropped(draggedPaths);
             shouldAutoHide = dropSucceeded &&
                              !Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Menu);
         }
@@ -436,7 +439,7 @@ public sealed partial class SearchPopupWindow
         bool prepared = FileItemDragPackage.TryPreparePaths(
             args.Data,
             paths,
-            candidatePaths => fileService?.GetStorageItems(candidatePaths) ?? [],
+            (data, selected) => FileItemDragPackage.ProvideStorageItems(data, selected, fileService),
             list => list.Count == 1
                 ? Path.GetFileNameWithoutExtension(list[0])
                 : list.Count.ToString(),
@@ -1007,7 +1010,7 @@ public sealed partial class SearchPopupWindow
                 IReadOnlySet<string> deleted = await binFileService.DeleteEntriesWithShellAsync(
                     draggedPaths,
                     recycle: true,
-                    ownerHandle: _hwnd);
+                    ownerHandle: _hwnd, onOutcome: null, requireAllSources: true);
                 if (deleted.Count > 0)
                 {
                     DesktopToastHudService.Shared.TryShow(
@@ -1157,7 +1160,7 @@ public sealed partial class SearchPopupWindow
 
             if (resolvedTarget.Kind == ElevatedOutboundTargetKind.ForeignWindow)
             {
-                bool staged = ShellClipboardHelper.TrySetFileDropList(draggedPaths, cut: false);
+                bool staged = await ShellClipboardHelper.TrySetFileDropListAsync(draggedPaths, cut: false);
                 DesktopToastHudService.Shared.TryShow(
                     new DesktopToastRequest(
                         HintId: "search-elevated-uipi-tip",

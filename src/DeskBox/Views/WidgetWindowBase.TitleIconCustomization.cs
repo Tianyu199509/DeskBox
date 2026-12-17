@@ -172,15 +172,26 @@ public abstract partial class WidgetWindowBase
     /// </summary>
     protected void UpdateCustomPanoramaViewport()
     {
-        if (_customPanoramaSource is not BitmapImage bitmap ||
-            bitmap.PixelWidth <= 0 ||
-            bitmap.PixelHeight <= 0 ||
-            HWnd == IntPtr.Zero ||
-            !Win32Helper.GetWindowRect(HWnd, out Win32Helper.RECT windowRect) ||
+        BitmapSource? bitmap = _micaTexture ?? _customPanoramaSource as BitmapSource;
+        if ((bitmap is null && _micaMonitor is null) || HWnd == IntPtr.Zero ||
             !Win32Helper.TryGetWindowMonitorRect(HWnd, out Win32Helper.RECT monitorRect))
         {
             return;
         }
+
+        if (_micaMonitor is { } previous && !previous.Equals(monitorRect))
+        {
+            _micaMonitor = monitorRect;
+            // The staged backdrop timer skips active drags. Sample at the
+            // monitor boundary even if the user keeps dragging for a while.
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!IsClosing && IsWindowVisibleForBackdrop && _micaMonitor is not null)
+                    ApplyBackdropPreference();
+            });
+        }
+        if (bitmap is null || bitmap.PixelWidth <= 0 || bitmap.PixelHeight <= 0 ||
+            !Win32Helper.GetWindowRect(HWnd, out Win32Helper.RECT windowRect)) return;
 
         double monitorWidth = monitorRect.Right - monitorRect.Left;
         double monitorHeight = monitorRect.Bottom - monitorRect.Top;
@@ -351,17 +362,7 @@ public abstract partial class WidgetWindowBase
         };
     }
 
-    /// <summary>
-    /// Builds the icon customizer as an anchored flyout. A ContentDialog
-    /// inside a small widget window gets clipped by the window bounds, so
-    /// the customizer follows the same flyout placement the widget context
-    /// menus and the foreground color picker already use.
-    /// </summary>
-    /// <param name="reopenCustomizer">
-    /// Re-shows the customizer after the system image picker ran; the
-    /// picker steals window focus, so the flyout cannot survive it.
-    /// </param>
-    protected Flyout BuildTitleIconCustomizerFlyout(Action reopenCustomizer)
+    protected WidgetIconCustomizer BuildTitleIconCustomizer(Flyout host, Action pickImage)
     {
         var customizer = new WidgetIconCustomizer();
         customizer.Initialize(Config);
@@ -370,15 +371,9 @@ public abstract partial class WidgetWindowBase
             InvalidateCustomAssetSources();
             ApplyCustomTitleIconAndGroupIdentity();
         };
-        customizer.PickImageRequested += (_, _) =>
-            _ = RunTitleIconImagePickAsync(reopenCustomizer);
-        var flyout = new Flyout
-        {
-            ShouldConstrainToRootBounds = false,
-            Content = customizer
-        };
-        customizer.HostFlyout = flyout;
-        return flyout;
+        customizer.PickImageRequested += (_, _) => pickImage();
+        customizer.HostFlyout = host;
+        return customizer;
     }
 
     /// <summary>
@@ -393,12 +388,7 @@ public abstract partial class WidgetWindowBase
         RefreshWidgetGroupPresentation();
     }
 
-    /// <summary>
-    /// Builds the background customizer flyout. Same relay rule as the icon
-    /// customizer: the system picker cannot live inside a light-dismiss
-    /// flyout, so image picking closes this flyout and reopens afterwards.
-    /// </summary>
-    protected Flyout BuildWidgetBackgroundCustomizerFlyout(Action reopenCustomizer)
+    protected WidgetBackgroundCustomizer BuildWidgetBackgroundCustomizer(Flyout host, Action pickImage)
     {
         var customizer = new WidgetBackgroundCustomizer();
         customizer.Initialize(Config);
@@ -408,113 +398,60 @@ public abstract partial class WidgetWindowBase
             ApplyCustomWidgetBackground();
             ApplyCustomTitleIcon();
         };
-        customizer.PickImageRequested += (_, _) =>
-            _ = RunWidgetBackgroundImagePickAsync(reopenCustomizer);
-        var flyout = new Flyout
-        {
-            ShouldConstrainToRootBounds = false,
-            Content = customizer
-        };
-        customizer.HostFlyout = flyout;
-        return flyout;
+        customizer.PickImageRequested += (_, _) => pickImage();
+        customizer.HostFlyout = host;
+        return customizer;
     }
 
-    private async Task RunTitleIconImagePickAsync(Action reopenCustomizer)
+    protected Task RunTitleIconImagePickAsync() => RunWidgetImagePickAsync(background: false);
+    protected Task RunWidgetBackgroundImagePickAsync() => RunWidgetImagePickAsync(background: true);
+
+    private async Task RunWidgetImagePickAsync(bool background)
     {
+        var widget = Config;
+        long generation = WindowInteractionGeneration;
         string? pickedPath = await PickWidgetImageAsync();
-        if (pickedPath is null)
-        {
-            DispatcherQueue.TryEnqueue(() => reopenCustomizer());
+        if (pickedPath is null || !IsCurrentWindowInteraction(generation) || !ReferenceEquals(widget, Config))
             return;
-        }
 
-        WidgetTitleIconAssetResult result = await WidgetTitleIconAssetStore.Current
-            .CopyImageAsync(Config.Id, pickedPath);
-        string feedbackKey;
-        switch (result)
+        var store = WidgetTitleIconAssetStore.Current;
+        var result = background
+            ? await store.CopyBackgroundImageAsync(widget.Id, pickedPath)
+            : await store.CopyImageAsync(widget.Id, pickedPath);
+        bool stillVisible = IsCurrentWindowInteraction(generation) && ReferenceEquals(widget, Config);
+        if (result == WidgetTitleIconAssetResult.Copied)
         {
-            case WidgetTitleIconAssetResult.Copied:
-                WidgetTitleIconCustomization.SetImageOverride(
-                    Config,
-                    WidgetTitleIconAssetStore.GetStoredFileName(pickedPath));
-                if (App.Current.SettingsService is { } settingsService)
-                {
-                    // Per-widget chrome: nothing else subscribes to this
-                    // change, so skip the global settings notification.
-                    settingsService.UpdateWidget(Config, notifySubscribers: false);
-                }
-
-                InvalidateCustomAssetSources();
-                ApplyCustomTitleIconAndGroupIdentity();
-                DispatcherQueue.TryEnqueue(() => reopenCustomizer());
-                return;
-
-            case WidgetTitleIconAssetResult.TooLarge:
-                feedbackKey = "Widget.CustomIcon.TooLarge";
-                break;
-
-            case WidgetTitleIconAssetResult.UnsupportedFormat:
-                feedbackKey = "Widget.CustomIcon.UnsupportedFormat";
-                break;
-
-            default:
-                feedbackKey = "Widget.CustomIcon.ImageFailed";
-                break;
-        }
-
-        WidgetShellControl.ShowFeedback(new WidgetFeedbackRequest(
-            App.Current.LocalizationService.T(feedbackKey),
-            WidgetFeedbackSeverity.Error,
-            "widget-title-icon-image-error"));
-        DispatcherQueue.TryEnqueue(() => reopenCustomizer());
-    }
-
-    private async Task RunWidgetBackgroundImagePickAsync(Action reopenCustomizer)
-    {
-        string? pickedPath = await PickWidgetImageAsync();
-        if (pickedPath is null)
-        {
-            DispatcherQueue.TryEnqueue(() => reopenCustomizer());
-            return;
-        }
-
-        WidgetTitleIconAssetResult result = await WidgetTitleIconAssetStore.Current
-            .CopyBackgroundImageAsync(Config.Id, pickedPath);
-        string feedbackKey;
-        switch (result)
-        {
-            case WidgetTitleIconAssetResult.Copied:
-                WidgetBackgroundCustomization.SetImageOverride(
-                    Config,
+            // The store already replaced the asset. Commit its name to the original
+            // member even if another tab now owns the window. Never revive a removed member.
+            var target = SettingsService.Settings.WidgetLayout.Widgets.FirstOrDefault(item => item.Id == widget.Id);
+            if (target is null) return;
+            if (background)
+                WidgetBackgroundCustomization.SetImageOverride(target,
                     WidgetTitleIconAssetStore.GetStoredBackgroundFileName(pickedPath));
-                if (App.Current.SettingsService is { } settingsService)
-                {
-                    settingsService.UpdateWidget(Config, notifySubscribers: false);
-                }
-
+            else
+                WidgetTitleIconCustomization.SetImageOverride(target,
+                    WidgetTitleIconAssetStore.GetStoredFileName(pickedPath));
+            SettingsService.UpdateWidget(target, notifySubscribers: false);
+            if (stillVisible)
+            {
                 InvalidateCustomAssetSources();
-                ApplyCustomWidgetBackground();
-                DispatcherQueue.TryEnqueue(() => reopenCustomizer());
-                return;
-
-            case WidgetTitleIconAssetResult.TooLarge:
-                feedbackKey = "Widget.CustomIcon.TooLarge";
-                break;
-
-            case WidgetTitleIconAssetResult.UnsupportedFormat:
-                feedbackKey = "Widget.CustomIcon.UnsupportedFormat";
-                break;
-
-            default:
-                feedbackKey = "Widget.CustomIcon.ImageFailed";
-                break;
+                if (background) ApplyCustomWidgetBackground();
+                else ApplyCustomTitleIconAndGroupIdentity();
+            }
+            return;
         }
 
+        if (!stillVisible) return;
+        string feedbackKey = result switch
+        {
+            WidgetTitleIconAssetResult.TooLarge => "Widget.CustomIcon.TooLarge",
+            WidgetTitleIconAssetResult.UnsupportedFormat => "Widget.CustomIcon.UnsupportedFormat",
+            _ => "Widget.CustomIcon.ImageFailed"
+        };
         WidgetShellControl.ShowFeedback(new WidgetFeedbackRequest(
             App.Current.LocalizationService.T(feedbackKey),
             WidgetFeedbackSeverity.Error,
-            "widget-background-image-error"));
-        DispatcherQueue.TryEnqueue(() => reopenCustomizer());
+            background ? "widget-background-image-error" : "widget-title-icon-image-error"));
     }
 
     private async Task<string?> PickWidgetImageAsync()

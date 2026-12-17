@@ -60,6 +60,7 @@ public sealed class WeatherSettingsEditorTests : IDisposable
                 WeatherSettingsSlice slice = settings.Settings.Weather;
                 slice.WeatherAutoLocation = false;
                 slice.WeatherCityName = "Hanoi";
+                slice.WeatherIconStyle = WeatherOptionKinds.IconStyleFluent;
                 slice.WeatherTemperatureUnit = WeatherOptionKinds.TemperatureUnitFahrenheit;
                 slice.WeatherWindSpeedUnit = WeatherOptionKinds.WindSpeedUnitMph;
                 slice.WeatherDefaultView = WeatherOptionKinds.DefaultViewWeek;
@@ -77,6 +78,7 @@ public sealed class WeatherSettingsEditorTests : IDisposable
 
         Assert.Equal(WeatherOptionKinds.LocationModeManual, editor.SelectedLocationMode);
         Assert.Equal("Hanoi", editor.CitySearchText);
+        Assert.Equal(WeatherOptionKinds.IconStyleFluent, editor.SelectedIconStyle);
         Assert.Equal(WeatherOptionKinds.TemperatureUnitFahrenheit, editor.SelectedTemperatureUnit);
         Assert.Equal(WeatherOptionKinds.WindSpeedUnitMph, editor.SelectedWindSpeedUnit);
         Assert.Equal(WeatherOptionKinds.DefaultViewWeek, editor.SelectedDefaultView);
@@ -315,12 +317,14 @@ public sealed class WeatherSettingsEditorTests : IDisposable
                 WeatherSettingsSlice slice = settings.Settings.Weather;
                 slice.WeatherAutoLocation = false;
                 slice.WeatherCityName = "Hanoi";
+                slice.WeatherIconStyle = WeatherOptionKinds.IconStyleFluent;
                 slice.WeatherTemperatureUnit = WeatherOptionKinds.TemperatureUnitFahrenheit;
                 slice.WeatherRefreshIntervalMinutes = 180;
                 slice.WeatherShowPressure = true;
             });
 
         editor.ResetPreferences(scheduleSave: false);
+        Assert.Equal(WeatherOptionKinds.IconStyleCirrus, editor.SelectedIconStyle);
 
         Assert.Equal(WeatherOptionKinds.LocationModeAuto, editor.SelectedLocationMode);
         Assert.Equal(WeatherOptionKinds.TemperatureUnitCelsius, editor.SelectedTemperatureUnit);
@@ -349,7 +353,7 @@ public sealed class WeatherSettingsEditorTests : IDisposable
         Assert.Equal(3, editor.AvailableWindSpeedUnitOptions.Count);
         Assert.Equal(2, editor.AvailableDefaultViewOptions.Count);
         Assert.Equal(2, editor.AvailableSkinOptions.Count);
-        Assert.Equal(4, editor.AvailableIconStyleOptions.Count);
+        Assert.Equal(5, editor.AvailableIconStyleOptions.Count);
         Assert.Equal(2, editor.AvailableDataSourceOptions.Count);
         Assert.Equal(4, editor.AvailableRefreshIntervalOptions.Count);
     }

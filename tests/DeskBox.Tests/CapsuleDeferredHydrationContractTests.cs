@@ -174,23 +174,9 @@ public sealed class CapsuleDeferredHydrationContractTests
         Assert.DoesNotContain("x:Key=\"PerformanceSettingsSectionTemplate\"", xaml, StringComparison.Ordinal);
         Assert.Contains("x:Name=\"CapsuleModeSection\"", xaml, StringComparison.Ordinal);
 
-        // The switch lives in the General section's performance expander, right
-        // after the hidden-widget cache switch; the row only shows while
-        // capsule mode is active.
-        string performanceExpanderXaml = Slice(
-            xaml,
-            "x:Name=\"PerformanceInlineCard\"",
-            "</toolkit:SettingsExpander>");
-        AssertAscending(
-            performanceExpanderXaml,
-            "HeaderKey=\"Settings.Performance.KeepWarmCache.Title\"",
-            "HeaderKey=\"Settings.Capsule.KeepWarm.Title\"",
-            "HeaderKey=\"Settings.Performance.CacheBudget.Title\"");
-        Assert.Contains(
-            "Visibility=\"{Binding IsCapsuleModeActive, Converter={StaticResource SettingsBoolToVisibilityConverter}}\"",
-            performanceExpanderXaml,
-            StringComparison.Ordinal);
-        Assert.Contains("IsOn=\"{Binding KeepCapsuleContentWarm, Mode=TwoWay}\"", performanceExpanderXaml, StringComparison.Ordinal);
+        Assert.Contains("x:Name=\"PerformanceInlineCard\"", xaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("Settings.Capsule.KeepWarm.Title", xaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("KeepCapsuleContentWarm, Mode=TwoWay", xaml, StringComparison.Ordinal);
 
         string capsuleSectionXaml = File.ReadAllText(TestPaths.FromRepository(
             "src/DeskBox/Views/SettingsSections/CapsuleModeSettingsSection.xaml"));

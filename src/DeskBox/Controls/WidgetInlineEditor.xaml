@@ -50,25 +50,27 @@
                 Style="{StaticResource WidgetEditorTextBoxStyle}"
                 Text="{x:Bind Text, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
 
-            <StackPanel
-                Grid.Row="2"
-                HorizontalAlignment="Right"
-                Orientation="Horizontal"
-                Spacing="8">
-                <!-- Affirmative (Save) sits on the left, matching the app-wide
-                     ContentDialog convention (Primary = affirmative = left). -->
-                <Button
-                    x:Name="SaveButtonElement"
-                    Click="SaveButton_Click"
-                    Content="{x:Bind SaveText, Mode=OneWay}"
-                    FontSize="{x:Bind CommandFontSize, Mode=OneWay}"
-                    Style="{StaticResource WidgetEditorCommandButtonStyle}" />
-                <Button
-                    x:Name="CancelButtonElement"
-                    Click="CancelButton_Click"
-                    Content="{x:Bind CancelText, Mode=OneWay}"
-                    FontSize="{x:Bind CommandFontSize, Mode=OneWay}"
-                    Style="{StaticResource WidgetEditorCommandButtonStyle}" />
+            <StackPanel Grid.Row="2">
+                <ContentPresenter x:Name="EditorAccessory" Visibility="Collapsed" />
+                <StackPanel
+                    HorizontalAlignment="Right"
+                    Orientation="Horizontal"
+                    Spacing="8">
+                    <!-- Affirmative (Save) sits on the left, matching the app-wide
+                         ContentDialog convention (Primary = affirmative = left). -->
+                    <Button
+                        x:Name="SaveButtonElement"
+                        Click="SaveButton_Click"
+                        Content="{x:Bind SaveText, Mode=OneWay}"
+                        FontSize="{x:Bind CommandFontSize, Mode=OneWay}"
+                        Style="{StaticResource WidgetEditorCommandButtonStyle}" />
+                    <Button
+                        x:Name="CancelButtonElement"
+                        Click="CancelButton_Click"
+                        Content="{x:Bind CancelText, Mode=OneWay}"
+                        FontSize="{x:Bind CommandFontSize, Mode=OneWay}"
+                        Style="{StaticResource WidgetEditorCommandButtonStyle}" />
+                </StackPanel>
             </StackPanel>
         </Grid>
     </Border>

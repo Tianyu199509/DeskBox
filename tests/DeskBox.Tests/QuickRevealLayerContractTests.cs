@@ -61,7 +61,12 @@ public sealed class QuickRevealLayerContractTests
         Assert.Contains("HoldGroupTopMostWithoutActivation", trayAnimation, StringComparison.Ordinal);
         Assert.Contains("holdQuickRevealTopMostDuringHide", manager, StringComparison.Ordinal);
         Assert.Contains("Win32Helper.SetWindowTopMost(handle)", layer, StringComparison.Ordinal);
-        Assert.Contains("WidgetLayerService.ClearTopMost(HWnd)", contentWindow, StringComparison.Ordinal);
+        Assert.Contains("FinishWindowHide(Environment.TickCount64, releaseBackdrop: false)", contentWindow, StringComparison.Ordinal);
+        string host = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Views/ContentWidgetWindow.xaml.cs"));
+        int hide = host.IndexOf("AppWindow.Hide();", StringComparison.Ordinal);
+        int demote = host.IndexOf("Win32Helper.ClearWindowTopMost(HWnd)", StringComparison.Ordinal);
+        Assert.True(hide >= 0 && demote > hide);
+        Assert.Contains("if (Win32Helper.IsWindowTopMost(HWnd))", host, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -232,22 +232,14 @@ public sealed class RuntimeActivityPolicyTests
     }
 
     [Theory]
-    [InlineData(true, 4, 4, true)]
-    [InlineData(false, 4, 4, false)]
-    [InlineData(true, 3, 4, false)]
-    [InlineData(true, -1, 0, false)]
-    public void WidgetCompactWarmupPolicy_RejectsReadinessFromAnOlderMemoryEpoch(
-        bool isWarmed,
-        long warmedEpoch,
-        long memoryCleanupEpoch,
-        bool expected)
+    [InlineData(true, false, true)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, false)]
+    public void WidgetCompactWarmupPolicy_OnlyLiveWarmedContentIsReady(
+        bool isWarmed, bool isHibernated, bool expected)
     {
-        Assert.Equal(
-            expected,
-            WidgetCompactWarmupPolicy.IsExpansionReady(
-                isWarmed,
-                warmedEpoch,
-                memoryCleanupEpoch));
+        Assert.Equal(expected, WidgetCompactWarmupPolicy.IsExpansionReady(isWarmed, isHibernated));
     }
 
     [Theory]

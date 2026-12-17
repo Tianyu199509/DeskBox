@@ -27,7 +27,10 @@ public sealed record CustomWidgetLiveRuntimeSnapshot(
     Dictionary<string, string> State,
     Dictionary<string, int> CollectionCounts,
     IReadOnlyDictionary<string, JsonElement> StateJson,
-    IReadOnlyDictionary<string, List<Dictionary<string, JsonElement>>> SampleItemsJson);
+    IReadOnlyDictionary<string, List<Dictionary<string, JsonElement>>> SampleItemsJson)
+{
+    public System.Text.Json.Nodes.JsonObject? Performance { get; init; }
+}
 
 public sealed record CustomWidgetPreviewCaptureResult(
     byte[]? PngBytes,
@@ -625,7 +628,8 @@ public sealed partial class WidgetManager
             (string.Equals(widgetIdOrTemplateId, CustomWidgetTemplates.AgentHudTemplateId, StringComparison.OrdinalIgnoreCase) ||
              string.Equals(widgetIdOrTemplateId, "deskbox.agent-hud", StringComparison.OrdinalIgnoreCase)))
         {
-            GlanceWidgetInstanceInfo created = await CreateCustomWidgetAsync(CustomWidgetTemplates.AgentHudTemplateId);
+            GlanceWidgetInstanceInfo created = await CreateCustomWidgetAsync(
+                CustomWidgetTemplates.AgentHudTemplateId, revealPeers: false);
             config = ResolveCustomWidgetConfig(created.Id);
         }
 
@@ -808,6 +812,17 @@ public sealed partial class WidgetManager
         string.Equals(key, "lastError", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(key, "updatedAt", StringComparison.OrdinalIgnoreCase);
 
+    internal async Task<string?> ReadWidgetPerformanceAsync(string widgetId)
+    {
+        if (!HasUiThreadAccess())
+            return await RunOnUiThreadAsync(() => ReadWidgetPerformanceAsync(widgetId));
+
+        var config = ResolveCustomWidgetConfig(widgetId);
+        if (config is null) return null;
+        var vm = FindLiveCustomWidgetAdapters(config.Id).FirstOrDefault()?.ViewModel;
+        return vm?.DescribePerformance(live:true).ToJsonString();
+    }
+
     public async Task<CustomWidgetLiveRuntimeSnapshot?> TryGetCustomWidgetLiveSnapshotAsync(
         string widgetIdOrTemplateId)
     {
@@ -895,7 +910,7 @@ public sealed partial class WidgetManager
             State: stateCopy,
             CollectionCounts: countsCopy,
             StateJson: stateJsonCopy,
-            SampleItemsJson: samplesJsonCopy);
+            SampleItemsJson: samplesJsonCopy) { Performance = vm.DescribePerformance(live:true) };
     }
 
     public async Task<(byte[]? PngBytes, int Width, int Height, string? Error)> CaptureCustomWidgetPreviewPngAsync(
@@ -915,12 +930,12 @@ public sealed partial class WidgetManager
         string widgetIdOrTemplateId,
         string? themeOverride = null,
         string? mode = null,
-        string? stageId = null)
+        string? stageId = null, int? previewWidth = null, int? previewHeight = null, string? previewSample = null)
     {
         if (!HasUiThreadAccess())
         {
             return await RunOnUiThreadAsync(() =>
-                CaptureCustomWidgetPreviewWithTelemetryAsync(widgetIdOrTemplateId, themeOverride, mode, stageId));
+                CaptureCustomWidgetPreviewWithTelemetryAsync(widgetIdOrTemplateId, themeOverride, mode, stageId, previewWidth, previewHeight, previewSample));
         }
 
         string effectiveMode = (mode ?? string.Empty).Trim().ToLowerInvariant() switch
@@ -947,10 +962,10 @@ public sealed partial class WidgetManager
                 {
                     config = ResolveCustomWidgetConfig(explicitStage.WidgetId);
                 }
-                return await CaptureStagedBundlePreviewWithTelemetryAsync(explicitStage, config, themeOverride, effectiveMode);
+                return await CaptureStagedBundlePreviewWithTelemetryAsync(explicitStage, config, themeOverride, effectiveMode, previewWidth, previewHeight, previewSample);
             }
 
-            if (string.IsNullOrWhiteSpace(widgetIdOrTemplateId))
+            if (string.IsNullOrWhiteSpace(widgetIdOrTemplateId) || previewWidth.HasValue || previewHeight.HasValue || previewSample is not null)
             {
                 return new CustomWidgetPreviewCaptureResult(null, 0, 0, 0, 0, 0, false, stageErr);
             }
@@ -1134,7 +1149,7 @@ public sealed partial class WidgetManager
         AgentStageBundle stagedBundle,
         WidgetConfig? existingConfig,
         string? themeOverride,
-        string effectiveMode)
+        string effectiveMode, int? previewWidth = null, int? previewHeight = null, string? previewSample = null)
     {
         string rawStageManifestJson = stagedBundle.ManifestJson;
         CustomWidgetDataStore? existingStore = existingConfig is not null
@@ -1193,6 +1208,8 @@ public sealed partial class WidgetManager
                 ? effectiveManifest.DefaultSize.Height
                 : existingConfig.Height
         };
+        if (previewWidth.HasValue) tempConfig.Width = previewWidth.Value;
+        if (previewHeight.HasValue) tempConfig.Height = previewHeight.Value;
 
         bool isDarkTheme = string.Equals(themeOverride, "light", StringComparison.OrdinalIgnoreCase)
             ? false
@@ -1227,6 +1244,8 @@ public sealed partial class WidgetManager
                 await Task.Delay(100);
             }
 
+            if (previewSample is not null && !vm.ApplyPreviewSampleDataJson(previewSample))
+                return new CustomWidgetPreviewCaptureResult(null, 0, 0, 0, 0, 0, false, "No preview sample fields were applied.");
             return await CaptureSyntheticCustomWidgetFramePngAsync(
                 tempConfig,
                 vm,
@@ -1243,7 +1262,13 @@ public sealed partial class WidgetManager
         WidgetConfig config,
         CustomWidgetViewModel vm,
         bool renderCapsule,
-        bool isDarkTheme)
+        bool isDarkTheme) =>
+        await RenderIsolatedWidgetFrameAsync(config, vm, renderCapsule, isDarkTheme,
+            _settingsService.Settings.WidgetShell.TextSize, CustomWidgetHostAppearanceProfile.FromSettings(_settingsService.Settings));
+
+    internal static async Task<CustomWidgetPreviewCaptureResult> RenderIsolatedWidgetFrameAsync(
+        WidgetConfig config, CustomWidgetViewModel vm, bool renderCapsule, bool isDarkTheme, double textSize,
+        CustomWidgetHostAppearanceProfile appearance, WidgetPreviewTrial? trial = null, CancellationToken cancellation = default)
     {
         var hostWindow = new Window();
         CustomWidgetNativeRenderer? tempRenderer = null;
@@ -1268,14 +1293,14 @@ public sealed partial class WidgetManager
 
             double frameWidth = renderCapsule
                 ? 348.0
-                : Math.Clamp(config.Width > 180 ? config.Width : vm.Manifest.DefaultSize.Width, 200.0, 640.0);
+                : Math.Clamp(config.Width > 180 ? config.Width : vm.Manifest.DefaultSize.Width, 200.0, trial is null ? 640.0 : 1200);
             double frameHeight = renderCapsule
                 ? 52.0
-                : Math.Clamp(config.Height > 60 ? config.Height : vm.Manifest.DefaultSize.Height, 64.0, 900.0);
+                : Math.Clamp(config.Height > 60 ? config.Height : vm.Manifest.DefaultSize.Height, 64.0, trial is null ? 900.0 : 1200);
 
             string resolvedTitle = !string.IsNullOrWhiteSpace(config.Name)
                 ? config.Name
-                : vm.Manifest.ResolveLocalizedName(_localizationService.CurrentCultureName);
+                : vm.Manifest.ResolveLocalizedName(vm.ActiveCultureName);
 
             var bodyPlaceholder = new Border
             {
@@ -1288,8 +1313,14 @@ public sealed partial class WidgetManager
                 tempRenderer = new CustomWidgetNativeRenderer(
                     vm,
                     bodyPlaceholder,
-                    () => _settingsService.Settings.WidgetShell.TextSize);
+                    () => textSize,
+                    appearanceProvider: () => appearance);
                 bodyElement = tempRenderer.BuildRootElement();
+                if (trial is not null)
+                {
+                    bodyPlaceholder.Child = bodyElement;
+                    bodyElement = bodyPlaceholder;
+                }
                 bodyFeForMeasure = bodyElement as FrameworkElement;
             }
 
@@ -1303,7 +1334,7 @@ public sealed partial class WidgetManager
                 renderCapsule,
                 isDarkTheme,
                 accentColor,
-                _settingsService.Settings.WidgetShell.TextSize,
+                textSize,
                 32.0);
 
             var stageHost = new Grid
@@ -1329,16 +1360,28 @@ public sealed partial class WidgetManager
                 scale = 1.0;
             }
 
-            int physW = Math.Max(240, (int)Math.Ceiling((frameWidth + 48) * scale));
-            int physH = Math.Max(96, (int)Math.Ceiling((frameHeight + 64) * scale));
+            int physW = Math.Max(240, (int)Math.Ceiling((Math.Max(frameWidth, trial?.MaxWidth ?? 0) + 48) * scale));
+            int physH = Math.Max(96, (int)Math.Ceiling((Math.Max(frameHeight, trial?.MaxHeight ?? 0) + 64) * scale));
             hostWindow.AppWindow.Move(new PointInt32(-32000, -32000));
             hostWindow.AppWindow.MoveAndResize(new RectInt32(-32000, -32000, physW, physH));
             Win32Helper.ShowWindow(hwnd, Win32Helper.SW_SHOWNOACTIVATE);
 
             await Task.WhenAny(loadedTcs.Task, Task.Delay(350));
             frameBorder.UpdateLayout();
-            await Task.Delay(60);
+            await Task.Delay(60, cancellation);
             frameBorder.UpdateLayout();
+
+            if (trial is not null && tempRenderer is not null)
+            {
+                if (trial.Reference is { HasSignal:true } reference)
+                {
+                    var shot = await RenderElementToPngAsync(frameBorder,isDarkTheme,compositeOpaqueBackdrop:false);
+                    if (shot.PngBytes is not { Length:>0 }) throw new InvalidOperationException("Reference capture unavailable.");
+                    trial.Match = reference.Compare(await StudioImageAttachmentProcessor.AnalyzePixelsAsync(shot.PngBytes,cancellation));
+                }
+                await trial.ExecuteAsync(vm, tempRenderer, bodyPlaceholder, frameBorder, stageHost, cancellation);
+                return new CustomWidgetPreviewCaptureResult(null, 0, 0, frameWidth, frameHeight, 0, false, null);
+            }
 
             (byte[]? pngBytes, int pxW, int pxH, string? err) =
                 await RenderElementToPngAsync(frameBorder, isDarkTheme, compositeOpaqueBackdrop: false);
@@ -1391,7 +1434,7 @@ public sealed partial class WidgetManager
         }
     }
 
-    private static async Task<(byte[]? PngBytes, int Width, int Height, string? Error)> RenderElementToPngAsync(
+    internal static async Task<(byte[]? PngBytes, int Width, int Height, string? Error)> RenderElementToPngAsync(
         FrameworkElement fe,
         bool isDarkTheme,
         bool compositeOpaqueBackdrop)

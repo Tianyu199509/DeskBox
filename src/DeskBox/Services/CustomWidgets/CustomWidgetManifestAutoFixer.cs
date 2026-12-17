@@ -280,7 +280,9 @@ public static partial class CustomWidgetManifestAutoFixer
             .ToList();
 
         List<(string Key, InferredStateDefaultKind Kind)> missingStateKeys = writableStateDefaults
-            .Where(kv => !manifest.State.ContainsKey(kv.Key))
+            // In a scripted widget an absent key is observable. A synthetic false, 0 or ""
+            // here would suppress the author's initialization guard before the first render.
+            .Where(kv => manifest.Script is null && !manifest.State.ContainsKey(kv.Key))
             .OrderBy(static kv => kv.Key, StringComparer.Ordinal)
             .Select(static kv => (kv.Key, kv.Value))
             .ToList();

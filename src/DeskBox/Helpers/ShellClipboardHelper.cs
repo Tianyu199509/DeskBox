@@ -13,8 +13,6 @@ public static class ShellClipboardHelper
     private const uint DropEffectCopy = 1;
     private const uint DropEffectMove = 2;
     private const int DropFilesHeaderSize = 20;
-    private const int ClipboardOpenAttempts = 5;
-    private const int ClipboardOpenRetryDelayMs = 5;
     private const int MaxShellIdListItems = 64;
     private const uint SigdnNormalDisplay = 0;
     private const uint SigdnDesktopAbsoluteParsing = 0x80028000;
@@ -24,8 +22,28 @@ public static class ShellClipboardHelper
     private static readonly uint ShellIdListFormat = ClipboardNativeMethods.RegisterClipboardFormat("Shell IDList Array");
 
     public static bool TrySetFileDropList(IReadOnlyList<string> paths, bool cut)
+        => TrySetFileDropListOnce(paths, cut, ClipboardAccess.BeginWrite(), out _);
+
+    internal static async Task<bool> TrySetFileDropListAsync(IReadOnlyList<string> paths, bool cut,
+        ClipboardAccess.WriteRequest? request = null)
     {
-        if (paths.Count == 0 || paths.Any(path => !File.Exists(path) && !Directory.Exists(path)))
+        bool success = false;
+        var pending = request ?? ClipboardAccess.BeginWrite();
+        // Only retry failure to acquire the lock. A partial commit (HDROP
+        // already published) must never enter a second EmptyClipboard loop.
+        await ClipboardAccess.TryOpenAsync(() =>
+        {
+            success = TrySetFileDropListOnce(paths, cut, pending, out bool busy);
+            return !busy;
+        }, default, ClipboardStep.FileDrop);
+        return success;
+    }
+
+    private static bool TrySetFileDropListOnce(IReadOnlyList<string> paths, bool cut,
+        ClipboardAccess.WriteRequest request, out bool busy)
+    {
+        busy = false;
+        if (!request.IsCurrent || paths.Count == 0 || paths.Any(path => !File.Exists(path) && !Directory.Exists(path)))
         {
             return false;
         }
@@ -49,20 +67,11 @@ public static class ShellClipboardHelper
             return false;
         }
 
-        if (!TryOpenClipboard())
-        {
-            return false;
-        }
-
+        using var owner = new ClipboardPlatformInterop.WriteOwner();
         IntPtr dropHandle = IntPtr.Zero;
         IntPtr effectHandle = IntPtr.Zero;
         try
         {
-            if (!ClipboardNativeMethods.EmptyClipboard())
-            {
-                return false;
-            }
-
             dropHandle = CreateDropFilesHandle(validPaths);
             if (PreferredDropEffectFormat != 0)
             {
@@ -70,6 +79,13 @@ public static class ShellClipboardHelper
                     cut ? DropEffectMove : DropEffectCopy);
             }
 
+            if (dropHandle == IntPtr.Zero || (PreferredDropEffectFormat != 0 && effectHandle == IntPtr.Zero)) return false;
+            if (!owner.TryOpen())
+            {
+                busy = true;
+                return false;
+            }
+            if (!request.IsCurrent || !ClipboardNativeMethods.EmptyClipboard()) return false;
             if (ClipboardNativeMethods.SetClipboardData(CfHdrop, dropHandle) == IntPtr.Zero)
             {
                 return false;
@@ -99,25 +115,15 @@ public static class ShellClipboardHelper
                 ClipboardNativeMethods.GlobalFree(effectHandle);
             }
 
-            ClipboardNativeMethods.CloseClipboard();
         }
     }
 
-    public static bool TryClearClipboard()
+    public static bool TryClearClipboard(uint expectedSequence = 0)
     {
-        if (!TryOpenClipboard())
-        {
-            return false;
-        }
-
-        try
-        {
-            return ClipboardNativeMethods.EmptyClipboard();
-        }
-        finally
-        {
-            ClipboardNativeMethods.CloseClipboard();
-        }
+        using var owner = new ClipboardPlatformInterop.WriteOwner();
+        return owner.TryOpen() &&
+            (expectedSequence == 0 || expectedSequence == ClipboardPlatformInterop.GetClipboardSequenceNumber()) &&
+            ClipboardNativeMethods.EmptyClipboard();
     }
 
     public static bool HasFileDropList()
@@ -136,6 +142,29 @@ public static class ShellClipboardHelper
             return false;
         }
 
+        return ReadOpenedFileDropList(out paths, out cut);
+    }
+
+    internal static async Task<(string[] Paths, bool Cut)> ReadFileDropListAsync(CancellationToken token = default)
+    {
+        string[] paths = [];
+        bool cut = false;
+        if (HasFileDropList())
+        {
+            await ClipboardAccess.TryOpenAsync(() =>
+            {
+                if (!ClipboardPlatformInterop.TryOpenClipboardOnce()) return false;
+                ReadOpenedFileDropList(out paths, out cut);
+                return true;
+            }, token, ClipboardStep.FileDrop);
+        }
+        return (paths, cut);
+    }
+
+    private static bool ReadOpenedFileDropList(out string[] paths, out bool cut)
+    {
+        paths = [];
+        cut = false;
         try
         {
             IntPtr dropHandle = ClipboardNativeMethods.GetClipboardData(CfHdrop);
@@ -423,19 +452,9 @@ public static class ShellClipboardHelper
 
     private static bool TryOpenClipboard()
     {
-        for (int attempt = 0; attempt < ClipboardOpenAttempts; attempt++)
-        {
-            if (ClipboardNativeMethods.OpenClipboard(IntPtr.Zero))
-            {
-                return true;
-            }
-
-            if (attempt + 1 < ClipboardOpenAttempts)
-            {
-                Thread.Sleep(ClipboardOpenRetryDelayMs);
-            }
-        }
-
+        CrashRecovery.Record(ClipboardStep.FileDrop);
+        if (ClipboardPlatformInterop.TryOpenClipboardOnce()) return true;
+        CrashRecovery.Record(ClipboardStep.FileDrop, ClipboardAccess.CannotOpen);
         return false;
     }
 

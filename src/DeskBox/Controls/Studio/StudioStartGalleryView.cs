@@ -37,6 +37,7 @@ namespace DeskBox.Controls.Studio;
 internal sealed class StudioStartGalleryView : IDisposable
 {
     private readonly CustomWidgetStudioWindow _shell;
+    private readonly StudioInspiration _inspiration = new();
     private LocalizationService _loc => _shell.Localization;
     private IStudioHostBridge _hostBridge => _shell.HostBridge;
     private CustomWidgetStudioPreferencesStore _prefs => _shell.Preferences;
@@ -79,7 +80,7 @@ internal sealed class StudioStartGalleryView : IDisposable
         int RunId,
         int SlotGeneration,
         GallerySlotState Slot,
-        string CachePngPath,
+        string? CachePngPath,
         string? UserWidgetIdForStalePrune,
         string Label,
         string Emoji,
@@ -151,7 +152,8 @@ internal sealed class StudioStartGalleryView : IDisposable
                     {
                         revisionCount = revs.Count;
                         lastRevTicks = revs[^1].CreatedAtUtcTicks;
-                        latestRevSummary = revs[^1].ChangeSummary?.Trim() ?? string.Empty;
+                        latestRevSummary = revs.LastOrDefault(r => StudioRecentWork.IsDescription(r.ChangeSummary))
+                            ?.ChangeSummary?.Trim() ?? string.Empty;
                     }
                 }
             }
@@ -172,6 +174,17 @@ internal sealed class StudioStartGalleryView : IDisposable
             {
             }
 
+            long historyTicks = lastRevTicks;
+            foreach (string file in new[] {CustomWidgetStudioSessionStore.DraftFileName, CustomWidgetStudioSessionStore.ChatFileName})
+            {
+                string path = Path.Combine(_sessionStore.GetWidgetDirectory(inst.Id), file);
+                try
+                {
+                    if (File.Exists(path)) historyTicks = Math.Max(historyTicks, File.GetLastWriteTimeUtc(path).Ticks);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+
             string manifestDesc = manifest?.ResolveLocalizedDescription(_loc.CurrentCultureName)?.Trim() ?? string.Empty;
             string summary = !string.IsNullOrWhiteSpace(manifestDesc)
                 ? manifestDesc
@@ -190,7 +203,9 @@ internal sealed class StudioStartGalleryView : IDisposable
                 LastUpdatedUtcTicks: Math.Max(fileTicks, lastRevTicks),
                 LogicJs: logicJs,
                 Locales: locales,
-                ManifestVersion: string.IsNullOrWhiteSpace(manifest?.Version) ? "1.0.0" : manifest!.Version.Trim()));
+                ManifestVersion: string.IsNullOrWhiteSpace(manifest?.Version) ? "1.0.0" : manifest!.Version.Trim(),
+                HistoryUtcTicks: historyTicks,
+                HistorySummary: latestRevSummary));
         }
 
         return items
@@ -216,28 +231,28 @@ internal sealed class StudioStartGalleryView : IDisposable
             }
         }
 
-        (string Id, string DefaultEmoji, string LabelKey, string DescriptionKey, string PromptKey, TemplateGalleryCategory Category)[] curatedBuiltIns =
+        (string Id, string DefaultEmoji, string LabelKey, string DescriptionKey, string PromptKey)[] curatedBuiltIns =
         [
-            (CustomWidgetTemplates.TodoAgendaTemplateId, "📆", "CustomWidget.Template.TodoAgenda.Name", "CustomWidget.Template.TodoAgenda.Description", string.Empty, TemplateGalleryCategory.Habits),
-            (CustomWidgetTemplates.SnippetGridTemplateId, "⚡", "CustomWidget.Template.SnippetGrid.Name", "CustomWidget.Template.SnippetGrid.Description", string.Empty, TemplateGalleryCategory.Tools),
-            (CustomWidgetTemplates.CountdownTemplateId, "📅", "CustomWidget.Template.Countdown.Name", "CustomWidget.Template.Countdown.Description", string.Empty, TemplateGalleryCategory.Tools),
-            (CustomWidgetTemplates.HydrationStarterId, "💧", "CustomWidget.AiWizard.Chip.Water.Label", "CustomWidget.Workshop.Card.Water.Desc", "CustomWidget.AiWizard.Chip.Water.Prompt", TemplateGalleryCategory.Habits),
-            (CustomWidgetTemplates.PomodoroTemplateId, "🍅", "CustomWidget.Template.Pomodoro.Name", "CustomWidget.Template.Pomodoro.Description", "CustomWidget.Workshop.Card.Pomodoro.Prompt", TemplateGalleryCategory.Habits),
-            (CustomWidgetTemplates.FocusDialTemplateId, "🎧", "CustomWidget.Template.FocusDial.Name", "CustomWidget.Template.FocusDial.Description", string.Empty, TemplateGalleryCategory.Habits),
-            (CustomWidgetTemplates.AiInboxStarterId, "✨", "CustomWidget.Studio.Starter.AiInbox.Label", "CustomWidget.Workshop.Card.AiInbox.Desc", "CustomWidget.Studio.Starter.AiInbox.Prompt", TemplateGalleryCategory.Ai),
-            (CustomWidgetTemplates.WeatherDeskTemplateId, "🌤️", "CustomWidget.Template.WeatherDesk.Name", "CustomWidget.Template.WeatherDesk.Description", string.Empty, TemplateGalleryCategory.Live),
-            (CustomWidgetTemplates.NewsRssStarterId, "📰", "CustomWidget.Studio.Starter.NewsRss.Label", "CustomWidget.Workshop.Card.NewsRss.Desc", "CustomWidget.Studio.Starter.NewsRss.Prompt", TemplateGalleryCategory.Live),
-            (CustomWidgetTemplates.WorldClockTemplateId, "🌍", "CustomWidget.Template.WorldClock.Name", "CustomWidget.Template.WorldClock.Description", string.Empty, TemplateGalleryCategory.Tools),
-            (CustomWidgetTemplates.DevToolboxTemplateId, "🛠️", "CustomWidget.Template.DevToolbox.Name", "CustomWidget.Template.DevToolbox.Description", string.Empty, TemplateGalleryCategory.Tools),
-            (CustomWidgetTemplates.SystemPulseTemplateId, "📊", "CustomWidget.Template.SystemPulse.Name", "CustomWidget.Template.SystemPulse.Description", "CustomWidget.AiWizard.Chip.Monitor.Prompt", TemplateGalleryCategory.Live),
-            (CustomWidgetTemplates.AiPulseTemplateId, "🧠", "CustomWidget.Template.AiPulse.Name", "CustomWidget.Template.AiPulse.Description", string.Empty, TemplateGalleryCategory.Ai),
-            (CustomWidgetTemplates.AgentHudTemplateId, "🤖", "CustomWidget.Studio.Starter.AgentHud.Label", "CustomWidget.Workshop.Card.AgentHud.Desc", "CustomWidget.Studio.Starter.AgentHud.Prompt", TemplateGalleryCategory.Ai)
+            (CustomWidgetTemplates.TodoAgendaTemplateId, "📆", "CustomWidget.Template.TodoAgenda.Name", "CustomWidget.Template.TodoAgenda.Description", string.Empty),
+            (CustomWidgetTemplates.SnippetGridTemplateId, "⚡", "CustomWidget.Template.SnippetGrid.Name", "CustomWidget.Template.SnippetGrid.Description", string.Empty),
+            (CustomWidgetTemplates.CountdownTemplateId, "📅", "CustomWidget.Template.Countdown.Name", "CustomWidget.Template.Countdown.Description", string.Empty),
+            (CustomWidgetTemplates.HydrationStarterId, "💧", "CustomWidget.AiWizard.Chip.Water.Label", "CustomWidget.Workshop.Card.Water.Desc", "CustomWidget.AiWizard.Chip.Water.Prompt"),
+            (CustomWidgetTemplates.PomodoroTemplateId, "🍅", "CustomWidget.Template.Pomodoro.Name", "CustomWidget.Template.Pomodoro.Description", "CustomWidget.Workshop.Card.Pomodoro.Prompt"),
+            (CustomWidgetTemplates.FocusDialTemplateId, "🎧", "CustomWidget.Template.FocusDial.Name", "CustomWidget.Template.FocusDial.Description", string.Empty),
+            (CustomWidgetTemplates.AiInboxStarterId, "✨", "CustomWidget.Studio.Starter.AiInbox.Label", "CustomWidget.Workshop.Card.AiInbox.Desc", "CustomWidget.Studio.Starter.AiInbox.Prompt"),
+            (CustomWidgetTemplates.WeatherDeskTemplateId, "🌤️", "CustomWidget.Template.WeatherDesk.Name", "CustomWidget.Template.WeatherDesk.Description", string.Empty),
+            (CustomWidgetTemplates.NewsRssStarterId, "📰", "CustomWidget.Studio.Starter.NewsRss.Label", "CustomWidget.Workshop.Card.NewsRss.Desc", "CustomWidget.Studio.Starter.NewsRss.Prompt"),
+            (CustomWidgetTemplates.WorldClockTemplateId, "🌍", "CustomWidget.Template.WorldClock.Name", "CustomWidget.Template.WorldClock.Description", string.Empty),
+            (CustomWidgetTemplates.DevToolboxTemplateId, "🛠️", "CustomWidget.Template.DevToolbox.Name", "CustomWidget.Template.DevToolbox.Description", string.Empty),
+            (CustomWidgetTemplates.SystemPulseTemplateId, "📊", "CustomWidget.Template.SystemPulse.Name", "CustomWidget.Template.SystemPulse.Description", "CustomWidget.AiWizard.Chip.Monitor.Prompt"),
+            (CustomWidgetTemplates.AiPulseTemplateId, "🧠", "CustomWidget.Template.AiPulse.Name", "CustomWidget.Template.AiPulse.Description", string.Empty),
+            (CustomWidgetTemplates.AgentHudTemplateId, "🤖", "CustomWidget.Studio.Starter.AgentHud.Label", "CustomWidget.Workshop.Card.AgentHud.Desc", "CustomWidget.Studio.Starter.AgentHud.Prompt")
         ];
 
         var specs = new List<WorkshopCardSpec>(mergedOfficial.Count);
         var consumedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach ((string id, string defaultEmoji, string labelKey, string descriptionKey, string promptKey, TemplateGalleryCategory category) in curatedBuiltIns)
+        foreach ((string id, string defaultEmoji, string labelKey, string descriptionKey, string promptKey) in curatedBuiltIns)
         {
             if (!mergedByNormId.TryGetValue(id, out CustomWidgetCatalogEntry? mergedEntry))
             {
@@ -296,7 +311,7 @@ internal sealed class StudioStartGalleryView : IDisposable
                 descriptionKey,
                 promptKey,
                 cleanJson,
-                category,
+                mergedEntry.GalleryCategory,
                 DirectLabel: directLabel,
                 DirectDescription: directDesc,
                 RequiresClientUpgrade: mergedEntry.RequiresClientUpgrade,
@@ -305,7 +320,7 @@ internal sealed class StudioStartGalleryView : IDisposable
                 LogicJs: mergedEntry.LogicJs,
                 Version: string.IsNullOrWhiteSpace(mergedEntry.Version) ? "1.0.0" : mergedEntry.Version,
                 IsRemoteOnly: false,
-                IsRemoteUpgraded: mergedEntry.IsRemoteUpgraded));
+                IsRemoteUpgraded: mergedEntry.IsRemoteUpgraded, Market:mergedEntry.Market, PackageRequired:mergedEntry.PackageRequired));
         }
 
         foreach (CustomWidgetCatalogEntry remote in mergedOfficial)
@@ -330,7 +345,7 @@ internal sealed class StudioStartGalleryView : IDisposable
                 string.Empty,
                 string.Empty,
                 cleanRemoteJson,
-                StudioManifestInspector.InferRemoteTemplateCategory(remote.Id, resolvedName),
+                remote.GalleryCategory,
                 DirectLabel: resolvedName,
                 DirectDescription: remote.ResolveDescription(loc),
                 RequiresClientUpgrade: remote.RequiresClientUpgrade,
@@ -339,10 +354,61 @@ internal sealed class StudioStartGalleryView : IDisposable
                 LogicJs: remote.LogicJs,
                 Version: string.IsNullOrWhiteSpace(remote.Version) ? "1.0.0" : remote.Version,
                 IsRemoteOnly: true,
-                IsRemoteUpgraded: false));
+                IsRemoteUpgraded: false, Market:remote.Market, PackageRequired:remote.PackageRequired));
         }
 
-        return specs;
+        return specs
+            .OrderByDescending(s=>s.Market?.Featured==true).ThenBy(s=>s.Market?.Order ?? 1000).ToList();
+    }
+
+    private FrameworkElement CreateRecentCard(StudioRecentWork entry, GallerySlotState slot, int runId)
+    {
+        void Open()
+        {
+            if (entry.Draft is { } draft)
+            {
+                _shell.RestoreFromDraftSnapshot(draft);
+                return;
+            }
+            if (entry.Widget is not { } widget) return;
+            _shell.Initialize(widget.Id, initialIdea: null);
+            _activeStartGalleryMode = StartGallerySourceMode.Recent;
+            _shell.DispatcherQueue.TryEnqueue(() => _shell.ChatPanel.RefineTextBox?.Focus(FocusState.Programmatic));
+        }
+
+        string time = entry.UpdatedAtUtcTicks > 0 && entry.UpdatedAtUtcTicks <= DateTime.MaxValue.Ticks
+            ? FormatGalleryRelativeTimestamp(new DateTimeOffset(entry.UpdatedAtUtcTicks, TimeSpan.Zero)) : "";
+        string draftLabel = _loc.T("CustomWidget.Workshop.UX.Draft");
+        string label = entry.Draft is not null && entry.Title != draftLabel
+            ? $"{entry.Title} · {draftLabel}" : entry.Title;
+        string accessibleName = string.IsNullOrEmpty(time) ? label : $"{label} · {time}";
+        var (container, card, well, meta) = BuildGalleryCardShell(entry.Emoji, entry.Title,
+            CustomWidgetWorkshopFlow.SummarizePrompt(entry.Summary, 160),
+            $"{accessibleName}\n{entry.Summary}", true, Open);
+        AutomationProperties.SetName(card, accessibleName);
+        int badge = 0;
+        if (entry.Draft is not null && entry.Title != draftLabel)
+            meta.Children.Insert(badge++, CreateGalleryCardMetaBadge(draftLabel, accentForeground: false));
+        if (time.Length > 0)
+            meta.Children.Insert(badge, CreateGalleryCardMetaBadge(time, accentForeground: false));
+
+        FrameworkElement? preview = null;
+        if (entry.Widget is { } existing)
+        {
+            HydrateSavedThumbnail(existing, slot, runId, well, target => preview = target);
+        }
+        else if (entry.Revision is { ManifestJson.Length: > 0 } revision)
+        {
+            // Unpublished drafts are never written to the thumbnail cache.
+            HydrateGalleryCardThumbnail(runId, slot, null, null, entry.Title, entry.Emoji,
+                revision.ManifestJson, revision.LogicJs, revision.Locales, null, well, target => preview = target);
+        }
+        else
+        {
+            well.Child = preview = CreateEmojiFallbackWellContent(entry.Emoji);
+        }
+        WireGalleryCardHoverChrome(container, card, () => preview, [], toggleButtonHitTest: true);
+        return container;
     }
 
     internal void ShowStartPage(string? idea)
@@ -387,56 +453,16 @@ internal sealed class StudioStartGalleryView : IDisposable
             VerticalAlignment = VerticalAlignment.Top
         };
 
-        var startImportPkgBtn = new Button
+        string importLabel = _loc.T("CustomWidget.Settings.ImportPackageShort");
+        var importButton = new Button
         {
-            Height = 32,
-            Padding = new Thickness(11, 0, 11, 0),
-            CornerRadius = new CornerRadius(6),
-            FontSize = 12.5,
-            Background = StudioUiPrimitives.ThemeBrush(_shell, "SubtleFillColorTertiaryBrush"),
-            BorderThickness = new Thickness(1),
-            BorderBrush = StudioUiPrimitives.ThemeBrush(_shell, "CardStrokeColorDefaultBrush"),
-            Content = StudioUiPrimitives.CreateSmallIconLabel("\uE8E5", _loc.T("CustomWidget.Workshop.ImportPackageButton"))
+            Content = StudioUiPrimitives.CreateSmallIconLabel("\uE8E5", importLabel)
         };
-        ToolTipService.SetToolTip(startImportPkgBtn, _loc.T("CustomWidget.Workshop.ImportPackageButton"));
-        AutomationProperties.SetName(startImportPkgBtn, _loc.T("CustomWidget.Workshop.ImportPackageButton"));
-        startImportPkgBtn.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(
-            _shell,
-            "StartImportPackage",
+        AutomationProperties.SetName(importButton, importLabel);
+        ToolTipService.SetToolTip(importButton, _loc.T("CustomWidget.Workshop.ImportPackageButton"));
+        importButton.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(_shell, "ImportPackage",
             _shell.CommitAndWorkspace.ImportPackageFromDiskInStudioAsync);
-        startHeroActions.Children.Add(startImportPkgBtn);
-
-        Button startApiDocsBtn = _shell.ComposerBuilder.CreateSubtleApiDocsToggleButton(
-            "CustomWidget.ApiDocs.Button",
-            fontSize: 12.5,
-            horizontalPadding: 12);
-        startHeroActions.Children.Add(startApiDocsBtn);
-
-        Button startMoreBtn = StudioUiPrimitives.CreateIconButton("\uE712", _loc.T("CustomWidget.Workshop.More.Tooltip"));
-        startMoreBtn.Width = 32;
-        startMoreBtn.Height = 32;
-        startMoreBtn.CornerRadius = new CornerRadius(6);
-        startMoreBtn.Background = StudioUiPrimitives.ThemeBrush(_shell, "SubtleFillColorTertiaryBrush");
-        startMoreBtn.BorderThickness = new Thickness(1);
-        startMoreBtn.BorderBrush = StudioUiPrimitives.ThemeBrush(_shell, "CardStrokeColorDefaultBrush");
-        var startMoreFlyout = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight };
-        var startSwitchModeItem = new MenuFlyoutItem
-        {
-            Text = _loc.T("CustomWidget.Workshop.SwitchModeButton"),
-            Icon = new FontIcon { Glyph = "\uE8AB" }
-        };
-        startSwitchModeItem.Click += (_, _) => _shell.ChannelOnboarding.ShowAgentMcpOnboardingTour(forceShow: true);
-        startMoreFlyout.Items.Add(startSwitchModeItem);
-
-        var startGuideItem = new MenuFlyoutItem
-        {
-            Text = _loc.T("CustomWidget.Workshop.GuideButton"),
-            Icon = new FontIcon { Glyph = "\uE897" }
-        };
-        startGuideItem.Click += (_, _) => _shell.ChannelOnboarding.StartChannelStepTour(_session.ResolveEffectiveStudioChannel(out _));
-        startMoreFlyout.Items.Add(startGuideItem);
-        startMoreBtn.Flyout = startMoreFlyout;
-        startHeroActions.Children.Add(startMoreBtn);
+        startHeroActions.Children.Add(importButton);
 
         Grid.SetColumn(startHeroActions, 1);
         startHeroRow.Children.Add(startHeroActions);
@@ -445,7 +471,8 @@ internal sealed class StudioStartGalleryView : IDisposable
 
         _refreshAgentStageBanner = null;
         _refreshTemplateGalleryFromRemote = null;
-        if (_shell.ComposerBuilder.CreateDraftRecoveryBannerIfNeeded() is { } startRecoveryBanner)
+        var recovery = _shell.ComposerBuilder.CreateDraftRecoveryBannerIfNeeded();
+        if (recovery is { } startRecoveryBanner)
         {
             startRecoveryBanner.Margin = new Thickness(0, 14, 0, 0);
             column.Children.Add(startRecoveryBanner);
@@ -462,12 +489,9 @@ internal sealed class StudioStartGalleryView : IDisposable
             initialText: idea ?? string.Empty,
             placeholderText: _loc.T("CustomWidget.Workshop.Start.Placeholder"),
             automationName: _loc.T("CustomWidget.Workshop.Start.Title"),
-            submitLabel: _loc.T("CustomWidget.Workshop.Start.Button"),
-            shortcutHintText: _loc.T("CustomWidget.Workshop.Composer.ShortcutHint"),
             minTextHeight: 92,
             maxTextHeight: 210,
             compactToolbar: false,
-            includeCodeToolInMore: true,
             onTextEdited: text => _session.StartDraftIdea = text,
             out TextBox ideaBox);
         _shell.ComposerBuilder.StartIdeaTextBox = ideaBox;
@@ -490,46 +514,44 @@ internal sealed class StudioStartGalleryView : IDisposable
             VerticalAlignment = VerticalAlignment.Center
         });
 
-        (string Emoji, string LabelKey, string PromptKey)[] starterChips =
-        [
-            ("📖", "CustomWidget.Workshop.Start.CompareLabel", "CustomWidget.Workshop.Start.ComparePrompt"),
-            ("💡", "CustomWidget.Workshop.Start.AskPrompt", "CustomWidget.Workshop.Start.AskPrompt"),
-            ("📚", "CustomWidget.Studio.Starter.Schedule.Label", "CustomWidget.Studio.Starter.Schedule.Prompt"),
-            ("💰", "CustomWidget.Studio.Starter.Expense.Label", "CustomWidget.Studio.Starter.Expense.Prompt"),
-            ("🎛️", "CustomWidget.Studio.Starter.ControlHub.Label", "CustomWidget.Studio.Starter.ControlHub.Prompt"),
-            ("🌱", "CustomWidget.Studio.Starter.HabitStickers.Label", "CustomWidget.Studio.Starter.HabitStickers.Prompt"),
-            ("🖼️", "CustomWidget.Studio.Starter.ImageConverter.Label", "CustomWidget.Studio.Starter.ImageConverter.Prompt"),
-            ("📖", "CustomWidget.Studio.Starter.DailyVocab.Label", "CustomWidget.Studio.Starter.DailyVocab.Prompt"),
-            ("💱", "CustomWidget.Studio.Starter.MarketFx.Label", "CustomWidget.Studio.Starter.MarketFx.Prompt")
-        ];
-
+        const string prefix = "CustomWidget.Workshop.Ideas.";
         var chips = new CustomWidgetWrapPanel { HorizontalSpacing = 6, VerticalSpacing = 6 };
-        foreach ((string emoji, string labelKey, string promptKey) in starterChips)
+        var more = StudioUiPrimitives.CreateIconButton("\uE72C", _loc.T(prefix + "More"));
+        more.Width = more.Height = 28;
+        more.MinHeight = 28;
+        void ShowIdeas()
         {
-            string prompt = _loc.T(promptKey);
-            string capturedEmoji = emoji;
-            string chipLabel = _loc.T(labelKey);
-            Button chip = StudioUiPrimitives.CreateChipButton(chipLabel);
-            chip.Click += (_, _) =>
+            chips.Children.Clear();
+            foreach (string topic in _inspiration.Current)
             {
-                _session.SelectedEmoji = capturedEmoji;
-                _session.SelectedStarterPromptText = prompt.Trim();
-                _shell.ComposerBuilder.RefreshStartEmojiBadge();
-                string existing = (ideaBox.Text ?? string.Empty).Trim();
-                if (string.IsNullOrEmpty(existing) || starterChips.Any(sc => string.Equals(existing, _loc.T(sc.PromptKey).Trim(), StringComparison.Ordinal)))
+                string prompt = _loc.T(prefix + topic + ".Prompt");
+                Button chip = StudioUiPrimitives.CreateChipButton(_loc.T(prefix + topic + ".Label"));
+                ToolTipService.SetToolTip(chip, new TextBlock
                 {
-                    ideaBox.Text = prompt;
-                }
-                else if (!existing.Contains(prompt, StringComparison.Ordinal))
+                    Text = prompt, TextWrapping = TextWrapping.Wrap, MaxWidth = 360
+                });
+                AutomationProperties.SetHelpText(chip, prompt);
+                chip.Click += (_, _) =>
                 {
-                    ideaBox.Text = $"{existing}\n{prompt}";
-                }
-                ideaBox.SelectionStart = (ideaBox.Text ?? string.Empty).Length;
-                ideaBox.Focus(FocusState.Programmatic);
-            };
-            chips.Children.Add(chip);
+                    _session.SelectedStarterPromptText = prompt;
+                    string next = StudioWorkspaceLayout.PickExample(ideaBox.Text ?? string.Empty, prompt,
+                        StudioInspiration.Topics.Select(id => _loc.T(prefix + id + ".Prompt")));
+                    ideaBox.Text = next;
+                    ideaBox.SelectionStart = next.Length;
+                    ideaBox.SelectionLength = 0;
+                    ideaBox.Focus(FocusState.Programmatic);
+                };
+                chips.Children.Add(chip);
+            }
+            chips.Children.Add(more);
         }
-
+        more.Click += (_, _) =>
+        {
+            _inspiration.Next();
+            ShowIdeas();
+            more.Focus(FocusState.Programmatic);
+        };
+        ShowIdeas();
         Grid.SetColumn(chips, 1);
         tryRow.Children.Add(chips);
         column.Children.Add(tryRow);
@@ -578,9 +600,20 @@ internal sealed class StudioStartGalleryView : IDisposable
 
         galleryModeSegmented.Items.Add(templatesSegItem);
         galleryModeSegmented.Items.Add(myWidgetsSegItem);
-        galleryModeSegmented.SelectedItem = _activeStartGalleryMode == StartGallerySourceMode.MyWidgets
-            ? myWidgetsSegItem
-            : templatesSegItem;
+        var recentTab = new ToolkitControls.SegmentedItem
+        {
+            Tag = StartGallerySourceMode.Recent,
+            Icon = new FontIcon { Glyph = "\uE81C", FontSize = 12.5 },
+            Content = _loc.T("CustomWidget.Workshop.UX.Recent")
+        };
+        AutomationProperties.SetName(recentTab, _loc.T("CustomWidget.Workshop.UX.Recent"));
+        galleryModeSegmented.Items.Add(recentTab);
+        galleryModeSegmented.SelectedItem = _activeStartGalleryMode switch
+        {
+            StartGallerySourceMode.MyWidgets => myWidgetsSegItem,
+            StartGallerySourceMode.Recent => recentTab,
+            _ => templatesSegItem
+        };
 
         WidgetSegmentedStyleHelper.ApplyNeutralPointerStates(galleryModeSegmented);
         galleryModeSegmented.ActualThemeChanged += (_, _) =>
@@ -664,6 +697,8 @@ internal sealed class StudioStartGalleryView : IDisposable
         column.Children.Add(templatesHeaderRow);
 
         var cardsHostContainer = new Border { HorizontalAlignment = HorizontalAlignment.Stretch };
+        StudioDraftSnapshot? savedDraft = _session.PendingRecoveryDraft;
+        bool checkedForDraft = savedDraft is not null;
         bool suppressFilterEvent = false;
         bool suppressModeEvent = false;
         bool isManualSyncInProgress = false;
@@ -718,7 +753,13 @@ internal sealed class StudioStartGalleryView : IDisposable
 
         async Task HydrateGallerySectionAsync(int runId, bool animate)
         {
-            bool isMyWidgets = _activeStartGalleryMode == StartGallerySourceMode.MyWidgets;
+            bool recent = _activeStartGalleryMode == StartGallerySourceMode.Recent;
+            bool isMyWidgets = _activeStartGalleryMode != StartGallerySourceMode.Templates;
+            if (recovery is { IsOpen: true }) recovery.Visibility = recent ? Visibility.Collapsed : Visibility.Visible;
+            string placeholder = _loc.T(recent ? "CustomWidget.Workshop.UX.SearchRecent" :
+                isMyWidgets ? "CustomWidget.MyWidgets.SearchPlaceholder" : "CustomWidget.Workshop.UX.SearchTemplates");
+            myWidgetsSearchBox.PlaceholderText = placeholder;
+            AutomationProperties.SetName(myWidgetsSearchBox, placeholder);
             filterBar.Visibility = isMyWidgets ? Visibility.Collapsed : Visibility.Visible;
             syncHeaderCluster.Visibility = isMyWidgets ? Visibility.Collapsed : Visibility.Visible;
             myWidgetsSearchBox.Visibility = !isMyWidgets || cachedExistingItems is null || cachedExistingItems.Count > 0
@@ -726,7 +767,7 @@ internal sealed class StudioStartGalleryView : IDisposable
                 : Visibility.Collapsed;
             Grid.SetRow(gallerySubtitleText, isMyWidgets ? 1 : 2);
             Grid.SetColumnSpan(gallerySubtitleText, isMyWidgets ? 1 : 2);
-            gallerySubtitleText.Text = _loc.T(isMyWidgets
+            gallerySubtitleText.Text = _loc.T(recent ? "CustomWidget.Workshop.UX.RecentHint" : isMyWidgets
                 ? "CustomWidget.Workshop.MyWidgets.Subtitle"
                 : "CustomWidget.Workshop.Start.TemplatesSubtitle");
 
@@ -759,6 +800,32 @@ internal sealed class StudioStartGalleryView : IDisposable
                     : _loc.T("CustomWidget.Workshop.MyWidgets.Tab");
                 myWidgetsSegItem.Content = updatedTabLabel;
                 AutomationProperties.SetName(myWidgetsSegItem, updatedTabLabel);
+
+                if (recent)
+                {
+                    if (!checkedForDraft)
+                    {
+                        savedDraft = await Task.Run(_sessionStore.TryLoadCreateDraft);
+                        checkedForDraft = true;
+                        if (_shell.IsClosed || _session.Page != StudioPage.Start || runId != _galleryHydrationRunId) return;
+                    }
+                    myWidgetsSearchBox.Visibility = Visibility.Visible;
+                    string query = myWidgetsSearchBox.Text.Trim();
+                    var entries = StudioRecentWork.Select(cachedExistingItems, savedDraft, query,
+                        _loc.CurrentCultureName, _loc.T("CustomWidget.Workshop.UX.Draft"),
+                        _loc.T("CustomWidget.Workshop.CoCreate.DraftContinue"));
+                    cardsHostContainer.Child = entries.Count == 0
+                        ? new TextBlock
+                        {
+                            Text = _loc.T(query.Length == 0 ? "CustomWidget.Workshop.UX.Empty" : "Search.NoResults.Title"),
+                            Margin = new Thickness(0, 32, 0, 32), HorizontalAlignment = HorizontalAlignment.Center
+                        }
+                        : CreateVirtualizedCardsRepeater(entries, runId, cardsHostContainer.ActualWidth,
+                            (entry, slot) => CreateRecentCard(entry, slot, runId));
+                    if (animate)
+                        FluentMotionHelper.PlayEntranceSlideAndFade(cardsHostContainer, offsetY: 6f, durationMs: 150);
+                    return;
+                }
 
                 myWidgetsSearchBox.Visibility = cachedExistingItems.Count > 0
                     ? Visibility.Visible
@@ -849,7 +916,8 @@ internal sealed class StudioStartGalleryView : IDisposable
                         string desc = ResolveCardDescription(s);
                         return title.Contains(tplQuery, StringComparison.OrdinalIgnoreCase) ||
                                desc.Contains(tplQuery, StringComparison.OrdinalIgnoreCase) ||
-                               s.Id.Contains(tplQuery, StringComparison.OrdinalIgnoreCase);
+                               s.Id.Contains(tplQuery, StringComparison.OrdinalIgnoreCase) ||
+                               s.Market?.Tags.Any(t=>t.Contains(tplQuery,StringComparison.OrdinalIgnoreCase))==true;
                     }).ToList();
                 }
 
@@ -928,6 +996,8 @@ internal sealed class StudioStartGalleryView : IDisposable
             }
 
             _activeStartGalleryMode = nextMode;
+            myWidgetsSearchBox.Text = string.Empty;
+            _searchDebounceTimer?.Stop();
             RenderGallerySection(animate: true);
         };
 
@@ -1490,28 +1560,50 @@ internal sealed class StudioStartGalleryView : IDisposable
                 : "CustomWidget.Workshop.Card.SourceBuiltIn");
         string tooltipHeader = $"{label} · v{cleanSpecVer} · {sourceLabel}";
 
-        void OpenTemplateInStudio()
+        async Task OpenAsync(bool fork, Button? place=null)
         {
-            if (spec.RequiresClientUpgrade || string.IsNullOrWhiteSpace(spec.ManifestJson))
+            if (spec.RequiresClientUpgrade) return;
+            var (fetched, usedBuiltIn) = await CustomWidgetRemoteCatalogService.Shared
+                .ResolveInstallationAsync(spec.Id, _loc.CurrentCultureName);
+            if (_shell.IsClosed || _session.Page != StudioPage.Start || runId != _galleryHydrationRunId) return;
+            if (fetched is null) throw new InvalidDataException(_loc.T("CustomWidget.Workshop.Sync.StatusOffline"));
+            if (usedBuiltIn)
             {
+                string version = CustomWidgetManifestParser.Parse(fetched.ManifestJson).Manifest!.Version;
+                var dialog = new ContentDialog
+                {
+                    XamlRoot = _shell.ShellRootGrid.XamlRoot,
+                    Title = _loc.T("CustomWidget.Workshop.Sync.StatusOffline"),
+                    Content = $"{label} · {_loc.T("CustomWidget.Workshop.Card.SourceBuiltIn")} v{version}",
+                    PrimaryButtonText = _loc.T("Common.Continue"),
+                    CloseButtonText = _loc.T("Common.Cancel")
+                };
+                if (await dialog.ShowAsync() != ContentDialogResult.Primary || _shell.IsClosed ||
+                    _session.Page != StudioPage.Start || runId != _galleryHydrationRunId ||
+                    CustomWidgetRemoteCatalogService.Shared.IsDeprecated(spec.Id)) return;
+            }
+            spec = spec with { ManifestJson = fetched.ManifestJson, LogicJs = fetched.LogicJs, Locales = fetched.Locales };
+            if (place is not null)
+            {
+                await _shell.CommitAndWorkspace.PlaceTemplateDirectlyAsync(spec.ManifestJson,spec.Emoji,place,spec.Locales,spec.LogicJs);
                 return;
             }
-
             _session.SelectedEmoji = WidgetTitleIconKindNames.FromCustomTemplateId(spec.Id) is not null
                 ? null
                 : (CustomWidgetTemplates.IsEmojiIcon(spec.Emoji) ? spec.Emoji : null);
             _session.PendingPrompt = string.Empty;
             _session.PendingDisplayPrompt = null;
+            var copy=fork ? CustomWidgetOnboardingHelper.CreateForkBundle(spec.ManifestJson,spec.LogicJs,spec.Locales,_loc.CurrentCultureName) : null;
             _session.AddRevision(
-                spec.ManifestJson,
+                copy?.ManifestJson ?? spec.ManifestJson,
                 _loc.Format("CustomWidget.Workshop.History.FromTemplate", label),
                 isAiChange: false,
                 source: "template",
                 isCommitted: false,
                 markDirty: false,
-                logicJs: spec.LogicJs,
+                logicJs: copy?.LogicJs ?? spec.LogicJs,
                 hasExplicitLogicJs: true,
-                locales: spec.Locales,
+                locales: copy?.Locales ?? spec.Locales,
                 hasExplicitLocales: true);
             _shell.StageViewport.ShowPreviewPage(justLoaded: true);
             _shell.DispatcherQueue.TryEnqueue(() => _shell.ChatPanel.RefineTextBox?.Focus(FocusState.Programmatic));
@@ -1523,8 +1615,10 @@ internal sealed class StudioStartGalleryView : IDisposable
             bodyText: cardBodyText,
             tooltip: string.IsNullOrWhiteSpace(cardBodyText) ? tooltipHeader : $"{tooltipHeader}\n{cardBodyText}",
             isEnabled: !spec.RequiresClientUpgrade,
-            onPrimaryClick: OpenTemplateInStudio);
+            onPrimaryClick: () => _ = StudioUiPrimitives.SafeInvokeAsync(_shell,"OpenMarketTemplate",()=>OpenAsync(false)));
 
+        if (spec.Market?.Featured==true)
+            rightMetaCluster.Children.Insert(0,CreateGalleryCardMetaBadge("★",accentForeground:true));
         if (!spec.RequiresClientUpgrade && (spec.IsRemoteOnly || spec.IsRemoteUpgraded))
         {
             rightMetaCluster.Children.Insert(0, CreateGalleryCardMetaBadge(
@@ -1534,13 +1628,17 @@ internal sealed class StudioStartGalleryView : IDisposable
 
         FrameworkElement? previewScaleTarget = null;
         slotState.PreviewWell = previewWell;
-        if (!string.IsNullOrWhiteSpace(spec.ManifestJson))
+        var previewFallback = spec.PackageRequired && CustomWidgetTemplates.IsKnownBuiltInTemplate(spec.Id)
+            ? CustomWidgetTemplates.GetTemplateBundle(spec.Id, _loc.CurrentCultureName) : null;
+        if (previewFallback is not null || !string.IsNullOrWhiteSpace(spec.ManifestJson))
         {
+            if (previewFallback is not null)
+                ToolTipService.SetToolTip(previewWell, _loc.T("CustomWidget.Workshop.Card.SourceBuiltIn"));
             ElementTheme explicitTheme = StudioUiPrimitives.GetStudioExplicitTheme(_shell);
             string materialFp = StudioGalleryThumbnailCache.BuildMaterialFingerprint(_hostBridge.GetShellVisualSettings());
             string cachePngPath = StudioGalleryThumbnailCache.ResolveTemplateThumbCachePath(
                 spec.Id,
-                cleanSpecVer,
+                previewFallback is null ? cleanSpecVer : CustomWidgetManifestParser.Parse(previewFallback.ManifestJson).Manifest!.Version,
                 explicitTheme,
                 _loc.CurrentCultureName,
                 materialFp);
@@ -1551,9 +1649,9 @@ internal sealed class StudioStartGalleryView : IDisposable
                 userWidgetIdForStalePrune: null,
                 label: label,
                 emoji: spec.Emoji,
-                manifestJson: spec.ManifestJson,
-                logicJs: spec.LogicJs,
-                locales: spec.Locales,
+                manifestJson: previewFallback?.ManifestJson ?? spec.ManifestJson,
+                logicJs: previewFallback is null ? spec.LogicJs : previewFallback.LogicJs,
+                locales: previewFallback is null ? spec.Locales : previewFallback.Locales,
                 existingWidgetId: null,
                 previewWell: previewWell,
                 setScaleTarget: target => previewScaleTarget = target);
@@ -1563,7 +1661,7 @@ internal sealed class StudioStartGalleryView : IDisposable
             previewWell.Child = CreateEmojiFallbackWellContent(spec.Emoji);
         }
 
-        if (!spec.RequiresClientUpgrade && !string.IsNullOrWhiteSpace(spec.ManifestJson))
+        if (!spec.RequiresClientUpgrade && (spec.PackageRequired || !string.IsNullOrWhiteSpace(spec.ManifestJson)))
         {
             Button? quickPlaceBtn = null;
             quickPlaceBtn = CreateHoverQuickIconButton(
@@ -1576,12 +1674,7 @@ internal sealed class StudioStartGalleryView : IDisposable
                 onClick: () => _ = StudioUiPrimitives.SafeInvokeAsync(
                     _shell,
                     "QuickPlaceTemplate",
-                    () => _shell.CommitAndWorkspace.PlaceTemplateDirectlyAsync(
-                        spec.ManifestJson,
-                        spec.Emoji,
-                        quickPlaceBtn!,
-                        spec.Locales,
-                        spec.LogicJs)));
+                    () => OpenAsync(false,quickPlaceBtn!)));
             container.Children.Add(quickPlaceBtn);
 
             string remixLabel = _loc.T("CustomWidget.Workshop.Card.RemixAction");
@@ -1594,7 +1687,7 @@ internal sealed class StudioStartGalleryView : IDisposable
                 Content = StudioUiPrimitives.CreateSmallIconLabel("\uE70F", remixLabel)
             };
             AutomationProperties.SetName(remixBtn, $"{label} — {remixLabel}");
-            remixBtn.Click += (_, _) => OpenTemplateInStudio();
+            remixBtn.Click += (_, _) => _ = StudioUiPrimitives.SafeInvokeAsync(_shell,"ForkMarketTemplate",()=>OpenAsync(true));
 
             var remixButtonHost = new Border
             {
@@ -1620,7 +1713,7 @@ internal sealed class StudioStartGalleryView : IDisposable
     private void HydrateGalleryCardThumbnail(
         int runId,
         GallerySlotState slotState,
-        string cachePngPath,
+        string? cachePngPath,
         string? userWidgetIdForStalePrune,
         string label,
         string emoji,
@@ -1631,6 +1724,7 @@ internal sealed class StudioStartGalleryView : IDisposable
         Border previewWell,
         Action<FrameworkElement> setScaleTarget)
     {
+        slotState.PreviewWell = previewWell;
         int capturedGen = slotState.Generation;
         var captureJob = new PendingThumbnailCaptureJob(
             RunId: runId,
@@ -1748,13 +1842,13 @@ internal sealed class StudioStartGalleryView : IDisposable
                 dispatcherQueue: _shell.DispatcherQueue,
                 notificationServiceProvider: null,
                 isPreviewOnly: true);
-            vm.ApplyPreviewBundle(job.ManifestJson, job.LogicJs, job.Locales, preserveRuntimeData: false);
-            CustomWidgetSizeSpec rawSize = vm.ManifestInternal.DefaultSize;
-            var thumbSize = new CustomWidgetSizeSpec
+            if (job.CachePngPath is null)
             {
-                Width = Math.Clamp(rawSize.Width, 300, 356),
-                Height = Math.Clamp(rawSize.Height, 224, 268)
-            };
+                vm.IsUntrustedStagePreview = true;
+                vm.AllowPreviewHostStandIns = false;
+            }
+            vm.ApplyPreviewBundle(job.ManifestJson, job.LogicJs, job.Locales, preserveRuntimeData: false);
+            var thumbSize = StudioGalleryThumbnailCache.FrameSize(vm.ManifestInternal.DefaultSize);
             thumbConfig.Width = thumbSize.Width;
             thumbConfig.Height = thumbSize.Height;
             content = new CustomWidgetContent(vm);
@@ -1772,7 +1866,7 @@ internal sealed class StudioStartGalleryView : IDisposable
             var previewViewbox = new Viewbox
             {
                 Stretch = Stretch.Uniform,
-                Margin = new Thickness(14, 12, 14, 12),
+                Margin = StudioGalleryThumbnailCache.ThumbnailMargin,
                 Opacity = 0,
                 OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(140) },
                 Child = thumbFrame
@@ -1781,7 +1875,7 @@ internal sealed class StudioStartGalleryView : IDisposable
             previewViewbox.Opacity = 1;
             job.SetScaleTarget(previewViewbox);
 
-            await WaitForThumbFrameLoadedAsync(thumbFrame, timeoutMs: 320);
+            await StudioGalleryThumbnailCache.WaitForThumbFrameLoadedAsync(thumbFrame, timeoutMs: 320);
             if (_shell.IsClosed ||
                 _session.Page != StudioPage.Start ||
                 job.RunId != _galleryHydrationRunId ||
@@ -1812,18 +1906,19 @@ internal sealed class StudioStartGalleryView : IDisposable
                 return;
             }
 
-            // Persist thumbnail off the UI thread and clean stale user-widget hashes.
-            _ = Task.Run(async () =>
+            if (job.CachePngPath is { } path)
             {
-                await CustomWidgetAgentStageStore.WriteCachedThumbnailPngAtomicallyAsync(job.CachePngPath, pngBytes);
-                if (!string.IsNullOrWhiteSpace(job.UserWidgetIdForStalePrune))
+                string? staleId = job.UserWidgetIdForStalePrune;
+                _ = Task.Run(async () =>
                 {
-                    StudioGalleryThumbnailCache.DeleteStaleUserWidgetThumbs(job.UserWidgetIdForStalePrune!, job.CachePngPath);
-                }
-            });
+                    await CustomWidgetAgentStageStore.WriteCachedThumbnailPngAtomicallyAsync(path, pngBytes);
+                    if (!string.IsNullOrWhiteSpace(staleId))
+                        StudioGalleryThumbnailCache.DeleteStaleUserWidgetThumbs(staleId, path);
+                });
+            }
 
             // Immediately swap the live WinUI/QuickJS tree for a lightweight static Image before disposing vm & content.
-            Image? staticImg = await CreateStaticThumbnailImageAsync(pngBytes);
+            Image? staticImg = await StudioGalleryThumbnailCache.CreateStaticThumbnailImageAsync(pngBytes);
             if (!_shell.IsClosed &&
                 _session.Page == StudioPage.Start &&
                 job.RunId == _galleryHydrationRunId &&
@@ -1859,29 +1954,6 @@ internal sealed class StudioStartGalleryView : IDisposable
             {
                 try { vm.Dispose(); } catch { }
             }
-        }
-    }
-
-    private static async Task WaitForThumbFrameLoadedAsync(FrameworkElement frame, int timeoutMs)
-    {
-        if (frame.IsLoaded)
-        {
-            return;
-        }
-
-        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        void OnLoaded(object sender, RoutedEventArgs e) => tcs.TrySetResult();
-        frame.Loaded += OnLoaded;
-        try
-        {
-            if (!frame.IsLoaded)
-            {
-                await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs));
-            }
-        }
-        finally
-        {
-            frame.Loaded -= OnLoaded;
         }
     }
 
@@ -1931,30 +2003,6 @@ internal sealed class StudioStartGalleryView : IDisposable
         return pngBytes;
     }
 
-    private static async Task<Image?> CreateStaticThumbnailImageAsync(byte[] pngBytes, bool fadeIn = false)
-    {
-        using var stream = new InMemoryRandomAccessStream();
-        await stream.WriteAsync(pngBytes.AsBuffer());
-        stream.Seek(0);
-
-        var bmp = new BitmapImage { DecodePixelWidth = StudioGalleryThumbnailCache.ThumbnailDecodePixelWidth };
-        await bmp.SetSourceAsync(stream);
-
-        var img = new Image
-        {
-            Source = bmp,
-            Stretch = Stretch.Uniform,
-            Margin = new Thickness(14, 12, 14, 12),
-            Opacity = fadeIn ? 0 : 1
-        };
-        if (fadeIn)
-        {
-            img.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(150) };
-        }
-
-        return img;
-    }
-
     private async Task LoadCachedGalleryThumbnailAsync(
         string cachePngPath,
         Border previewWell,
@@ -1977,7 +2025,7 @@ internal sealed class StudioStartGalleryView : IDisposable
                 return;
             }
 
-            Image? img = await CreateStaticThumbnailImageAsync(pngBytes, fadeIn: true);
+            Image? img = await StudioGalleryThumbnailCache.CreateStaticThumbnailImageAsync(pngBytes, fadeIn: true);
             if (img is null ||
                 _shell.IsClosed ||
                 _session.Page != StudioPage.Start ||
@@ -2009,6 +2057,37 @@ internal sealed class StudioStartGalleryView : IDisposable
                 }
             }
         }
+    }
+
+    private void HydrateSavedThumbnail(ExistingWidgetCardItem item, GallerySlotState slotState, int runId,
+        Border previewWell, Action<FrameworkElement> setScaleTarget)
+    {
+        ElementTheme explicitTheme = StudioUiPrimitives.GetStudioExplicitTheme(_shell);
+        string materialFp = StudioGalleryThumbnailCache.BuildMaterialFingerprint(_hostBridge.GetShellVisualSettings());
+        string contentHash = StudioGalleryThumbnailCache.ComputeUserWidgetContentHash(
+            item.ManifestJson,
+            item.LogicJs,
+            item.Locales,
+            _loc.CurrentCultureName);
+        string cachePngPath = StudioGalleryThumbnailCache.ResolveUserWidgetThumbCachePath(
+            item.Id,
+            contentHash,
+            explicitTheme,
+            _loc.CurrentCultureName,
+            materialFp);
+        HydrateGalleryCardThumbnail(
+            runId: runId,
+            slotState: slotState,
+            cachePngPath: cachePngPath,
+            userWidgetIdForStalePrune: item.Id,
+            label: item.Name,
+            emoji: item.Emoji,
+            manifestJson: item.ManifestJson,
+            logicJs: item.LogicJs,
+            locales: item.Locales,
+            existingWidgetId: item.Id,
+            previewWell: previewWell,
+            setScaleTarget: setScaleTarget);
     }
 
     private FrameworkElement CreateExistingWidgetCard(
@@ -2071,33 +2150,7 @@ internal sealed class StudioStartGalleryView : IDisposable
         }
 
         FrameworkElement? previewScaleTarget = null;
-        slotState.PreviewWell = previewWell;
-        ElementTheme explicitTheme = StudioUiPrimitives.GetStudioExplicitTheme(_shell);
-        string materialFp = StudioGalleryThumbnailCache.BuildMaterialFingerprint(_hostBridge.GetShellVisualSettings());
-        string contentHash = StudioGalleryThumbnailCache.ComputeUserWidgetContentHash(
-            item.ManifestJson,
-            item.LogicJs,
-            item.Locales,
-            _loc.CurrentCultureName);
-        string cachePngPath = StudioGalleryThumbnailCache.ResolveUserWidgetThumbCachePath(
-            item.Id,
-            contentHash,
-            explicitTheme,
-            _loc.CurrentCultureName,
-            materialFp);
-        HydrateGalleryCardThumbnail(
-            runId: runId,
-            slotState: slotState,
-            cachePngPath: cachePngPath,
-            userWidgetIdForStalePrune: item.Id,
-            label: item.Name,
-            emoji: item.Emoji,
-            manifestJson: item.ManifestJson,
-            logicJs: item.LogicJs,
-            locales: item.Locales,
-            existingWidgetId: item.Id,
-            previewWell: previewWell,
-            setScaleTarget: target => previewScaleTarget = target);
+        HydrateSavedThumbnail(item, slotState, runId, previewWell, target => previewScaleTarget = target);
 
         async Task LocateMyWidgetAsync(Button? disableBtn = null)
         {
@@ -2168,12 +2221,7 @@ internal sealed class StudioStartGalleryView : IDisposable
         }
 
         var myCardMenu = new MenuFlyout();
-        myCardMenu.Opening += (_, _) =>
-        {
-            var presenterStyle = new Style(typeof(MenuFlyoutPresenter));
-            presenterStyle.Setters.Add(new Setter(FrameworkElement.RequestedThemeProperty, StudioUiPrimitives.GetStudioExplicitTheme(_shell)));
-            myCardMenu.MenuFlyoutPresenterStyle = presenterStyle;
-        };
+        StudioUiPrimitives.BindMenuFlyoutToStudioTheme(_shell, myCardMenu);
         AddCardContextItem(myCardMenu, "\uE70F", _loc.T("CustomWidget.Action.EditInStudio"), OpenWidgetInStudio);
         AddCardContextItem(myCardMenu, "\uE8C8", _loc.T("CustomWidget.Action.ForkInStudio"), ForkWidgetInStudio);
         AddCardContextItem(myCardMenu, "\uE8A7", _loc.T("CustomWidget.MyWidgets.LocateButton"),

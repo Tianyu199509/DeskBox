@@ -16,6 +16,9 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
     private DispatcherQueueTimer? _scriptTickTimer;
     private bool _scriptTickCatchUpPending;
     private long _scriptTickExecutionCount;
+    private long _visualTickCooldownUntil;
+    private long _checkMotionAt;
+    private bool _motionRestricted;
     private long _lastScriptNotifyUtcTicks;
     private CustomWidgetCompiledScript? _compiledScript;
     private string? _rawLogicJs;
@@ -200,7 +203,8 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
         string? eventKind = null,
         string? eventText = null,
         IReadOnlyList<CustomWidgetDropItemRecord>? eventItems = null,
-        IReadOnlyDictionary<string, JsonElement>? argsJson = null)
+        IReadOnlyDictionary<string, JsonElement>? argsJson = null,
+        JsonValueKind eventValueKind = JsonValueKind.String)
     {
         mutatedPersisted = false;
         mutatedUi = false;
@@ -289,11 +293,17 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
                 Kind: eventKind,
                 Text: eventText,
                 Items: eventItems,
-                ArgsJson: argsJson),
+                ArgsJson: argsJson)
+            {
+                ValueKind = currentManifest.Script?.TypedEvents == true
+                    ? eventValue is null ? JsonValueKind.Undefined : eventValueKind
+                    : null
+            },
             CultureName = activeCulture,
             WidgetId = _vm.Config.Id,
             WindowWidth = _vm.Config.Width > 0 ? (int)Math.Round(_vm.Config.Width) : currentManifest.DefaultSize.Width,
             WindowHeight = _vm.Config.Height > 0 ? (int)Math.Round(_vm.Config.Height) : currentManifest.DefaultSize.Height,
+            ClockOverride = _vm.PreviewRuntime?.Now,
             ClockZones = _vm.ManifestUsesClock() ? BuildClockScriptZones(effectiveSettings) : null,
             SystemMetrics = _vm.CapabilityHost.SystemMetricsSnapshot,
             DeviceState = _vm.CapabilityHost.DeviceStateSnapshot,
@@ -315,11 +325,14 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
             TimeoutMs = timeoutMs
         };
 
+        long scriptStart = System.Diagnostics.Stopwatch.GetTimestamp();
         CustomWidgetScriptExecutionResult res = CustomWidgetScriptEngine.Execute(
             _compiledScript,
             functionName,
             input,
             requireExport);
+        _vm.Performance.Record(functionName == "onTick" ? WidgetPerformanceMonitor.Work.Tick :
+            WidgetPerformanceMonitor.Work.Script, scriptStart, !res.IsSuccess);
 
         if (!res.IsSuccess)
         {
@@ -445,6 +458,17 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
             }
         }
 
+        if (_vm.PreviewRuntime is { } trial)
+        {
+            foreach (var op in res.UiOps)
+            {
+                // A suppressed in-widget feedback toast is not an OS notification or evidence
+                // of success. Keep checking the actual state; all host operations remain blocked.
+                if (suppressPreviewSideEffects && string.Equals(op.Type.Trim(), "toast", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                trial.Check(op.Type, executing: false);
+            }
+        }
         if (!suppressPreviewSideEffects)
         {
             foreach (CustomWidgetScriptUiOp op in res.UiOps)
@@ -464,7 +488,11 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
                     {
                         if (allowCopy && !string.IsNullOrEmpty(op.Text))
                         {
-                            CustomWidgetViewModel.CopyTextToClipboard(op.Text);
+                            if (!CustomWidgetViewModel.CopyTextToClipboard(op.Text))
+                            {
+                                _vm.RaiseFeedback(_vm.LocalizationServiceInternal.T("Widget.Error.ClipboardWrite"), WidgetFeedbackSeverity.Warning);
+                                return false;
+                            }
                         }
                         break;
                     }
@@ -508,6 +536,7 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
             }
         }
 
+        _vm.PreviewRuntime?.CheckDispatched(res.DispatchedActions, suppressPreviewSideEffects);
         dispatchedActions = suppressPreviewSideEffects
             ? FilterSafePreviewDispatchedActions(res.DispatchedActions)
             : res.DispatchedActions;
@@ -642,7 +671,20 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
                 : 0;
         }
 
-        return Math.Clamp(rawTickMs, 1000, 3_600_000);
+        if (_vm.ManifestInternal.Script?.VisualTick != true || rawTickMs >= 1000)
+            return Math.Clamp(rawTickMs, 1000, 3_600_000);
+        // A virtual preview uses its own clock and action budget; never subscribe an
+        // additional timer for it. Only a visible expanded widget can request faster ticks.
+        if (_vm.PreviewRuntime is not null) return Math.Clamp(rawTickMs, 100, 3_600_000);
+        long now = Environment.TickCount64;
+        if (now >= _checkMotionAt)
+        {
+            _motionRestricted = !WindowsCompatibilityService.ShouldAnimate ||
+                MaterialCapabilityAdvisor.ReadEnergySaverActive() == true;
+            _checkMotionAt = now + 2000;
+        }
+        return _motionRestricted || _vm.ManifestInternal.Design.ReducedMotion || now < _visualTickCooldownUntil
+            ? 1000 : Math.Max(100, rawTickMs);
     }
 
     internal void UpdateScriptTickSubscription()
@@ -678,7 +720,7 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
             ExecuteScriptTickNow();
         }
 
-        if (_vm.DispatcherQueueInternal is null)
+        if (_vm.DispatcherQueueInternal is null || _vm.PreviewRuntime is not null)
         {
             StopScriptTickTimer();
             return;
@@ -713,8 +755,19 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
         }
     }
 
-    internal void OnScriptTickTimer(DispatcherQueueTimer sender, object args) =>
+    internal void OnScriptTickTimer(DispatcherQueueTimer sender, object args)
+    {
+        if (!ReferenceEquals(sender, _scriptTickTimer) || _vm.IsDisposedInternal) return;
+        long started = Environment.TickCount64;
         ExecuteScriptTickNow();
+        if (_vm.ManifestInternal.Script?.VisualTick != true || !ReferenceEquals(sender, _scriptTickTimer)) return;
+        // A costly script should not monopolize the dispatcher. Retry the requested rate
+        // later rather than building a backlog. An idle/collapsed widget still obeys its cap.
+        long now = Environment.TickCount64;
+        if (now - started > 16) _visualTickCooldownUntil = now + 10000;
+        if (now >= _checkMotionAt || now - started > 16 || sender.Interval.TotalMilliseconds >= 1000)
+            UpdateScriptTickSubscription();
+    }
 
     internal void ExecuteScriptTickNow()
     {

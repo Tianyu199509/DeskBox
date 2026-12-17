@@ -260,7 +260,7 @@
                             <Grid RowDefinitions="Auto,Auto,*">
                                 <StackPanel Margin="12,9,12,8" Orientation="Horizontal" Spacing="7">
                                     <Image Width="14" Height="14" VerticalAlignment="Center" Source="ms-appx:///Assets/WidgetTitleIcons/managed-storage.svg"/>
-                                    <TextBlock FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorPrimaryBrush}" svc:Localized.Key="Widget.DefaultDesktopName"/>
+                                    <TextBlock x:Name="SceneDropBoxTitle" FontSize="11.5" FontWeight="SemiBold" MaxWidth="172" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorPrimaryBrush}"/>
                                 </StackPanel>
                                 <Rectangle Grid.Row="1" Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}"/>
                                 <Grid Grid.Row="2">
@@ -456,7 +456,7 @@
                             <StackPanel Spacing="8">
                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                     <Image Width="12" Height="12" VerticalAlignment="Center" Source="ms-appx:///Assets/WidgetTitleIcons/managed-storage.svg"/>
-                                    <TextBlock FontSize="10.5" FontWeight="SemiBold" MaxWidth="100" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorPrimaryBrush}" svc:Localized.Key="Widget.DefaultDesktopName"/>
+                                    <TextBlock x:Name="SceneMiniWidgetTitle" FontSize="10.5" FontWeight="SemiBold" MaxWidth="100" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorPrimaryBrush}"/>
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Center">
                                     <Image Width="24" Height="24" Source="ms-appx:///Assets/OnboardingScene/file-txt.png"/>
@@ -808,7 +808,7 @@
                     <!-- Step 2: moving changes the path (the safety step) -->
                     <StackPanel x:Name="Step2Panel" Spacing="14" Visibility="Collapsed">
                         <TextBlock Style="{StaticResource StepTitleText}" svc:Localized.Key="Onboarding.Step2.Title"/>
-                        <TextBlock Style="{StaticResource StepBodyText}" svc:Localized.Key="Onboarding.Step2.Body"/>
+                        <TextBlock x:Name="Step2BodyText" Style="{StaticResource StepBodyText}"/>
                         <InfoBar
                             x:Name="Step2WarningBar"
                             IsOpen="True"
@@ -836,8 +836,8 @@
                                             x:Name="Step2OpenFolderButton"
                                             MinHeight="32"
                                             Click="Step2OpenFolder_Click"
-                                            svc:Localized.AutomationNameKey="Common.Open"
-                                            svc:Localized.Key="Common.Open"/>
+                                            svc:Localized.AutomationNameKey="Tray.OpenManagedStorage"
+                                            svc:Localized.Key="Tray.OpenManagedStorage"/>
                                         <Button
                                             x:Name="Step2PathChangeButton"
                                             MinHeight="32"
@@ -865,12 +865,10 @@
                         <TextBlock Style="{StaticResource StepTitleText}" svc:Localized.Key="Onboarding.Step3.Title"/>
                         <TextBlock x:Name="Step3BodyText" Style="{StaticResource StepBodyText}"/>
                         <StackPanel Orientation="Horizontal" Spacing="12" Margin="0,2,0,0">
-                            <Button svc:Localized.AutomationNameKey="Onboarding.Step3.Try"
-                                x:Name="Step3TryButton"
+                            <Button x:Name="Step3TryButton"
                                 MinHeight="38"
                                 Click="Step3Try_Click"
-                                Style="{ThemeResource AccentButtonStyle}"
-                                svc:Localized.Key="Onboarding.Step3.Try"/>
+                                Style="{ThemeResource AccentButtonStyle}"/>
                             <Border x:Name="Step3StatusBadge" Style="{StaticResource StatusBadge}" VerticalAlignment="Center">
                                 <Grid ColumnDefinitions="Auto,*" ColumnSpacing="9">
                                     <FontIcon

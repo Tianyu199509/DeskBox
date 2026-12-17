@@ -60,7 +60,7 @@ internal sealed class CustomWidgetActionDispatcher
 
         long actionBatchStartTicks = DateTimeOffset.UtcNow.UtcTicks;
         Dictionary<int, string>? networkKeysBefore = null;
-        if (!isNested && _vm.ManifestUsesNetworkSources())
+        if (_vm.PreviewRuntime is null && !isNested && _vm.ManifestUsesNetworkSources())
         {
             networkKeysBefore = new Dictionary<int, string>();
             for (int i = 0; i < _vm.ManifestInternal.Sources.Count; i++)
@@ -74,7 +74,7 @@ internal sealed class CustomWidgetActionDispatcher
             }
         }
 
-        string? weatherCityBefore = !isNested && _vm.ManifestUsesWeather()
+        string? weatherCityBefore = _vm.PreviewRuntime is null && !isNested && _vm.ManifestUsesWeather()
             ? _vm.ResolveEffectiveWeatherCity()
             : null;
 
@@ -90,6 +90,7 @@ internal sealed class CustomWidgetActionDispatcher
         bool needsSave = false;
         bool needsRebuild = false;
         bool needsLiveRefreshOnly = false;
+        bool failedSubmission = false;
 
         foreach (CustomWidgetActionSpec action in actions)
         {
@@ -101,6 +102,7 @@ internal sealed class CustomWidgetActionDispatcher
 
             bool skipThen = false;
             string actionType = action.Type.Trim();
+            if (_vm.PreviewRuntime is { } trial && !trial.Check(actionType)) return;
             switch (actionType.ToLowerInvariant())
             {
                 case "state.set":
@@ -268,7 +270,7 @@ internal sealed class CustomWidgetActionDispatcher
                             }
                         }
 
-                        if (hasBlankPrimaryDraftField)
+                        if (hasBlankPrimaryDraftField || (record.Fields.Count == 0 && record.FieldsJson.Count == 0))
                         {
                             skipThen = true;
                             break;
@@ -280,6 +282,10 @@ internal sealed class CustomWidgetActionDispatcher
                             _vm.CollectionsInternal[colName] = list;
                         }
 
+                        int maxItems = _vm.ManifestInternal.Collections.TryGetValue(colName, out CustomWidgetCollectionSchema? schema)
+                            ? schema.MaxItems
+                            : 200;
+                        if (list.Count > maxItems) break;
                         if (string.Equals(actionType, "collection.prepend", StringComparison.OrdinalIgnoreCase))
                         {
                             list.Insert(0, record);
@@ -289,9 +295,6 @@ internal sealed class CustomWidgetActionDispatcher
                             list.Add(record);
                         }
 
-                        int maxItems = _vm.ManifestInternal.Collections.TryGetValue(colName, out CustomWidgetCollectionSchema? schema)
-                            ? schema.MaxItems
-                            : 200;
                         while (list.Count > maxItems)
                         {
                             list.RemoveAt(list.Count - 1);
@@ -435,7 +438,8 @@ internal sealed class CustomWidgetActionDispatcher
                         : actionType.EndsWith(".close", StringComparison.OrdinalIgnoreCase)
                             ? "close"
                             : "toggle";
-                    _vm.RequestPopoverCommand(mode, rawPopover);
+                    if (mode != "close" || !failedSubmission)
+                        _vm.RequestPopoverCommand(mode, rawPopover);
                     break;
                 }
 
@@ -481,7 +485,12 @@ internal sealed class CustomWidgetActionDispatcher
                         exportTitle,
                         colName,
                         records);
-                    CustomWidgetViewModel.CopyTextToClipboard(markdown);
+                    if (!CustomWidgetViewModel.CopyTextToClipboard(markdown))
+                    {
+                        _vm.RaiseFeedback(_vm.LocalizationServiceInternal.T("Widget.Error.ClipboardWrite"), WidgetFeedbackSeverity.Warning);
+                        skipThen = true;
+                        break;
+                    }
                     _vm.RaiseFeedback(
                         _vm.LocalizationServiceInternal.T("CustomWidget.Toast.MarkdownCopied"),
                         WidgetFeedbackSeverity.Info);
@@ -507,11 +516,16 @@ internal sealed class CustomWidgetActionDispatcher
                     string text = CustomWidgetExpressionEvaluator.Interpolate(action.Text ?? action.Value, evalContext);
                     if (!string.IsNullOrEmpty(text))
                     {
-                        CustomWidgetViewModel.CopyTextToClipboard(text);
+                        if (!CustomWidgetViewModel.CopyTextToClipboard(text))
+                        {
+                            _vm.RaiseFeedback(_vm.LocalizationServiceInternal.T("Widget.Error.ClipboardWrite"), WidgetFeedbackSeverity.Warning);
+                            skipThen = true;
+                            break;
+                        }
                         if (_vm.ManifestUsesClipboard())
                         {
                             _vm.CapabilityHost.ClipboardSnapshot = CustomWidgetClipboardSnapshot.FromText(text);
-                            evalContext = _vm.CreateEvaluationContext().WithEventValue(evalContext.EventValue);
+                            evalContext = _vm.CreateEvaluationContext().WithEventValue(evalContext.EventValue) with { EventValueKind = evalContext.EventValueKind };
                             needsRebuild = true;
                         }
                         _vm.RaiseFeedback(
@@ -1034,69 +1048,11 @@ internal sealed class CustomWidgetActionDispatcher
                 }
 
                 case "text.transform":
-                {
-                    string op = !string.IsNullOrWhiteSpace(action.Format)
-                        ? CustomWidgetExpressionEvaluator.Interpolate(action.Format, evalContext).Trim()
-                        : !string.IsNullOrWhiteSpace(action.Text) && !string.IsNullOrWhiteSpace(action.Value)
-                            ? CustomWidgetExpressionEvaluator.Interpolate(action.Value, evalContext).Trim()
-                            : CustomWidgetExpressionEvaluator.Interpolate(action.TargetId ?? action.Value, evalContext).Trim();
-
-                    string inputText;
-                    if (!string.IsNullOrWhiteSpace(action.Text))
-                    {
-                        inputText = CustomWidgetExpressionEvaluator.Interpolate(action.Text, evalContext);
-                    }
-                    else if (!string.IsNullOrWhiteSpace(action.Format) && !string.IsNullOrWhiteSpace(action.Value))
-                    {
-                        inputText = CustomWidgetExpressionEvaluator.Interpolate(action.Value, evalContext);
-                    }
-                    else
-                    {
-                        inputText = _vm.CapabilityHost.ClipboardSnapshot.Text;
-                    }
-
-                    CustomWidgetTransformResult tr = CustomWidgetUtilityEngine.ExecuteTextTransform(
-                        inputText,
-                        op,
-                        cultureName: _vm.ActiveCultureName);
-                    _vm.LastTransformResultInternal = tr;
-                    evalContext = evalContext.WithTransform(tr);
-                    _vm.StateInternal["transformStatus"] = tr.Succeeded ? "ok" : "error";
-                    _vm.StateInternal["transformOutput"] = tr.ResultText;
-                    _vm.StateInternal["transformError"] = tr.ErrorMessage ?? string.Empty;
-                    if (!string.IsNullOrWhiteSpace(action.Key))
-                    {
-                        string outKey = CustomWidgetViewModel.NormalizeStateKey(action.Key);
-                        if (!string.IsNullOrWhiteSpace(outKey))
-                        {
-                            _vm.StateInternal[outKey] = tr.Succeeded ? tr.ResultText : string.Empty;
-                        }
-                    }
-
+                    skipThen = !ApplyTextTransform(action, ref evalContext);
                     batchTracker.MutatedData = true;
                     needsSave = true;
                     needsRebuild = true;
-                    if (!tr.Succeeded)
-                    {
-                        _vm.RaiseFeedback(
-                            tr.ErrorMessage ?? _vm.LocalizationServiceInternal.T("CustomWidget.Toast.TransformFailed"),
-                            WidgetFeedbackSeverity.Warning);
-                        skipThen = true;
-                    }
-                    else if (string.Equals(action.Mode, "copy", StringComparison.OrdinalIgnoreCase) &&
-                             !string.IsNullOrEmpty(tr.ResultText))
-                    {
-                        CustomWidgetViewModel.CopyTextToClipboard(tr.ResultText);
-                        if (_vm.ManifestUsesClipboard())
-                        {
-                            _vm.CapabilityHost.ClipboardSnapshot = CustomWidgetClipboardSnapshot.FromText(tr.ResultText);
-                        }
-                        _vm.RaiseFeedback(
-                            _vm.LocalizationServiceInternal.T("CustomWidget.Toast.Copied"),
-                            WidgetFeedbackSeverity.Info);
-                    }
                     break;
-                }
 
                 case "launcher.open":
                 {
@@ -1193,7 +1149,7 @@ internal sealed class CustomWidgetActionDispatcher
                         _vm.OwnerWindowHandleResolver?.Invoke() ?? IntPtr.Zero,
                         _vm.ActiveCultureName);
                     _vm.CapabilityHost.DeviceStateSnapshot = _vm.SystemControlServiceInternal.Latest;
-                    evalContext = _vm.CreateEvaluationContext().WithEventValue(prevEventVal);
+                    evalContext = _vm.CreateEvaluationContext().WithEventValue(prevEventVal) with { EventValueKind = evalContext.EventValueKind };
                     if (cmd.Equals("volume.set", StringComparison.OrdinalIgnoreCase) ||
                         cmd.Equals("brightness.set", StringComparison.OrdinalIgnoreCase))
                     {
@@ -1263,8 +1219,8 @@ internal sealed class CustomWidgetActionDispatcher
                 case "timer.toggle":
                 case "pomodoro.toggle":
                 {
-                    CustomWidgetPomodoroEngine.ToggleStartPause(_vm.StateInternal, _vm.SettingsInternal, DateTimeOffset.Now);
-                    _vm.UpdatePomodoroTimerSubscription();
+                    CustomWidgetPomodoroEngine.ToggleStartPause(_vm.StateInternal, _vm.SettingsInternal, _vm.PreviewRuntime?.Now ?? DateTimeOffset.Now);
+                    if (_vm.PreviewRuntime is null) _vm.UpdatePomodoroTimerSubscription();
                     needsSave = true;
                     needsRebuild = true;
                     break;
@@ -1273,8 +1229,8 @@ internal sealed class CustomWidgetActionDispatcher
                 case "timer.reset":
                 case "pomodoro.reset":
                 {
-                    CustomWidgetPomodoroEngine.ResetCurrentPhase(_vm.StateInternal, _vm.SettingsInternal, DateTimeOffset.Now);
-                    _vm.UpdatePomodoroTimerSubscription();
+                    CustomWidgetPomodoroEngine.ResetCurrentPhase(_vm.StateInternal, _vm.SettingsInternal, _vm.PreviewRuntime?.Now ?? DateTimeOffset.Now);
+                    if (_vm.PreviewRuntime is null) _vm.UpdatePomodoroTimerSubscription();
                     needsSave = true;
                     needsRebuild = true;
                     break;
@@ -1619,7 +1575,9 @@ internal sealed class CustomWidgetActionDispatcher
                     bool scriptOk = _vm.InvokeScriptCore(
                         functionName: fnName,
                         arg: resolvedArg,
-                        eventValue: evalContext.EventValue,
+                        eventValue: _vm.ManifestInternal.Script?.TypedEvents == true
+                            ? evalContext.EventValue
+                            : CustomWidgetScriptEngine.ResolveActionValue(action,resolvedArg,evalContext.EventValue),
                         currentItem: evalContext.CurrentItem,
                         dropFile: evalContext.DropFile,
                         sourceId: null,
@@ -1645,7 +1603,8 @@ internal sealed class CustomWidgetActionDispatcher
                         eventKind: evalContext.EventDropKind,
                         eventText: evalContext.EventText,
                         eventItems: evalContext.EventDropItems,
-                        argsJson: action.ArgsJson);
+                        argsJson: action.ArgsJson,
+                        eventValueKind: evalContext.EventValueKind);
 
                     if (!scriptOk)
                     {
@@ -1924,9 +1883,19 @@ internal sealed class CustomWidgetActionDispatcher
                 }
             }
 
+            if (!_vm.ManifestInternal.FormulaPlan.IsEmpty)
+            {
+                // Collection version increments at batch completion. Invalidate before chained reads.
+                _vm.InvalidateFormulaCache();
+                evalContext = RefreshLiveEvaluationContext(evalContext);
+            }
+            // A failed form action must not run its trailing close, even on legacy sibling action lists.
+            if (skipThen && actionType.ToLowerInvariant() is "script.run" or "ai.run" or "collection.prepend" or "collection.append")
+                failedSubmission = true;
             if (!skipThen && action.Then is { Count: > 0 })
             {
                 await ExecuteActionsCoreAsync(action.Then, evalContext, isNested: true, depth: depth + 1, batchTracker);
+                if (!_vm.ManifestInternal.FormulaPlan.IsEmpty) evalContext = RefreshLiveEvaluationContext(evalContext);
             }
         }
 
@@ -2004,6 +1973,75 @@ internal sealed class CustomWidgetActionDispatcher
         }
     }
 
+    private bool ApplyTextTransform(
+        CustomWidgetActionSpec action,
+        ref CustomWidgetEvaluationContext evalContext)
+    {
+        string op = !string.IsNullOrWhiteSpace(action.Format)
+            ? CustomWidgetExpressionEvaluator.Interpolate(action.Format, evalContext).Trim()
+            : !string.IsNullOrWhiteSpace(action.Text) && !string.IsNullOrWhiteSpace(action.Value)
+                ? CustomWidgetExpressionEvaluator.Interpolate(action.Value, evalContext).Trim()
+                : CustomWidgetExpressionEvaluator.Interpolate(action.TargetId ?? action.Value, evalContext).Trim();
+
+        string inputText;
+        if (!string.IsNullOrWhiteSpace(action.Text))
+        {
+            inputText = CustomWidgetExpressionEvaluator.Interpolate(action.Text, evalContext);
+        }
+        else if (!string.IsNullOrWhiteSpace(action.Format) && !string.IsNullOrWhiteSpace(action.Value))
+        {
+            inputText = CustomWidgetExpressionEvaluator.Interpolate(action.Value, evalContext);
+        }
+        else
+        {
+            inputText = _vm.CapabilityHost.ClipboardSnapshot.Text;
+        }
+
+        CustomWidgetTransformResult tr = CustomWidgetUtilityEngine.ExecuteTextTransform(
+            inputText,
+            op,
+            cultureName: _vm.ActiveCultureName);
+        _vm.LastTransformResultInternal = tr;
+        evalContext = evalContext.WithTransform(tr);
+        _vm.StateInternal["transformStatus"] = tr.Succeeded ? "ok" : "error";
+        _vm.StateInternal["transformOutput"] = tr.ResultText;
+        _vm.StateInternal["transformError"] = tr.ErrorMessage ?? string.Empty;
+        if (!string.IsNullOrWhiteSpace(action.Key))
+        {
+            string outKey = CustomWidgetViewModel.NormalizeStateKey(action.Key);
+            if (!string.IsNullOrWhiteSpace(outKey))
+            {
+                _vm.StateInternal[outKey] = tr.Succeeded ? tr.ResultText : string.Empty;
+            }
+        }
+
+        if (!tr.Succeeded)
+        {
+            _vm.RaiseFeedback(
+                tr.ErrorMessage ?? _vm.LocalizationServiceInternal.T("CustomWidget.Toast.TransformFailed"),
+                WidgetFeedbackSeverity.Warning);
+            return false;
+        }
+
+        if (!string.Equals(action.Mode, "copy", StringComparison.OrdinalIgnoreCase) ||
+            string.IsNullOrEmpty(tr.ResultText))
+            return true;
+
+        if (!CustomWidgetViewModel.CopyTextToClipboard(tr.ResultText))
+        {
+            _vm.RaiseFeedback(_vm.LocalizationServiceInternal.T("Widget.Error.ClipboardWrite"), WidgetFeedbackSeverity.Warning);
+            return false;
+        }
+        if (_vm.ManifestUsesClipboard())
+        {
+            _vm.CapabilityHost.ClipboardSnapshot = CustomWidgetClipboardSnapshot.FromText(tr.ResultText);
+        }
+        _vm.RaiseFeedback(
+            _vm.LocalizationServiceInternal.T("CustomWidget.Toast.Copied"),
+            WidgetFeedbackSeverity.Info);
+        return true;
+    }
+
 
     internal CustomWidgetEvaluationContext RefreshLiveEvaluationContext(CustomWidgetEvaluationContext? previous)
     {
@@ -2029,7 +2067,7 @@ internal sealed class CustomWidgetActionDispatcher
         }
         if (previous.EventValue is not null)
         {
-            fresh = fresh.WithEventValue(previous.EventValue);
+            fresh = fresh.WithEventValue(previous.EventValue) with { EventValueKind = previous.EventValueKind };
         }
         if (previous.CurrentItem is not null)
         {

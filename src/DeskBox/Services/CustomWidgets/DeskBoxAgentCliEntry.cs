@@ -319,7 +319,9 @@ public static partial class DeskBoxAgentCliEntry
         new("deskbox_validate_manifest", "CustomWidget.AgentHub.Tool.Validate", "Validate manifest.json syntax, nodes & bindings"),
         new("deskbox_upsert_widget", "CustomWidget.AgentHub.Tool.Upsert", "Validate and stage a widget (desktop unchanged); commit only after user confirmation"),
         new("deskbox_capture_widget_preview", "CustomWidget.AgentHub.Tool.Capture", "Capture real WinUI 3 PNG screenshot (Dark/Light)"),
-        new("deskbox_push_widget_data", "CustomWidget.AgentHub.Tool.PushData", "Push real-time state & events to desktop widgets")
+        new("deskbox_push_widget_data", "CustomWidget.AgentHub.Tool.PushData", "Push real-time state & events to desktop widgets"),
+        .. PersonalTools.All.Select(tool => new McpToolSummary(tool.Name, tool.Key, tool.Description)),
+        new("deskbox_test_widget", "CustomWidget.AgentHub.Tool.TestWidget", "Inspect native layout and test isolated widget actions")
     ];
 
     public static async Task<string?> HandleMcpRpcMessageAsync(
@@ -547,10 +549,47 @@ public static partial class DeskBoxAgentCliEntry
         writer.WriteString("type", "string");
         writer.WriteStartArray("enum");
         writer.WriteStringValue("compact");
+        writer.WriteStringValue("design");
+        writer.WriteStringValue("plan");
+        writer.WriteStringValue("composition");
+        writer.WriteStringValue("reference");
+        writer.WriteStringValue("market");
+        writer.WriteStringValue("remix");
         writer.WriteStringValue("full");
         writer.WriteEndArray();
-        writer.WriteString("description", "Optional verbosity: 'compact' (default) returns Tier-0 capability & component directory + capabilityId slugs (~2 KB); 'full' includes the complete SKILL.md.");
+        writer.WriteString("description", "Optional verbosity: 'compact' (default) returns Tier-0 capability & component directory + capabilityId slugs (~2 KB); 'design' returns WinUI tokens and an example; 'full' includes the complete SKILL.md.");
         writer.WriteEndObject();
+        foreach (string key in new[]{"templateId","category","query","widgetId","extraWidgetId","mergeUpdate"})
+        {
+            writer.WriteStartObject(key);
+            writer.WriteString("type",key=="mergeUpdate"?"boolean":"string");
+            writer.WriteString("description",key switch
+            {
+                "templateId"=>"market: template to fork, omit to browse. remix: optional template to combine with widgetId.",
+                "category" or "query"=>"market: filter by category or search term.",
+                "widgetId"=>"remix: existing widget to fork or update.",
+                "extraWidgetId"=>"remix: combine a second local declarative widget.",
+                _=>"remix: three-way merge the latest official release, preserving user edits."
+            });
+            writer.WriteEndObject();
+        }
+        foreach (string key in new[]{"referenceId","referenceBase64"})
+        {
+            writer.WriteStartObject(key);
+            writer.WriteString("type","string");
+            writer.WriteString("description","detail=reference: a Studio attachment ID or an encoded PNG/JPEG up to 800 KiB.");
+            writer.WriteEndObject();
+        }
+        writer.WriteStartObject("request");
+        writer.WriteString("type","string");
+        writer.WriteString("description","Task description for detail=plan. Use detail=composition for component, formula and event examples.");
+        writer.WriteEndObject();
+        foreach (string key in new[] {"width","height","editing"})
+        {
+            writer.WriteStartObject(key);
+            writer.WriteString("type",key == "editing" ? "boolean" : "integer");
+            writer.WriteEndObject();
+        }
         writer.WriteStartObject("includeSchema");
         writer.WriteString("type", "boolean");
         writer.WriteString("description", "Include full Draft 2020-12 JSON Schema in addition to the specification.");
@@ -600,7 +639,7 @@ public static partial class DeskBoxAgentCliEntry
         // 1c. deskbox_get_studio_context
         writer.WriteStartObject();
         writer.WriteString("name", "deskbox_get_studio_context");
-        writer.WriteString("description", "Read live Widget Workshop (Studio) context when collaborating with the user: whether Workshop is open, active widgetId/name, user-selected target node path, capsule vs expanded viewport focus, pinned capabilities, design brief, pasted/recent referenceImages (id, path, mimeType, width, height, displayName), active draft manifest.json, and pending stageIds.");
+        writer.WriteString("description", "Read live Widget Workshop (Studio) context when collaborating with the user: whether Workshop is open, active widgetId/name, user-selected target node path, capsule vs expanded viewport focus, pinned capabilities, workPlan (verifiedSteps, attempts and pending work), design brief and user locks (locked), pasted/recent referenceImages (id, path, mimeType, width, height, displayName), active draft manifest.json, and pending stageIds.");
         writer.WritePropertyName("inputSchema");
         writer.WriteStartObject();
         writer.WriteString("type", "object");
@@ -622,7 +661,7 @@ public static partial class DeskBoxAgentCliEntry
         // 2. deskbox_list_widgets
         writer.WriteStartObject();
         writer.WriteString("name", "deskbox_list_widgets");
-        writer.WriteString("description", "List all Custom Widgets in DeskBox (widgetId, name, icon, workspace directory, manifest.json path), or pass 'widgetId' to inspect one widget's full manifest.json and live runtime state (including sourceStatus/sourceError, displayMode, collectionCounts, and sampleItems).");
+        writer.WriteString("description", "List all Custom Widgets in DeskBox (widgetId, name, icon, workspace directory, manifest.json path), or pass 'widgetId' to inspect one widget's full manifest.json and live runtime state (including sourceStatus/sourceError, displayMode, collectionCounts, and sampleItems). Read performance for script/timer/rebuild costs and process-wide CPU/memory deltas (repeat after 5-120s).");
         writer.WritePropertyName("inputSchema");
         writer.WriteStartObject();
         writer.WriteString("type", "object");
@@ -657,6 +696,18 @@ public static partial class DeskBoxAgentCliEntry
         writer.WriteString("type", "string");
         writer.WriteString("description", "Optional ES2023 logic.js sidecar module to compile and dry-run in QuickJS along with manifestJson.");
         writer.WriteEndObject();
+        writer.WriteStartObject("requiredIds");
+        writer.WriteString("type", "array");
+        writer.WriteString("description", "Exact element IDs the user or a test expects to be reachable.");
+        writer.WriteNumber("maxItems",32);
+        writer.WriteStartObject("items");
+        writer.WriteString("type","string");
+        writer.WriteEndObject();
+        writer.WriteEndObject();
+        writer.WriteStartObject("sampleData");
+        writer.WriteString("type", "object");
+        writer.WriteString("description", "Optional preview-only {collections:{rows:[...]},state:{...}} to diagnose incorrect table field bindings.");
+        writer.WriteEndObject();
         writer.WriteStartObject("locales");
         writer.WriteString("type", "object");
         writer.WriteString("description", "Optional per-locale dictionary map { 'en-US': { 'key': 'value' }, 'zh-CN': { ... } } to validate.");
@@ -685,6 +736,11 @@ public static partial class DeskBoxAgentCliEntry
         writer.WriteStartObject("manifestJson");
         writer.WriteString("type", "string");
         writer.WriteString("description", "Valid canonical schemaVersion 1 Flat Element Graph manifest.json ('root' + 'elements' + 'popovers[*].root', semantic icon names). Required when creating or staging without incremental edits; optional when patching an existing widget with upsertElements/removeElements/patchRoot/removeRootKeys/scriptHunks or committing an existing stageId.");
+        writer.WriteEndObject();
+        writer.WriteStartObject("request");
+        writer.WriteString("type", "string");
+        writer.WriteString("description", "Original user request on stage only. For appearance-only edits supply baseStageId or widgetId. DeskBox keeps data and behavior from that revision.");
+        writer.WriteNumber("maxLength",6000);
         writer.WriteEndObject();
         writer.WriteStartObject("upsertElements");
         writer.WriteString("type", "object");
@@ -798,6 +854,19 @@ public static partial class DeskBoxAgentCliEntry
         writer.WriteEndArray();
         writer.WriteString("description", "Optional theme override ('dark' or 'light').");
         writer.WriteEndObject();
+        foreach (var (axis, min, max) in new[] { ("width", 200, 640), ("height", 64, 900) })
+        {
+            writer.WriteStartObject(axis);
+            writer.WriteString("type", "integer");
+            writer.WriteNumber("minimum", min);
+            writer.WriteNumber("maximum", max);
+            writer.WriteString("description", "Override expanded stage preview size (DIP) only. Requires stageId. Does not resize the desktop widget.");
+            writer.WriteEndObject();
+        }
+        writer.WriteStartObject("sampleData");
+        writer.WriteString("type", "object");
+        writer.WriteString("description", "Optional stage-only preview state and collections. Never committed.");
+        writer.WriteEndObject();
         writer.WriteStartObject("mode");
         writer.WriteString("type", "string");
         writer.WriteStartArray("enum");
@@ -854,6 +923,22 @@ public static partial class DeskBoxAgentCliEntry
         WriteToolAnnotations(writer, readOnlyHint: false, destructiveHint: false, idempotentHint: false);
         writer.WriteEndObject();
 
+        WritePersonalTools(writer);
+        writer.WriteStartObject();
+        writer.WriteString("name", "deskbox_test_widget");
+        writer.WriteString("description", "Test an uncommitted stageId. " + WidgetPreviewPlan.Description);
+        writer.WriteStartObject("inputSchema");
+        writer.WriteString("type", "object");
+        writer.WriteBoolean("additionalProperties", false);
+        writer.WriteStartArray("required");
+        writer.WriteStringValue("stageId");
+        writer.WriteEndArray();
+        writer.WriteStartObject("properties");
+        WidgetPreviewPlan.WriteProperties(writer, mcp: true);
+        writer.WriteEndObject();
+        writer.WriteEndObject();
+        WriteToolAnnotations(writer, readOnlyHint: true, destructiveHint: false, idempotentHint: true);
+        writer.WriteEndObject();
         writer.WriteEndArray();
     }
 
@@ -876,6 +961,27 @@ public static partial class DeskBoxAgentCliEntry
             ? aEl
             : default;
 
+        if (PersonalTools.ByName(toolName) is { } tool)
+        {
+            if (p.EnumerateObject().Count(item => item.NameEquals("name")) != 1 ||
+                p.EnumerateObject().Count(item => item.NameEquals("arguments")) > 1 ||
+                (p.TryGetProperty("arguments", out var supplied) && supplied.ValueKind != JsonValueKind.Object))
+                return BuildMcpTextToolResult(idEl, "Unsupported tool arguments.", isError: true);
+            if (argsEl.ValueKind == JsonValueKind.Object)
+            {
+                try { PersonalTools.Validate(tool, argsEl); }
+                catch (ArgumentException error) { return BuildMcpTextToolResult(idEl, error.Message, isError: true); }
+            }
+            string? reply = await SendToBridgeEnsuringAppAsync(w =>
+            {
+                w.WriteString("op", tool.Op);
+                if (argsEl.ValueKind == JsonValueKind.Object)
+                    foreach (var arg in argsEl.EnumerateObject()) arg.WriteTo(w);
+            }, pipeNameOverride, false, cancellationToken, directBridgeSender);
+            return reply is null ? BuildMcpTextToolResult(idEl, "DeskBox desktop host is not running.", isError: true)
+                : BuildMcpBridgeResult(idEl, reply);
+        }
+
         switch (toolName)
         {
             case "deskbox_get_widget_spec":
@@ -889,6 +995,48 @@ public static partial class DeskBoxAgentCliEntry
                                 !string.IsNullOrWhiteSpace(detEl.GetString())
                     ? detEl.GetString()!.Trim()
                     : "compact";
+                if (detail is "market" or "remix")
+                {
+                    string? response = await SendToBridgeEnsuringAppAsync(w =>
+                    {
+                        w.WriteString("op",detail);
+                        foreach (string key in new[]{"templateId","category","query","widgetId","extraWidgetId","mergeUpdate"})
+                            if (argsEl.TryGetProperty(key,out var field))
+                            {
+                                w.WritePropertyName(key);
+                                field.WriteTo(w);
+                            }
+                    },pipeNameOverride,false,cancellationToken,directBridgeSender);
+                    return response is null ? BuildMcpTextToolResult(idEl,"Desktop host unavailable.",true) : BuildMcpBridgeResult(idEl,response);
+                }
+                if (detail == "reference")
+                {
+                    string? reply = await SendToBridgeEnsuringAppAsync(w =>
+                    {
+                        w.WriteString("op","analyze_reference");
+                        foreach (string key in new[]{"referenceId","referenceBase64"})
+                            if (argsEl.TryGetProperty(key,out var value))
+                            {
+                                w.WritePropertyName(key);
+                                value.WriteTo(w);
+                            }
+                    },pipeNameOverride,false,cancellationToken,directBridgeSender);
+                    return reply is null ? BuildMcpTextToolResult(idEl,"Desktop host unavailable.",true) : BuildMcpBridgeResult(idEl,reply);
+                }
+                if (detail == "plan")
+                {
+                    int w = argsEl.TryGetProperty("width",out var wp) && wp.ValueKind == JsonValueKind.Number && wp.TryGetInt32(out var width) ? Math.Clamp(width,200,1200) : 280;
+                    int h = argsEl.TryGetProperty("height",out var hp) && hp.ValueKind == JsonValueKind.Number && hp.TryGetInt32(out var height) ? Math.Clamp(height,80,1200) : 400;
+                    string? request = argsEl.TryGetProperty("request",out var input) && input.ValueKind == JsonValueKind.String ? input.GetString() : null;
+                    return BuildMcpTextToolResult(idEl,WidgetVisualPlanner.Brief(request,w,h,
+                        argsEl.TryGetProperty("editing",out var editing) && editing.ValueKind == JsonValueKind.True).ToJsonString(),isError:false);
+                }
+                if (detail == "composition")
+                    return BuildMcpTextToolResult(idEl,WidgetCompositionGuide.Lookup(detail)! +
+                        (includeSchema ? "\n" + CustomWidgetTemplates.ManifestJsonSchema : ""),isError:false);
+                if (detail == "design")
+                    return BuildMcpTextToolResult(idEl, CustomWidgetDesign.Guide +
+                        (includeSchema ? "\n" + CustomWidgetTemplates.ManifestJsonSchema : ""), isError:false);
                 bool isCompact = !string.Equals(detail, "full", StringComparison.OrdinalIgnoreCase);
 
                 var sb = new StringBuilder();
@@ -918,18 +1066,18 @@ public static partial class DeskBoxAgentCliEntry
                 sb.AppendLine();
                 if (isCompact)
                 {
-                    sb.AppendLine("Use schemaVersion 1 with root + elements. Keep logic.js and locales as sidecars.");
-                    sb.AppendLine("Questions: answer in chat. Design options: compare in chat. Neither needs a staged widget. Stage only when asked to create or edit.");
-                    sb.AppendLine("Refine pending drafts with baseStageId. Inspect previewReview using get_studio_context(stageId, includeManifest:false).");
+                    sb.AppendLine("Use schemaVersion 1. " + CustomWidgetDesign.Core);
+                    sb.AppendLine("Nodes: " + string.Join(" ", CustomWidgetManifestParser.AllSupportedNodeTypes.Order(StringComparer.Ordinal)));
+                    sb.AppendLine("Grid/Stack: collapseBelow DIP. deskbox_test_widget: tests, refine=true. Component, computed, events: detail=composition.");
+                    sb.AppendLine("Questions: answer in chat. Design options: compare in chat. Stage only requested edits.");
+                    sb.AppendLine("Refine via baseStageId. deskbox_get_studio_context(stageId): previewReview.");
                     sb.Append("- Available `capabilityId` slugs (")
                       .Append(CustomWidgetCapabilityRegistry.All.Count)
                       .Append("): ")
-                      .AppendLine(string.Join(", ", CustomWidgetCapabilityRegistry.All.Select(static c => $"`{c.Id}`")));
+                      .AppendLine(string.Join(", ", CustomWidgetCapabilityRegistry.All.Select(static c => c.Id)));
                     sb.AppendLine();
-                    sb.AppendLine("## Stage-by-Default & On-Demand Capabilities");
-                    sb.AppendLine("- Call `deskbox_get_capability_spec` (`capabilityId` or `query`) for Golden JSON snippets of any capability above, or call `deskbox_get_widget_spec` with `detail: \"full\"` for the complete SKILL.md.");
-                    sb.AppendLine("- Call `deskbox_get_studio_context` to inspect any open Widget Workshop draft, selected node path, or pending stages.");
-                    sb.AppendLine("- Validate via `deskbox_validate_manifest`, then call `deskbox_upsert_widget` (STAGE-BY-DEFAULT: returns `stageId`, desktop unchanged). Only pass `commit: true` with the same `stageId` (`manifestJson` optional) after explicit user confirmation.");
+                    sb.AppendLine("deskbox_get_capability_spec: query or capabilityId. Widget spec detail=plan/design/reference/full.");
+                    sb.AppendLine("deskbox_validate_manifest, then deskbox_upsert_widget (STAGE-BY-DEFAULT). Only commit: true with same stageId after explicit user confirmation.");
                 }
                 else
                 {
@@ -1031,13 +1179,18 @@ public static partial class DeskBoxAgentCliEntry
                     }
                 }
 
+                IReadOnlyList<string> requiredIds;
+                try { requiredIds = WidgetElementRequirements.ParseArgument(argsEl); }
+                catch (ArgumentException ex) { return BuildMcpTextToolResult(idEl, ex.Message, isError:true); }
                 string reportJson = DeskBoxAgentBridgeServer.BuildValidationReportJson(
                     manifestJson,
                     logicJs,
                     locales,
                     extraDiagnostics: null,
                     indented: true,
-                    out bool isValid);
+                    out bool isValid,
+                    argsEl.ValueKind == JsonValueKind.Object && argsEl.TryGetProperty("sampleData", out var sample)
+                        ? sample.GetRawText() : null, requiredIds);
                 return BuildMcpTextToolResult(idEl, reportJson, isError: !isValid);
             }
 
@@ -1149,6 +1302,13 @@ public static partial class DeskBoxAgentCliEntry
                     ((argsEl.TryGetProperty("baseStageId", out var stageArg) && (stageArg.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(stageArg.GetString()))) ||
                      (argsEl.TryGetProperty("baseRevision", out var revisionArg) && (revisionArg.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(revisionArg.GetString())))))
                     return BuildMcpTextToolResult(idEl, "Draft identifiers must be non-empty strings.", isError: true);
+                string? originalRequest=null;
+                if (argsEl.ValueKind==JsonValueKind.Object && argsEl.TryGetProperty("request",out var userRequest))
+                {
+                    if (commit || userRequest.ValueKind!=JsonValueKind.String || userRequest.GetString() is not { Length:>0 and <=6000 } words)
+                        return BuildMcpTextToolResult(idEl,"Pass request only while staging, as 1-6000 characters.",isError:true);
+                    originalRequest=words;
+                }
                 string? baseStageId = argsEl.ValueKind == JsonValueKind.Object && argsEl.TryGetProperty("baseStageId", out var bs) ? bs.GetString() : null;
                 string? baseRevision = argsEl.ValueKind == JsonValueKind.Object && argsEl.TryGetProperty("baseRevision", out var rv) ? rv.GetString() : null;
                 if ((baseStageId is not null && (commit || stageId is not null)) || (baseRevision is not null && baseStageId is null))
@@ -1182,6 +1342,7 @@ public static partial class DeskBoxAgentCliEntry
                     w =>
                     {
                         w.WriteString("op", baseStageId is null ? "upsert" : "restage");
+                        if (originalRequest is not null) w.WriteString("request",originalRequest);
                         if (baseStageId is not null) w.WriteString("baseStageId", baseStageId);
                         if (baseRevision is not null) w.WriteString("baseRevision", baseRevision);
                         if (!string.IsNullOrWhiteSpace(widgetId))
@@ -1298,6 +1459,14 @@ public static partial class DeskBoxAgentCliEntry
                     {
                         w.WriteString("op", "capture_preview");
                         w.WriteString("widgetId", widgetId);
+                        foreach (string key in new[] { "width", "height", "sampleData" })
+                        {
+                            if (argsEl.ValueKind == JsonValueKind.Object && argsEl.TryGetProperty(key, out var extra))
+                            {
+                                w.WritePropertyName(key);
+                                extra.WriteTo(w);
+                            }
+                        }
                         if (!string.IsNullOrWhiteSpace(stageId))
                         {
                             w.WriteString("stageId", stageId);
@@ -1370,6 +1539,24 @@ public static partial class DeskBoxAgentCliEntry
                     writer.WriteEndObject();
                     writer.WriteEndArray();
                 });
+            }
+
+            case "deskbox_test_widget":
+            {
+                if (argsEl.ValueKind != JsonValueKind.Object ||
+                    !argsEl.TryGetProperty("stageId", out var stage) || stage.ValueKind != JsonValueKind.String ||
+                    string.IsNullOrWhiteSpace(stage.GetString()))
+                    return BuildMcpTextToolResult(idEl, "A pending stageId is required.", isError: true);
+                if (argsEl.EnumerateObject().Any(p => p.Name is not ("stageId" or "width" or "height" or "theme" or
+                    "sampleData" or "focusId" or "repair" or "reviewMatrix" or "refine" or "revision" or "steps" or "autoTest" or "request" or "designs" or "editor" or "referenceId" or "referenceBase64")))
+                    return BuildMcpTextToolResult(idEl, "Unknown preview option.", isError: true);
+                string? reply = await SendToBridgeEnsuringAppAsync(w =>
+                {
+                    w.WriteString("op", "test_widget");
+                    foreach (var arg in argsEl.EnumerateObject()) arg.WriteTo(w);
+                }, pipeNameOverride, false, cancellationToken, directBridgeSender);
+                return reply is null ? BuildMcpTextToolResult(idEl, "The desktop host is unavailable.", isError: true)
+                    : BuildMcpBridgeResult(idEl, reply);
             }
 
             case "deskbox_push_widget_data":
@@ -1450,33 +1637,30 @@ public static partial class DeskBoxAgentCliEntry
         {
             string? exePath = CustomWidgetAgentConnectorService.ResolveAutoLaunchExecutablePath();
             bool launched = false;
-            using (ProcessEnvironmentSyncService.AcquireChildLaunchContaminationScope())
+            if (!string.IsNullOrWhiteSpace(exePath))
             {
-                if (!string.IsNullOrWhiteSpace(exePath))
+                var psi = new ProcessStartInfo
                 {
-                    var psi = new ProcessStartInfo
-                    {
-                        FileName = exePath,
-                        Arguments = "--startup",
-                        WorkingDirectory = Path.GetDirectoryName(exePath) ?? AppContext.BaseDirectory,
-                        UseShellExecute = false
-                    };
-                    psi.Environment.Remove("ELECTRON_RUN_AS_NODE");
-                    psi.Environment.Remove("__COMPAT_LAYER");
-                    Process.Start(psi);
-                    launched = true;
-                }
-                else if (AppDistributionService.Current.IsPackaged ||
-                         AppDistributionService.Current.IsMicrosoftStore)
+                    FileName = exePath,
+                    Arguments = "--startup",
+                    WorkingDirectory = Path.GetDirectoryName(exePath) ?? AppContext.BaseDirectory,
+                    UseShellExecute = false
+                };
+                psi.Environment.Remove("ELECTRON_RUN_AS_NODE");
+                psi.Environment.Remove("__COMPAT_LAYER");
+                Process.Start(psi);
+                launched = true;
+            }
+            else if (AppDistributionService.Current.IsPackaged ||
+                     AppDistributionService.Current.IsMicrosoftStore)
+            {
+                // Fallback when Windows AppExecutionAlias is disabled: activate via registered protocol.
+                Process.Start(new ProcessStartInfo
                 {
-                    // Fallback when Windows AppExecutionAlias is disabled: activate via registered protocol.
-                    Process.Start(new ProcessStartInfo
-                    {
-                        FileName = "deskbox://startup",
-                        UseShellExecute = true
-                    });
-                    launched = true;
-                }
+                    FileName = "deskbox://startup",
+                    UseShellExecute = true
+                });
+                launched = true;
             }
 
             if (launched)
@@ -1550,6 +1734,8 @@ public static partial class DeskBoxAgentCliEntry
         isError = false;
         bool wantZh = !string.IsNullOrWhiteSpace(language) &&
                       CustomWidgetRemotePromptService.IsChineseCulture(language);
+        if (!fullRef && WidgetCompositionGuide.Lookup(query) is string composition) return composition;
+        if (!fullRef && CustomWidgetDesign.IsDesignQuery(query)) return CustomWidgetDesign.Guide;
         if (fullRef)
         {
             return CustomWidgetCapabilityRegistry.GenerateApiReferenceMarkdown(isChinese: wantZh);
@@ -1567,14 +1753,40 @@ public static partial class DeskBoxAgentCliEntry
             }
 
             sb.AppendLine(CustomWidgetCapabilityRegistry.FormatSelectedCapsulesPromptBlock(expanded, []));
+            if (expanded.Any(x => x.Id == WidgetAuthoringRecipes.TableId))
+                sb.AppendLine("Runnable Table example:\n```json\n" + WidgetAuthoringRecipes.Get("project") + "\n```");
             return sb.ToString();
         }
 
         if (!string.IsNullOrWhiteSpace(query))
         {
+            var goal=WidgetCreationIntent.Read(query);
+            if (goal.Native.Keypad) return CustomWidgetScriptEngine.ActionContract+"\n"+WidgetKeypadLayout.Guide;
+            if (goal.AppearanceOnly) return goal.Guidance(editing:true);
+            if (goal.PreferLocalPrimitives(query) && WidgetAuthoringRecipes.NodeName(query) is null &&
+                (query.Length>12 || WidgetAuthoringRecipes.Choose(query) is null) && !goal.AppearanceOnly)
+                return goal.PrimitiveHint()+"\n"+goal.Guidance(editing:false);
+            string? recipe = WidgetAuthoringRecipes.Choose(query);
+            string? node = WidgetAuthoringRecipes.NodeName(query);
+            if (node is not null) sb.AppendLine(WidgetAuthoringRecipes.NodeHint(node));
+            if (recipe is not null)
+            {
+                sb.AppendLine(WidgetAuthoringRecipes.Guide(recipe));
+                if (recipe != "schedule")
+                {
+                    sb.AppendLine("Modules: data-charts-and-tables + collections-lists. Use maxItems to bound local storage. Keep preview-only samples out of seedItems.");
+                    return sb.ToString();
+                }
+            }
             IReadOnlyList<CustomWidgetCapabilitySpec> matches = CustomWidgetCapabilityRegistry.Search(query).Take(5).ToList();
             if (matches.Count == 0)
             {
+                if (sb.Length > 0) return sb.ToString();
+                if (query.Any(char.IsWhiteSpace) || query.Any(char.IsPunctuation))
+                {
+                    if (goal.SuggestByShape(query))
+                        return WidgetNativeAuthoring.ByShape;
+                }
                 sb.AppendLine($"No capability matched '{query}'. Showing Tier-0 capability directory:");
                 sb.AppendLine();
                 sb.AppendLine(CustomWidgetCapabilityRegistry.BuildTier0DirectoryPromptBlock());
@@ -1860,6 +2072,49 @@ public static partial class DeskBoxAgentCliEntry
                 }
                 Console.WriteLine(resp);
                 return IsBridgeOk(resp) ? 0 : 1;
+            }
+
+            case "validate-market":
+            {
+                try
+                {
+                    string? file=GetFlagValue(args,"--file");
+                    if (file is null || new FileInfo(file).Length>WidgetMarketIndex.Limit)
+                        throw new InvalidDataException("Expected --file with a market index within 512 KiB.");
+                    string json=await File.ReadAllTextAsync(file);
+                    bool draft=args.Contains("--draft",StringComparer.Ordinal);
+                    using var document=JsonDocument.Parse(json,new JsonDocumentOptions { MaxDepth=12,AllowDuplicateProperties=false });
+                    var index=draft ? WidgetMarketIndex.ReadPayload(document.RootElement) : WidgetMarketIndex.Parse(json);
+                    string directory=Path.GetDirectoryName(Path.GetFullPath(file))!;
+                    foreach (var release in index.Releases)
+                    {
+                        string path=Path.Combine(directory,release.Path);
+                        if (new FileInfo(path).Length>4*1024*1024) throw new InvalidDataException("Package is too large.");
+                        await CustomWidgetRemoteCatalogService.ValidatePackageAsync(release,await File.ReadAllBytesAsync(path));
+                    }
+                    Console.WriteLine($"Validated {index.Releases.Count} packages, revision {index.Revision}. Mode: {(draft?"draft":"signed")}.");
+                    return 0;
+                }
+                catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 1; }
+            }
+
+            case "validate-catalog":
+            {
+                try
+                {
+                    string? file=GetFlagValue(args,"--file");
+                    if (file is null || !File.Exists(file) || new FileInfo(file).Length>512*1024)
+                        throw new InvalidDataException("Specify an existing --file no larger than 512 KiB.");
+                    bool draft=args.Contains("--draft",StringComparer.Ordinal);
+                    int count=CustomWidgetRemoteCatalogService.ValidatePublication(await File.ReadAllTextAsync(file),draft);
+                    Console.WriteLine($"Validated {count} entries. Mode: {(draft ? "draft" : "signed")}.");
+                    return 0;
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine(ex.Message);
+                    return 1;
+                }
             }
 
             case "validate":
@@ -2213,6 +2468,8 @@ Usage:
   DeskBox.exe widget schema                                Print manifest.schema.json
   DeskBox.exe widget list                                  List Custom Widgets
   DeskBox.exe widget get --id <id>                         Inspect widget manifest & state
+  DeskBox.exe widget validate-market --file <index.json> [--draft]   Verify local index and packages
+  DeskBox.exe widget validate-catalog --file <catalog.json> [--draft]   Check a local inline catalog
   DeskBox.exe widget validate --file <manifest.json>       Validate manifest with runtime hints
   DeskBox.exe widget create --file <manifest.json>         Validate and STAGE a widget (desktop unchanged, prints stageId)
   DeskBox.exe widget update --id <id> --file <manifest>    Validate and STAGE an update (desktop unchanged, prints stageId)

@@ -70,6 +70,8 @@ internal static class StudioGateDiagnosticPolicy
         OrphanElement,
         LostFeature,
         UnrequestedSizeGrowth,
+        "UnboundSetting",
+        "UnknownSemanticIconName",
     };
 
     public static IReadOnlyCollection<string> AllBlockingCodes => BlockingCodes;

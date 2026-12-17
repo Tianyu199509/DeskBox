@@ -229,7 +229,12 @@ public static class WidgetStackGroupingService
             return WidgetStackCategory.Applications;
         }
 
-        string extension = Path.GetExtension(item.Path);
+        return ClassifyExtension(item.Path);
+    }
+
+    internal static WidgetStackCategory ClassifyExtension(string path)
+    {
+        string extension = Path.GetExtension(path);
         if (s_applicationExtensions.Contains(extension)) return WidgetStackCategory.Applications;
         if (s_documentExtensions.Contains(extension)) return WidgetStackCategory.Documents;
         if (s_imageExtensions.Contains(extension)) return WidgetStackCategory.Images;

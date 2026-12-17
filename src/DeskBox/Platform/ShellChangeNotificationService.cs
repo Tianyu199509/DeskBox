@@ -74,6 +74,7 @@ internal sealed class ShellChangeNotificationService
         new(StringComparer.OrdinalIgnoreCase);
     private Subscription[] _subscriptions = [];
     private DispatcherQueue? _hostDispatcher;
+    private int _retiringRegistrations;
     private IntPtr _windowHandle;
 
     private ShellChangeNotificationService()
@@ -345,6 +346,7 @@ internal sealed class ShellChangeNotificationService
         DispatcherQueue? targetDispatcher = null;
         bool needsUiSync = false;
         IntPtr abandonedStagedPidl = IntPtr.Zero;
+        uint retiredId = 0;
 
         lock (_gate)
         {
@@ -385,6 +387,15 @@ internal sealed class ShellChangeNotificationService
                         state.StagedPidl = IntPtr.Zero;
                         _ = _rootRegistrations.Remove(subscription.RegistrationKey);
                     }
+                    else if (_hostDispatcher is { HasThreadAccess: false })
+                    {
+                        // The last subscriber is already on a worker. Retire only
+                        // this registration ID. A concurrent re-subscribe gets a
+                        // fresh ID, and the host stays alive until deregistration.
+                        retiredId = state.NativeRegistrationId;
+                        _rootRegistrations.Remove(subscription.RegistrationKey);
+                        _retiringRegistrations++;
+                    }
                     else
                     {
                         needsUiSync = true;
@@ -406,6 +417,23 @@ internal sealed class ShellChangeNotificationService
         if (abandonedStagedPidl != IntPtr.Zero)
         {
             ILFree(abandonedStagedPidl);
+        }
+
+        if (retiredId != 0)
+        {
+            try
+            {
+                _ = SHChangeNotifyDeregister(retiredId);
+            }
+            finally
+            {
+                lock (_gate)
+                {
+                    _retiringRegistrations--;
+                    needsUiSync = _retiringRegistrations == 0 && _subscriptions.Length == 0;
+                    targetDispatcher = _hostDispatcher;
+                }
+            }
         }
 
         if (needsUiSync && targetDispatcher is not null)
@@ -586,7 +614,7 @@ internal sealed class ShellChangeNotificationService
                 }
             }
 
-            if (_subscriptions.Length == 0 && !anyActiveRegistration)
+            if (_subscriptions.Length == 0 && !anyActiveRegistration && _retiringRegistrations == 0)
             {
                 foreach (RootRegistrationState state in _rootRegistrations.Values)
                 {

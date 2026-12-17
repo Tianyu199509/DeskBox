@@ -149,7 +149,7 @@ public static class CustomWidgetApiDocsDialogHelper
         ToolTipService.SetToolTip(copyMdBtn, T("CustomWidget.ApiDocs.CopyMarkdown"));
         copyMdBtn.Click += async (_, _) =>
         {
-            McpQuickConnectPanelBuilder.CopyTextToClipboard(CustomWidgetCapabilityRegistry.GenerateApiReferenceMarkdown(culture));
+            if (!await McpQuickConnectPanelBuilder.CopyTextToClipboardAsync(CustomWidgetCapabilityRegistry.GenerateApiReferenceMarkdown(culture))) return;
             copyMdBtn.Content = CreateIconText("\uE73E", T("CustomWidget.Native.Dialog.CopiedButton"));
             await Task.Delay(1500);
             if (copyMdBtn.IsLoaded)
@@ -361,7 +361,7 @@ public static class CustomWidgetApiDocsDialogHelper
             ToolTipService.SetToolTip(chip, T("Common.Copy") + ": " + token);
             chip.Click += async (_, _) =>
             {
-                McpQuickConnectPanelBuilder.CopyTextToClipboard(token);
+                if (!await McpQuickConnectPanelBuilder.CopyTextToClipboardAsync(token)) return;
                 label.Text = "✓ " + token;
                 await Task.Delay(1100);
                 if (chip.IsLoaded)
@@ -723,7 +723,7 @@ public static class CustomWidgetApiDocsDialogHelper
                 };
                 copySnippetBtn.Click += async (_, _) =>
                 {
-                    McpQuickConnectPanelBuilder.CopyTextToClipboard(snippetText);
+                    if (!await McpQuickConnectPanelBuilder.CopyTextToClipboardAsync(snippetText)) return;
                     copySnippetBtn.Content = CreateIconText("\uE73E", T("CustomWidget.Native.Dialog.CopiedButton"));
                     await Task.Delay(1400);
                     if (copySnippetBtn.IsLoaded)

@@ -1374,7 +1374,9 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
 
     public Visibility ListVisibility => VisibleItems.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
-    public Visibility EmptyStateVisibility => VisibleItems.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    // While paused the status banner already explains why no items are arriving.
+    public Visibility EmptyStateVisibility => _isInitialized && !IsPaused && VisibleItems.Count == 0
+        ? Visibility.Visible : Visibility.Collapsed;
 
     public double TextSize => Math.Clamp(_settingsService.Settings.WidgetShell.TextSize, 11, 20);
 
@@ -1578,12 +1580,6 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
         : _activeFilter == ClipboardFilterKind.Pinned
             ? _localizationService.T("Clipboard.Empty.NoPinnedTitle")
             : _localizationService.T("Clipboard.Empty.Title");
-
-    public string EmptyStateSubtitle => !string.IsNullOrWhiteSpace(_searchText)
-        ? _localizationService.T("Clipboard.Empty.NoMatchSubtitle")
-        : _activeFilter == ClipboardFilterKind.Pinned
-            ? _localizationService.T("Clipboard.Empty.NoPinnedSubtitle")
-            : _localizationService.T("Clipboard.Empty.Subtitle");
 
     public int TotalItemCount => _service?.Items.Count ?? 0;
 
@@ -2450,7 +2446,6 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
         OnPropertyChanged(nameof(EmptyStateVisibility));
         OnPropertyChanged(nameof(EmptyStateGlyph));
         OnPropertyChanged(nameof(EmptyStateTitle));
-        OnPropertyChanged(nameof(EmptyStateSubtitle));
         OnPropertyChanged(nameof(TotalItemCount));
         _capsuleRevision++;
         OnPropertyChanged(nameof(CapsuleRevision));
@@ -2810,6 +2805,7 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
         DispatchToUi(() =>
         {
             OnPropertyChanged(nameof(IsPaused));
+            OnPropertyChanged(nameof(EmptyStateVisibility));
             OnPropertyChanged(nameof(PausedBannerVisibility));
             OnPropertyChanged(nameof(StatusBannersVisibility));
             OnPropertyChanged(nameof(PauseToggleGlyph));
@@ -2911,7 +2907,6 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
         OnPropertyChanged(nameof(PausedBannerText));
         OnPropertyChanged(nameof(ResumeActionText));
         OnPropertyChanged(nameof(EmptyStateTitle));
-        OnPropertyChanged(nameof(EmptyStateSubtitle));
         OnPropertyChanged(nameof(MultiSelectStatusText));
         OnPropertyChanged(nameof(MergeCopyLabel));
         OnPropertyChanged(nameof(MergeSaveQuickCaptureTooltip));

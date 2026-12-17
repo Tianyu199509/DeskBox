@@ -810,6 +810,8 @@ public sealed class FileItemMultiDragTests
     {
         LocalizationService zhCn = TestServices.CreateLocalizationService(SettingsService.LanguageChinese);
         Assert.Equal("此文件夹为空。", WidgetViewModel.ResolveEmptyStateTitle(zhCn, isElevatedAboveShell: false));
+        Assert.Equal("无法访问此文件夹。", WidgetViewModel.ResolveEmptyStateTitle(zhCn, false, folderUnavailable: true));
+        Assert.Equal("无法访问此文件夹。", WidgetViewModel.ResolveEmptyStateTitle(zhCn, true, folderUnavailable: true));
         Assert.Equal(
             zhCn.T("Widget.Empty.ElevatedWarning"),
             WidgetViewModel.ResolveEmptyStateTitle(zhCn, isElevatedAboveShell: true));

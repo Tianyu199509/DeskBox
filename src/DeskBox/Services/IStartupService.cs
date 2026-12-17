@@ -20,6 +20,15 @@ public sealed record StartupOperationResult(
     StartupMode? EffectiveMode = null,
     bool UsedFallback = false)
 {
+    // Local settings IPC only. Never include the path in diagnostics.
+    public string? ConflictingExecutable { get; init; }
+    public bool CanSwitchInstallation { get; init; }
+    public StartupPreference? Preference { get; init; }
+    public StartupAttempt? LastStartup { get; init; }
+    public string? RegisteredExecutable { get; init; }
+    public int? LastTaskResult { get; init; }
+    public DateTime? LastTaskRunLocal { get; init; }
+
     [JsonIgnore]
     public bool IsEnabled => State == StartupRegistrationState.Enabled;
 

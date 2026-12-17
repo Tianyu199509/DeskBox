@@ -175,10 +175,10 @@
             <x:Double x:Key="WidgetTitleTextSize">14</x:Double>
 
             <FontFamily x:Key="DeskBoxMenuFontFamily">Segoe UI Variable Text, Segoe UI</FontFamily>
-            <x:Double x:Key="DeskBoxMenuItemMinHeight">36</x:Double>
+            <x:Double x:Key="DeskBoxMenuItemMinHeight">32</x:Double>
             <x:Double x:Key="DeskBoxMenuItemFontSize">13</x:Double>
             <Thickness x:Key="DeskBoxMenuPresenterPadding">0,4,0,4</Thickness>
-            <Thickness x:Key="DeskBoxMenuItemPadding">10,8,10,8</Thickness>
+            <Thickness x:Key="DeskBoxMenuItemPadding">10,5,10,5</Thickness>
 
             <Style x:Key="WidgetTitleActionButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
                 <Setter Property="Width" Value="24" />
@@ -320,7 +320,28 @@
                 </Setter>
             </Style>
 
+            <Style x:Key="FileMenuAccentIcon" TargetType="FontIcon">
+                <Setter Property="Foreground" Value="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+            </Style>
+
+            <Style x:Key="FileMenuToolbarStyle" TargetType="MenuFlyoutItem">
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="MenuFlyoutItem">
+                            <ContentPresenter Content="{TemplateBinding Tag}" HorizontalContentAlignment="Stretch" />
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
             <Style TargetType="MenuFlyoutItem" BasedOn="{StaticResource DefaultMenuFlyoutItemStyle}">
+                <Setter Property="FontFamily" Value="{StaticResource DeskBoxMenuFontFamily}" />
+                <Setter Property="MinHeight" Value="{StaticResource DeskBoxMenuItemMinHeight}" />
+                <Setter Property="Padding" Value="{StaticResource DeskBoxMenuItemPadding}" />
+                <Setter Property="FontSize" Value="{StaticResource DeskBoxMenuItemFontSize}" />
+            </Style>
+
+            <Style TargetType="RadioMenuFlyoutItem" BasedOn="{StaticResource DefaultRadioMenuFlyoutItemStyle}">
                 <Setter Property="FontFamily" Value="{StaticResource DeskBoxMenuFontFamily}" />
                 <Setter Property="MinHeight" Value="{StaticResource DeskBoxMenuItemMinHeight}" />
                 <Setter Property="Padding" Value="{StaticResource DeskBoxMenuItemPadding}" />

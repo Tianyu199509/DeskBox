@@ -1,4 +1,6 @@
+using DeskBox.Helpers;
 using DeskBox.Services;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml;
 using Windows.System;
 
@@ -19,8 +21,47 @@ public sealed partial class SettingsWindow
 
         ViewModel.RefreshAutoStartState();
         RefreshSystemAppearanceStates();
+        SyncMaterialPreviews();
         CustomWidgetAiCredentialStore.Shared.CheckForExternalChangesAndNotify();
-        RefreshAiSettingsEntrySummary();
+    }
+
+    private void RefreshStartupStatus_Click(object sender, RoutedEventArgs e) =>
+        ViewModel.RefreshAutoStartState();
+
+    private async void RepairStartup_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.StartupRepairVisibility == Visibility.Visible)
+            await ViewModel.SetAutoStartEnabledAsync(true);
+    }
+
+    private async void SwitchStartupInstallation_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.StartupSwitchTarget is not { } target || SettingsRoot.XamlRoot is null) return;
+        try
+        {
+            var result = await ShowDialogWhenFreeAsync(() => new ContentDialog
+            {
+                XamlRoot = SettingsRoot.XamlRoot,
+                RequestedTheme = NeutralInteractionBrush.ResolveEffectiveElementTheme(SettingsRoot),
+                Title = _localizationService.T("Settings.AutoStart.Switch"),
+                Content = new TextBlock
+                {
+                    Text = _localizationService.T("Settings.AutoStart.Conflict") + "\n" + target +
+                        "\n\n→ " + AppExecutablePath.ResolveMainExecutablePath(),
+                    TextWrapping = TextWrapping.Wrap,
+                    IsTextSelectionEnabled = true
+                },
+                PrimaryButtonText = _localizationService.T("Settings.AutoStart.Switch"),
+                CloseButtonText = _localizationService.T("Common.Cancel"),
+                DefaultButton = ContentDialogButton.Close
+            });
+            if (!_isClosed && result == ContentDialogResult.Primary && ViewModel.StartupSwitchTarget == target)
+                await ViewModel.SetAutoStartEnabledAsync(true, target);
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[Startup] Could not switch startup installation: {ex.Message}");
+        }
     }
 
     private async void OpenStartupAppsSettingsButton_Click(

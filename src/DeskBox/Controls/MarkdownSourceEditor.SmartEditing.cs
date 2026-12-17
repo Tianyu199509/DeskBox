@@ -210,18 +210,15 @@ public sealed partial class MarkdownSourceEditor
             return;
         }
 
-        DataPackageView dataView;
-        try
+        var dataView = Platform.ClipboardAccess.TryGetContent();
+        if (dataView is null)
         {
-            dataView = Clipboard.GetContent();
-        }
-        catch
-        {
+            e.Handled = true;
             return;
         }
 
         // 1.Copied files from Explorer -> forward to host attachment handler.
-        if (dataView.Contains(StandardDataFormats.StorageItems) && RichPasteRequested is not null)
+        if (Platform.ClipboardAccess.Contains(dataView, StandardDataFormats.StorageItems) && RichPasteRequested is not null)
         {
             e.Handled = true;
             HideSelectionBubble();
@@ -231,7 +228,7 @@ public sealed partial class MarkdownSourceEditor
 
         // 2. Text on clipboard: preserve Office/Excel text paste priority over Bitmap,
         //    and apply smart [selectedText](url) wrapping when text is currently selected.
-        if (dataView.Contains(StandardDataFormats.Text))
+        if (Platform.ClipboardAccess.Contains(dataView, StandardDataFormats.Text))
         {
             int selectionStart = EditorTextBox.SelectionStart;
             int selectionLength = EditorTextBox.SelectionLength;
@@ -251,7 +248,7 @@ public sealed partial class MarkdownSourceEditor
             HideSelectionBubble();
             try
             {
-                string pastedText = await dataView.GetTextAsync();
+                string pastedText = await Platform.ClipboardAccess.ReadTextAsync(dataView);
                 if (_visualHandlersReleased)
                 {
                     return;

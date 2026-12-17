@@ -876,21 +876,21 @@ public sealed partial class ClipboardHistoryService : IDisposable
             return false;
         }
 
-        return await UiDispatch.RunAsync(() =>
+        var request = ClipboardAccess.BeginWrite();
+        return await UiDispatch.RunAsync(async () =>
         {
             try
             {
-                DeskBoxClipboardWriteScope.MarkText(text);
                 var pkg = new DataPackage();
                 pkg.SetText(text);
-                Clipboard.SetContent(pkg);
-                TryFlushClipboard();
-                return Task.FromResult(true);
+                if (!await ClipboardAccess.TryWriteAsync(pkg, request: request)) return false;
+                DeskBoxClipboardWriteScope.MarkText(text);
+                return true;
             }
             catch (Exception ex)
             {
-                _log?.Invoke($"[Clipboard] CopyGeneratedText failed: {ex.Message}");
-                return Task.FromResult(false);
+                _log?.Invoke($"[Clipboard] CopyGeneratedText failed hr=0x{ex.HResult:X8}");
+                return false;
             }
         }).ConfigureAwait(false);
     }
@@ -1294,7 +1294,7 @@ public sealed partial class ClipboardHistoryService : IDisposable
         ArgumentNullException.ThrowIfNull(item);
 
         bool plain = forcePlainText || _settingsService.Settings.Clipboard.ClipboardDefaultPastePlainText;
-        DeskBoxClipboardWriteScope.MarkContentHash(item.ContentHash);
+        var request = ClipboardAccess.BeginWrite();
 
         string? preloadedText = null;
         string? preloadedHtml = null;
@@ -1321,12 +1321,10 @@ public sealed partial class ClipboardHistoryService : IDisposable
                         if (plain)
                         {
                             string joined = string.Join(Environment.NewLine, paths);
-                            DeskBoxClipboardWriteScope.MarkText(joined);
-                            DeskBoxClipboardWriteScope.MarkContentHash(item.ContentHash);
                             var pkg = new DataPackage();
                             pkg.SetText(joined);
-                            Clipboard.SetContent(pkg);
-                            TryFlushClipboard();
+                            if (!await ClipboardAccess.TryWriteAsync(pkg, request: request)) return false;
+                            DeskBoxClipboardWriteScope.MarkText(joined);
                             return true;
                         }
 
@@ -1336,9 +1334,9 @@ public sealed partial class ClipboardHistoryService : IDisposable
                             return false;
                         }
 
+                        if (!await ShellClipboardHelper.TrySetFileDropListAsync(existing, cut: false, request: request)) return false;
                         DeskBoxClipboardWriteScope.MarkWrite(paths: existing);
-                        DeskBoxClipboardWriteScope.MarkContentHash(item.ContentHash);
-                        return ShellClipboardHelper.TrySetFileDropList(existing, cut: false);
+                        return true;
                     }
 
                     case ClipboardItemKind.Image:
@@ -1398,6 +1396,7 @@ public sealed partial class ClipboardHistoryService : IDisposable
                             }
                         }
 
+                        string[]? exportedPaths = null;
                         string? exportPath = item.IsSensitive ? null : await PrepareExportImagePathAsync(item);
                         if (!string.IsNullOrWhiteSpace(exportPath) && File.Exists(exportPath))
                         {
@@ -1444,29 +1443,18 @@ public sealed partial class ClipboardHistoryService : IDisposable
                             if (exportFile is not null)
                             {
                                 pkg.SetStorageItems(new Windows.Storage.IStorageItem[] { exportFile });
-                                DeskBoxClipboardWriteScope.MarkWrite(hasImage: true, paths: [effectiveExportPath]);
+                                exportedPaths = [effectiveExportPath];
                             }
-                            else
-                            {
-                                DeskBoxClipboardWriteScope.MarkWrite(hasImage: true);
-                            }
-                        }
-                        else
-                        {
-                            DeskBoxClipboardWriteScope.MarkWrite(hasImage: true);
                         }
 
-                        DeskBoxClipboardWriteScope.MarkContentHash(item.ContentHash);
-                        Clipboard.SetContent(pkg);
-                        TryFlushClipboard();
+                        if (!await ClipboardAccess.TryWriteAsync(pkg, request: request)) return false;
+                        DeskBoxClipboardWriteScope.MarkWrite(hasImage: true, paths: exportedPaths);
                         return true;
                     }
 
                     default:
                     {
                         string text = preloadedText ?? item.TextContent ?? item.Summary;
-                        DeskBoxClipboardWriteScope.MarkText(text);
-                        DeskBoxClipboardWriteScope.MarkContentHash(item.ContentHash);
                         var pkg = new DataPackage();
                         pkg.SetText(text);
                         if (!plain)
@@ -1488,21 +1476,22 @@ public sealed partial class ClipboardHistoryService : IDisposable
                             }
                         }
 
-                        Clipboard.SetContent(pkg);
-                        TryFlushClipboard();
+                        if (!await ClipboardAccess.TryWriteAsync(pkg, request: request)) return false;
+                        DeskBoxClipboardWriteScope.MarkText(text);
                         return true;
                     }
                 }
             }
             catch (Exception ex)
             {
-                _log?.Invoke($"[Clipboard] CopyItemToClipboard failed: {ex.Message}");
+                _log?.Invoke($"[Clipboard] CopyItemToClipboard failed hr=0x{ex.HResult:X8}");
                 return false;
             }
         }).ConfigureAwait(false);
 
         if (copied)
         {
+            DeskBoxClipboardWriteScope.MarkContentHash(item.ContentHash);
             bool hashChanged = !string.Equals(_currentClipboardContentHash, item.ContentHash, StringComparison.Ordinal);
             _currentClipboardContentHash = item.ContentHash;
             if (recordReuse)
@@ -1731,7 +1720,7 @@ public sealed partial class ClipboardHistoryService : IDisposable
                     }
                     catch (Exception ex)
                     {
-                        _log?.Invoke($"[Clipboard] Capture failed: {ex.Message}");
+                        _log?.Invoke($"[Clipboard] Capture failed hr=0x{ex.HResult:X8}");
                     }
 
                     if (Interlocked.Exchange(ref _capturePendingAfterInFlight, 0) == 0)
@@ -1761,6 +1750,7 @@ public sealed partial class ClipboardHistoryService : IDisposable
             return;
         }
 
+        uint captureSequence = ClipboardPlatformInterop.GetClipboardSequenceNumber();
         IntPtr fallbackHwnd = _listenerSession?.LastExternalForegroundWindow ?? IntPtr.Zero;
         ClipboardSourceAppInfo? rawSourceApp = ClipboardPlatformInterop.DetectSourceApp(fallbackHwnd);
         if (rawSourceApp is { } detectedApp && IsExcludedApp(detectedApp, slice.ClipboardExcludedApps))
@@ -1794,7 +1784,7 @@ public sealed partial class ClipboardHistoryService : IDisposable
         string? htmlFragment = null;
         string? rtfText = null;
 
-        bool snapshotOpened = await RunClipboardAttemptWithAsyncRetryAsync(
+        bool snapshotOpened = await ClipboardAccess.TryOpenAsync(
             () => ClipboardPlatformInterop.TryReadNativeSnapshot(
                 slice.ClipboardIgnoreSystemPrivacyFormats,
                 slice.ClipboardCaptureFiles,
@@ -1813,9 +1803,10 @@ public sealed partial class ClipboardHistoryService : IDisposable
                 out hasDibFormat,
                 out htmlFragment,
                 out rtfText),
-            token).ConfigureAwait(true);
+            token, ClipboardStep.NativeSnapshot).ConfigureAwait(true);
 
-        if (!snapshotOpened || ignoredByPrivacyOrCut || token.IsCancellationRequested)
+        if (!snapshotOpened || ignoredByPrivacyOrCut || token.IsCancellationRequested ||
+            captureSequence != ClipboardPlatformInterop.GetClipboardSequenceNumber())
         {
             if (ignoredByPrivacyOrCut)
             {
@@ -1828,8 +1819,9 @@ public sealed partial class ClipboardHistoryService : IDisposable
         // Priority 1: File drop list (CF_HDROP)
         if (hasFilesFormat)
         {
-            if (slice.ClipboardCaptureFiles &&
-                ShellClipboardHelper.TryGetFileDropList(out string[] droppedFiles, out bool isCutDrop))
+            if (!slice.ClipboardCaptureFiles) return;
+            var (droppedFiles, isCutDrop) = await ShellClipboardHelper.ReadFileDropListAsync(token);
+            if (droppedFiles.Length > 0 && captureSequence == ClipboardPlatformInterop.GetClipboardSequenceNumber())
             {
                 if (isCutDrop)
                 {
@@ -1837,7 +1829,7 @@ public sealed partial class ClipboardHistoryService : IDisposable
                     return;
                 }
 
-                if (droppedFiles.Length > 0)
+                if (!token.IsCancellationRequested)
                 {
                     if (DeskBoxClipboardWriteScope.ShouldIgnorePaths(droppedFiles) ||
                         IsInternalClipboardCacheDrop(droppedFiles))
@@ -1856,27 +1848,18 @@ public sealed partial class ClipboardHistoryService : IDisposable
             return;
         }
 
-        DataPackageView? dataView = null;
-        if (!hasNonWhitespaceText || (slice.ClipboardCaptureText && unicodeText is null && !unicodeTextExceededLimit))
-        {
-            try
-            {
-                dataView = Clipboard.GetContent();
-            }
-            catch
-            {
-                // Continue with native snapshot payloads if WinRT DataPackageView fails.
-            }
-        }
+        DataPackageView? dataView = !hasNonWhitespaceText ||
+            (slice.ClipboardCaptureText && unicodeText is null && !unicodeTextExceededLimit)
+            ? ClipboardAccess.TryGetContent() : null;
 
         if (!hasNonWhitespaceText &&
             !unicodeTextExceededLimit &&
             dataView is not null &&
-            SafeDataViewContains(dataView, StandardDataFormats.Text))
+            ClipboardAccess.Contains(dataView, StandardDataFormats.Text))
         {
             try
             {
-                string? winrtText = await dataView.GetTextAsync();
+                string? winrtText = await ClipboardAccess.ReadTextAsync(dataView, token);
                 if (!string.IsNullOrWhiteSpace(winrtText))
                 {
                     hasNonWhitespaceText = true;
@@ -1892,9 +1875,12 @@ public sealed partial class ClipboardHistoryService : IDisposable
             }
         }
 
+        // A delayed renderer can race a later copy. Never combine the first
+        // payload's privacy verdict or owner with the next payload's bytes.
+        if (token.IsCancellationRequested || captureSequence != ClipboardPlatformInterop.GetClipboardSequenceNumber()) return;
         bool hasWinRtBitmap = !hasNonWhitespaceText &&
                               dataView is not null &&
-                              SafeDataViewContains(dataView, StandardDataFormats.Bitmap);
+                              ClipboardAccess.Contains(dataView, StandardDataFormats.Bitmap);
         bool hasAnyImagePayload = rawPngBytes is { Length: > 0 } || hasWinRtBitmap || hasDibFormat;
 
         ClipboardItemKind? priorityKind = ResolveCapturePriorityKind(
@@ -1965,6 +1951,7 @@ public sealed partial class ClipboardHistoryService : IDisposable
                 rawPngHeight,
                 hasDibFormat,
                 hasWinRtBitmap ? dataView : null,
+                captureSequence,
                 maxImageBytes,
                 effectiveSourceApp,
                 observedApp,
@@ -2066,46 +2053,6 @@ public sealed partial class ClipboardHistoryService : IDisposable
         string normalizedDir = Path.GetFullPath(directoryPath)
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
         return candidateFullPath.StartsWith(normalizedDir, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static bool SafeDataViewContains(DataPackageView dataView, string formatId)
-    {
-        try
-        {
-            return dataView.Contains(formatId);
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static async Task<bool> RunClipboardAttemptWithAsyncRetryAsync(
-        Func<bool> attemptOnUiThread,
-        CancellationToken token)
-    {
-        if (attemptOnUiThread())
-        {
-            return true;
-        }
-
-        int retryCount = ClipboardPlatformInterop.OpenRetryDelaysMs.Length;
-        for (int i = 0; i < retryCount; i++)
-        {
-            int delayMs = ClipboardPlatformInterop.OpenRetryDelaysMs[i];
-            await Task.Delay(delayMs, token).ConfigureAwait(true);
-            if (token.IsCancellationRequested)
-            {
-                return false;
-            }
-
-            if (attemptOnUiThread())
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     internal static bool TryExtractVisiblePlainTextFromHtml(string? htmlPayload, out string? plainText)
@@ -2569,6 +2516,7 @@ public sealed partial class ClipboardHistoryService : IDisposable
         int rawPngHeight,
         bool hasDibFormat,
         DataPackageView? dataViewWithBitmap,
+        uint captureSequence,
         long maxImageBytes,
         ClipboardSourceAppInfo? effectiveSourceApp,
         ClipboardObservedApp? observedApp,
@@ -2595,7 +2543,8 @@ public sealed partial class ClipboardHistoryService : IDisposable
         {
             try
             {
-                IRandomAccessStreamReference bmpRef = await dataViewWithBitmap.GetBitmapAsync();
+                IRandomAccessStreamReference bmpRef = await ClipboardAccess.ReadBitmapAsync(dataViewWithBitmap, token);
+                if (captureSequence != ClipboardPlatformInterop.GetClipboardSequenceNumber()) return;
                 using IRandomAccessStreamWithContentType stream = await bmpRef.OpenReadAsync();
                 if (stream.Size > 0 && (long)stream.Size <= maxImageBytes * 4)
                 {
@@ -2623,17 +2572,18 @@ public sealed partial class ClipboardHistoryService : IDisposable
         }
 
         // Path 3: Pooled CF_DIB -> BMP fallback (zero LOH allocation; transcoded off the UI thread).
-        if (!hasDibFormat || token.IsCancellationRequested)
+        if (!hasDibFormat || token.IsCancellationRequested || captureSequence != ClipboardPlatformInterop.GetClipboardSequenceNumber())
         {
             return;
         }
 
         byte[]? rentedDibBmp = null;
         int dibBmpLength = 0;
-        bool dibOpened = await RunClipboardAttemptWithAsyncRetryAsync(
+        bool dibOpened = await ClipboardAccess.TryOpenAsync(
             () => ClipboardPlatformInterop.TryRentClipboardDibAsBmpOnce(maxImageBytes, out rentedDibBmp, out dibBmpLength),
-            token).ConfigureAwait(true);
-        if (!dibOpened || rentedDibBmp is null || dibBmpLength <= 0 || token.IsCancellationRequested)
+            token, ClipboardStep.Dib).ConfigureAwait(true);
+        if (!dibOpened || rentedDibBmp is null || dibBmpLength <= 0 || token.IsCancellationRequested ||
+            captureSequence != ClipboardPlatformInterop.GetClipboardSequenceNumber())
         {
             if (rentedDibBmp is not null)
             {
@@ -3429,18 +3379,6 @@ public sealed partial class ClipboardHistoryService : IDisposable
         _captureDebounceCts?.Cancel();
         _captureDebounceCts?.Dispose();
         _captureDebounceCts = null;
-    }
-
-    private static void TryFlushClipboard()
-    {
-        try
-        {
-            Clipboard.Flush();
-        }
-        catch
-        {
-            // Clipboard content is already set; Flush can transiently fail if another app opens clipboard.
-        }
     }
 
     public async Task FlushAsync()

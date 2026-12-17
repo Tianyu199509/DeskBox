@@ -24,6 +24,8 @@ public static class WeatherOptionKinds
     public const string DefaultViewToday = "Today";
     public const string DefaultViewWeek = "Week";
 
+    public const string LayoutAutomatic = "Auto";
+
     public const string SkinStandard = "Standard";
     public const string SkinRich = "Rich";
 
@@ -31,17 +33,13 @@ public static class WeatherOptionKinds
     public const string IconStyleFlat = "Flat";
     public const string IconStyleLine = "Line";
     public const string IconStyleFluent = "Fluent";
-    public const string DefaultIconStyle = IconStyleFluent;
+    public const string IconStyleCirrus = "Cirrus";
+    public const string DefaultIconStyle = IconStyleCirrus;
 
-    /// <summary>The icon styles offered by the icon-style combo. The Fill
-    /// (gradient) Meteocons set was dropped: SvgImageSource renders it
-    /// identically to Flat on WinUI, so the extra option claimed a visual
-    /// difference that never materialized. The system-emoji option was
-    /// removed because Segoe UI Emoji renders differently (and worse) on
-    /// Windows 10 than on Windows 11; Fluent is the default and leads the
-    /// combo, and persisted "Emoji" values normalize to it on load.</summary>
+    // Keep explicit choices from previous versions, including Fluent.
     public static readonly string[] IconStyleValues =
     [
+        IconStyleCirrus,
         IconStyleFluent,
         IconStyleDeskBox,
         IconStyleFlat,
@@ -88,7 +86,7 @@ public static class WeatherOptionKinds
         skin == SkinRich ? SkinRich : SkinStandard;
 
     public static string NormalizeIconStyle(string? style) => style is
-        IconStyleDeskBox or IconStyleFlat or IconStyleLine or IconStyleFluent
+        IconStyleCirrus or IconStyleDeskBox or IconStyleFlat or IconStyleLine or IconStyleFluent
         ? style
         : DefaultIconStyle;
 

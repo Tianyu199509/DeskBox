@@ -449,8 +449,23 @@ public sealed partial class SettingsWindow
         Services.ShellLaunchService.FireAndForgetOpenPath("https://deskbox.fun/privacy/");
     }
 
+#if DESKBOX_STORE
+    public ImageSource? SupportHeartIcon => null;
+    public ImageSource? SupportWechatIcon => null;
+    public ImageSource? SupportAlipayIcon => null;
+#else
+    private static ImageSource SupportIcon(string name) =>
+        new Microsoft.UI.Xaml.Media.Imaging.SvgImageSource(new Uri($"ms-appx:///Assets/SupportIcons/{name}.svg"));
+    public ImageSource SupportHeartIcon => SupportIcon("heart-color");
+    public ImageSource SupportWechatIcon => SupportIcon("wechat");
+    public ImageSource SupportAlipayIcon => SupportIcon("alipay");
+#endif
+
     private async void ShowStoreSupportDialogButton_Click(object sender, RoutedEventArgs e)
     {
+#if DESKBOX_STORE
+        await Task.CompletedTask;
+#else
         if (SettingsRoot.XamlRoot is null ||
             ViewModel.StoreSupportCardVisibility != Visibility.Visible)
         {
@@ -469,6 +484,7 @@ public sealed partial class SettingsWindow
         catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException)
         {
         }
+#endif
     }
 
     private void ShowSupportQr_Click(object sender, RoutedEventArgs e)
@@ -542,11 +558,37 @@ public sealed partial class SettingsWindow
         menu.ShowAt(anchor);
     }
 
-    private async void OneClickUpdateButton_Click(object sender, RoutedEventArgs e)
+    private async void OneClickUpdateButton_Click(object sender, RoutedEventArgs e) =>
+        await RunOneClickUpdateFlowAsync(ViewModel.DirectUpdateButtonVersion);
+
+    // Toast / activation requests do not constitute consent to close the app.
+    public Task RunOneClickUpdateFlowAsync() => RunOneClickUpdateFlowAsync(null);
+
+    private async Task RunOneClickUpdateFlowAsync(string? approvedVersion)
     {
+        if (_isClosed || !ViewModel.IsOneClickActionEnabled)
+        {
+            return;
+        }
+
+        ViewModel.SetUpdateActionActive(true);
         try
         {
-            await RunOneClickUpdateFlowAsync();
+            if (ViewModel.IsUpdateDownloaded)
+            {
+                await InstallDownloadedUpdateAsync(approvedVersion);
+                return;
+            }
+
+            AppUpdateDownloadResult? downloadResult = await ViewModel.OneClickUpdateActionAsync();
+            if (downloadResult is { Success: true } && ViewModel.IsUpdateDownloaded)
+            {
+                await InstallDownloadedUpdateAsync(approvedVersion);
+            }
+            else if (downloadResult is { Success: false, FailureKind: not AppUpdateDownloadFailureKind.Cancelled })
+            {
+                await ShowDownloadFailureDialogAsync(downloadResult);
+            }
         }
         catch (Exception ex)
         {
@@ -554,46 +596,14 @@ public sealed partial class SettingsWindow
             await ShowInstallStartFailedDialogAsync(
                 _localizationService.T("Settings.Update.InstallStartFailedBody"));
         }
-    }
-
-    /// <summary>
-    /// The one-click update flow, shared by the About-page button and
-    /// external entry points (update-toast activation). Runs check →
-    /// download, or the install confirmation when a download already
-    /// finished; failures surface through the same retry/offline dialogs.
-    /// The caller is responsible for having the window visible and on the
-    /// About section before invoking, so progress stays in view.
-    /// </summary>
-    public async Task RunOneClickUpdateFlowAsync()
-    {
-        // If update is already downloaded, show install confirmation dialog.
-        if (ViewModel.IsUpdateDownloaded)
+        finally
         {
-            await PromptAndInstallDownloadedUpdateAsync();
-            return;
-        }
-
-        // Otherwise, trigger one-click check → download → install prompt flow.
-        AppUpdateDownloadResult? downloadResult = await ViewModel.OneClickUpdateActionAsync();
-        if (downloadResult is { Success: true } && ViewModel.IsUpdateDownloaded)
-        {
-            await PromptAndInstallDownloadedUpdateAsync();
-            return;
-        }
-
-        if (downloadResult is { Success: false, FailureKind: not AppUpdateDownloadFailureKind.Cancelled })
-        {
-            await ShowDownloadFailureDialogAsync(downloadResult);
+            ViewModel.SetUpdateActionActive(false);
         }
     }
 
-    private async Task PromptAndInstallDownloadedUpdateAsync()
+    private async Task<bool> ConfirmUpdateRestartAsync()
     {
-        if (SettingsRoot.XamlRoot is null || !ViewModel.IsUpdateDownloaded)
-        {
-            return;
-        }
-
         var dialog = new ContentDialog
         {
             XamlRoot = SettingsRoot.XamlRoot,
@@ -613,18 +623,29 @@ public sealed partial class SettingsWindow
         // raw ShowAsync would throw and be swallowed as a silent no-op.
         // Being displaced here reads as Cancel — the install simply does
         // not start.
-        ContentDialogResult confirmation = await ShowDialogWhenFreeAsync(() => dialog);
-        if (confirmation != ContentDialogResult.Primary)
+        return await ShowDialogWhenFreeAsync(() => dialog) == ContentDialogResult.Primary;
+    }
+
+    private async Task InstallDownloadedUpdateAsync(string? approvedVersion = null)
+    {
+        if (_isClosed || SettingsRoot.XamlRoot is null ||
+            ViewModel.DownloadedInstallerPath is not { } confirmedPath || !File.Exists(confirmedPath))
         {
             return;
         }
 
-        if (!await CreatePreUpdateRecoverySnapshotAsync())
+        if (!HasUpdateRestartConsent(approvedVersion, ViewModel.DirectUpdateButtonVersion) &&
+            !await ConfirmUpdateRestartAsync())
         {
             return;
         }
 
-        var result = ViewModel.StartDownloadedUpdateInstall();
+        if (_isClosed || !await CreatePreUpdateRecoverySnapshotAsync())
+        {
+            return;
+        }
+
+        var result = ViewModel.StartDownloadedUpdateInstall(confirmedPath);
         if (!result.Success)
         {
             if (result.BlockedByPolicy)
@@ -638,8 +659,13 @@ public sealed partial class SettingsWindow
             return;
         }
 
-        await _appActions.ShutdownForUpdateAsync();
+        // Older main processes did not include ownership in their IPC receipt.
+        if (!result.ShutdownScheduled) await _appActions.ShutdownForUpdateAsync();
     }
+
+    internal static bool HasUpdateRestartConsent(string? approvedVersion, string? offeredVersion) =>
+        !string.IsNullOrWhiteSpace(approvedVersion) &&
+        string.Equals(approvedVersion, offeredVersion, StringComparison.OrdinalIgnoreCase);
 
     private async Task ShowInstallStartFailedDialogAsync(string message)
     {
@@ -687,7 +713,7 @@ public sealed partial class SettingsWindow
             AppUpdateDownloadResult? retryResult = await ViewModel.DownloadAvailableUpdateAsync();
             if (retryResult is { Success: true } && ViewModel.IsUpdateDownloaded)
             {
-                await PromptAndInstallDownloadedUpdateAsync();
+                await InstallDownloadedUpdateAsync();
             }
             else if (retryResult is { Success: false, FailureKind: not AppUpdateDownloadFailureKind.Cancelled })
             {
@@ -728,7 +754,7 @@ public sealed partial class SettingsWindow
             result = await ViewModel.DownloadAvailableUpdateAsync();
             if (result is { Success: true } && ViewModel.IsUpdateDownloaded)
             {
-                await PromptAndInstallDownloadedUpdateAsync();
+                await InstallDownloadedUpdateAsync();
                 return;
             }
         }
@@ -894,20 +920,15 @@ public sealed partial class SettingsWindow
                 OfferMicrosoftStoreSecondaryAction: true);
         }
 
-        if (string.Equals(outcome, "path-mismatch", StringComparison.OrdinalIgnoreCase))
+        string body = App.NormalizeUpdateInstallOutcome(outcome) switch
         {
-            return new UpdateInstallResultDialogSpec(
-                "Settings.Update.InstallFailedTitle",
-                "Settings.Update.InstallPathMismatchBody",
-                OfferManualDownload: true,
-                OfferMicrosoftStoreSecondaryAction: false);
-        }
-
-        return new UpdateInstallResultDialogSpec(
-            "Settings.Update.InstallFailedTitle",
-            "Settings.Update.InstallFailedBody",
-            OfferManualDownload: true,
-            OfferMicrosoftStoreSecondaryAction: false);
+            "path-mismatch" => "Settings.Update.InstallPathMismatchBody",
+            "access-denied" => "Settings.Update.InstallAccessDeniedBody",
+            "files-in-use" => "Settings.Update.InstallFilesInUseBody",
+            "verification-failed" => "Settings.Update.InstallVerificationFailedBody",
+            _ => "Settings.Update.InstallFailedBody"
+        };
+        return new UpdateInstallResultDialogSpec("Settings.Update.InstallFailedTitle", body);
     }
 
     private async Task ShowUpdateInstallResultDialogAsync(string outcome)

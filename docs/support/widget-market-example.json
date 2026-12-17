@@ -1,0 +1,37 @@
+{
+  "revision": 1,
+  "templates": [
+    {
+      "id": "sys-pulse",
+      "category": "live",
+      "tags": [
+        "系统监控",
+        "CPU",
+        "monitor"
+      ],
+      "minAppVersion": "1.6.2",
+      "featured": true,
+      "sortOrder": 1
+    },
+    {
+      "id": "hydration",
+      "category": "habits",
+      "tags": [
+        "喝水",
+        "water"
+      ],
+      "minAppVersion": "1.6.2",
+      "sortOrder": 2
+    },
+    {
+      "id": "world-clock",
+      "category": "tools",
+      "tags": [
+        "时钟",
+        "clock"
+      ],
+      "minAppVersion": "1.6.2",
+      "sortOrder": 3
+    }
+  ]
+}

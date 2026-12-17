@@ -136,8 +136,39 @@ jobs:
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
+        env:
+          # Keep newer preinstalled SDK patches out of locked restores.
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/deskbox-dotnet
         with:
           dotnet-version: 10.0.404
+
+      - name: Verify selected SDK against global.json
+        shell: pwsh
+        run: |
+          $expected = (Get-Content -Raw global.json | ConvertFrom-Json).sdk.version
+          $actual = dotnet --version
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $expected) {
+            throw "Expected SDK $expected, got $actual"
+          }
+
+      - name: Compare product code health with the base revision
+        shell: pwsh
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          $base = $env:BASE_SHA
+          if (!$base -or $base -match '^0+$') { $base = 'HEAD' }
+          dotnet run --project scripts/DeskBox.CodeHealth -c Release -- --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project scripts/DeskBox.CodeHealth -c Release --no-build -- $base
+
+      - name: Upload code health report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: code-health
+          path: artifacts/code-health.md
+          if-no-files-found: ignore
 
       - name: Verify release version consistency
         shell: pwsh

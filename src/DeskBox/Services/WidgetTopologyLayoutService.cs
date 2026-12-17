@@ -13,7 +13,7 @@ namespace DeskBox.Services;
 /// fields. Keeping the projection centralized makes a topology switch atomic
 /// from the windows' point of view and bounds persisted profile growth.
 /// </summary>
-internal sealed class WidgetTopologyLayoutService
+internal sealed partial class WidgetTopologyLayoutService
 {
     internal const int MaximumRetainedProfiles = 12;
     private const string CurrentTopologyKeyPrefix = "v4-";
@@ -35,7 +35,7 @@ internal sealed class WidgetTopologyLayoutService
     internal bool Recalibrate(AppSettings settings, WidgetDisplayTopologySnapshot topology)
     {
         settings.WidgetLayout.WidgetTopologyLayouts ??= [];
-        if (topology.Monitors.Count == 0 || string.IsNullOrWhiteSpace(topology.Key))
+        if (!topology.CanPersist)
         {
             return false;
         }
@@ -53,6 +53,7 @@ internal sealed class WidgetTopologyLayoutService
             return activated;
         }
 
+        PreserveHardwareIds(targetProfile.Monitors, topology.Monitors);
         List<WidgetTopologyMonitorProfile> savedMonitors = CloneMonitors(targetProfile.Monitors);
         if (!HaveSameProjectionMetadata(savedMonitors, topology.Monitors))
         {
@@ -79,7 +80,7 @@ internal sealed class WidgetTopologyLayoutService
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(member);
 
-        if (topology.Monitors.Count == 0 ||
+        if (!topology.CanPersist ||
             !string.Equals(settings.ActiveWidgetTopologyKey, topology.Key, StringComparison.Ordinal) ||
             !settings.WidgetTopologyLayouts.TryGetValue(topology.Key, out WidgetTopologyLayoutProfile? profile))
         {
@@ -89,6 +90,7 @@ internal sealed class WidgetTopologyLayoutService
             return false;
         }
 
+        PreserveHardwareIds(profile.Monitors, topology.Monitors);
         profile.Monitors = CloneMonitors(topology.Monitors);
         profile.LastUsedAtUtc = DateTimeOffset.UtcNow;
         // A capture here means the user placed the surface by hand (drag
@@ -290,7 +292,7 @@ internal sealed class WidgetTopologyLayoutService
     internal bool Activate(AppSettings settings, WidgetDisplayTopologySnapshot topology)
     {
         settings.WidgetTopologyLayouts ??= [];
-        if (topology.Monitors.Count == 0 || string.IsNullOrWhiteSpace(topology.Key))
+        if (!topology.CanPersist)
         {
             return false;
         }
@@ -302,9 +304,11 @@ internal sealed class WidgetTopologyLayoutService
             changed |= profile is not null && UpgradeProfile(key, profile, previousKey);
         }
 
+        changed |= ReconcileMonitorIdentities(settings.WidgetLayout, topology, out bool adopted);
+        previousKey = settings.WidgetLayout.ActiveWidgetTopologyKey;
         bool initialCapture = string.IsNullOrWhiteSpace(previousKey);
         bool targetMonitorProjectionChanged = false;
-        bool targetWasSeededFromCompatibleProfile = false;
+        bool restoreSavedLayout = adopted;
         WidgetTopologyLayoutProfile? sourceProfile = null;
         if (!string.IsNullOrWhiteSpace(previousKey) &&
             settings.WidgetTopologyLayouts.TryGetValue(previousKey, out sourceProfile))
@@ -334,7 +338,7 @@ internal sealed class WidgetTopologyLayoutService
                 // project the newest semantically equivalent profile into the
                 // stable v3 key instead of making the user arrange it again.
                 SeedProfile(settings, targetProfile);
-                targetWasSeededFromCompatibleProfile = true;
+                restoreSavedLayout = true;
                 App.Log(
                     $"[DisplayTopology] Migrated compatible layout profile " +
                     $"{compatibleKey} -> {topology.Key}");
@@ -381,7 +385,7 @@ internal sealed class WidgetTopologyLayoutService
         {
             if (!initialCapture ||
                 sourceProfile is not null ||
-                targetWasSeededFromCompatibleProfile)
+                restoreSavedLayout)
             {
                 ApplyProfile(settings, targetProfile, sourceProfile);
             }
@@ -522,19 +526,9 @@ internal sealed class WidgetTopologyLayoutService
 
     private static string NormalizeStableIdentityForKey(string? stableId)
     {
-        if (string.IsNullOrWhiteSpace(stableId))
-        {
-            return "geometry-only";
-        }
-
-        string normalized = stableId.Trim();
-        if (normalized.Equals("unknown-display", StringComparison.OrdinalIgnoreCase) ||
-            normalized.StartsWith(@"\\.\DISPLAY", StringComparison.OrdinalIgnoreCase))
-        {
-            return "geometry-only";
-        }
-
-        return normalized.ToUpperInvariant();
+        return DisplayPlacementResolver.IsDegenerateIdentity(stableId)
+            ? "geometry-only"
+            : stableId!.Trim().ToUpperInvariant();
     }
 
     private static bool HaveSameProjectionMetadata(
@@ -2519,16 +2513,6 @@ internal sealed class WidgetTopologyLayoutService
         return string.Equals(normalizedLeft, normalizedRight, StringComparison.Ordinal);
     }
 
-    private static bool MonitorPlacementEquals(
-        WidgetTopologyMonitorProfile left,
-        WidgetTopologyMonitorProfile right) =>
-        left.IsPrimary == right.IsPrimary &&
-        left.MonitorX == right.MonitorX &&
-        left.MonitorY == right.MonitorY &&
-        left.MonitorWidth == right.MonitorWidth &&
-        left.MonitorHeight == right.MonitorHeight &&
-        Math.Abs(NormalizeScale(left.DpiScale) - NormalizeScale(right.DpiScale)) < 0.001;
-
     /// <summary>
     /// Provisional (first-seen) profile bookkeeping (spec 5.6): keys that
     /// have neither survived the 10-second window nor received a user
@@ -2632,6 +2616,7 @@ internal sealed class WidgetTopologyLayoutService
         monitors.Select(monitor => new WidgetTopologyMonitorProfile
         {
             StableId = monitor.StableId,
+            HardwareId = monitor.HardwareId,
             DeviceName = monitor.DeviceName,
             IsPrimary = monitor.IsPrimary,
             MonitorX = monitor.MonitorX,
@@ -2695,4 +2680,8 @@ internal sealed class WidgetTopologyLayoutService
 
 internal sealed record WidgetDisplayTopologySnapshot(
     string Key,
-    IReadOnlyList<WidgetTopologyMonitorProfile> Monitors);
+    IReadOnlyList<WidgetTopologyMonitorProfile> Monitors)
+{
+    internal bool CanPersist => Monitors.Count > 0 && !string.IsNullOrWhiteSpace(Key) &&
+        !Monitors.Any(monitor => MonitorHardwareIdentity.IsDisconnected(monitor.StableId));
+}

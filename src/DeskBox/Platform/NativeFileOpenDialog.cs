@@ -567,11 +567,8 @@ internal static class NativeFileOpenDialog
         _ = Win32Helper.AllowSetForegroundWindow(AsfwAny);
 
         using var process = new Process { StartInfo = startInfo };
-        bool started;
-        using (DeskBox.Services.ProcessEnvironmentSyncService.AcquireChildLaunchContaminationScope())
-        {
-            started = process.Start();
-        }
+        DeskBox.Services.ProcessEnvironmentSyncService.Apply(startInfo);
+        bool started = process.Start();
 
         if (!started)
         {

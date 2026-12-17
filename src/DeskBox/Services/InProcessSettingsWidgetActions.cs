@@ -243,6 +243,21 @@ public sealed class InProcessSettingsWidgetActions : ISettingsWidgetActions
         await DeskBox.Platform.UiDispatch.RunAsync(ClearPerWidgetBackgroundsOnUi);
     }
 
+    public Task ResetWidgetBorderOverrides(Dictionary<string, string> expectedModes) =>
+        DeskBox.Platform.UiDispatch.RunAsync(() =>
+        {
+            int changed = 0;
+            _settingsService.MutateGraphUnderLock(() =>
+                changed = WidgetBorderCustomization.ResetSelected(
+                    _settingsService.Settings.WidgetLayout.Widgets, expectedModes));
+            if (changed > 0)
+            {
+                _settingsService.RequestAppearancePreview();
+                _settingsService.SaveDebounced(notifySubscribers: true);
+            }
+            return Task.CompletedTask;
+        });
+
     public async Task ResetWidgetChromeOverrides(bool interactive)
     {
         await DeskBox.Platform.UiDispatch.RunAsync(() => ResetWidgetChromeOverridesOnUi(interactive));

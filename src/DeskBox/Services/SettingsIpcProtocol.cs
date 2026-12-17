@@ -196,6 +196,8 @@ public static class SettingsIpcMethods
     public const string AppDiagnoseDragDrop = "app.diagnose-drag-drop";
     public const string AppRepairDragDrop = "app.repair-drag-drop";
     public const string AppGetAutoStartStatus = "app.get-autostart-status";
+    public const string AppSetStartupPreference = "app.set-startup-preference";
+    public const string AppSwitchAutoStartInstallation = "app.switch-autostart-installation";
     public const string AppSetAutoStartEnabled = "app.set-autostart-enabled";
     public const string AppAutoStartStateChanged = "app.autostart-state-changed";
     public const string AppDisplayTopologyChanged = "app.display-topology-changed";
@@ -295,6 +297,7 @@ public static class SettingsIpcMethods
     /// appearance page's only valid channel for the batch clear.
     /// </summary>
     public const string AppearanceClearPerWidgetBackgrounds = "appearance.clear-per-widget-backgrounds";
+    public const string AppearanceResetWidgetBorderOverrides = "appearance.reset-widget-border-overrides";
     public const string AppearanceResetWidgetChromeOverrides = "appearance.reset-widget-chrome-overrides";
 
     /// <summary>Reads the authoritative widget-layout slice JSON.</summary>

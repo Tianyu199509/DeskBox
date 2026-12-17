@@ -296,7 +296,7 @@ public static class CustomWidgetAgentConnectorService
         return list;
     }
 
-    public static bool TryLaunchMcpInstallDeepLink(
+    public static async Task<bool> TryLaunchMcpInstallDeepLinkAsync(
         string targetClient,
         string? exePathOverride = null,
         bool? isPackagedOverride = null)
@@ -315,15 +315,7 @@ public static class CustomWidgetAgentConnectorService
 
         try
         {
-            using (ProcessEnvironmentSyncService.AcquireChildLaunchContaminationScope())
-            {
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = uri,
-                    UseShellExecute = true
-                });
-            }
-            return true;
+            return await ShellLaunchService.OpenProtocolAsync(uri).ConfigureAwait(false);
         }
         catch
         {
@@ -387,6 +379,19 @@ public static class CustomWidgetAgentConnectorService
 
         string json = Encoding.UTF8.GetString(ms.ToArray());
         return $"vscode:mcp/install?{Uri.EscapeDataString(json)}";
+    }
+
+    internal static string BuildCliRegistration(string client, string executable)
+    {
+        string command = string.Equals(executable, StoreExecutionAlias, StringComparison.OrdinalIgnoreCase)
+            ? StoreExecutionAlias : $"\"{executable}\"";
+        return client switch
+        {
+            "claude-code" => $"claude mcp add -s user deskbox -- {command} --mcp",
+            "codex" => $"codex mcp add deskbox -- {command} --mcp",
+            "gemini" => $"gemini mcp add -s user deskbox {command} --mcp",
+            _ => throw new ArgumentOutOfRangeException(nameof(client))
+        };
     }
 
     public static string BuildMcpSnippet(
@@ -471,18 +476,15 @@ public static class CustomWidgetAgentConnectorService
 
             case McpConfigFormat.CliRegistration:
             {
-                string quotedOrAlias = string.Equals(exePath, StoreExecutionAlias, StringComparison.OrdinalIgnoreCase)
-                    ? StoreExecutionAlias
-                    : $"\"{exePath}\"";
                 var sb = new StringBuilder();
                 sb.AppendLine("# Claude Code");
-                sb.AppendLine($"claude mcp add -s user deskbox -- {quotedOrAlias} --mcp");
+                sb.AppendLine(BuildCliRegistration("claude-code", exePath));
                 sb.AppendLine();
                 sb.AppendLine("# OpenAI Codex CLI");
-                sb.AppendLine($"codex mcp add deskbox -- {quotedOrAlias} --mcp");
+                sb.AppendLine(BuildCliRegistration("codex", exePath));
                 sb.AppendLine();
                 sb.AppendLine("# Google Gemini CLI");
-                sb.AppendLine($"gemini mcp add -s user deskbox {quotedOrAlias} --mcp");
+                sb.AppendLine(BuildCliRegistration("gemini", exePath));
                 return sb.ToString().TrimEnd();
             }
 
@@ -647,7 +649,7 @@ public static class CustomWidgetAgentConnectorService
 
             void TryAdd(DeskBox.Models.StudioReferenceImageAttachment? att)
             {
-                if (att is null)
+                if (att is null || att.StructureOnly)
                 {
                     return;
                 }
@@ -750,7 +752,7 @@ public static class CustomWidgetAgentConnectorService
         string wName = string.IsNullOrWhiteSpace(targetWidgetName) ? wid : targetWidgetName.Trim();
         IReadOnlyList<DeskBox.Models.StudioReferenceImageAttachment> effectiveRefImages =
             referenceImages is { Count: > 0 }
-                ? referenceImages.Where(static r => r is not null && !string.IsNullOrWhiteSpace(r.FullFilePath) && File.Exists(r.FullFilePath)).ToList()
+                ? referenceImages.Where(static r => r is not null && !r.StructureOnly && !string.IsNullOrWhiteSpace(r.FullFilePath) && File.Exists(r.FullFilePath)).ToList()
                 : (!string.IsNullOrWhiteSpace(manifestFilePath)
                     ? ReadPersistedDraftReferenceImages(Path.GetDirectoryName(manifestFilePath))
                     : []);
@@ -1154,13 +1156,14 @@ public static class CustomWidgetAgentConnectorService
         string args = File.Exists(manifestFile)
             ? $"\"{workspaceDirectory}\" \"{manifestFile}\""
             : $"\"{workspaceDirectory}\"";
-        using IDisposable? _ = ProcessEnvironmentSyncService.AcquireChildLaunchContaminationScope();
-        Process.Start(new ProcessStartInfo
+        var start = new ProcessStartInfo
         {
             FileName = exePath,
             Arguments = args,
             WorkingDirectory = Directory.Exists(workspaceDirectory) ? workspaceDirectory : string.Empty,
             UseShellExecute = false
-        });
+        };
+        ProcessEnvironmentSyncService.Apply(start);
+        using var process = Process.Start(start);
     }
 }

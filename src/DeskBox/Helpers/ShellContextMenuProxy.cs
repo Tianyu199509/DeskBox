@@ -18,7 +18,7 @@ namespace DeskBox.Helpers;
 /// open at a time; further right-clicks are ignored while the native modal loop
 /// runs.
 /// </summary>
-internal static class ShellContextMenuProxy
+internal static partial class ShellContextMenuProxy
 {
     internal enum MenuResult
     {
@@ -59,7 +59,8 @@ internal static class ShellContextMenuProxy
         int ScreenX,
         int ScreenY,
         string? RenameLabel,
-        TaskCompletionSource<MenuResult>? Completion = null);
+        TaskCompletionSource<MenuResult>? Completion = null,
+        bool FolderBackground = false);
 
     internal const int InvokedExitCode = 0;
     internal const int CancelledExitCode = 2;
@@ -144,7 +145,8 @@ internal static class ShellContextMenuProxy
         string path,
         int screenX,
         int screenY,
-        string? renameLabel = null)
+        string? renameLabel = null,
+        bool folderBackground = false)
     {
         // Callers arrive on input-callback frames (RightTapped / Shift+F10);
         // the server cold start below can spawn the proxy process, which must
@@ -183,7 +185,7 @@ internal static class ShellContextMenuProxy
                     screenX,
                     screenY,
                     normalizedLabel,
-                    queuedCompletion);
+                    queuedCompletion, folderBackground);
             }
 
             superseded?.Completion?.TrySetResult(MenuResult.Cancelled);
@@ -195,7 +197,7 @@ internal static class ShellContextMenuProxy
         try
         {
             CancelIdleShutdownTimer();
-            var current = new PendingRequest(normalizedPath, screenX, screenY, normalizedLabel);
+            var current = new PendingRequest(normalizedPath, screenX, screenY, normalizedLabel, FolderBackground: folderBackground);
             while (true)
             {
                 MenuResult result = await ShowOneRequestAsync(current);
@@ -277,6 +279,13 @@ internal static class ShellContextMenuProxy
 
     private static async Task<MenuResult> ShowOneRequestAsync(PendingRequest request)
     {
+        // Never substitute a selected folder's menu for its background menu.
+        if (request.FolderBackground)
+        {
+            return (await TryShowOneShotAsync(request.Path, request.ScreenX, request.ScreenY,
+                null, folderBackground: true)).Result;
+        }
+
         RoundOutcome outcome = await TryShowWithRetryAsync(
             request.Path,
             request.ScreenX,
@@ -562,7 +571,8 @@ internal static class ShellContextMenuProxy
         string normalizedPath,
         int screenX,
         int screenY,
-        string? renameLabel)
+        string? renameLabel,
+        bool folderBackground = false)
     {
         string executablePath = ResolveProxyExecutablePath();
         if (!File.Exists(executablePath))
@@ -580,7 +590,7 @@ internal static class ShellContextMenuProxy
             RedirectStandardError = true,
             CreateNoWindow = true
         };
-        startInfo.ArgumentList.Add(OneShotArgument);
+        startInfo.ArgumentList.Add(folderBackground ? "--folder-background-menu" : OneShotArgument);
         startInfo.ArgumentList.Add(normalizedPath);
         startInfo.ArgumentList.Add(screenX.ToString(CultureInfo.InvariantCulture));
         startInfo.ArgumentList.Add(screenY.ToString(CultureInfo.InvariantCulture));
@@ -665,7 +675,8 @@ internal static class ShellContextMenuProxy
 
     private static async Task<ProxyServer> EnsureServerAsync()
     {
-        if (s_server is { } alive && !alive.HasExited)
+        var environment = await DeskBox.Services.ProcessEnvironmentSyncService.GetAsync().ConfigureAwait(false);
+        if (s_server is { } alive && !alive.HasExited && alive.EnvironmentVersion == environment.Version)
         {
             return alive;
         }
@@ -695,14 +706,15 @@ internal static class ShellContextMenuProxy
         startInfo.ArgumentList.Add(MenuThemeToken());
 
         var process = new Process { StartInfo = startInfo };
-        if (!StartProxyProcess(process))
+        environment.Apply(startInfo);
+        if (!process.Start())
         {
             process.Dispose();
             throw new InvalidOperationException("Native proxy did not start");
         }
 
         int generation = Interlocked.Increment(ref s_serverGeneration);
-        var server = new ProxyServer(process, generation);
+        var server = new ProxyServer(process, generation, environment.Version);
         s_server = server;
         try
         {
@@ -790,8 +802,7 @@ internal static class ShellContextMenuProxy
 
     private static bool StartProxyProcess(Process process)
     {
-        using IDisposable? childScope =
-            DeskBox.Services.ProcessEnvironmentSyncService.AcquireChildLaunchContaminationScope();
+        DeskBox.Services.ProcessEnvironmentSyncService.Apply(process.StartInfo);
         return process.Start();
     }
 
@@ -947,8 +958,11 @@ internal static class ShellContextMenuProxy
         private string _errorTail = string.Empty;
         private bool _disposed;
 
-        internal ProxyServer(Process process, int generation)
+        internal long EnvironmentVersion { get; }
+
+        internal ProxyServer(Process process, int generation, long environmentVersion)
         {
+            EnvironmentVersion = environmentVersion;
             _process = process;
             Generation = generation;
             _errorDrain = Task.Run(async () =>

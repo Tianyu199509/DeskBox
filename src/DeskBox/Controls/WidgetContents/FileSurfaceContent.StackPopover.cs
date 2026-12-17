@@ -1301,7 +1301,7 @@ public sealed partial class FileSurfaceContent
                 return;
             }
 
-            await ExecuteUndoLatestMoveAsync();
+            await ExecuteFolderEditAsync(ViewModel.NextFolderEdit(false), false);
         }
         catch (Exception ex)
         {
@@ -2936,10 +2936,7 @@ public sealed partial class FileSurfaceContent
 
         if (_sourceDragSession.ReleaseRecoveryPending || _stackPopoverDragActive)
         {
-            CompleteDragItemsSession(
-                DataPackageOperation.None,
-                _stackPopoverDragActive,
-                eventItems: []);
+            CompleteDragItemsSession(DataPackageOperation.None, _stackPopoverDragActive);
         }
 
         CancelStackPopoverReveal();
@@ -4510,7 +4507,7 @@ public sealed partial class FileSurfaceContent
     }
 
     private bool ShouldUseStackPopoverNativeDropVisual() =>
-        !SuppressesNativeShellDragVisual && (!_stackPopoverDragActive || IsWin10NativeShellDragActive);
+        !SuppressesNativeShellDragVisual;
 
     private bool ShouldDefaultStackPopoverNativeDropToMove() =>
         string.Equals(
@@ -4973,16 +4970,6 @@ public sealed partial class FileSurfaceContent
 
         uint allowedEffects = args.AllowedEffects;
         bool isDeskBoxOwnedSource = pendingDrop.IsDeskBoxOwnedSource;
-        bool isNativeShellSelfDrag = pendingDrop.CapturedSelfDrag is { IsNativeShellDrag: true };
-        if (pendingDrop.CapturedSelfDrag is { IsNativeShellDrag: true } nativeSelf)
-        {
-            // Synchronously mark the Win10 SHDoDragDrop session claimed by this
-            // widget before SHDoDragDrop unwinds into CompleteDragItemsSession.
-            ActiveDeskBoxDragRegistry.MarkClaimedByDeskBoxDropTarget(
-                nativeSelf.SessionId,
-                WidgetId);
-        }
-
         int? capturedNativeMemberIndex = DispatcherQueue.HasThreadAccess
             ? TryResolveStackPopoverNativeInsertionIndex(args.ScreenX, args.ScreenY)
             : null;
@@ -5049,7 +5036,7 @@ public sealed partial class FileSurfaceContent
                         : null;
 
         if (!DispatcherQueue.TryEnqueue(
-                isDeskBoxOwnedSource && !isNativeShellSelfDrag
+                isDeskBoxOwnedSource
                     ? DispatcherQueuePriority.Low
                     : DispatcherQueuePriority.Normal,
                 () => _ = RunTrackedPendingNativePopoverDropAsync(() =>
@@ -5323,11 +5310,7 @@ public sealed partial class FileSurfaceContent
 
             if (isSamePopoverMemberDrag && childIconTarget is null)
             {
-                return TryCommitWin10SamePopoverReorder(
-                    stackKey,
-                    paths,
-                    pendingDrop.CapturedSelfDrag,
-                    preferredMemberIndex);
+                return false; // XAML owns same-popover reordering.
             }
 
             bool closeAfterSpringDrop = ConsumeSpringLoadedPopoverDrop();

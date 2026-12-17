@@ -61,10 +61,10 @@ public sealed class SettingsWindowNativeShellTests : IDisposable
             minHeightDip: SettingsWindow.MinWindowHeight,
             workAreaMarginDip: 48);
 
-        Assert.Equal(1000, resolved.WidthPx);
-        Assert.Equal(760, resolved.HeightPx);
-        Assert.Equal((1920 - 1000) / 2, resolved.X);
-        Assert.Equal((1040 - 760) / 2, resolved.Y);
+        Assert.Equal(1100, resolved.WidthPx);
+        Assert.Equal(800, resolved.HeightPx);
+        Assert.Equal((1920 - 1100) / 2, resolved.X);
+        Assert.Equal((1040 - 800) / 2, resolved.Y);
         Assert.False(resolved.IsMaximized);
     }
 
@@ -123,13 +123,14 @@ public sealed class SettingsWindowNativeShellTests : IDisposable
         Assert.DoesNotContain("MinWidth=", rootTag, StringComparison.Ordinal);
         Assert.DoesNotContain("MinHeight=", rootTag, StringComparison.Ordinal);
 
-        // Search box lives in NavigationView.AutoSuggestBox, not AppTitleBar.
+        // Title-row search remains available even with the navigation pane collapsed.
         int titleBarStart = xaml.IndexOf("x:Name=\"AppTitleBar\"", StringComparison.Ordinal);
         int navViewStart = xaml.IndexOf("x:Name=\"SettingsNavigationView\"", StringComparison.Ordinal);
         int autoSuggestSlot = xaml.IndexOf("<NavigationView.AutoSuggestBox>", StringComparison.Ordinal);
         int searchBoxPos = xaml.IndexOf("x:Name=\"SettingsSearchBox\"", StringComparison.Ordinal);
         Assert.True(titleBarStart > 0 && navViewStart > titleBarStart);
-        Assert.True(autoSuggestSlot > navViewStart && searchBoxPos > autoSuggestSlot);
+        Assert.Equal(-1, autoSuggestSlot);
+        Assert.InRange(searchBoxPos, titleBarStart + 1, navViewStart - 1);
         Assert.Contains("x:Name=\"TitleBarLeftInsetColumn\"", xaml, StringComparison.Ordinal);
         Assert.Contains("x:Name=\"TitleBarRightInsetColumn\"", xaml, StringComparison.Ordinal);
 
@@ -259,15 +260,15 @@ public sealed class SettingsWindowNativeShellTests : IDisposable
         string fileWidgetXaml = File.ReadAllText(
             TestPaths.FromRepository("src/DeskBox/Views/SettingsSections/FileWidgetSettingsSection.xaml"));
 
-        // 1. General -> PerformanceInlineCard is a progressive SettingsExpander; AiSettingsEntryCard drills into AiSettings
+        // The performance preset is inline. The AI configuration page remains
+        // routable without a provider selector below the widget list.
         int generalStart = settingsWindowXaml.IndexOf("x:Name=\"GeneralSection\"", StringComparison.Ordinal);
         string generalSlice = settingsWindowXaml[generalStart..settingsWindowXaml.IndexOf("<ContentDialog", generalStart, StringComparison.Ordinal)];
         Assert.Matches(
-            new Regex("<toolkit:SettingsExpander(?:(?!>).)*?x:Name=\"PerformanceInlineCard\"(?:(?!>).)*?svc:Localized\\.HeaderKey=\"Settings\\.Performance\\.Title\"", RegexOptions.Singleline),
+            new Regex("<toolkit:SettingsCard(?:(?!>).)*?x:Name=\"PerformanceInlineCard\"(?:(?!>).)*?svc:Localized\\.HeaderKey=\"Settings\\.Performance\\.Mode\\.Title\"", RegexOptions.Singleline),
             generalSlice);
-        Assert.Matches(
-            new Regex("<toolkit:SettingsCard(?:(?!>).)*?Tag=\"AiSettings\"(?:(?!>).)*?svc:Localized\\.HeaderKey=\"Settings\\.Nav\\.AiSettings\"", RegexOptions.Singleline),
-            generalSlice);
+        Assert.DoesNotContain("Tag=\"AiSettings\"", settingsWindowXaml, StringComparison.Ordinal);
+        Assert.Contains("x:Key=\"AiSettingsSectionTemplate\"", settingsWindowXaml, StringComparison.Ordinal);
         Assert.DoesNotContain("Settings.Performance.MoreSettings", generalSlice, StringComparison.Ordinal);
 
         // 2. Appearance -> Theme, Material, CornerAndBorder, Density, and Animation are all
@@ -277,7 +278,7 @@ public sealed class SettingsWindowNativeShellTests : IDisposable
         Assert.DoesNotContain("x:Name=\"MaterialSubPagePanel\"", appearanceXaml, StringComparison.Ordinal);
         Assert.Matches(
             new Regex("<toolkit:SettingsCard(?:(?!>).)*?svc:Localized\\.HeaderKey=\"Settings\\.WidgetTitleIcon\\.Title\"", RegexOptions.Singleline),
-            appearanceXaml);
+            settingsWindowXaml);
         Assert.Matches(
             new Regex("<toolkit:SettingsCard(?:(?!>).)*?svc:Localized\\.HeaderKey=\"Settings\\.Accent\\.Title\"", RegexOptions.Singleline),
             appearanceXaml);

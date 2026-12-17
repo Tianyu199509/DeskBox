@@ -24,6 +24,13 @@ internal static class TodoCapabilityMutations
     private const string FallbackTodoWidgetId = CustomWidgetHostSnapshotService.FallbackTodoWidgetId;
     private static readonly SemaphoreSlim s_mutationLock = new(1, 1);
 
+    internal static async Task<T> RunSerializedAsync<T>(Func<Task<T>> work, CancellationToken cancellation)
+    {
+        await s_mutationLock.WaitAsync(cancellation).ConfigureAwait(false);
+        try { return await work().ConfigureAwait(false); }
+        finally { s_mutationLock.Release(); }
+    }
+
     public static async Task<bool> AddAsync(
         SettingsService? settingsService,
         string title,

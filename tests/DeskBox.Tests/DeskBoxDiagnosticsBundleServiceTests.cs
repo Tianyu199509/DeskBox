@@ -12,6 +12,30 @@ public sealed class DeskBoxDiagnosticsBundleServiceTests : IDisposable
         Guid.NewGuid().ToString("N"));
 
     [Fact]
+    public async Task ExportIncludesOnlyBoundedRecoveryEvidenceAndNeverDumpContentsOrNames()
+    {
+        string dir = Directory.CreateDirectory(Path.Combine(_temporaryRoot, "CrashDumps")).FullName;
+        for (int i = 100; i < 107; i++)
+            await File.WriteAllTextAsync(Path.Combine(dir, $"DeskBox.exe.{i}.dmp"), "PRIVATE-DATA");
+        await File.WriteAllTextAsync(Path.Combine(dir, "DeskBox.exe.customer-name.dmp"), "OTHER");
+        await File.WriteAllTextAsync(Path.Combine(dir, "Other.exe.123.dmp"), "OTHER");
+        await File.WriteAllTextAsync(Path.Combine(_temporaryRoot, "DeskBox.Crash.log"),
+            "pid=105 exit=0xC000027B recovery=started\nstep=Write hr=0x800401D0");
+        string logPath = Path.Combine(_temporaryRoot, "DeskBox.log");
+        await File.WriteAllTextAsync(logPath, "startup");
+        string archivePath = await new DeskBoxDiagnosticsBundleService().ExportAsync(_temporaryRoot, CreateSnapshot(), logPath);
+        using var archive = ZipFile.OpenRead(archivePath);
+        Assert.DoesNotContain(archive.Entries, entry => entry.FullName.EndsWith(".dmp", StringComparison.OrdinalIgnoreCase));
+        string metadata = await ReadEntryAsync(archive, "crash-dump-metadata.txt");
+        Assert.Equal(5, metadata.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+        Assert.DoesNotContain("PRIVATE-DATA", metadata);
+        Assert.DoesNotContain("customer-name", metadata);
+        Assert.DoesNotContain(_temporaryRoot, metadata);
+        Assert.DoesNotContain("pid=123", metadata);
+        Assert.Contains("0x800401D0", await ReadEntryAsync(archive, "DeskBox.Crash-sanitized.log"));
+    }
+
+    [Fact]
     public async Task ExportAsync_CreatesNarrowSanitizedSupportArchive()
     {
         Directory.CreateDirectory(_temporaryRoot);
@@ -473,7 +497,7 @@ public sealed class DeskBoxDiagnosticsBundleServiceTests : IDisposable
     [Fact]
     public async Task WidgetHostDiagnostics_CarryNativeLayerFactsInSchema13()
     {
-        Assert.Equal(15, DeskBoxDiagnosticsBundleService.CurrentSchemaVersion);
+        Assert.Equal(16, DeskBoxDiagnosticsBundleService.CurrentSchemaVersion);
 
         Directory.CreateDirectory(_temporaryRoot);
         string logPath = Path.Combine(_temporaryRoot, "DeskBox.log");

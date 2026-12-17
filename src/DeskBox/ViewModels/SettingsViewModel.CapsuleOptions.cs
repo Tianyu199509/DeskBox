@@ -7,230 +7,68 @@ namespace DeskBox.ViewModels;
 
 public partial class SettingsViewModel
 {
-    // Batch 44: the capsule family's XAML binding surface (behavior, geometry,
-    // content/privacy, arrangement, bar placement/direction/spacing, animation
-    // presets, hover-response derived view state, delay sliders and the
-    // override-list gates) lives on the capsule editor; this shell keeps the
-    // widget/group override state machine (counts, projections, resets) and
-    // pushes the projection into the editor after every real change.
-
     public int CapsuleCustomWidthCount =>
-        _settingsService.Settings.Widgets.Count(widget => widget.CompactWidth is not null) +
-        _settingsService.Settings.WidgetGroups.Count(group => group.CompactWidth is not null);
+        CapsuleOverrideState.Enumerate(_settingsService.Settings).Count(state => state.Width.HasValue);
 
-    public int CapsuleOverrideWidgetCount => _settingsService.Settings.Widgets.Count(HasCapsuleOverride);
+    public int CapsuleOverrideWidgetCount => CapsuleOverrideState.Enumerate(_settingsService.Settings).Count();
 
-    public bool HasCapsuleOverrides => CapsuleOverrideWidgetCount > 0;
+    public bool HasCapsuleOverrides => CapsuleOverrideState.Enumerate(_settingsService.Settings).Any();
 
-    public bool HasSmartCapsuleCollapseOverride =>
-        _settingsService.Settings.Widgets.Any(widget =>
-            WidgetCollapseBehaviorNames.GetOverride(widget) == WidgetCollapseBehavior.Smart) ||
-        _settingsService.Settings.WidgetGroups.Any(group =>
-            WidgetCollapseBehaviorNames.Normalize(
-                group.CollapseBehavior,
-                WidgetCollapseBehavior.System,
-                allowSystem: true) == WidgetCollapseBehavior.Smart);
+    public bool HasSmartCapsuleCollapseOverride => CapsuleOverrideState.Enumerate(_settingsService.Settings)
+        .Any(state => state.Behavior == WidgetCollapseBehavior.Smart);
+
+    // Both hosts execute the command against the authoritative graph. The
+    // SettingsChanged notification refreshes this projection on success.
+    [RelayCommand]
+    private Task ResetCapsuleBehaviorOverridesAsync() =>
+        ResetOverridesAsync(new(CapsuleOverrideResetScope.BehaviorOnly));
 
     [RelayCommand]
-    private void ResetCapsuleBehaviorOverrides()
-    {
-        int changed = 0;
-        foreach (var widget in _settingsService.Settings.Widgets)
-        {
-            if (widget.Metadata?.Remove(WidgetCollapseBehaviorNames.MetadataKey) == true)
-            {
-                changed++;
-            }
-        }
-        foreach (WidgetGroupConfig group in _settingsService.Settings.WidgetGroups)
-        {
-            if (!string.Equals(
-                    group.CollapseBehavior,
-                    WidgetCollapseBehaviorNames.System,
-                    StringComparison.Ordinal))
-            {
-                group.CollapseBehavior = WidgetCollapseBehaviorNames.System;
-                changed++;
-            }
-        }
-
-        if (changed > 0)
-        {
-            _settingsService.SaveDebounced();
-            NotifyCapsuleOverridePropertiesChanged();
-            _ = _widgetActions.ResetCapsuleOverrides(new CapsuleOverrideReset(
-                CapsuleOverrideResetScope.BehaviorOnly));
-        }
-    }
-
-    // ResetCapsuleGeometryOverrides removed (deep review R13-2, D8 debt
-    // census): zero XAML bindings, zero callers, and unlike its three
-    // siblings it never sent the layout-write command — a host-side call
-    // would have silently written nothing but the local mirror (the
-    // authoritative layout domain is preserved away from host commits).
-    // Reviving this needs a Geometry scope on CapsuleOverrideReset plus
-    // the command pair.
-
-    public void ResetCapsuleOverridesForWidget(string widgetId)
-    {
-        var widget = _settingsService.Settings.Widgets.FirstOrDefault(candidate =>
-            string.Equals(candidate.Id, widgetId, StringComparison.Ordinal));
-        if (widget is null)
-        {
-            return;
-        }
-
-        bool changed = ClearCapsuleOverrides(widget);
-        WidgetGroupConfig? group = WidgetGroupSettings.FindByMember(
-            _settingsService.Settings,
-            widgetId);
-        if (group is not null)
-        {
-            foreach (WidgetConfig member in _settingsService.Settings.Widgets.Where(candidate =>
-                         group.MemberIds.Contains(candidate.Id, StringComparer.Ordinal)))
-            {
-                changed |= ClearCapsuleOverrides(member);
-            }
-            changed |= ClearCapsuleOverrides(group);
-        }
-
-        if (!changed)
-        {
-            return;
-        }
-
-        _settingsService.SaveDebounced();
-        NotifyCapsuleOverridePropertiesChanged();
-        _ = _widgetActions.ResetCapsuleOverrides(new CapsuleOverrideReset(
-            CapsuleOverrideResetScope.WidgetAndGroup,
-            widgetId));
-    }
+    private Task ResetCapsuleWidthOverridesAsync() =>
+        ResetOverridesAsync(new(CapsuleOverrideResetScope.WidthsOnly));
 
     [RelayCommand]
-    private void ResetAllCapsuleOverrides()
+    private Task ResetAllCapsuleOverridesAsync() =>
+        ResetOverridesAsync(new(CapsuleOverrideResetScope.All));
+
+    public void ResetCapsuleOverridesForWidget(string widgetId) =>
+        _ = ResetOverridesAsync(new(CapsuleOverrideResetScope.WidgetAndGroup, widgetId));
+
+    private async Task ResetOverridesAsync(CapsuleOverrideReset reset)
     {
-        bool changed = false;
-        foreach (var widget in _settingsService.Settings.Widgets)
+        try
         {
-            changed |= ClearCapsuleOverrides(widget);
+            await _widgetActions.ResetCapsuleOverrides(reset);
         }
-        foreach (WidgetGroupConfig group in _settingsService.Settings.WidgetGroups)
+        catch (OperationCanceledException)
         {
-            changed |= ClearCapsuleOverrides(group);
-        }
-
-        if (!changed)
-        {
-            return;
-        }
-
-        _settingsService.SaveDebounced();
-        NotifyCapsuleOverridePropertiesChanged();
-        _ = _widgetActions.ResetCapsuleOverrides(new CapsuleOverrideReset(
-            CapsuleOverrideResetScope.All));
-    }
-
-    private static bool HasCapsuleOverride(WidgetConfig widget) =>
-        widget.Metadata?.ContainsKey(WidgetCollapseBehaviorNames.MetadataKey) == true ||
-        widget.CompactWidth is not null ||
-        widget.CompactPlacement is not null;
-
-    private static bool ClearCapsuleOverrides(WidgetConfig widget)
-    {
-        bool changed = widget.Metadata?.Remove(WidgetCollapseBehaviorNames.MetadataKey) == true;
-        changed |= widget.Metadata?.Remove(WidgetCompactExpansionDirectionPolicy.OverrideMetadataKey) == true;
-        if (widget.CompactWidth is not null)
-        {
-            widget.CompactWidth = null;
-            changed = true;
-        }
-
-        if (widget.CompactPlacement is not null)
-        {
-            widget.CompactPlacement = null;
-            changed = true;
-        }
-
-        return changed;
-    }
-
-    [RelayCommand]
-    private void ResetCapsuleWidthOverrides()
-    {
-        int changed = 0;
-        foreach (WidgetConfig widget in _settingsService.Settings.Widgets)
-        {
-            if (widget.CompactWidth is not null)
-            {
-                widget.CompactWidth = null;
-                changed++;
-            }
-        }
-        foreach (WidgetGroupConfig group in _settingsService.Settings.WidgetGroups)
-        {
-            if (group.CompactWidth is not null)
-            {
-                group.CompactWidth = null;
-                changed++;
-            }
-        }
-
-        if (changed > 0)
-        {
-            _settingsService.SaveDebounced();
-            NotifyCapsuleOverridePropertiesChanged();
-            _ = _widgetActions.ResetCapsuleOverrides(new CapsuleOverrideReset(
-                CapsuleOverrideResetScope.WidthsOnly));
+            // The UI dispatcher has shut down. Leave the mirror untouched.
         }
     }
 
-    private static bool ClearCapsuleOverrides(WidgetGroupConfig group)
+    private CapsuleOverrideSettingsItem CreateCapsuleOverrideSettingsItem(CapsuleOverrideState state)
     {
-        bool changed = !string.Equals(
-            group.CollapseBehavior,
-            WidgetCollapseBehaviorNames.System,
-            StringComparison.Ordinal);
-        group.CollapseBehavior = WidgetCollapseBehaviorNames.System;
-        if (group.CompactWidth is not null)
-        {
-            group.CompactWidth = null;
-            changed = true;
-        }
-
-        if (group.CompactPlacement is not null)
-        {
-            group.CompactPlacement = null;
-            changed = true;
-        }
-
-        if (group.CompactExpansionDirection is not null)
-        {
-            group.CompactExpansionDirection = null;
-            changed = true;
-        }
-
-        return changed;
-    }
-
-    private CapsuleOverrideSettingsItem CreateCapsuleOverrideSettingsItem(WidgetConfig widget)
-    {
-        var details = new List<string>(3);
-        if (widget.Metadata is not null &&
-            widget.Metadata.TryGetValue(WidgetCollapseBehaviorNames.MetadataKey, out string? behavior))
+        WidgetConfig widget = state.Widget;
+        var details = new List<string>(4);
+        if (state.Behavior != WidgetCollapseBehavior.System)
         {
             details.Add(_localizationService.Format(
                 "Settings.Capsule.Overrides.Item.Behavior",
-                GetWidgetCollapseBehaviorDisplayName(behavior)));
+                GetWidgetCollapseBehaviorDisplayName(WidgetCollapseBehaviorNames.ToSettingValue(state.Behavior))));
         }
 
-        if (widget.CompactWidth is { } width)
+        if (state.DirectionLabelKey is { } directionKey)
         {
-            details.Add(_localizationService.Format(
-                "Settings.Capsule.Overrides.Item.Width",
-                Math.Round(width)));
+            details.Add(_localizationService.T("Settings.Capsule.ExpansionDirection.Title") +
+                " · " + _localizationService.T(directionKey));
         }
 
-        if (widget.CompactPlacement is not null)
+        if (state.Width is { } width)
+        {
+            details.Add(_localizationService.Format("Settings.Capsule.Overrides.Item.Width", Math.Round(width)));
+        }
+
+        if (state.HasPlacement)
         {
             details.Add(_localizationService.T("Settings.Capsule.Overrides.Item.Position"));
         }
@@ -275,17 +113,22 @@ public partial class SettingsViewModel
     /// </summary>
     private void NotifyCapsuleOverridePropertiesChanged()
     {
+        var items = new List<CapsuleOverrideSettingsItem>();
+        bool hasWidths = false;
+        bool hasSmart = false;
+        foreach (var state in CapsuleOverrideState.Enumerate(_settingsService.Settings))
+        {
+            items.Add(CreateCapsuleOverrideSettingsItem(state));
+            hasWidths |= state.Width is not null;
+            hasSmart |= state.Behavior == WidgetCollapseBehavior.Smart;
+        }
+
         _capsuleSettings.UpdateOverridePresentation(
-            _settingsService.Settings.Widgets
-                .Where(HasCapsuleOverride)
-                .Select(CreateCapsuleOverrideSettingsItem)
-                .ToArray(),
-            HasCapsuleOverrides,
-            _localizationService.Format(
-                "Settings.Capsule.Overrides.Summary",
-                CapsuleOverrideWidgetCount),
-            CapsuleCustomWidthCount > 0,
-            HasSmartCapsuleCollapseOverride);
+            items,
+            items.Count > 0,
+            _localizationService.Format("Settings.Capsule.Overrides.Summary", items.Count),
+            hasWidths,
+            hasSmart);
         ResetCapsuleBehaviorOverridesCommand.NotifyCanExecuteChanged();
         ResetCapsuleWidthOverridesCommand.NotifyCanExecuteChanged();
         ResetAllCapsuleOverridesCommand.NotifyCanExecuteChanged();

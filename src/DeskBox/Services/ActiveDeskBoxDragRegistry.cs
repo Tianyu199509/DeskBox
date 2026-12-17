@@ -25,8 +25,7 @@ internal static class ActiveDeskBoxDragRegistry
         bool fromStackPopover,
         DateTime registeredAtUtc,
         string? sourceStackKey = null,
-        string? stackReorderKey = null,
-        bool isNativeShellDrag = false)
+        string? stackReorderKey = null)
     {
         public string SessionId { get; } = sessionId;
         public string WidgetId { get; } = widgetId;
@@ -35,7 +34,6 @@ internal static class ActiveDeskBoxDragRegistry
         public DateTime RegisteredAtUtc { get; } = registeredAtUtc;
         public string? SourceStackKey { get; } = sourceStackKey;
         public string? StackReorderKey { get; } = stackReorderKey;
-        public bool IsNativeShellDrag { get; } = isNativeShellDrag;
         public string? ClaimedByTargetWidgetId { get; set; }
     }
 
@@ -44,8 +42,7 @@ internal static class ActiveDeskBoxDragRegistry
         string WidgetId,
         bool FromStackPopover,
         string? SourceStackKey,
-        string? StackReorderKey,
-        bool IsNativeShellDrag);
+        string? StackReorderKey);
 
     internal static void Begin(
         string sessionId,
@@ -55,8 +52,7 @@ internal static class ActiveDeskBoxDragRegistry
         DateTime? utcNow = null,
         IReadOnlyCollection<string>? physicalPaths = null,
         string? sourceStackKey = null,
-        string? stackReorderKey = null,
-        bool isNativeShellDrag = false)
+        string? stackReorderKey = null)
     {
         var normalized = paths
             .Where(path => !string.IsNullOrWhiteSpace(path))
@@ -104,8 +100,7 @@ internal static class ActiveDeskBoxDragRegistry
                 fromStackPopover,
                 now,
                 sourceStackKey,
-                stackReorderKey,
-                isNativeShellDrag));
+                stackReorderKey));
         }
     }
 
@@ -138,7 +133,7 @@ internal static class ActiveDeskBoxDragRegistry
     /// <summary>
     /// Synchronously marks an in-flight DeskBox drag session as claimed by a
     /// DeskBox <c>IDropTarget</c> (main widget surface or stack popover) while
-    /// <c>SHDoDragDrop</c> is still on the stack, so the source completion frame
+    /// the drag is still active, so the source completion frame
     /// does not treat the drop as an external Explorer/third-party transfer.
     /// </summary>
     internal static void MarkClaimedByDeskBoxDropTarget(
@@ -194,54 +189,6 @@ internal static class ActiveDeskBoxDragRegistry
                     entry => now - entry.RegisteredAtUtc > EntryLifetime);
                 return Active.Count > 0;
             }
-        }
-    }
-
-    internal static bool HasActiveNativeShellDrag
-    {
-        get
-        {
-            DateTime now = DateTime.UtcNow;
-            lock (Gate)
-            {
-                Active.RemoveAll(
-                    entry => now - entry.RegisteredAtUtc > EntryLifetime);
-                for (int i = 0; i < Active.Count; i++)
-                {
-                    if (Active[i].IsNativeShellDrag)
-                    {
-                        return true;
-                    }
-                }
-
-                return false;
-            }
-        }
-    }
-
-    internal static bool IsActiveNativeShellDragFromWidget(string? widgetId)
-    {
-        if (string.IsNullOrWhiteSpace(widgetId))
-        {
-            return false;
-        }
-
-        DateTime now = DateTime.UtcNow;
-        lock (Gate)
-        {
-            Active.RemoveAll(
-                entry => now - entry.RegisteredAtUtc > EntryLifetime);
-            for (int i = 0; i < Active.Count; i++)
-            {
-                Entry entry = Active[i];
-                if (entry.IsNativeShellDrag &&
-                    string.Equals(entry.WidgetId, widgetId, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
-
-            return false;
         }
     }
 
@@ -351,8 +298,7 @@ internal static class ActiveDeskBoxDragRegistry
                         entry.WidgetId,
                         entry.FromStackPopover,
                         entry.SourceStackKey,
-                        entry.StackReorderKey,
-                        entry.IsNativeShellDrag);
+                        entry.StackReorderKey);
                     return true;
                 }
             }

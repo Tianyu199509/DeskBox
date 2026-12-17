@@ -173,6 +173,12 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
     internal bool IsPointWithinListPrimaryContent(
         Windows.Foundation.Point point)
     {
+        // Details columns belong to the file. Plain list rows retain Explorer's
+        // background hit zone to the right of the name.
+        if (LayoutContext?.DisplayMode == ExplorerView.Details)
+        {
+            return true;
+        }
         if (_listIconHost is not { } iconHost ||
             _listTextHost is not { } textHost)
         {

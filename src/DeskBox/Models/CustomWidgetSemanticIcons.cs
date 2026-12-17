@@ -122,6 +122,9 @@ public static class CustomWidgetSemanticIcons
 
             // Check, status & alerts
             ["check"] = "\uE73E",
+            ["checkmark"] = "\uE73E",
+            ["accept"] = "\uE73E",
+            ["confirm"] = "\uE73E",
             ["done"] = "\uE73E",
             ["check-circle"] = "\uE73E",
             ["checkbox"] = "\uE73A",

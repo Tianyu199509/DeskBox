@@ -130,7 +130,7 @@ public sealed class DirectStartupServiceTests
     }
 
     [Fact]
-    public void Migration_UpgradesActiveStandardRunToScheduledTaskAndRemovesOldRun()
+    public void Migration_ExplicitFastUpgradesActiveStandardRunAndRemovesOldRun()
     {
         var backend = new FakeTaskBackend();
         var run = new FakeRunEntryStore
@@ -138,7 +138,7 @@ public sealed class DirectStartupServiceTests
             Value = $"\"{ExecutablePath}\" --startup --startup-source=run",
             BeforeDelete = () => Assert.NotNull(backend.Registration)
         };
-        var service = CreateService(backend, run, preference: StartupMode.Standard);
+        var service = CreateService(backend, run, preference: StartupMode.Standard, choice: StartupPreference.Fast);
         service.TryMigrateLegacyRegistration();
         Assert.Equal(1, backend.RegisterCount);
         Assert.NotNull(backend.Registration);
@@ -153,7 +153,7 @@ public sealed class DirectStartupServiceTests
         var backend = new FakeTaskBackend { RegisterResult = false };
         string command = $"\"{ExecutablePath}\" --startup --startup-source=run";
         var run = new FakeRunEntryStore { Value = command };
-        var service = CreateService(backend, run, preference: StartupMode.Standard);
+        var service = CreateService(backend, run, preference: StartupMode.Standard, choice: StartupPreference.Fast);
         service.TryMigrateLegacyRegistration();
         Assert.True(DirectStartupService.IsCommandOwnedBy(run.Value, ExecutablePath));
         Assert.Equal(StartupMode.Standard, service.Mode);
@@ -161,6 +161,92 @@ public sealed class DirectStartupServiceTests
         Assert.Equal(0, run.DeleteCount);
         Assert.Equal(0, run.WriteCount);
         Assert.True(service.IsEnabled());
+    }
+
+    [Theory]
+    [InlineData("--startup")]
+    [InlineData("--startup --startup-source=run")]
+    public void Automatic_PreservesHealthyLegacyRunDespiteOldModeMirror(string arguments)
+    {
+        string command = $"\"{ExecutablePath}\" {arguments}";
+        var backend = new FakeTaskBackend();
+        var run = new FakeRunEntryStore { Value = command };
+        var service = CreateService(backend, run);
+        service.TryMigrateLegacyRegistration();
+        Assert.Equal(0, backend.RegisterCount);
+        Assert.Equal(0, run.WriteCount);
+        Assert.Equal(command, run.Value);
+        Assert.Equal(StartupMode.Standard, service.GetStatus().EffectiveMode);
+        Assert.False(service.GetStatus().UsedFallback);
+    }
+
+    [Fact]
+    public void ChoiceWhileOff_PersistsWithoutEnabling_AndSurvivesReconciliation()
+    {
+        var backend = new FakeTaskBackend();
+        var run = new FakeRunEntryStore();
+        StartupPreference saved = StartupPreference.Automatic;
+        var service = new DirectStartupService(backend, run, () => ExecutablePath,
+            logger: _ => { }, runEntryApprovedProvider: () => true,
+            preferenceProvider: () => saved, preferenceWriter: value => saved = value);
+        Assert.Equal(StartupRegistrationState.NotRegistered, service.ChangePreference(StartupPreference.Compatible).State);
+        Assert.Equal(StartupPreference.Compatible, saved);
+        Assert.Null(run.Value);
+        Assert.Null(backend.Registration);
+        Assert.True(service.Enable().IsEnabled);
+        CreateService(backend, run, choice: saved).TryMigrateLegacyRegistration();
+        Assert.NotNull(run.Value);
+        Assert.Equal(0, backend.RegisterCount);
+        Assert.True(service.ChangePreference(StartupPreference.Fast).IsEnabled);
+        Assert.Null(run.Value);
+        Assert.NotNull(backend.Registration);
+        Assert.Equal(StartupPreference.Fast, saved);
+        Assert.True(service.ChangePreference(StartupPreference.Compatible).IsEnabled);
+        Assert.Null(backend.Registration);
+        Assert.NotNull(run.Value);
+        Assert.False(service.GetStatus().UsedFallback);
+    }
+
+    [Fact]
+    public void Compatible_FailedSwitchLeavesPreferredTaskAndPreference()
+    {
+        var backend = new FakeTaskBackend { Registration = CreatePreferredRegistration(ExecutablePath), DeleteResult = false };
+        var run = new FakeRunEntryStore();
+        var service = CreateService(backend, run);
+        var result = service.ChangePreference(StartupPreference.Compatible);
+        Assert.Equal(StartupRegistrationState.BlockedOrFailed, result.State);
+        Assert.Equal(StartupPreference.Automatic, service.GetStatus().Preference);
+        Assert.NotNull(backend.Registration);
+        Assert.Null(run.Value);
+    }
+
+    [Fact]
+    public void Fast_RegistrationFailureKeepsPreviousRunAndPreference()
+    {
+        var backend = new FakeTaskBackend { RegisterResult = false };
+        string old = $"\"{ExecutablePath}\" --startup";
+        var run = new FakeRunEntryStore { Value = old };
+        var service = CreateService(backend, run);
+        Assert.Equal(StartupRegistrationState.BlockedOrFailed, service.ChangePreference(StartupPreference.Fast).State);
+        Assert.Equal(StartupPreference.Automatic, service.GetStatus().Preference);
+        Assert.Equal(old, run.Value);
+        Assert.Equal(0, run.WriteCount);
+    }
+
+    [Fact]
+    public void PreferenceCannotBypassDisabledTaskOrRun()
+    {
+        var backend = new FakeTaskBackend { Registration = CreatePreferredRegistration(ExecutablePath) with { Enabled = false } };
+        var run = new FakeRunEntryStore();
+        var service = CreateService(backend, run);
+        Assert.Equal(StartupRegistrationState.DisabledByTaskScheduler,
+            service.ChangePreference(StartupPreference.Compatible).State);
+        Assert.Null(run.Value);
+        backend.Registration = null;
+        run.Value = $"\"{ExecutablePath}\" --startup";
+        Assert.Equal(StartupRegistrationState.DisabledByUser,
+            CreateService(backend, run, runEntryApproved: false).ChangePreference(StartupPreference.Fast).State);
+        Assert.Null(backend.Registration);
     }
 
     [Fact]
@@ -238,7 +324,7 @@ public sealed class DirectStartupServiceTests
     }
 
     [Fact]
-    public void Enable_RemovesOwnedRunOnlyAfterTaskRegistration()
+    public void FastSwitch_RemovesOwnedRunOnlyAfterTaskRegistration()
     {
         var backend = new FakeTaskBackend();
         var run = new FakeRunEntryStore
@@ -246,13 +332,13 @@ public sealed class DirectStartupServiceTests
             Value = $"\"{ExecutablePath}\" --startup",
             BeforeDelete = () => Assert.NotNull(backend.Registration)
         };
-        Assert.True(CreateService(backend, run).Enable().IsEnabled);
+        Assert.True(CreateService(backend, run).ChangePreference(StartupPreference.Fast).IsEnabled);
         Assert.Null(run.Value);
         Assert.Equal(0, backend.DeleteCount);
     }
 
     [Fact]
-    public void Enable_RunCleanupFailureRollsBackTaskAndPreservesRun()
+    public void FastSwitch_RunCleanupFailureRollsBackTaskAndPreservesRun()
     {
         var backend = new FakeTaskBackend();
         var run = new FakeRunEntryStore
@@ -260,7 +346,7 @@ public sealed class DirectStartupServiceTests
             Value = $"\"{ExecutablePath}\" --startup",
             FailDelete = true
         };
-        StartupOperationResult result = CreateService(backend, run).Enable();
+        StartupOperationResult result = CreateService(backend, run).ChangePreference(StartupPreference.Fast);
         Assert.Equal(StartupRegistrationState.BlockedOrFailed, result.State);
         Assert.NotNull(run.Value);
         Assert.Null(backend.Registration);
@@ -268,7 +354,7 @@ public sealed class DirectStartupServiceTests
     }
 
     [Fact]
-    public void Enable_SilentlyIgnoredRunRemovalDoesNotReportSuccess()
+    public void FastSwitch_SilentlyIgnoredRunRemovalDoesNotReportSuccess()
     {
         var backend = new FakeTaskBackend();
         var run = new FakeRunEntryStore
@@ -277,7 +363,7 @@ public sealed class DirectStartupServiceTests
             IgnoreDelete = true
         };
         Assert.Equal(StartupRegistrationState.BlockedOrFailed,
-            CreateService(backend, run).Enable().State);
+            CreateService(backend, run).ChangePreference(StartupPreference.Fast).State);
         Assert.NotNull(run.Value);
         Assert.Null(backend.Registration);
     }
@@ -318,6 +404,176 @@ public sealed class DirectStartupServiceTests
         Assert.True(CreateService(backend, run).Enable().IsEnabled);
         Assert.NotNull(backend.Registration);
         Assert.Null(run.Value);
+    }
+
+    private static string MissingDeskBox() =>
+        Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "DeskBox.exe");
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Migration_RebindsMissingDeskBoxOnly(bool useTask)
+    {
+        string old = MissingDeskBox();
+        var backend = new FakeTaskBackend { Registration = useTask ? CreatePreferredRegistration(old) : null };
+        var run = new FakeRunEntryStore { Value = useTask ? null : $"\"{old}\" --startup" };
+        var service = CreateService(backend, run);
+        service.TryMigrateLegacyRegistration();
+        service.TryMigrateLegacyRegistration();
+        Assert.Equal(ExecutablePath, backend.Registration?.ExecutablePath);
+        Assert.Null(run.Value);
+        Assert.Equal(1, backend.RegisterCount);
+        Assert.Equal(StartupRegistrationState.Enabled, service.GetState());
+    }
+
+    [Fact]
+    public void Migration_MissingTaskDoesNotOverrideSavedOptOut()
+    {
+        var previous = CreatePreferredRegistration(MissingDeskBox());
+        var backend = new FakeTaskBackend { Registration = previous };
+        var service = new DirectStartupService(backend, new FakeRunEntryStore(), () => ExecutablePath,
+            logger: _ => { }, savedPreference: () => false);
+        service.TryMigrateLegacyRegistration();
+        Assert.Same(previous, backend.Registration);
+        Assert.Equal(0, backend.RegisterCount);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Migration_OrphanedUserShortcutHonorsApproval(bool approved)
+    {
+        string link = Path.GetTempFileName();
+        string old = MissingDeskBox();
+        try
+        {
+            var backend = new FakeTaskBackend();
+            var service = new DirectStartupService(backend, new FakeRunEntryStore(), () => ExecutablePath,
+                legacyShortcutPath: link, shortcutTargetReader: _ => old, shortcutDelete: File.Delete,
+                logger: _ => { }, runEntryApprovedProvider: () => true, shortcutApprovedProvider: () => approved);
+            service.TryMigrateLegacyRegistration();
+            Assert.Equal(!approved, File.Exists(link));
+            Assert.Equal(approved ? StartupRegistrationState.Enabled : StartupRegistrationState.DisabledByUser,
+                service.GetState());
+        }
+        finally { File.Delete(link); }
+    }
+
+    [Fact]
+    public void Migration_CleanPreferredTaskStillRemovesDeadRun()
+    {
+        var backend = new FakeTaskBackend { Registration = CreatePreferredRegistration(ExecutablePath) };
+        var run = new FakeRunEntryStore { Value = $"\"{MissingDeskBox()}\" --startup" };
+        CreateService(backend, run).TryMigrateLegacyRegistration();
+        Assert.Null(run.Value);
+        Assert.Equal(0, backend.RegisterCount);
+        Assert.Equal(0, backend.DeleteCount);
+    }
+
+    [Fact]
+    public void Migration_DisabledOrphanedLegacyTaskNeverOptsIn()
+    {
+        var legacy = CreatePreferredRegistration(MissingDeskBox()) with
+        {
+            Enabled = false, TaskName = DirectStartupTaskBackend.LegacyTaskName
+        };
+        var backend = new FakeTaskBackend { Registration = legacy, LegacyTwinPresent = true };
+        var run = new FakeRunEntryStore { Value = $"\"{ExecutablePath}\" --startup" };
+        var service = CreateService(backend, run);
+        service.TryMigrateLegacyRegistration();
+        Assert.Equal(StartupRegistrationState.DisabledByTaskScheduler, service.GetState());
+        Assert.Same(legacy, backend.Registration);
+        Assert.Null(run.Value);
+        Assert.Equal(0, backend.RegisterCount);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Migration_RemovesOnlyTheEnabledTwin(bool sidEnabled)
+    {
+        var backend = new FakeTaskBackend
+        {
+            Registration = CreatePreferredRegistration(ExecutablePath) with { Enabled = sidEnabled },
+            Legacy = CreatePreferredRegistration(ExecutablePath) with
+            {
+                TaskName = DirectStartupTaskBackend.LegacyTaskName, Enabled = !sidEnabled
+            }
+        };
+        var service = CreateService(backend, new FakeRunEntryStore());
+        service.TryMigrateLegacyRegistration();
+        Assert.False(backend.Registration!.Enabled);
+        Assert.NotEqual(true, backend.Legacy?.Enabled);
+        Assert.Equal(0, backend.RegisterCount);
+        Assert.Equal(StartupRegistrationState.DisabledByTaskScheduler, service.GetState());
+    }
+
+    [Fact]
+    public void Migration_StaleDisabledRunPreservesWindowsDecision()
+    {
+        var backend = new FakeTaskBackend { Registration = CreatePreferredRegistration(ExecutablePath) };
+        string oldRun = $"\"{MissingDeskBox()}\" --startup";
+        var run = new FakeRunEntryStore { Value = oldRun };
+        var service = CreateService(backend, run, runEntryApproved: false);
+        service.TryMigrateLegacyRegistration();
+        Assert.Equal(StartupRegistrationState.DisabledByUser, service.GetState());
+        Assert.Equal(oldRun, run.Value);
+        Assert.Null(backend.Registration);
+        Assert.Equal(0, backend.RegisterCount);
+    }
+
+    [Theory]
+    [InlineData(@"C:\missing-other-application\something.exe")]
+    [InlineData(@"\\offline\share\DeskBox.exe")]
+    [InlineData("DeskBox.exe")]
+    public void Migration_DoesNotAdoptAmbiguousTargets(string target)
+    {
+        var backend = new FakeTaskBackend { Registration = CreatePreferredRegistration(target) };
+        var service = CreateService(backend, new FakeRunEntryStore());
+        service.TryMigrateLegacyRegistration();
+        Assert.False(service.GetStatus().CanSwitchInstallation);
+        Assert.False(service.SwitchInstallation(target).IsEnabled);
+        Assert.False(service.Enable().IsEnabled);
+        Assert.Equal(0, backend.RegisterCount);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void LiveInstallationSwitch_RequiresExactConfirmation(bool oldTask, bool mixed)
+    {
+        string old = MissingDeskBox();
+        Directory.CreateDirectory(Path.GetDirectoryName(old)!);
+        try
+        {
+            File.WriteAllText(old, "fixture");
+            var backend = new FakeTaskBackend
+            {
+                Registration = oldTask ? CreatePreferredRegistration(old) : CreatePreferredRegistration(ExecutablePath)
+            };
+            string? command = !mixed ? null : $"\"{(oldTask ? ExecutablePath : old)}\" --startup";
+            var run = new FakeRunEntryStore { Value = command };
+            var service = CreateService(backend, run);
+            service.TryMigrateLegacyRegistration();
+            StartupOperationResult status = service.GetStatus();
+            Assert.Equal(mixed, status.IsEnabled);
+            Assert.Equal(old, status.ConflictingExecutable);
+            Assert.True(status.CanSwitchInstallation);
+            Assert.Equal(StartupRegistrationState.PathMismatch, service.Enable().State);
+            Assert.False(service.SwitchInstallation(MissingDeskBox()).IsEnabled);
+            Assert.Equal(command, run.Value);
+            Assert.Equal(0, backend.RegisterCount);
+            Assert.True(service.SwitchInstallation(old).IsEnabled);
+            Assert.Null(run.Value);
+            Assert.Equal(ExecutablePath, backend.Registration?.ExecutablePath);
+            Assert.Null(service.GetStatus().ConflictingExecutable);
+        }
+        finally
+        {
+            File.Delete(old);
+            Directory.Delete(Path.GetDirectoryName(old)!);
+        }
     }
 
     [Fact]
@@ -483,6 +739,18 @@ public sealed class DirectStartupServiceTests
     }
 
     [Fact]
+    public void Enable_StaleWindowsOptOutCannotBeBypassedByAvailableTaskScheduler()
+    {
+        var backend = new FakeTaskBackend();
+        var run = new FakeRunEntryStore();
+        var service = CreateService(backend, run, runEntryApproved: false);
+        Assert.Equal(StartupRegistrationState.DisabledByUser, service.Enable().State);
+        Assert.Equal(0, backend.RegisterCount);
+        Assert.True(DirectStartupService.IsCommandOwnedBy(run.Value, ExecutablePath));
+        Assert.Equal(StartupRegistrationState.DisabledByUser, service.GetState());
+    }
+
+    [Fact]
     public void Enable_DoesNotBypassWindowsRunOptOut()
     {
         var backend = new FakeTaskBackend();
@@ -534,7 +802,8 @@ public sealed class DirectStartupServiceTests
         IDirectStartupRunEntryStore runStore,
         bool runEntryApproved = true,
         Action<string>? logger = null,
-        StartupMode? preference = StartupMode.ScheduledTask) =>
+        StartupMode? preference = StartupMode.ScheduledTask,
+        StartupPreference choice = StartupPreference.Automatic) =>
         new(
             taskBackend,
             runStore,
@@ -542,7 +811,8 @@ public sealed class DirectStartupServiceTests
             logger: logger ?? (_ => { }),
             runEntryApprovedProvider: () => runEntryApproved,
             modeProvider: () => preference,
-            modeWriter: mode => preference = mode);
+            modeWriter: mode => preference = mode,
+            preferenceProvider: () => choice);
 
     private static DirectStartupTaskRegistration CreatePreferredRegistration(
         string executablePath) =>
@@ -586,6 +856,18 @@ public sealed class DirectStartupServiceTests
         public DirectStartupTaskRegistration? Read() => Registration;
 
         public bool HasCurrentUserLegacyTask(string executablePath) => LegacyTwinPresent;
+
+        public DirectStartupTaskRegistration? Legacy { get; set; }
+        public DirectStartupTaskRegistration? ReadLegacy() => Legacy ?? (LegacyTwinPresent
+            ? CreatePreferredRegistration(ExecutablePath) with { TaskName = DirectStartupTaskBackend.LegacyTaskName }
+            : null);
+
+        public bool TryDeleteEnabledTwin(DirectStartupTaskRegistration active, DirectStartupTaskRegistration disabled)
+        {
+            if (active == Legacy) Legacy = null;
+            else Registration = disabled;
+            return true;
+        }
 
         public bool IsPreferred(
             DirectStartupTaskRegistration registration,

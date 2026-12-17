@@ -173,8 +173,49 @@ public sealed partial class CustomWidgetNativeRenderer
         };
 
         if (!string.IsNullOrWhiteSpace(rawVal) && TryParseTimeSpanLoose(rawVal.Trim(), out TimeSpan ts))
-        {
             picker.SelectedTime = ts;
+
+        // The segmented WinUI picker clips whole fields when constrained by a star column.
+        // Keep its value and change notification authoritative for both presentations.
+        var compact = new Button
+        {
+            MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Stretch,
+            Padding = new Thickness(4, 4, 4, 4), Visibility = Visibility.Collapsed,
+            CornerRadius = CornerSmall
+        };
+        void DisplayTime()
+        {
+            compact.Content = picker.SelectedTime is { } time
+                ? DateTime.Today.Add(time).ToString(use12Hour ? "h:mm tt" : "HH:mm", CultureInfo.CurrentCulture)
+                : "--:--";
+        }
+        DisplayTime();
+        MarkInteractiveElement(compact);
+        compact.Click += (_, _) =>
+        {
+            if (_isNodeSelectionEnabled) return;
+            var flyout = new TimePickerFlyout
+            {
+                ClockIdentifier = picker.ClockIdentifier,
+                MinuteIncrement = picker.MinuteIncrement,
+                Time = picker.SelectedTime ?? DateTime.Now.TimeOfDay
+            };
+            flyout.TimePicked += (_, args) => picker.SelectedTime = args.NewTime;
+            flyout.ShowAt(compact);
+        };
+        var pair = new Grid();
+        pair.Children.Add(picker);
+        pair.Children.Add(compact);
+        var adaptive = new CustomWidgetBreakpointPanel(pair, use12Hour ? 238 : 186, narrow =>
+        {
+            compact.Visibility = narrow ? Visibility.Visible : Visibility.Collapsed;
+            picker.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+        });
+        string label = CustomWidgetExpressionEvaluator.Interpolate(spec.Title, ctx).Trim();
+        if (label.Length > 0)
+        {
+            AutomationProperties.SetName(picker, label);
+            AutomationProperties.SetName(compact, label);
         }
 
         picker.GotFocus += (_, _) => BeginInteractiveSession(picker);
@@ -186,6 +227,7 @@ public sealed partial class CustomWidgetNativeRenderer
         CustomWidgetEvaluationContext capturedCtx = ctx;
         picker.SelectedTimeChanged += (_, e) => FireAndForgetSafeUi(async () =>
         {
+            DisplayTime();
             if (suppress || _isNodeSelectionEnabled)
             {
                 return;
@@ -198,7 +240,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 string formatted = e.NewTime.HasValue
                     ? $"{(int)e.NewTime.Value.TotalHours:00}:{e.NewTime.Value.Minutes:00}"
                     : string.Empty;
-                CustomWidgetEvaluationContext evCtx = capturedCtx.WithEventValue(formatted);
+                CustomWidgetEvaluationContext evCtx = capturedCtx.WithControlValue(spec.Type, formatted);
                 if (!string.IsNullOrWhiteSpace(bindKey))
                 {
                     await _viewModel.ExecuteActionsAsync(
@@ -237,6 +279,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 try
                 {
                     picker.SelectedTime = nextTime;
+                    DisplayTime();
                 }
                 finally
                 {
@@ -245,7 +288,7 @@ public sealed partial class CustomWidgetNativeRenderer
             }
         });
 
-        return WrapOptionalInputHeader(picker, spec, ctx);
+        return WrapOptionalInputHeader(adaptive, spec, ctx);
     }
 
     private static bool TryParseTimeSpanLoose(string raw, out TimeSpan result)
@@ -254,7 +297,7 @@ public sealed partial class CustomWidgetNativeRenderer
         {
             return true;
         }
-        return TimeSpan.TryParse(raw, CultureInfo.InvariantCulture, out result);
+        return TimeSpan.TryParse(raw, CultureInfo.InvariantCulture, out result) && result >= TimeSpan.Zero && result < TimeSpan.FromDays(1);
     }
 
     // =========================================================================
@@ -952,7 +995,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 }
 
                 string formatted = val.ToString(spec.AllowHalfStar ? "0.#" : "0", CultureInfo.InvariantCulture);
-                CustomWidgetEvaluationContext evCtx = capturedCtx.WithEventValue(formatted);
+                CustomWidgetEvaluationContext evCtx = capturedCtx.WithControlValue(spec.Type, formatted);
                 if (!string.IsNullOrWhiteSpace(bindKey))
                 {
                     await _viewModel.ExecuteActionsAsync(

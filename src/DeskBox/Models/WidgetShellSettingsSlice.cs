@@ -14,7 +14,7 @@ public sealed class WidgetShellSettingsSlice
     /// <summary>
     /// Background opacity for widget windows (0.0 - 1.0).
     /// </summary>
-    public double WidgetOpacity { get; set; } = 0.80;
+    public double WidgetOpacity { get; set; } = Contracts.WidgetMaterialKinds.DefaultOpacity;
 
     /// <summary>
     /// Material type for widget window backdrops.
@@ -25,6 +25,9 @@ public sealed class WidgetShellSettingsSlice
 
     /// <summary>Independent tint strength for native widget backdrop materials.</summary>
     public double WidgetMaterialIntensity { get; set; } = 0.65;
+
+    /// <summary>Null selects automatic wallpaper fallback on this device.</summary>
+    public string? WidgetMicaSource { get; set; }
 
     /// <summary>
     /// Foreground palette used by widget text and monochrome controls.
@@ -214,6 +217,15 @@ public sealed class WidgetShellSettingsSlice
     /// </summary>
     public string WidgetTitleIconMode { get; set; } = "Color";
 
+    // Logical sizes. Zero keeps the original content-dependent sizing.
+    public string WidgetTitleAlignment { get; set; } = "Left";
+    public double WidgetTitleFontSize { get; set; } = 0;
+    public double WidgetTitleOpacity { get; set; } = 1;
+    public double WidgetCompactHeight { get; set; } = 0;
+    public bool WidgetCompactHeightIsCustom { get; set; } = false;
+    public double WidgetCompactCustomHeight { get; set; } = 0;
+    public bool FileGridSnapEnabled { get; set; } = false;
+
     /// <summary>
     /// Whether to show action buttons on widget hover.
     /// </summary>
@@ -232,7 +244,7 @@ public sealed class WidgetShellSettingsSlice
     public bool ResizeSnapEnabled { get; set; } = true;
 
     /// <summary>
-    /// Desired gap, in effective pixels, between adjacent snapped widgets.
+    /// Desired gap, in effective pixels, between widgets and at work area edges.
     /// </summary>
     public double WidgetSnapSpacing { get; set; } = 5;
 

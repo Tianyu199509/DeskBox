@@ -15,6 +15,7 @@ public partial class WidgetViewModel
         WindowsCompatibilityService.MinSystemTextScaleFactor;
     private double _iconCellWidth;
     private double _iconCellHeight;
+    private bool _folderUnavailable;
 
     /// <summary>
     /// Uniform slot dimensions consumed by the main ItemsWrapGrid. They
@@ -65,65 +66,47 @@ public partial class WidgetViewModel
         ModeDescription = isManagedStorage
             ? _localizationService.T("Widget.Mode.ManagedDescription")
             : _localizationService.T("Widget.Mode.MappedDescription");
-        EmptyStateTitle = ResolveEmptyStateTitle(
-            _localizationService,
-            DragDropPermissionService.IsCurrentProcessElevatedAboveShellCached());
+        UpdateFolderEmptyTitle();
         OnPropertyChanged(nameof(SortModeLabel));
         UpdateFolderNavigationPresentation();
     }
 
+    private void UpdateFolderEmptyTitle() =>
+        EmptyStateTitle = ResolveEmptyStateTitle(
+            _localizationService,
+            DragDropPermissionService.IsCurrentProcessElevatedAboveShellCached(),
+            _folderUnavailable);
+
+    private void SetFolderUnavailable(string path, bool unavailable)
+    {
+        // A failed navigation leaves the previous directory on screen.
+        if (_folderUnavailable == unavailable || !PathsEqual(path, CurrentFolderPath))
+        {
+            return;
+        }
+
+        _folderUnavailable = unavailable;
+        UpdateFolderEmptyTitle();
+    }
+
     internal static string ResolveEmptyStateTitle(
         LocalizationService localizationService,
-        bool isElevatedAboveShell)
+        bool isElevatedAboveShell,
+        bool folderUnavailable = false)
     {
+        if (folderUnavailable)
+        {
+            return localizationService.T("Widget.Empty.FolderUnavailable");
+        }
+
         return isElevatedAboveShell
             ? localizationService.T("Widget.Empty.ElevatedWarning")
             : localizationService.T("Widget.Empty.FolderEmpty");
     }
 
-    private bool ShouldMoveManagedItems(
-        IEnumerable<string>? sourcePaths = null,
-        string? destinationFolderPath = null)
-    {
-        string[]? materializedSources = sourcePaths?.ToArray();
-        if (materializedSources is { Length: > 0 } &&
-            Platform.PathOriginClassifier.ClassifySources(materializedSources).IsProtectedCopyByDefault)
-        {
-            return false;
-        }
-
-        string action = _settingsService.Settings.FileWidget.ManagedDropAction;
-        if (string.Equals(
-                action,
-                SettingsService.ManagedDropActionMove,
-                StringComparison.Ordinal))
-        {
-            return true;
-        }
-
-        if (!string.Equals(
-                action,
-                SettingsService.ManagedDropActionFollowWindows,
-                StringComparison.Ordinal) ||
-            materializedSources is null ||
-            string.IsNullOrWhiteSpace(destinationFolderPath))
-        {
-            return false;
-        }
-
-        // Explorer moves within one volume and copies across volumes. If a
-        // provider exposes an unknown root, AreAllOnSameVolume deliberately
-        // returns false so the safer copy path is selected.
-        return Platform.PathOriginClassifier.AreAllOnSameVolume(
-            materializedSources,
-            destinationFolderPath);
-    }
-
     private void ApplyLayoutSettings()
     {
         var settings = _settingsService.Settings;
-        double iconSize = SettingsService.NormalizeIconSize(
-            Config.IconSizeOverride ?? settings.IconSize);
         double textSize = Math.Clamp(settings.TextSize, SettingsService.MinTextSize, SettingsService.MaxTextSize);
         double densityScale = Math.Clamp(
             settings.LayoutDensityScale,
@@ -158,7 +141,6 @@ public partial class WidgetViewModel
         IconTileHeight = iconLayout.TileHeight;
         IconCellWidth = iconLayout.CellWidth;
         IconCellHeight = iconLayout.CellHeight;
-        _iconDecodePixelWidth = iconLayout.DecodePixelWidth;
 
         double listScale = Lerp(0.68, 0.90, densityT);
         double listItemMarginY = Lerp(0, 2, verticalT);
@@ -168,7 +150,14 @@ public partial class WidgetViewModel
             Lerp(2, 9, verticalT) * listScale,
             Lerp(4, 12, horizontalT) * listScale,
             Lerp(2, 9, verticalT) * listScale);
-        ListIconSize = Math.Clamp(Math.Round(iconSize * 0.72 * listScale), 16, 32);
+        ListIconSize = DisplayMode switch
+        {
+            ExplorerView.Tiles => Math.Max(36, IconImageSize),
+            ExplorerView.Content => Math.Max(48, IconImageSize),
+            ExplorerView.Details => Math.Clamp(Math.Round(18 * listScale), 16, 26),
+            _ => Math.Clamp(Math.Round(IconImageSize * 0.72 * listScale), 16, 32)
+        };
+        _iconDecodePixelWidth = ResolveItemDecodeWidth();
         ListLabelFontSize = textSize;
     }
 
@@ -194,18 +183,23 @@ public partial class WidgetViewModel
 
     private double _iconRasterizationScale = 1;
 
+    // The same bitmap is also used by stack previews. Keep the preset as a
+    // floor, but cover the larger image host in Tiles and Content at this DPI.
+    private int ResolveItemDecodeWidth() =>
+        FileWidgetIconLayout.ResolveDecodePixelWidth(Math.Max(IconImageSize, ListIconSize), _iconRasterizationScale);
+
     internal void SetIconRasterizationScale(double scale)
     {
         if (!double.IsFinite(scale) || scale <= 0 || scale == _iconRasterizationScale) return;
         _iconRasterizationScale = scale;
-        int width = FileWidgetIconLayout.ResolveDecodePixelWidth(EffectiveIconSize, scale);
+        int width = ResolveItemDecodeWidth();
         if (width == _iconDecodePixelWidth) return;
         _iconDecodePixelWidth = width;
         if (!_isIconHydrationDormant) StartItemHydration();
     }
 
     public double EffectiveIconSize => SettingsService.NormalizeIconSize(
-        Config.IconSizeOverride ?? _settingsService.Settings.IconSize);
+        Config.IconSizeOverride ?? _settingsService.Settings.FileWidget.FileIconProfile?.IconSize ?? _settingsService.Settings.IconSize);
 
     public bool SetIconSizeOverride(double? value)
     {

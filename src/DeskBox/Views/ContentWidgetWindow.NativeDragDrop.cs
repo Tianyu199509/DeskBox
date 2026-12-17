@@ -116,8 +116,7 @@ public sealed partial class ContentWidgetWindow
 
         bool registerChildBridge = NativeDropHostBridge
             .ShouldRegisterChildBridgeDropTarget();
-        bool replaceExistingChildBridge = Services.DragDrop.OutboundDragRoutePolicy
-            .ShouldUseWin10NativeShellForProcess();
+        bool replaceExistingChildBridge = NativeDropHostBridge.ForceChildBridgeRegistration;
         foreach (IntPtr targetWindow in windows)
         {
             if (targetWindow != HWnd && !registerChildBridge)
@@ -434,14 +433,6 @@ public sealed partial class ContentWidgetWindow
                 : null;
         }
 
-        if (CurrentContent is FileWidgetContentAdapter selfFileWidget &&
-            _nativeFileDropItemTarget is null &&
-            _nativeFileDropLaunchTarget is null &&
-            ActiveDeskBoxDragRegistry.IsActiveNativeShellDragFromWidget(selfFileWidget.WidgetId))
-        {
-            return null;
-        }
-
         string? localizationKey = effect switch
         {
             NativeDropEffectPolicy.Copy => "Widget.CopyToFolder",
@@ -744,6 +735,7 @@ public sealed partial class ContentWidgetWindow
     {
         if (message == Win32Helper.WM_DROPFILES)
         {
+            var releaseIntent = NativeDropHostBridge.CaptureLegacyDropFilesForcedIntent();
             IReadOnlyList<string> paths = Win32Helper.GetDroppedFilePathsAndScreenPoint(
                 (IntPtr)wParam,
                 hWnd,
@@ -779,7 +771,7 @@ public sealed partial class ContentWidgetWindow
                 }
 
                 FileDropIntent? forcedIntent =
-                    NativeDropHostBridge.CaptureLegacyDropFilesForcedIntent(stagedAny);
+                    stagedAny ? FileDropIntent.Copy : releaseIntent;
                 uint allowedEffects = stagedAny
                     ? NativeDropEffectPolicy.Copy
                     : NativeDropEffectPolicy.Copy | NativeDropEffectPolicy.Move | NativeDropEffectPolicy.Link;
@@ -1030,7 +1022,6 @@ public sealed partial class ContentWidgetWindow
             pathHints is { Count: > 0 } hints &&
             ActiveDeskBoxDragRegistry.TryMatchDetailed(hints, out selfMatch);
         string? selfDragWidgetId = isSelfDrag ? selfMatch.WidgetId : null;
-        bool isNativeShellSelfDrag = isSelfDrag && selfMatch.IsNativeShellDrag;
         bool isCollapsedStackDrag = isSelfDrag && !string.IsNullOrWhiteSpace(selfMatch.StackReorderKey);
         bool isSameWidgetSelfDrag = isSelfDrag &&
             string.Equals(
@@ -1077,19 +1068,8 @@ public sealed partial class ContentWidgetWindow
             ItemDropBehavior.RecycleBinDelete
                 ? hitItem
                 : null;
-        bool allowLaunchForSelfDrag = isNativeShellSelfDrag &&
-            !isCollapsedStackDrag &&
-            hitItem is not null &&
-            pathHints is { Count: > 0 } &&
-            IsNativeDropPointOverItemIcon(screenX, screenY, hitItem) &&
-            ShortcutLaunchPolicy.EvaluateInternalDrag(
-                isDeskBoxFileDrag: true,
-                isStackPopoverMemberDrag: selfMatch.FromStackPopover,
-                pathHints,
-                hitItem.Path,
-                targetHostedInStackPopover: false) == ShortcutLaunchDecision.Launch;
         launchTarget =
-            hitBehavior == ItemDropBehavior.Launch && (!isSelfDrag || allowLaunchForSelfDrag)
+            hitBehavior == ItemDropBehavior.Launch && !isSelfDrag
                 ? hitItem
                 : null;
     }
@@ -1375,33 +1355,14 @@ public sealed partial class ContentWidgetWindow
             request.ScreenX,
             request.ScreenY,
             request.Paths);
-        bool isDeskBoxDrag = ActiveDeskBoxDragRegistry.TryMatchDetailed(
-            request.Paths, out ActiveDeskBoxDragRegistry.MatchedDragEntry selfMatch);
-        bool allowNativeShellInternalLaunch = isDeskBoxDrag &&
-            selfMatch.IsNativeShellDrag &&
-            string.IsNullOrWhiteSpace(selfMatch.StackReorderKey) &&
-            _nativeFileDropLaunchTarget is { Path.Length: > 0 } candidateTarget &&
-            ShortcutLaunchPolicy.EvaluateInternalDrag(
-                isDeskBoxFileDrag: true,
-                isStackPopoverMemberDrag: selfMatch.FromStackPopover,
-                request.Paths,
-                candidateTarget.Path,
-                targetHostedInStackPopover: false) == ShortcutLaunchDecision.Launch;
+        bool isDeskBoxDrag = ActiveDeskBoxDragRegistry.TryMatchDetailed(request.Paths, out _);
         if (CurrentContent is not FileWidgetContentAdapter ||
             request.RightButtonDrag ||
             _nativeFileDropLaunchTarget is not { Path.Length: > 0 } launchTarget ||
-            (isDeskBoxDrag && !allowNativeShellInternalLaunch))
+            isDeskBoxDrag)
         {
-            // A XAML DeskBox-originated drag launches through XAML completion;
-            // Win10 native SHDoDragDrop internal drags launch right here.
+            // Internal launches are owned by the XAML gesture.
             return ShellDropLaunchResult.NotAttempted;
-        }
-
-        if (allowNativeShellInternalLaunch)
-        {
-            ActiveDeskBoxDragRegistry.MarkClaimedByDeskBoxDropTarget(
-                selfMatch.SessionId,
-                CurrentContent?.WidgetId ?? _config.Id);
         }
 
         if (CurrentContent is FileWidgetContentAdapter launchSurface &&
@@ -1705,7 +1666,8 @@ public sealed partial class ContentWidgetWindow
 
     private bool IsNativeDropImportBusy()
     {
-        return CurrentContent is FileWidgetContentAdapter { IsImportBusy: true };
+        return CurrentContent is FileWidgetContentAdapter file &&
+            (file.IsImportBusy || file.Surface?.NavigationBlocksDrop == true);
     }
 
     private bool IsNativeFileDropPathUndisplayable(string path)
@@ -1811,52 +1773,38 @@ public sealed partial class ContentWidgetWindow
         if (isDeskBoxOwnedSource)
         {
             string? selfDragWidget = matchedWidgetId;
-            if (selfMatch.IsNativeShellDrag)
+            // This drop came from our own XAML file surface: for file widgets,
+            // routed/internal drag handling owns reorder, stack membership,
+            // launches and cross-widget transfer, except same-window
+            // folder/stack/recycle-bin tile drops (WinUI does not deliver the
+            // routed Drop to item surfaces for a same-ListView drag).
+            // Non-file widgets (e.g. collapsed Todo / QuickCapture capsules)
+            // let DispatchNativeFileDropGesture arbitrate via DropGestureId
+            // so capsule/border drops are never silently lost.
+            if (CurrentContent is FileWidgetContentAdapter &&
+                (_nativeFileDropItemTarget is null ||
+                 !string.Equals(
+                     selfDragWidget,
+                     _config.Id,
+                     StringComparison.OrdinalIgnoreCase)))
             {
-                // Win10 native SHDoDragDrop does not deliver WinUI routed XAML
-                // Drop events; NativeDropTarget owns same-widget arrangement and
-                // cross-widget import. Mark the session synchronously while
-                // SHDoDragDrop is still on the stack so CompleteDragItemsSession
-                // does not treat this release as an external drop.
-                ActiveDeskBoxDragRegistry.MarkClaimedByDeskBoxDropTarget(
-                    selfMatch.SessionId,
-                    CurrentContent?.WidgetId ?? _config.Id);
+                App.LogVerbose(
+                    $"[DropTarget] Native import skipped: DeskBox self-drag " +
+                    $"widget={selfDragWidget}");
+                _nativeFileDropItemTarget = null;
+                _nativeFileDropLaunchTarget = null;
+                return;
             }
-            else
-            {
-                // This drop came from our own XAML file surface: for file widgets,
-                // routed/internal drag handling owns reorder, stack membership,
-                // launches and cross-widget transfer, except same-window
-                // folder/stack/recycle-bin tile drops (WinUI does not deliver the
-                // routed Drop to item surfaces for a same-ListView drag).
-                // Non-file widgets (e.g. collapsed Todo / QuickCapture capsules)
-                // let DispatchNativeFileDropGesture arbitrate via DropGestureId
-                // so capsule/border drops are never silently lost.
-                if (CurrentContent is FileWidgetContentAdapter &&
-                    (_nativeFileDropItemTarget is null ||
-                     !string.Equals(
-                         selfDragWidget,
-                         _config.Id,
-                         StringComparison.OrdinalIgnoreCase)))
-                {
-                    App.LogVerbose(
-                        $"[DropTarget] Native import skipped: DeskBox self-drag " +
-                        $"widget={selfDragWidget}");
-                    _nativeFileDropItemTarget = null;
-                    _nativeFileDropLaunchTarget = null;
-                    return;
-                }
 
-                if (CurrentContent is not FileWidgetContentAdapter &&
-                    string.Equals(
-                        selfDragWidget,
-                        _config.Id,
-                        StringComparison.OrdinalIgnoreCase))
-                {
-                    _nativeFileDropItemTarget = null;
-                    _nativeFileDropLaunchTarget = null;
-                    return;
-                }
+            if (CurrentContent is not FileWidgetContentAdapter &&
+                string.Equals(
+                    selfDragWidget,
+                    _config.Id,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                _nativeFileDropItemTarget = null;
+                _nativeFileDropLaunchTarget = null;
+                return;
             }
         }
 
@@ -2374,7 +2322,7 @@ public sealed partial class ContentWidgetWindow
         _lastNativeDropCompletedTick64 = Environment.TickCount64;
         _lastNativeDropFirstPath = ownedPaths[0];
 
-        if (!_isXamlRoutedDragActive || capturedSelfDrag is { IsNativeShellDrag: true })
+        if (!_isXamlRoutedDragActive)
         {
             if (gestureId > _lastNativeClaimedGestureId)
             {

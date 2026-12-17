@@ -258,7 +258,9 @@ internal sealed class CustomWidgetPreviewAndReloadCoordinator : IDisposable
                     idx++;
                 }
 
-                if (records.Count > 0)
+                // An explicitly empty array is a valid empty-state preview. Never erase user edits during seeding.
+                if (records.Count > 0 || (!seedOnlyIfEmptyOrSample && colProp.Value.GetArrayLength() == 0 &&
+                    _vm.Manifest.Collections.ContainsKey(colProp.Name)))
                 {
                     _vm.CollectionsInternal[colProp.Name] = records;
                     _vm.SampleSeededCollectionsInternal.Add(colProp.Name);

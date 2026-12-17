@@ -31,9 +31,7 @@ public sealed partial class WidgetIconCustomizer : UserControl
     public event EventHandler? Changed;
 
     /// <summary>
-    /// Raised when the user asked for the system image picker. The hosting
-    /// flyout has already been hidden: the picker steals window focus and
-    /// would light-dismiss it anyway.
+    /// The host dismisses the current flyout before opening the image picker.
     /// </summary>
     public event EventHandler? PickImageRequested;
 
@@ -52,8 +50,7 @@ public sealed partial class WidgetIconCustomizer : UserControl
         CloseButton.Click += (_, _) => HostFlyout?.Hide();
         ChooseImageButton.Click += (_, _) =>
         {
-            HostFlyout?.Hide();
-            PickImageRequested?.Invoke(this, EventArgs.Empty);
+            if (IsLoaded && HostFlyout?.IsOpen == true) PickImageRequested?.Invoke(this, EventArgs.Empty);
         };
     }
 
@@ -131,7 +128,7 @@ public sealed partial class WidgetIconCustomizer : UserControl
 
     private void SelectEmoji(string emoji)
     {
-        if (_config is null)
+        if (!IsLoaded || HostFlyout?.IsOpen != true || _config is null)
         {
             return;
         }
@@ -144,7 +141,7 @@ public sealed partial class WidgetIconCustomizer : UserControl
 
     private void ResetToDefault()
     {
-        if (_config is null)
+        if (!IsLoaded || HostFlyout?.IsOpen != true || _config is null)
         {
             return;
         }

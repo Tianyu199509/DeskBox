@@ -52,8 +52,11 @@ AppComments={cm:RuntimeDependencyComment}
 #endif
 UninstallDisplayName={#MyAppName} {#MyAppVersion}
 UninstallDisplayIcon={app}\Assets\deskbox.ico
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+; The 32-bit Setup loader must reach InitializeSetup on Win10 ARM64 to
+; explain misdirected legacy downloads. Never install x64 without the
+; IsX64Compatible check in PrepareDirectInstallPlan.
+ArchitecturesAllowed=x64compatible or arm64
+ArchitecturesInstallIn64BitMode=x64compatible or arm64
 MinVersion=10.0.19041
 DefaultDirName={code:GetDefaultInstallDir}
 DisableProgramGroupPage=yes
@@ -281,13 +284,14 @@ brazilianportuguese.DependencyVerificationFailed=O ambiente de execução necess
 #include "DeskBox.NewLanguageCustomMessages.iss"
 #include "DeskBox.UninstallCustomMessages.iss"
 #include "DeskBox.MigrationCustomMessages.iss"
+#include "DeskBox.UpdateMessages.iss"
 #include "DeskBox.DependencyCustomMessages.iss"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [InstallDelete]
-Type: files; Name: "{autodesktop}\{#MyAppName}.lnk"; Tasks: desktopicon
+Type: files; Name: "{autodesktop}\{#MyAppName}.lnk"; Tasks: desktopicon; Check: InstallDesktopShortcut
 ; Legacy startup shortcuts are ownership-checked and migrated/cleaned by
 ; DeskBox's startup service and uninstaller rather than deleted blindly here.
 ; Remove retired settings companion payload from older installations.
@@ -318,7 +322,7 @@ Source: "{#MyAppReleaseDir}\DeskBox.ThumbnailProxy.exe"; DestDir: "{app}"; Flags
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\Assets\deskbox.ico"; AppUserModelID: "DeskBox.DeskBox"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\Assets\deskbox.ico"; AppUserModelID: "DeskBox.DeskBox"; Tasks: desktopicon
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\Assets\deskbox.ico"; AppUserModelID: "DeskBox.DeskBox"; Tasks: desktopicon; Check: InstallDesktopShortcut
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent runasoriginaluser; Check: CanLaunchVerifiedDeskBox

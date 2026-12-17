@@ -867,13 +867,18 @@ public sealed partial class FileService
         IReadOnlySet<string> PermanentlyDeletedPaths,
         IReadOnlyList<ShellDeleteItemFailure> Failures,
         bool Canceled,
-        int PerformHResult);
+        int PerformHResult)
+    {
+        internal IReadOnlyDictionary<string, string> RecycleLocations { get; init; } =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    }
 
     private static ShellDeleteOutcome ExecuteShellDeleteOnStaThread(
         IReadOnlyList<string> existingPaths,
         IntPtr ownerWindowHandle,
         uint operationFlags,
-        bool allowUndo)
+        bool allowUndo,
+        ManagedFolderCloseTarget? managedFolder, Func<string, bool>? verifyBeforeRecycle)
     {
         bool interactive = ownerWindowHandle != IntPtr.Zero;
         var watchdog = new StaOperationWatchdog(
@@ -891,7 +896,8 @@ public sealed partial class FileService
                     operationFlags,
                     interactive,
                     allowUndo,
-                    watchdog),
+                    watchdog,
+                    managedFolder, verifyBeforeRecycle),
                 CancellationToken.None,
                 watchdog).GetAwaiter().GetResult();
         if (!result.Started)
@@ -911,7 +917,8 @@ public sealed partial class FileService
         uint operationFlags,
         bool interactive,
         bool allowUndo,
-        StaOperationWatchdog watchdog)
+        StaOperationWatchdog watchdog,
+        ManagedFolderCloseTarget? managedFolder, Func<string, bool>? verifyBeforeRecycle)
     {
         int initializeResult = FileOperationNativeMethods.CoInitializeEx(
             IntPtr.Zero,
@@ -925,7 +932,7 @@ public sealed partial class FileService
             existingPaths,
             interactive,
             allowUndo,
-            watchdog);
+            watchdog, verifyBeforeRecycle);
         try
         {
             Guid classId = s_fileOperationClassId;
@@ -963,6 +970,14 @@ public sealed partial class FileService
                     fileOperation.DeleteItem(item, IntPtr.Zero),
                     CancellationToken.None);
                 watchdog.Pulse();
+            }
+
+            if (managedFolder is not null)
+            {
+                // The STA queue and Shell item preparation can take time. Recheck
+                // identity here, after the wait and before committing the batch.
+                ValidateManagedFolder(managedFolder);
+                InteractionBreadcrumbRecorder.Record("managed-close", "perform-recycle");
             }
 
             watchdog.Pulse();
@@ -1007,11 +1022,12 @@ public sealed partial class FileService
         IReadOnlyList<string> requestedPaths,
         bool interactive,
         bool allowUndo,
-        StaOperationWatchdog watchdog) : IFileOperationProgressSinkNative
+        StaOperationWatchdog watchdog, Func<string, bool>? verifyBeforeRecycle = null) : IFileOperationProgressSinkNative
     {
         private const int SuccessHResult = 0;
         private readonly HashSet<string> _deleted = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _recycled = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> _recycleLocations = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _permanentlyDeleted = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, int> _failed = new(StringComparer.OrdinalIgnoreCase);
         private bool _userCanceled;
@@ -1062,7 +1078,7 @@ public sealed partial class FileService
                 _permanentlyDeleted,
                 failures,
                 canceled,
-                performHResult);
+                performHResult) { RecycleLocations = _recycleLocations };
         }
 
         public int StartOperations()
@@ -1092,6 +1108,20 @@ public sealed partial class FileService
         public int PreDeleteItem(uint flags, IntPtr item)
         {
             Pulse();
+            if (verifyBeforeRecycle is not null)
+            {
+                try
+                {
+                    if (NormalizeOptionalPath(TryGetShellItemPath(item)) is not { } candidate ||
+                        !verifyBeforeRecycle(candidate))
+                        return ErrorCancelledHResult;
+                }
+                catch (Exception)
+                {
+                    // No exception may escape a COM progress callback. Fail closed.
+                    return ErrorCancelledHResult;
+                }
+            }
             if (!interactive &&
                 allowUndo &&
                 (flags & TransferSourceDeleteRecycleIfPossible) == 0)
@@ -1128,6 +1158,10 @@ public sealed partial class FileService
                     if (newlyCreatedItem != IntPtr.Zero)
                     {
                         _recycled.Add(path);
+                        if (NormalizeOptionalPath(TryGetShellItemPath(newlyCreatedItem)) is { } recycled)
+                        {
+                            _recycleLocations[path] = recycled;
+                        }
                     }
                     else
                     {
@@ -1212,6 +1246,7 @@ public sealed partial class FileService
             public TransferOperation Operation { get; } = operation;
             public string? RealizedTopDestinationPath { get; set; }
             public bool TopCompletedCallbackSeen { get; set; }
+            public HistoryStamp? WrittenStamp { get; set; }
             public bool HadOverwrite { get; set; }
             public bool HasSkippedItems { get; set; }
             public bool PreExistingScanIncomplete { get; set; }
@@ -1326,6 +1361,7 @@ public sealed partial class FileService
                     {
                         results.Add(new FileTransferResult(operation.SourcePath, topDest)
                         {
+                            WrittenStamp = state.WrittenStamp,
                             HadOverwrite = state.HadOverwrite
                         });
                     }
@@ -1349,6 +1385,9 @@ public sealed partial class FileService
                 {
                     results.Add(new FileTransferResult(operation.SourcePath, topDest)
                     {
+                        WrittenStamp = state.WrittenStamp,
+                        CopiedTree = !_move && !hadOverwrite && verifiedNested.Count == 0
+                            ? FolderCopyReceipt.Capture(topDest) : null,
                         MergedLeafResults = verifiedNested.Count > 0 ? verifiedNested : null,
                         HadOverwrite = hadOverwrite
                     });
@@ -1805,6 +1844,8 @@ public sealed partial class FileService
             }
 
             state.RealizedTopDestinationPath = resolvedDestinationPath;
+            if (!_move && !state.HadOverwrite)
+                state.WrittenStamp = ReadHistoryStamp(resolvedDestinationPath);
             state.TopCompletedCallbackSeen = true;
             if (_move && !IsCompletedShellMove(state.Operation.SourcePath, resolvedDestinationPath))
             {

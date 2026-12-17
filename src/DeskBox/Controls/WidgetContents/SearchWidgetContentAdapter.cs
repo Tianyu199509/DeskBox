@@ -256,6 +256,9 @@ public sealed class SearchWidgetContentAdapter :
             openSettings: callbacks.OpenSettings,
             copyText: callbacks.CopyText,
             setPrivacyMaskPreference: callbacks.SetPrivacyMaskPreference,
-            uiDispatch: callbacks.UiDispatch);
+            uiDispatch: callbacks.UiDispatch,
+            searchInline: callbacks.SearchInline,
+            openResult: callbacks.OpenResult,
+            loadResultIcons: callbacks.LoadResultIcons) { SaveScheduledTodo = callbacks.SaveScheduledTodo };
     }
 }

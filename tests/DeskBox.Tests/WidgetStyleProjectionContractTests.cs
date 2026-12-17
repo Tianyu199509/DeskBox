@@ -55,11 +55,13 @@ public sealed class WidgetStyleProjectionContractTests
         "widgetLayerMode",                                     // window z-layer
         "dynamicClickRaiseScope",                              // dynamic click raise scope
         "keepWidgetsVisibleOnShowDesktop",                     // window behavior
+        "widgetCompactHeight", "widgetCompactHeightIsCustom", "widgetCompactCustomHeight", "fileGridSnapEnabled",
         "resizeSnapEnabled", "widgetSnapSpacing",              // snap geometry
         "focusClickedWidgetOnRaise",                           // raise behavior
         // Global widget background: the mode and image file names are device
         // local — the shared image files never join the backup, so syncing
         // the keys would restore a half-state; it self-heals to material.
+        "widgetMicaSource", // Wallpaper availability is specific to this PC.
         "widgetBackgroundMode", "widgetBackgroundUnifiedImage",
         "widgetBackgroundPanoramaImage", "widgetBackgroundDim",
         "widgetBackgroundUnifiedFit",
@@ -108,6 +110,7 @@ public sealed class WidgetStyleProjectionContractTests
         var settings = new AppSettings
         {
             LegacyWidgetCapsuleModeEnabled = true,
+            WidgetMicaSource = "System",
             WidgetBackgroundMode = "Panorama",
             WidgetBackgroundUnifiedImage = "background.png",
             WidgetBackgroundPanoramaImage = "panorama.png",

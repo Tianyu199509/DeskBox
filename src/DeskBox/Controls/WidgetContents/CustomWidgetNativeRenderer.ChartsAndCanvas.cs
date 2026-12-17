@@ -1022,7 +1022,7 @@ public sealed partial class CustomWidgetNativeRenderer
         return ApplyContainerVisualOverrides(hostBorder, spec, ctx);
     }
 
-    private static (double MinX, double MinY, double Width, double Height) ParseCanvasViewBox(
+    internal static (double MinX, double MinY, double Width, double Height) ParseCanvasViewBox(
         string? rawViewBox,
         double? fallbackW,
         double? fallbackH)
@@ -1107,7 +1107,7 @@ public sealed partial class CustomWidgetNativeRenderer
         return sig;
     }
 
-    private static IReadOnlyList<CustomWidgetCanvasElementSpec> ResolveCanvasElements(
+    internal static IReadOnlyList<CustomWidgetCanvasElementSpec> ResolveCanvasElements(
         CustomWidgetNodeSpec spec,
         CustomWidgetEvaluationContext ctx)
     {
@@ -1258,6 +1258,8 @@ public sealed partial class CustomWidgetNativeRenderer
                     StartAngle: ReadScalar(item, "startAngle") ?? ReadScalar(item, "startDeg"),
                     EndAngle: ReadScalar(item, "endAngle") ?? ReadScalar(item, "endDeg"),
                     SweepAngle: ReadScalar(item, "sweepAngle") ?? ReadScalar(item, "sweepDeg") ?? ReadScalar(item, "sweep"),
+                    LinearGradient: CustomWidgetManifestParser.ParseLinearGradient(item),
+                    RadialGradient: CustomWidgetManifestParser.ParseRadialGradient(item),
                     StrokeCap: ReadScalar(item, "strokeCap") ?? ReadScalar(item, "lineCap")));
 
                 idx++;
@@ -1433,6 +1435,18 @@ public sealed partial class CustomWidgetNativeRenderer
         return tb;
     }
 
+    // A vector scene defines its own foreground/background pairs. Coercing both paints to the
+    // host text color erases contrasts and changes the actual values of rendered color samples.
+    // Gradients already follow the same literal-paint convention. Semantic tokens remain adaptive.
+    private Brush ResolveCanvasPaint(string token, CustomWidgetEvaluationContext context)
+    {
+        string paint = CustomWidgetExpressionEvaluator.Interpolate(token, context).Trim();
+        if (string.Equals(paint, "none", StringComparison.OrdinalIgnoreCase))
+            return GetOrCreateSolidBrush(Colors.Transparent);
+        return TryParseRawColor(paint, out Color color)
+            ? GetOrCreateSolidBrush(color) : ResolveAnyColorBrush(token, context);
+    }
+
     private bool TryApplyCanvasShapePropertiesInPlace(
         FrameworkElement element,
         CanvasShapeState state,
@@ -1472,10 +1486,10 @@ public sealed partial class CustomWidgetNativeRenderer
             : el.RadialGradient is { Stops.Count: > 0 }
                 ? BuildRadialGradientBrush(el.RadialGradient, ctx)
                 : (!string.IsNullOrWhiteSpace(el.Fill)
-                    ? ResolveAnyColorBrush(el.Fill, ctx, "accent")
+                    ? ResolveCanvasPaint(el.Fill, ctx)
                     : null);
         Brush? strokeBrush = !string.IsNullOrWhiteSpace(el.Stroke)
-            ? ResolveAnyColorBrush(el.Stroke, ctx, "accent")
+            ? ResolveCanvasPaint(el.Stroke, ctx)
             : null;
         PenLineCap lineCap = ResolveCanvasStrokeCap(el.StrokeCap);
 

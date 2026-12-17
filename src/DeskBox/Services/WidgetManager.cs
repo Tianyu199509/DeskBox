@@ -3,6 +3,7 @@ using DeskBox.Helpers;
 using DeskBox.Contracts;
 using DeskBox.Controls.WidgetContents;
 using DeskBox.Platform;
+using DeskBox.Services.Storage;
 using DeskBox.ViewModels;
 using DeskBox.Views;
 using Microsoft.UI.Windowing;
@@ -46,7 +47,8 @@ public enum WidgetRemovalAction
 {
     RemoveWidgetOnly,
     MoveManagedFolderContentsToDesktop,
-    DeleteManagedFolder
+    DeleteManagedFolder,
+    DeleteEmptyManagedFolder
 }
 
 public sealed record ManagedStorageFolderCleanupCandidate(
@@ -993,7 +995,7 @@ public sealed partial class WidgetManager
         _startupHiddenSessionActive = hideWidgetsAtStartup;
 
         await StartupWidgetRestoreRunner.RestoreAsync(
-            configs,
+            StartupWidgetRestoreRunner.Prioritize(configs, hideWidgetsAtStartup),
             async config =>
             {
                 // A folder widget with thousands of items can take a while to
@@ -1002,9 +1004,7 @@ public sealed partial class WidgetManager
                 using var widgetPerfScope = PerformanceLogger.Measure(
                     "WidgetManager.RestoreWidget",
                     $"id={config.Id} name={config.Name}");
-                await CreateRegisteredWidgetFromConfigAsync(
-                    config,
-                    keepPreparedForAnimation: hideWidgetsAtStartup);
+                await RestoreOneStartupWidgetAsync(config, keepPreparedForAnimation: hideWidgetsAtStartup);
             },
             (config, ex) =>
             {
@@ -1056,7 +1056,7 @@ public sealed partial class WidgetManager
             // must find visibility untouched so the next launch restores
             // normally, and the deferred reconciliation honors the session
             // flag instead of relying on zeroed persisted flags.
-            App.LogVerbose(
+            App.Log(
                 "[WidgetManager] Startup widgets hidden reason=" +
                 WidgetStartupRestorePolicy.GetStartupHideReason(
                     WidgetLayerService.UsesQuickRevealMode(),
@@ -1071,49 +1071,41 @@ public sealed partial class WidgetManager
 
     }
 
-    /// <summary>
-    /// Create a new widget backed by the default managed storage root.
-    /// </summary>
-    public Task CreateManagedWidgetAsync(string? name = null)
-    {
-        return CreateManagedWidgetCoreAsync(name, placeForFirstRun: false);
-    }
-
-    internal Task CreateInitialManagedWidgetAsync(string? name = null)
-    {
-        return CreateInitialManagedWidgetWithFallbackAsync(name);
-    }
-
-    private async Task CreateManagedWidgetCoreAsync(string? name, bool placeForFirstRun)
+    internal WidgetConfig CreateManagedWidgetConfig(string? name = null)
     {
         if (_isStorageMigrationRunning)
         {
             throw new InvalidOperationException(LocalizeOrKey("Widget.Error.StorageMigrationInProgress"));
         }
 
-        name = string.IsNullOrWhiteSpace(name)
-            ? _localizationService.T("Widget.DefaultName")
-            : name;
-        string managedFolderName = CreateManagedFolderName(name);
-        string folderPath = BuildManagedFolderPath(managedFolderName);
-        Directory.CreateDirectory(folderPath);
-
+        AppSettings settings = _settingsService.Settings;
+        DirectoryInfo folder = ManagedWidgetFolder.Create(GetManagedStorageRootPath(), settings.WidgetLayout);
         var config = new WidgetConfig
         {
-            Name = name,
+            Name = string.IsNullOrWhiteSpace(name) ? folder.Name : name,
+            IsDefaultTitle = false,
             WidgetKind = WidgetKind.File,
-            MappedFolderPath = folderPath,
+            MappedFolderPath = folder.FullName,
             FollowsDefaultStoragePath = true,
-            ManagedFolderName = managedFolderName,
+            ManagedFolderName = folder.Name,
             BoundsCoordinateVersion = WidgetConfig.CurrentBoundsCoordinateVersion,
-            Width = _settingsService.Settings.DefaultWidgetWidth,
-            Height = _settingsService.Settings.DefaultWidgetHeight
+            Width = settings.WidgetShell.DefaultWidgetWidth,
+            Height = settings.WidgetShell.DefaultWidgetHeight
         };
-        _ = DeskBox.Services.Storage.WidgetFolderIdentityService.RefreshPersistedIdentityIfPresent(config);
+        _ = WidgetFolderIdentityService.RefreshPersistedIdentityIfPresent(config);
+        return config;
+    }
+
+    /// <summary>
+    /// Create a new widget backed by the default managed storage root.
+    /// </summary>
+    public async Task CreateManagedWidgetAsync(string? name = null)
+    {
+        WidgetConfig config = CreateManagedWidgetConfig(name);
 
         // Unified new-widget funnel (spec 5.8): resolves the target display
         // from the "新格子出现在" setting (cursor display by default), places
-        // right-aligned with cascade, and homes the widget there. The old
+        // in available space, and homes the widget there. The old
         // first-run default-screen branch is gone — SpecificDisplay covers it
         // without implicitly pinning to a global default.
         ApplyNewWidgetPlacement(config);
@@ -1125,7 +1117,7 @@ public sealed partial class WidgetManager
         _settingsService.Settings.Widgets.Add(config);
         await _settingsService.SaveAsync();
 
-        await CreateWidgetFromConfigAsync(config, revealAfterCreate: true);
+        await RevealCreatedOrEnabledAsync(config);
     }
 
     public async Task CreateWidgetOfKindAsync(WidgetKind widgetKind)
@@ -1138,10 +1130,13 @@ public sealed partial class WidgetManager
         switch (widgetKind)
         {
             case WidgetKind.File:
-                await CreateManagedWidgetAsync(_localizationService.T("Widget.DefaultNameShort"));
+                await CreateManagedWidgetAsync();
                 break;
             case WidgetKind.Todo:
-                await CreateTodoWidgetAsync();
+                await CreateTodoWidgetAsync(revealPeers: true);
+                break;
+            case WidgetKind.QuickCapture:
+                await CreateOrShowQuickCaptureWidgetAsync(revealPeers: true);
                 break;
             case WidgetKind.Music:
                 await CreateSingletonContentFeatureWidgetAsync(widgetKind);
@@ -1176,7 +1171,7 @@ public sealed partial class WidgetManager
                     await _settingsService.SaveAsync();
                 }
 
-                await CreateRegisteredWidgetFromConfigAsync(config, revealAfterCreate: true);
+                await RevealCreatedOrEnabledAsync(config);
                 break;
         }
     }
@@ -1228,7 +1223,7 @@ public sealed partial class WidgetManager
         await SyncMappedWidgetShortcutAsync(config);
         await _settingsService.SaveAsync();
 
-        await CreateWidgetFromConfigAsync(config, revealAfterCreate: true);
+        await RevealCreatedOrEnabledAsync(config);
     }
 
     public void EnsureFileWidgetPathAvailable(
@@ -2158,14 +2153,6 @@ public sealed partial class WidgetManager
         return changed;
     }
 
-    private void MarkNeedsInitialPlacementIfDisplayUnusable(WidgetConfig config)
-    {
-        if (!HasUsableWorkArea())
-        {
-            config.NeedsInitialPlacement = true;
-        }
-    }
-
     /// <summary>
     /// Re-places widgets that were created while no usable display work area
     /// existed. Consumes the <see cref="WidgetConfig.NeedsInitialPlacement"/>
@@ -2195,29 +2182,15 @@ public sealed partial class WidgetManager
             // and missing/degenerate pins keep the historical primary work area.
             IReadOnlyList<WidgetScreenInfo> screens = WidgetScreenCatalog.Capture();
             Windows.Graphics.RectInt32 primaryWorkArea = DisplayArea.Primary.WorkArea;
-            int cascadeIndex = 0;
+            if (screens.Count == 0) return;
             foreach (WidgetConfig config in pending)
             {
                 Windows.Graphics.RectInt32 workArea =
                     TryFindBoundWorkAreaForPendingPlacement(config, screens) ??
                     primaryWorkArea;
-                double dpiScale = WidgetPositioningService.GetDpiScale(workArea);
-                Windows.Graphics.RectInt32 bounds =
-                    InitialFileWidgetPlacementPolicy.CalculateRightAlignedBounds(
-                        workArea,
-                        config.Width,
-                        config.Height,
-                        dpiScale);
-                int cascadeOffset = Math.Clamp(cascadeIndex, 0, 8) * 24;
-                bounds = new Windows.Graphics.RectInt32(
-                    bounds.X - cascadeOffset,
-                    bounds.Y + cascadeOffset,
-                    bounds.Width,
-                    bounds.Height);
-                WidgetPositioningService.UpdateConfigFromPhysicalBounds(config, bounds, workArea);
-                WidgetPositioningService.CaptureAnchor(config, bounds, workArea);
-                config.NeedsInitialPlacement = false;
-                cascadeIndex++;
+                var target = FindDisplayByMaxIntersection(screens, workArea);
+                PlaceOnDisplay(config, target, screens, useSavedPositions: true);
+                CommitInitialNewWidgetAuthority(config);
             }
 
             _settingsService.SaveDebounced();
@@ -2281,18 +2254,30 @@ public sealed partial class WidgetManager
     /// <summary>
     /// Remove a widget and close its window.
     /// </summary>
-    public async Task RemoveWidgetAsync(
+    public Task RemoveWidgetAsync(
         string widgetId,
         WidgetRemovalAction removalAction = WidgetRemovalAction.RemoveWidgetOnly,
-        IntPtr ownerWindowHandle = default)
+        IntPtr ownerWindowHandle = default) =>
+        RemoveWidgetCoreAsync(widgetId, removalAction, ownerWindowHandle, null);
+
+    internal async Task RemoveWidgetCoreAsync(
+        string widgetId,
+        WidgetRemovalAction removalAction,
+        IntPtr ownerWindowHandle,
+        ManagedFolderCloseTarget? expectedFolder)
     {
         if (!HasUiThreadAccess())
         {
-            await RunOnUiThreadAsync(() => RemoveWidgetAsync(widgetId, removalAction, ownerWindowHandle));
+            await RunOnUiThreadAsync(() => RemoveWidgetCoreAsync(
+                widgetId, removalAction, ownerWindowHandle, expectedFolder));
             return;
         }
 
         var config = FindConfig(widgetId);
+        if (expectedFolder is not null && !MatchesCloseTarget(config, expectedFolder))
+        {
+            throw new InvalidOperationException(LocalizeOrKey("Widget.Error.ManagedFolderDeleteFailed"));
+        }
         if (config is not null)
         {
             if (_isStorageMigrationRunning && config.FollowsDefaultStoragePath)
@@ -2300,36 +2285,18 @@ public sealed partial class WidgetManager
                 throw new InvalidOperationException(LocalizeOrKey("Widget.Error.StorageMigrationInProgress"));
             }
 
-            // Managed-folder cleanup runs before any irreversible removal
-            // step: a failed move-back or recycle throws here and leaves the
-            // widget fully intact, so the close flow can surface the error
-            // and the user can retry. Structurally invalid cleanup requests
-            // (e.g. a widget on a non-default storage path) downgrade to
-            // widget-only removal instead of blocking the deletion.
-            bool folderCleanupApplicable =
-                removalAction != WidgetRemovalAction.RemoveWidgetOnly &&
-                config.FollowsDefaultStoragePath &&
-                IsDefaultManagedStorageFolder(config.MappedFolderPath);
-            if (folderCleanupApplicable)
+            // Only an explicitly confirmed recycle may remove a non-empty folder.
+            // The automatic close must be tied to the directory we inspected.
+            if (removalAction == WidgetRemovalAction.DeleteEmptyManagedFolder &&
+                expectedFolder is not { EntryCount: 0 })
             {
-                await SuspendFileWidgetWatchersAsync(config.Id);
+                throw new InvalidOperationException(LocalizeOrKey("Widget.Error.ManagedFolderDeleteFailed"));
             }
 
-            try
+            if (removalAction != WidgetRemovalAction.RemoveWidgetOnly &&
+                config.FollowsDefaultStoragePath && IsDefaultManagedStorageFolder(config.MappedFolderPath))
             {
-                await ApplyWidgetRemovalActionAsync(
-                    config,
-                    folderCleanupApplicable ? removalAction : WidgetRemovalAction.RemoveWidgetOnly,
-                    ownerWindowHandle);
-            }
-            catch
-            {
-                if (folderCleanupApplicable)
-                {
-                    await ResumeFileWidgetWatchersIfStoppedAsync(config.Id);
-                }
-
-                throw;
+                await CleanupManagedFolderBeforeRemovalAsync(config, removalAction, ownerWindowHandle, expectedFolder);
             }
 
             await RemoveWidgetFromGroupAsync(widgetId, revealStandalone: false);
@@ -2346,6 +2313,7 @@ public sealed partial class WidgetManager
         {
             App.Log($"[WidgetManager] Retiring content widget window for delete: {widgetId}");
             _contentWindowRegistration.UnregisterIfMatch(widgetId, contentWindow);
+            InteractionBreadcrumbRecorder.Record("widget-remove", $"exit-animation hwnd=0x{contentWindow.WindowHandle.ToInt64():X}");
             try
             {
                 await contentWindow.PlayDeleteExitAnimationAsync();
@@ -2359,6 +2327,7 @@ public sealed partial class WidgetManager
             // DisposeContent, but if the event is delayed or fails, the
             // MusicSessionService's event subscriptions on the WinRT
             // singleton would keep the old ViewModel alive indefinitely.
+            InteractionBreadcrumbRecorder.Record("widget-remove", "dispose-content");
             try
             {
                 contentWindow.DisposeHostedContentEarly();
@@ -2366,17 +2335,17 @@ public sealed partial class WidgetManager
             catch (Exception ex) { App.Log($"[WidgetManager] Content dispose failed during delete: {ex.Message}"); }
             try { contentWindow.HideWindow(); } catch (Exception ex) { App.Log($"[WidgetManager] HideWindow failed during delete: {ex.Message}"); }
             EnsureXamlLoopLifelineAction?.Invoke();
+            InteractionBreadcrumbRecorder.Record("widget-remove", $"close hwnd=0x{contentWindow.WindowHandle.ToInt64():X}");
             try { contentWindow.Close(); } catch (Exception ex) { App.Log($"[WidgetManager] Close failed during delete: {ex.Message}"); }
+            InteractionBreadcrumbRecorder.Record("widget-remove", "closed");
         }
 
         if (config is not null)
         {
-            RemoveMappedWidgetShortcut(config);
-            // Per-widget custom icon/background assets follow the widget out:
-            // nothing under data/widget-assets may outlive its config.
-            WidgetTitleIconAssetStore.Current.DeleteWidgetAssets(config.Id);
+            await RemoveWidgetArtifactsAsync(widgetId);
         }
 
+        InteractionBreadcrumbRecorder.Record("widget-remove", "commit");
         _settingsService.RemoveWidgetImmediate(widgetId);
         _topologyLayoutService.RemoveSurface(_settingsService.Settings, widgetId);
         ClearWidgetGroupTransientState(widgetId);
@@ -2425,6 +2394,7 @@ public sealed partial class WidgetManager
         }
         await _settingsService.SaveAsync();
         _deletedWidgetIds.Remove(widgetId);
+        InteractionBreadcrumbRecorder.Record("widget-remove", "persisted");
         App.Log($"[WidgetManager] Widget delete persisted: {widgetId} kind={config?.WidgetKind} featureEnabled={GetFeatureWidgetEnabledState(config?.WidgetKind)}");
         WidgetRemoved?.Invoke(widgetId);
     }
@@ -3070,7 +3040,7 @@ public sealed partial class WidgetManager
             Directory.CreateDirectory(rootPath);
 
             string targetPath = Path.GetFullPath(config.MappedFolderPath);
-            string shortcutPath = GetExistingMappedWidgetShortcutPath(config, rootPath);
+            string shortcutPath = GetExistingMappedWidgetShortcutPath(config.Id, rootPath);
             string desiredShortcutPath = BuildAvailableMappedShortcutPath(
                 displayNameOverride ?? config.Name,
                 config.Id,
@@ -3223,7 +3193,6 @@ public sealed partial class WidgetManager
         {
             _themeService.TrackWindow(window);
             _contentWindowRegistration.Register(config.Id, window);
-            window.LongHiddenCleanupElapsed += OnContentWindowLongHiddenCleanupElapsed;
             RegisterStandaloneUnifiedFileSessionIfNeeded(
                 config,
                 window,
@@ -3236,7 +3205,6 @@ public sealed partial class WidgetManager
 
             App.SubscribeWindowClosedOnce(window, () =>
             {
-                window.LongHiddenCleanupElapsed -= OnContentWindowLongHiddenCleanupElapsed;
                 IReadOnlyList<string> registeredIds = _contentWindowRegistration.Unregister(window);
 
                 RemoveFileWidgetSessionsForHost(window);
@@ -3274,8 +3242,14 @@ public sealed partial class WidgetManager
                 return window;
             }
 
-            await window.ContentReadyTask.WaitAsync(cancellationToken);
+            bool presentedDuringLoad = !keepPreparedForAnimation && !revealAfterCreate &&
+                !prepareSurfacePromotionCandidate && _pendingStartupShells.Contains(config) &&
+                await window.TryPresentPendingStartupShellAsync(cancellationToken);
+            if (!presentedDuringLoad)
+                await window.ContentReadyTask.WaitAsync(cancellationToken);
+            if (window.IsClosing || App.IsShuttingDown) return window;
             RestoreWidgetGroupTransientState(config.Id);
+            if (presentedDuringLoad) return window;
             if (revealAfterCreate)
             {
                 // A newly-created window has exactly one first-presentation

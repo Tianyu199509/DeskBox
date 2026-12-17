@@ -69,7 +69,7 @@ internal sealed class SystemMetricsCapabilityProvider : ICustomWidgetCapabilityP
         }
     }
 
-    private static CustomWidgetSystemMetricsSnapshot BuildStudioPreviewSystemMetricsStandIn() => new()
+    internal static CustomWidgetSystemMetricsSnapshot BuildStudioPreviewSystemMetricsStandIn() => new()
     {
         CpuPercent = 28,
         CpuHistory = [18, 22, 25, 31, 28],
@@ -289,7 +289,7 @@ internal sealed class AiMonitorCapabilityProvider : ICustomWidgetCapabilityProvi
         }
     }
 
-    private static CustomWidgetAiMonitorSnapshot BuildStudioPreviewAiMonitorStandIn(string cultureName)
+    internal static CustomWidgetAiMonitorSnapshot BuildStudioPreviewAiMonitorStandIn(string cultureName)
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;
         DateOnly today = DateOnly.FromDateTime(DateTime.Now);
@@ -1160,7 +1160,7 @@ internal sealed class StorageDrivesCapabilityProvider : ICustomWidgetCapabilityP
         }
     }
 
-    private static CustomWidgetStorageDrivesSnapshot BuildStudioPreviewStorageDrivesStandIn(string cultureName)
+    internal static CustomWidgetStorageDrivesSnapshot BuildStudioPreviewStorageDrivesStandIn(string cultureName)
     {
         static CustomWidgetRecord MakeDrive(string id, string root, string label, double usedGb, double totalGb, string culture)
         {

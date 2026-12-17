@@ -370,7 +370,7 @@ public sealed partial class WidgetGroupTitleSwitcher : UserControl
             : new Thickness(0, TabsModeOuterInset, 0, 0);
         foreach (GroupTab row in _tabs.Values)
         {
-            row.Title.FontSize = titleFontSize;
+            row.Title.FontSize = row.CaptionSize > 0 ? row.CaptionSize : titleFontSize;
             row.Tab.MinHeight = pillHeight;
             row.Tab.CornerRadius = tabCornerRadius;
             row.Tab.Margin = tabMargin;

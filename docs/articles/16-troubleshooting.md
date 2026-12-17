@@ -18,6 +18,16 @@ product_scope: "current-worktree"
 
 > [图片占位：诊断与维护页面，标出备份与恢复、数据健康和兼容性诊断入口]
 
+## ARM64 电脑上的旧版更新失败
+
+如果你安装的是 **ARM64 直装版 1.3.2 至 1.3.6**，旧版更新程序可能下载 x64 安装包。1.3.7 在无法访问 GitHub 时也可能查不到适用的更新。
+
+1. 在 Windows「设置 → 系统 → 系统信息」确认系统类型，并确认原先安装的是 ARM64 版。
+2. 打开 [DeskBox 官方下载页](https://deskbox.fun/download/)，选择文件名以 `_arm64.exe` 结尾的安装包。
+3. 保留原安装范围和目录，直接覆盖安装。无需先卸载或删除数据。如果安装器提示检测到多个目录，请先确认正在使用的安装位置并备份数据。
+
+如果旧版退出后没有重新打开，可以从原安装目录启动 `DeskBox.exe`。Microsoft Store 版请在商店中更新。
+
 ## Windows 11「智能应用控制」拦截历史旧版安装包
 
 自 **DeskBox 1.6.3** 起，官方 Direct 直装包及全部内置自研 `.exe` / `.dll` 组件均已附带受微软信任的 Certum Authenticode 数字签名（`CN=Tianyu Zhu`），可在开启 Windows 11「智能应用控制（Smart App Control, SAC）」的设备上直接安装与静默升级。

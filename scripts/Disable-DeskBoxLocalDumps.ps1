@@ -2,14 +2,25 @@
 param(
     [Parameter()]
     [ValidateSet('DeskBox.exe', 'DeskBox.Updater.exe')]
-    [string[]]$ExecutableName = @('DeskBox.exe')
+    [string[]]$ExecutableName = @('DeskBox.exe'),
+    [switch]$LegacyCurrentUser
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$localDumpsRoot = 'HKCU:\Software\Microsoft\Windows\Windows Error Reporting\LocalDumps'
-$managementRoot = 'HKCU:\Software\DeskBox\Support\LocalDumps'
+if ($LegacyCurrentUser) {
+    $localDumpsRoot = 'HKCU:\Software\Microsoft\Windows\Windows Error Reporting\LocalDumps'
+    $managementRoot = 'HKCU:\Software\DeskBox\Support\LocalDumps'
+} else {
+    if (-not $WhatIfPreference -and (-not [Environment]::Is64BitProcess -or
+        -not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+            [Security.Principal.WindowsBuiltInRole]::Administrator))) {
+        throw 'Use elevated 64-bit PowerShell to remove machine WER settings, or -LegacyCurrentUser for the older per-user tool.'
+    }
+    $localDumpsRoot = 'HKLM:\Software\Microsoft\Windows\Windows Error Reporting\LocalDumps'
+    $managementRoot = 'HKLM:\Software\DeskBox\Support\LocalDumps'
+}
 $managedMarkerName = 'DeskBoxManagedBy'
 $managedMarkerValue = 'DeskBox.LocalDumps.v1'
 
@@ -27,7 +38,7 @@ function Get-RegistryValueOrNull {
     }
 
     try {
-        return Get-ItemPropertyValue -LiteralPath $Path -Name $Name -ErrorAction Stop
+        return (Get-Item -LiteralPath $Path).GetValue($Name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
     }
     catch [System.Management.Automation.PSArgumentException] {
         return $null

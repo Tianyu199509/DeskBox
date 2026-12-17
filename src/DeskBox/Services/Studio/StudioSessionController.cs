@@ -268,7 +268,102 @@ internal sealed class StudioSessionController
             ? Revisions[RevisionIndex].Locales
             : null;
 
-    internal bool IsAnyStudioJobRunning => IsInPlaceGenerating || IsI18nQueueRunning;
+    internal bool IsWorkPlanRunning { get; set; }
+    internal bool IsGenerationRunning => IsInPlaceGenerating || IsWorkPlanRunning;
+    internal bool IsAnyStudioJobRunning => IsGenerationRunning || IsI18nQueueRunning;
+    internal StudioWorkPlan? WorkPlan { get; private set; }
+    internal string? ActiveRevision => Revisions.ElementAtOrDefault(RevisionIndex)?.ManifestSha256;
+
+    internal StudioPickedEdit? ResolvePickedEdit()
+    {
+        if (IsAnyStudioJobRunning || IsCapsulePreviewMode || SelectedTargetNode is not { } picked ||
+            CurrentManifestJson is not { Length: > 0 } raw) return null;
+
+        var source = new WidgetPreviewBundle(raw, CurrentLogicJs, CurrentLocales);
+        return StudioPickedEdit.Resolve(source, picked.NodePath, EffectivePreviewCultureName,
+            CustomWidgetManifestParser.Parse(raw).Manifest?.Settings ?? []);
+    }
+
+    internal bool TryApplyPickedText(StudioPickedEdit edit, string value, string? revision, string? target, string culture)
+    {
+        if (ActiveRevision != revision || TargetWidgetId != target || EffectivePreviewCultureName != culture ||
+            CurrentManifestJson is not { } raw || edit.SettingKey is not null || !StudioPickedEdit.IsLiteral(value) ||
+            edit.Value == value || ResolvePickedEdit() != edit) return false;
+
+        var source = new WidgetPreviewBundle(raw, CurrentLogicJs, CurrentLocales);
+        var candidate = edit.Replace(source, culture, value);
+        AddRevision(candidate.Manifest, _loc.T("CustomWidget.Workshop.Pick.Text"), isAiChange: false,
+            source: "manual", locales: candidate.Locales, hasExplicitLocales: true);
+        Committed = false;
+        PersistActiveDraftIfDirty();
+        return true;
+    }
+
+    // Preferences belong to the instance. Keep the manifest hash (and an official template's
+    // identity) stable, but let the usual undo/redo and draft store remember explicit changes.
+    internal bool ChangePreviewSettings(IReadOnlyDictionary<string, string> requested)
+    {
+        if (IsAnyStudioJobRunning || CurrentManifestJson is not { } json ||
+            CustomWidgetManifestParser.Parse(json).Manifest is not { } manifest) return false;
+        var previous = Revisions[RevisionIndex].PreviewSettings;
+        var next = previous is null ? new Dictionary<string, string>(StringComparer.Ordinal) :
+            new Dictionary<string, string>(previous, StringComparer.Ordinal);
+        var initial = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var def in manifest.Settings)
+        {
+            if (def.Type.Equals("secret", StringComparison.OrdinalIgnoreCase) ||
+                !requested.TryGetValue(def.Key, out var value)) continue;
+            string old = SessionSettingOverrides.GetValueOrDefault(def.Key, def.DefaultValue);
+            if (old == value) continue;
+            initial[def.Key] = old;
+            next[def.Key] = value;
+        }
+        if (initial.Count == 0) return false;
+
+        // First touch of a preference establishes the value for earlier undo targets.
+        for (int i = RevisionIndex; i >= 0; i--)
+        {
+            var saved = Revisions[i].PreviewSettings;
+            if (saved is not null && initial.Keys.All(saved.ContainsKey)) break;
+            var baseline = new Dictionary<string, string>(initial, StringComparer.Ordinal);
+            if (saved is not null)
+                foreach (var (key, value) in saved) baseline[key] = value;
+            Revisions[i] = Revisions[i] with { PreviewSettings = baseline };
+        }
+        AddRevision(json, _loc.T("CustomWidget.Workshop.Stage.SettingsFlyoutTitle"), false, "manual",
+            coalesceGroupKey: initial.Count == 1 ? "setting:" + initial.Keys.First() : null, previewSettings: next);
+        foreach (string key in initial.Keys) SessionSettingOverrides[key] = next[key];
+        HasDirtySettingOverrides = true;
+        Committed = false;
+        PersistActiveDraftIfDirty();
+        return true;
+    }
+
+    private void RestorePreviewSettings()
+    {
+        if (Revisions.ElementAtOrDefault(RevisionIndex)?.PreviewSettings is not { Count: > 0 } settings ||
+            CurrentManifestJson is not { } json || CustomWidgetManifestParser.Parse(json).Manifest is not { } manifest) return;
+        foreach (var def in manifest.Settings)
+        {
+            if (def.Type.Equals("secret", StringComparison.OrdinalIgnoreCase) ||
+                !settings.TryGetValue(def.Key, out string? value) ||
+                SessionSettingOverrides.GetValueOrDefault(def.Key, def.DefaultValue) == value) continue;
+            SessionSettingOverrides[def.Key] = value;
+            HasDirtySettingOverrides = true;
+            Committed = false;
+        }
+    }
+
+    internal void SaveWorkPlan(StudioWorkPlan? plan)
+    {
+        WorkPlan=plan;
+        if (Revisions.ElementAtOrDefault(RevisionIndex) is { } revision)
+            Revisions[RevisionIndex]=revision with { WorkPlanJson=plan?.Json().ToJsonString() };
+        PersistActiveDraftIfDirty();
+    }
+
+    internal void RestoreRevisionPlan() =>
+        WorkPlan=StudioWorkPlan.Read(Revisions.ElementAtOrDefault(RevisionIndex)?.WorkPlanJson);
 
     internal string EffectivePreviewCultureName =>
         !string.IsNullOrWhiteSpace(ActivePreviewCultureOverride)
@@ -305,8 +400,10 @@ internal sealed class StudioSessionController
         }
 
         RevisionIndex = clamped;
+        RestorePreviewSettings();
         PendingBriefResetUpdate = null;
         BriefMarkdown = Revisions[clamped].BriefMarkdown ?? string.Empty;
+        RestoreRevisionPlan();
         InvalidateI18nSyncPlanCache();
         SyncChatSupersededWithRevisionIndex();
         return true;
@@ -374,6 +471,11 @@ internal sealed class StudioSessionController
         writer.WriteNumber("revisionCount", Revisions.Count);
         string? revision = Revisions.ElementAtOrDefault(RevisionIndex)?.ManifestSha256;
         writer.WriteString("revision", revision);
+        if (WorkPlan is { } plan)
+        {
+            writer.WritePropertyName("workPlan");
+            plan.Json().WriteTo(writer);
+        }
 
         writer.WriteStartArray("pinnedCapabilities");
         foreach (string capId in PinnedCapabilityIds)
@@ -389,6 +491,17 @@ internal sealed class StudioSessionController
             writer.WriteString("path", picked.NodePath);
             writer.WriteString("nodeType", picked.NodeType);
             writer.WriteString("label", picked.DisplayLabel);
+            if (!string.IsNullOrEmpty(manifestJson) && StudioWorkspaceEngine.ParsePermissiveJsonNode(manifestJson) is System.Text.Json.Nodes.JsonObject graph &&
+                StudioManifestInspector.TryGetParentNodePath(graph,picked.NodePath,out var parent))
+            {
+                writer.WriteString("parent",parent);
+                if (StudioManifestInspector.TryResolveJsonNodeByPath(graph,parent,out var parentNode) &&
+                    parentNode?["children"] is System.Text.Json.Nodes.JsonArray children)
+                {
+                    writer.WritePropertyName("siblingOrder");
+                    children.WriteTo(writer);
+                }
+            }
             writer.WriteEndObject();
         }
         else
@@ -411,6 +524,7 @@ internal sealed class StudioSessionController
         if (!string.IsNullOrWhiteSpace(BriefMarkdown))
         {
             writer.WriteString("briefMarkdown", BriefMarkdown);
+            WidgetEditConstraints.WriteScopes(writer,BriefMarkdown);
         }
 
         IReadOnlyList<StudioReferenceImageAttachment> contextImages = CollectContextReferenceImages();
@@ -457,6 +571,18 @@ internal sealed class StudioSessionController
         }
     }
 
+    internal string RevisionSummary(int index)
+    {
+        var revision = Revisions[index];
+        string fallback = revision.Source is "ai" or "agent-stage" or "agent"
+            ? _loc.T("CustomWidget.Workshop.History.AiChange")
+            : StudioReplyPresentation.RevisionTitle(revision.ChangeSummary, _loc.T("CustomWidget.Workshop.CoCreate.ManualQuickEdit"));
+        if (index==0 && revision.IsCommitted)
+            fallback = _loc.T("CustomWidget.Workshop.History.Initial");
+        return StudioRevisionSummary.Describe(index>0 ? Revisions[index-1] : null, revision,
+            _loc.CurrentCultureName, fallback);
+    }
+
     internal StudioPersistedRevision AddRevision(
         string manifestJson,
         string label,
@@ -468,7 +594,9 @@ internal sealed class StudioSessionController
         bool hasExplicitLogicJs = false,
         CustomWidgetLocaleCatalog? locales = null,
         bool hasExplicitLocales = false,
-        string? coalesceGroupKey = null)
+        string? coalesceGroupKey = null,
+        IReadOnlyDictionary<string, string>? previewSettings = null,
+        bool summarizeChanges = false)
     {
         string? effectiveLogicJs = hasExplicitLogicJs ? logicJs : CurrentLogicJs;
         if (string.IsNullOrWhiteSpace(effectiveLogicJs))
@@ -483,7 +611,7 @@ internal sealed class StudioSessionController
         }
 
         // 从画廊模板点击「以此为底改造」仅在首版，直到用户第一次真正改动时才惰性分叉为 user.fork-*，同时保留多语言包。
-        if (!IsEditMode &&
+        if (previewSettings is null && !IsEditMode &&
             markDirty &&
             !string.Equals(source, "template", StringComparison.OrdinalIgnoreCase) &&
             Revisions.Count > 0 &&
@@ -523,7 +651,8 @@ internal sealed class StudioSessionController
             manifestJson,
             effectiveLogicJs,
             effectiveLocales);
-        if (Revisions.Count > 0 &&
+        var effectiveSettings = previewSettings ?? Revisions.ElementAtOrDefault(RevisionIndex)?.PreviewSettings;
+        if (previewSettings is null && Revisions.Count > 0 &&
             string.Equals(Revisions[^1].ManifestSha256, sha, StringComparison.Ordinal))
         {
             RevisionIndex = Revisions.Count - 1;
@@ -531,7 +660,7 @@ internal sealed class StudioSessionController
             return Revisions[^1];
         }
 
-        // 连续未提交的尺寸/标题/检查器微调在 1.5s 窗口内且 CoalesceGroupKey 一致时合并为同一撤销步。
+        // 连续未提交的尺寸、标题或单项设置微调在 1.5s 窗口内且 CoalesceGroupKey 一致时合并为同一撤销步。
         long nowUtcTicks = DateTimeOffset.UtcNow.UtcTicks;
         bool canCoalesceTopManual =
             !isCommitted &&
@@ -545,6 +674,8 @@ internal sealed class StudioSessionController
         if (canCoalesceTopManual)
         {
             if (Revisions.Count >= 2 &&
+                (previewSettings is null || Revisions[^2].PreviewSettings is { } prior &&
+                    prior.Count == previewSettings.Count && prior.All(p => previewSettings.GetValueOrDefault(p.Key) == p.Value)) &&
                 string.Equals(Revisions[^2].ManifestSha256, sha, StringComparison.Ordinal))
             {
                 Revisions.RemoveAt(Revisions.Count - 1);
@@ -573,6 +704,8 @@ internal sealed class StudioSessionController
                     LogicJs = effectiveLogicJs,
                     Locales = effectiveLocales,
                     CoalesceGroupKey = coalesceGroupKey,
+                    PreviewSettings = effectiveSettings,
+                    WorkPlanJson = WorkPlan?.Json().ToJsonString(),
                     BriefMarkdown = string.IsNullOrWhiteSpace(BriefMarkdown) ? null : BriefMarkdown
                 },
                 Revisions.Count >= 2 ? Revisions[^2] : null);
@@ -597,9 +730,18 @@ internal sealed class StudioSessionController
                 LogicJs = effectiveLogicJs,
                 Locales = effectiveLocales,
                 CoalesceGroupKey = coalesceGroupKey,
+                PreviewSettings = effectiveSettings,
+                WorkPlanJson = WorkPlan?.Json().ToJsonString(),
                 BriefMarkdown = string.IsNullOrWhiteSpace(BriefMarkdown) ? null : BriefMarkdown
             },
             Revisions.Count > 0 ? Revisions[^1] : null);
+        if (summarizeChanges)
+        {
+            // Describe the final persisted artifacts, including any template fork or inherited script.
+            string summary = StudioRevisionSummary.Describe(Revisions.LastOrDefault(), rev,
+                _loc.CurrentCultureName, rev.ChangeSummary);
+            rev = rev with { ChangeSummary = summary };
+        }
         Revisions.Add(rev);
 
         IReadOnlyList<StudioPersistedRevision> trimmed = CustomWidgetStudioSessionStore.TrimRevisions(Revisions);
@@ -784,7 +926,7 @@ internal sealed class StudioSessionController
     {
         if (_suppressDraftPersistOnExit ||
             Committed ||
-            (UncommittedEditCount <= 0 &&
+            (UncommittedEditCount <= 0 && WorkPlan is null &&
              !HasDirtySettingOverrides &&
              ChatMessages.Count == 0 &&
              PinnedCapabilityIds.Count == 0 &&
@@ -806,6 +948,7 @@ internal sealed class StudioSessionController
                 RefineDraftIdea = RefineDraftIdea,
                 SelectedRevisionIndex = Math.Max(0, RevisionIndex),
                 BriefMarkdown = BriefMarkdown,
+                WorkPlanJson = WorkPlan?.Json().ToJsonString(),
                 PreviewSampleDataJson = PreviewSampleDataJson,
                 PinnedCapabilityIds = PinnedCapabilityIds.ToList(),
                 LoadedCapabilityPackIds = LoadedCapabilityPackIds.OrderBy(static x => x, StringComparer.Ordinal).ToList(),
@@ -845,6 +988,7 @@ internal sealed class StudioSessionController
         StartDraftIdea = draft.StartDraftIdea;
         RefineDraftIdea = draft.RefineDraftIdea;
         BriefMarkdown = draft.BriefMarkdown;
+        WorkPlan=StudioWorkPlan.Read(draft.WorkPlanJson);
         CustomWidgetDesignBrief parsedDraftBrief = CustomWidgetStudioSessionStore.ParseBriefMarkdown(BriefMarkdown);
         if (StudioContextCompactor.IsSyntheticRepairOrSystemPrompt(parsedDraftBrief.Purpose))
         {
@@ -896,6 +1040,7 @@ internal sealed class StudioSessionController
 
         ChatMessages.Clear();
         ChatMessages.AddRange(draft.ChatMessages);
+        RestorePreviewSettings();
         SyncChatSupersededWithRevisionIndex();
 
         StartDraftImages.Clear();
@@ -909,18 +1054,8 @@ internal sealed class StudioSessionController
         return Revisions.Count > 0;
     }
 
-    internal void DismissPendingRecoveryDraft()
-    {
-        PendingRecoveryDraft = null;
-        if (IsEditMode && !string.IsNullOrWhiteSpace(TargetWidgetId))
-        {
-            _sessionStore.DiscardWidgetDraft(TargetWidgetId!);
-        }
-        else
-        {
-            _sessionStore.DiscardCreateDraft();
-        }
-    }
+    // Closing the recovery banner only dismisses the notice. Recent work still owns the saved draft.
+    internal void DismissPendingRecoveryDraft() => PendingRecoveryDraft = null;
 
     internal void DiscardActiveDraftCleanly()
     {
@@ -1051,43 +1186,60 @@ internal sealed class StudioSessionController
         return StudioAiChannelKind.DirectApi;
     }
 
-    internal bool IsCapabilityPinned(string id) =>
-        !string.IsNullOrWhiteSpace(id) &&
-        PinnedCapabilityIds.Any(x => string.Equals(x, id.Trim(), StringComparison.OrdinalIgnoreCase));
-
-    internal bool TogglePinnedCapability(string id)
+    internal bool ForgetPreference(StudioPreferences.Entry entry)
     {
-        if (string.IsNullOrWhiteSpace(id))
-        {
-            return false;
-        }
-
-        string normalized = id.Trim();
-        int idx = PinnedCapabilityIds.FindIndex(x => string.Equals(x, normalized, StringComparison.OrdinalIgnoreCase));
-        if (idx >= 0)
-        {
-            PinnedCapabilityIds.RemoveAt(idx);
-            return true;
-        }
-
-        if (CustomWidgetCapabilityRegistry.GetById(normalized) is { } spec)
-        {
-            _suppressDraftPersistOnExit = false;
-            PinnedCapabilityIds.Add(spec.Id);
-            return true;
-        }
-
-        return false;
+        if (IsAnyStudioJobRunning || !StudioPreferences.Visible(CurrentBrief).Contains(entry)) return false;
+        string next = CustomWidgetStudioSessionStore.ForgetPreference(BriefMarkdown, entry);
+        if (next == BriefMarkdown) return false;
+        BriefMarkdown = next;
+        StampCurrentBrief();
+        UncommittedEditCount = Math.Max(1,UncommittedEditCount);
+        Committed = false;
+        PersistActiveDraftIfDirty();
+        return true;
     }
 
-    internal bool ClearPinnedCapabilities()
+    internal bool ClearCreationHistory()
     {
-        if (PinnedCapabilityIds.Count == 0)
-        {
+        if (IsAnyStudioJobRunning || Revisions.ElementAtOrDefault(RevisionIndex) is not { } current)
             return false;
-        }
 
+        bool keepDraft = !IsEditMode || HasUnsavedWork || RevisionIndex != Revisions.Count - 1 ||
+            (!Committed && !current.IsCommitted);
+        if (IsEditMode) _sessionStore.ClearWidgetCoCreationHistory(TargetWidgetId!);
+        else _sessionStore.DiscardCreateDraft();
+
+        WorkPlan = null;
+        PendingBriefResetUpdate = null;
+        ActivePlanContinuation = null;
+        PendingRecoveryDraft = null;
+        StartDraftIdea = string.Empty;
+        StartDraftImages.Clear();
+        RefineDraftImages.Clear();
         PinnedCapabilityIds.Clear();
+        LoadedCapabilityPackIds.Clear();
+        BriefMarkdown = string.Empty;
+        ChatMessages.Clear();
+        Revisions.Clear();
+
+        // Keep the selected version intact, including unsaved settings, scripts and locales.
+        // Older versions can have a different manifest, even when editing an existing widget.
+        Revisions.Add(current with
+        {
+            ChangeSummary = _loc.T("CustomWidget.Workshop.History.Current"),
+            IsCommitted = !keepDraft,
+            BriefMarkdown = null,
+            WorkPlanJson = null,
+            CoalesceGroupKey = null
+        });
+        RevisionIndex = 0;
+        UncommittedEditCount = keepDraft ? 1 : 0;
+        if (keepDraft)
+        {
+            Committed = false;
+            _suppressDraftPersistOnExit = false;
+            PersistActiveDraftIfDirty();
+        }
         return true;
     }
 
@@ -1215,6 +1367,7 @@ internal sealed class StudioSessionController
                 RefineDraftIdea = RefineDraftIdea,
                 SelectedRevisionIndex = Math.Max(0, trimmed.Count - 1),
                 BriefMarkdown = BriefMarkdown,
+                WorkPlanJson = WorkPlan?.Json().ToJsonString(),
                 PreviewSampleDataJson = PreviewSampleDataJson,
                 PinnedCapabilityIds = PinnedCapabilityIds.ToList(),
                 LoadedCapabilityPackIds = GetSortedLoadedCapabilityPackIds().ToList(),
@@ -1357,6 +1510,8 @@ internal sealed class StudioSessionController
     {
         _suppressDraftPersistOnExit = false;
         TargetWidgetId = null;
+        WorkPlan=null;
+        IsWorkPlanRunning=false;
         WaitingKind = WaitingKind.None;
         Revisions.Clear();
         ChatMessages.Clear();
@@ -1606,7 +1761,7 @@ internal sealed class StudioSessionController
 
         void TryAppend(StudioReferenceImageAttachment? candidate)
         {
-            if (candidate is null)
+            if (candidate is null || candidate.StructureOnly)
             {
                 return;
             }

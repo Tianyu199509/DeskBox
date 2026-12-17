@@ -504,6 +504,10 @@ public sealed class CustomWidgetSystemMetricsSource
         return false;
     }
 
+    // A single subscription can never force the shared sampler below this floor.
+    internal const int MinimumSampleIntervalMs = 1000;
+    internal static int SamplingInterval(int requested) => Math.Clamp(requested, MinimumSampleIntervalMs, 5000);
+
     private void ReconcileTimerLocked()
     {
         if (_subscribers.Count == 0)
@@ -514,7 +518,7 @@ public sealed class CustomWidgetSystemMetricsSource
         int minInterval = 5000;
         foreach (CustomWidgetMetricsSubscriptionOptions opt in _subscribers.Values)
         {
-            int clamped = Math.Clamp(opt.IntervalMs, 1000, 10000);
+            int clamped = SamplingInterval(opt.IntervalMs);
             if (clamped < minInterval)
             {
                 minInterval = clamped;

@@ -29,6 +29,10 @@ public sealed class WidgetTopologyMonitorProfile
     /// </summary>
     public string StableId { get; set; } = string.Empty;
 
+    /// <summary>Hash of EDID model and serial, when available, for re-enumerated displays.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? HardwareId { get; set; }
+
     public string DeviceName { get; set; } = string.Empty;
 
     public bool IsPrimary { get; set; }

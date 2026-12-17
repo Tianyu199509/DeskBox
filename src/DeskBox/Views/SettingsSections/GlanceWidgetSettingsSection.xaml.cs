@@ -1273,7 +1273,7 @@ public sealed partial class GlanceWidgetSettingsSection : UserControl
         StatutoryHolidaysCard.Visibility = GlanceHolidayMarkService.IsApplicable(ResolveCulture())
             ? Visibility.Visible
             : Visibility.Collapsed;
-        TransitionSpeedCard.IsEnabled = _settings.Transition != GlanceTransitionMode.None;
+        TransitionSpeedCard.Visibility = _settings.Transition != GlanceTransitionMode.None ? Visibility.Visible : Visibility.Collapsed;
         CalendarMaterialCard.Visibility = usesMaterialSurface ? Visibility.Visible : Visibility.Collapsed;
         CalendarImageTransparencyCard.Visibility = usesMaterialSurface &&
             _settings.CalendarMaterialMode == GlanceCalendarMaterialMode.FollowImage

@@ -23,7 +23,7 @@ public interface IPerformanceSettings
     /// onto the settings and the caller re-projects its surface. Selecting
     /// the already-selected mode is a no-op.
     /// </summary>
-    void SetPerformanceMode(string? mode);
+    Action? SetPerformanceMode(string? mode);
 
     void SetHiddenCacheCleanupDelaySeconds(int delaySeconds);
 

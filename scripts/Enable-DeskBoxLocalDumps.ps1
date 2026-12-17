@@ -6,7 +6,7 @@ param(
 
     [Parameter()]
     [ValidateNotNullOrEmpty()]
-    [string]$DumpFolder = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DeskBox\CrashDumps'),
+    [string]$DumpFolder = '%LOCALAPPDATA%\DeskBox\CrashDumps',
 
     [Parameter()]
     [ValidateRange(1, 50)]
@@ -20,8 +20,13 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$localDumpsRoot = 'HKCU:\Software\Microsoft\Windows\Windows Error Reporting\LocalDumps'
-$managementRoot = 'HKCU:\Software\DeskBox\Support\LocalDumps'
+if (-not $WhatIfPreference -and (-not [Environment]::Is64BitProcess -or
+    -not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator))) {
+    throw 'WER LocalDumps requires an elevated 64-bit PowerShell. No configuration changed.'
+}
+$localDumpsRoot = 'HKLM:\Software\Microsoft\Windows\Windows Error Reporting\LocalDumps'
+$managementRoot = 'HKLM:\Software\DeskBox\Support\LocalDumps'
 $managedMarkerName = 'DeskBoxManagedBy'
 $managedMarkerValue = 'DeskBox.LocalDumps.v1'
 $dumpTypeValue = if ($DumpType -eq 'Full') { 2 } else { 1 }
@@ -40,7 +45,7 @@ function Get-RegistryValueOrNull {
     }
 
     try {
-        return Get-ItemPropertyValue -LiteralPath $Path -Name $Name -ErrorAction Stop
+        return (Get-Item -LiteralPath $Path).GetValue($Name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
     }
     catch [System.Management.Automation.PSArgumentException] {
         return $null
@@ -75,6 +80,7 @@ if (-not [IO.Path]::IsPathRooted($expandedDumpFolder)) {
 }
 
 $resolvedDumpFolder = [IO.Path]::GetFullPath($expandedDumpFolder)
+$storedFolder = if ($DumpFolder -eq '%LOCALAPPDATA%\DeskBox\CrashDumps') { $DumpFolder } else { $resolvedDumpFolder }
 $requestedExecutables = @($ExecutableName | Sort-Object -Unique)
 
 # Preflight every requested executable before making any changes. Existing per-exe
@@ -126,17 +132,29 @@ foreach ($exeName in $requestedExecutables) {
     }
 
     try {
-        $null = New-Item -Path $managementKey -Force
+        # New-Item without -Force requires the immediate parent to exist.
+        # Never force-create an executable key that could contain user settings.
+        foreach ($container in @($managementRoot, $localDumpsRoot)) {
+            if (-not (Test-Path -LiteralPath $container)) {
+                $null = New-Item -Path $container -Force
+            }
+        }
+        if (-not $managementExistedBefore) { $null = New-Item -Path $managementKey }
         $null = New-ItemProperty -LiteralPath $managementKey -Name 'ManagedMarker' -Value $managedMarkerValue -PropertyType String -Force
-        $null = New-ItemProperty -LiteralPath $managementKey -Name 'ManagedDumpFolder' -Value $resolvedDumpFolder -PropertyType String -Force
+        $null = New-ItemProperty -LiteralPath $managementKey -Name 'ManagedDumpFolder' -Value $storedFolder -PropertyType String -Force
         $null = New-ItemProperty -LiteralPath $managementKey -Name 'ManagedDumpCount' -Value $DumpCount -PropertyType DWord -Force
         $null = New-ItemProperty -LiteralPath $managementKey -Name 'ManagedDumpType' -Value $dumpTypeValue -PropertyType DWord -Force
 
-        $null = New-Item -Path $targetKey -Force
+        if (-not $targetExistedBefore) { $null = New-Item -Path $targetKey }
         $null = New-ItemProperty -LiteralPath $targetKey -Name $managedMarkerName -Value $managedMarkerValue -PropertyType String -Force
-        $null = New-ItemProperty -LiteralPath $targetKey -Name 'DumpFolder' -Value $resolvedDumpFolder -PropertyType ExpandString -Force
+        $null = New-ItemProperty -LiteralPath $targetKey -Name 'DumpFolder' -Value $storedFolder -PropertyType ExpandString -Force
         $null = New-ItemProperty -LiteralPath $targetKey -Name 'DumpCount' -Value $DumpCount -PropertyType DWord -Force
         $null = New-ItemProperty -LiteralPath $targetKey -Name 'DumpType' -Value $dumpTypeValue -PropertyType DWord -Force
+        if ((Get-RegistryValueOrNull $targetKey 'DumpFolder') -ne $storedFolder -or
+            (Get-RegistryValueOrNull $targetKey 'DumpCount') -ne $DumpCount -or
+            (Get-RegistryValueOrNull $targetKey 'DumpType') -ne $dumpTypeValue) {
+            throw "WER registry verification failed for $exeName."
+        }
     }
     catch {
         # Only roll back the exact per-exe keys involved in this failed first-time
@@ -156,5 +174,5 @@ foreach ($exeName in $requestedExecutables) {
         throw
     }
 
-    Write-Host "$exeName crash dumps enabled: $resolvedDumpFolder ($DumpType, keep $DumpCount)."
+    Write-Host "Verified the WER configuration for $exeName ($DumpType, keep $DumpCount). Check actual dump files with Test-DeskBoxLocalDumps.ps1."
 }

@@ -26,7 +26,7 @@
             <toolkit:SettingsExpander
                 x:Name="AiKeyExpander"
                 IsExpanded="True"
-                svc:Localized.HeaderKey="CustomWidget.Settings.AiKey.Header">
+                svc:Localized.HeaderKey="Settings.AiSettings.Group.ModelService">
                 <toolkit:SettingsExpander.HeaderIcon>
                     <FontIcon Glyph="&#xE8D7;" />
                 </toolkit:SettingsExpander.HeaderIcon>
@@ -58,6 +58,7 @@
                                 HorizontalAlignment="Stretch"
                                 VerticalAlignment="Center"
                                 KeyDown="AiInlineApiKeyPasswordBox_KeyDown"
+                                PasswordChanged="AiInlinePasswordChanged"
                                 PasswordRevealMode="Peek"
                                 svc:Localized.AutomationNameKey="CustomWidget.AiConfig.ApiKeyHeader" />
                             <Button
@@ -91,7 +92,6 @@
                                 IsEditable="True"
                                 HorizontalAlignment="Stretch"
                                 VerticalAlignment="Center"
-                                LostFocus="AiInlineModelComboBox_LostFocus"
                                 SelectionChanged="AiInlineModelComboBox_SelectionChanged"
                                 TextSubmitted="AiInlineModelComboBox_TextSubmitted"
                                 svc:Localized.AutomationNameKey="CustomWidget.AiConfig.ModelCardHeader" />
@@ -104,6 +104,18 @@
                         </Grid>
                     </toolkit:SettingsCard>
 
+                </toolkit:SettingsExpander.Items>
+            </toolkit:SettingsExpander>
+
+            <!-- 2. Advanced Endpoint & Context Budget -->
+            <toolkit:SettingsExpander
+                x:Name="AiAdvancedParametersExpander"
+                IsExpanded="False"
+                svc:Localized.HeaderKey="CustomWidget.AiConfig.AdvancedExpanderHeader">
+                <toolkit:SettingsExpander.HeaderIcon>
+                    <FontIcon Glyph="&#xE713;" />
+                </toolkit:SettingsExpander.HeaderIcon>
+                <toolkit:SettingsExpander.Items>
                     <toolkit:SettingsCard
                         HorizontalContentAlignment="Right"
                         svc:Localized.DescriptionKey="Settings.AiSettings.RoutingThinkingHint"
@@ -125,21 +137,9 @@
                             x:Name="AiInlineVisionSupportComboBox"
                             MinWidth="{StaticResource SettingsControlMinWidth}"
                             MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                            SelectionChanged="AiInlineVisionSupportComboBox_SelectionChanged"
+                            SelectionChanged="AiInlineOptionChanged"
                             svc:Localized.AutomationNameKey="CustomWidget.AiConfig.VisionSupportLabel" />
                     </toolkit:SettingsCard>
-                </toolkit:SettingsExpander.Items>
-            </toolkit:SettingsExpander>
-
-            <!-- 2. Advanced Endpoint & Context Budget -->
-            <toolkit:SettingsExpander
-                x:Name="AiAdvancedParametersExpander"
-                IsExpanded="True"
-                svc:Localized.HeaderKey="CustomWidget.AiConfig.AdvancedExpanderHeader">
-                <toolkit:SettingsExpander.HeaderIcon>
-                    <FontIcon Glyph="&#xE713;" />
-                </toolkit:SettingsExpander.HeaderIcon>
-                <toolkit:SettingsExpander.Items>
                     <toolkit:SettingsCard
                         x:Name="AiInlineContextWindowCard"
                         HorizontalContentAlignment="Right"
@@ -148,7 +148,7 @@
                             x:Name="AiInlineContextWindowComboBox"
                             MinWidth="{StaticResource SettingsControlMinWidth}"
                             MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                            SelectionChanged="AiInlineContextWindowComboBox_SelectionChanged"
+                            SelectionChanged="AiInlineOptionChanged"
                             svc:Localized.AutomationNameKey="CustomWidget.AiConfig.ContextWindowHeader" />
                     </toolkit:SettingsCard>
 
@@ -163,7 +163,7 @@
                                 Grid.Column="0"
                                 HorizontalAlignment="Stretch"
                                 VerticalAlignment="Center"
-                                LostFocus="AiInlineEndpointTextBox_LostFocus"
+                                TextChanged="AiInlineEndpointChanged"
                                 svc:Localized.AutomationNameKey="CustomWidget.AiConfig.EndpointCardHeader" />
                             <Button
                                 x:Name="AiInlineResetEndpointButton"
@@ -183,9 +183,9 @@
             <!-- 3. External Coding Agents (MCP / CLI) -->
             <toolkit:SettingsExpander
                 x:Name="AgentHubHostPanel"
-                IsExpanded="True"
+                IsExpanded="False"
                 Expanded="ExternalAgentExpander_Expanded"
-                svc:Localized.DescriptionKey="CustomWidget.AgentHub.TileDescription"
+                svc:Localized.DescriptionKey="CustomWidget.Connect.Purpose"
                 svc:Localized.HeaderKey="Settings.AiSettings.DevExpander.Header">
                 <toolkit:SettingsExpander.HeaderIcon>
                     <FontIcon Glyph="&#xE943;" />
@@ -195,23 +195,7 @@
                         x:Name="ManualMcpConfigCard"
                         ContentAlignment="Vertical"
                         HorizontalContentAlignment="Stretch">
-                        <StackPanel Spacing="12">
-                            <controls:WrapFlowPanel HorizontalSpacing="8" VerticalSpacing="8">
-                                <Button
-                                    x:Name="CopyMcpSetupPromptButton"
-                                    Click="CopyMcpSetupPromptButton_Click"
-                                    Style="{StaticResource AccentActionButtonStyle}"
-                                    svc:Localized.Key="CustomWidget.AgentHub.Playbook.CopyCreate" />
-                                <Button
-                                    x:Name="OpenMcpSetupGuideButton"
-                                    Click="OpenMcpSetupGuideButton_Click"
-                                    Style="{StaticResource ActionButtonStyle}"
-                                    svc:Localized.Key="CustomWidget.AgentHub.OpenSetupDocsButton" />
-                            </controls:WrapFlowPanel>
-                            <StackPanel
-                                x:Name="AgentHubDynamicContentPanel"
-                                Spacing="10" />
-                        </StackPanel>
+                        <StackPanel x:Name="AgentHubDynamicContentPanel" Spacing="10" />
                     </toolkit:SettingsCard>
                 </toolkit:SettingsExpander.Items>
             </toolkit:SettingsExpander>

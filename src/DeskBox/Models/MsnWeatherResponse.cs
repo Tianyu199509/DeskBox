@@ -39,22 +39,22 @@ public sealed class MsnWeatherBody
 public sealed class MsnWeatherCurrent
 {
     [JsonPropertyName("temp")]
-    public double Temp { get; set; }
+    public double Temp { get; set; } = double.NaN;
 
     [JsonPropertyName("feels")]
-    public double Feels { get; set; }
+    public double Feels { get; set; } = double.NaN;
 
     [JsonPropertyName("rh")]
-    public double Rh { get; set; }
+    public double Rh { get; set; } = double.NaN;
 
     [JsonPropertyName("windSpd")]
-    public double WindSpd { get; set; }
+    public double WindSpd { get; set; } = double.NaN;
 
     [JsonPropertyName("windDir")]
-    public double WindDir { get; set; }
+    public double WindDir { get; set; } = double.NaN;
 
     [JsonPropertyName("baro")]
-    public double Baro { get; set; }
+    public double Baro { get; set; } = double.NaN;
 
     [JsonPropertyName("cap")]
     public string Cap { get; set; } = string.Empty;
@@ -66,10 +66,13 @@ public sealed class MsnWeatherCurrent
     public string Daytime { get; set; } = "d";
 
     [JsonPropertyName("uv")]
-    public double Uv { get; set; }
+    public double Uv { get; set; } = double.NaN;
 
     [JsonPropertyName("uvDesc")]
     public string UvDesc { get; set; } = string.Empty;
+
+    [JsonPropertyName("symbol")]
+    public string Symbol { get; set; } = string.Empty;
 
     [JsonPropertyName("icon")]
     public int Icon { get; set; }
@@ -120,29 +123,35 @@ public sealed class MsnForecastDay
 
 public sealed class MsnForecastHour
 {
+    [JsonPropertyName("pvdrCap")]
+    public string PvdrCap { get; set; } = string.Empty;
+
     [JsonPropertyName("valid")]
     public string Valid { get; set; } = string.Empty;
 
     [JsonPropertyName("temp")]
-    public double Temp { get; set; }
+    public double Temp { get; set; } = double.NaN;
 
     [JsonPropertyName("cap")]
     public string Cap { get; set; } = string.Empty;
 
     [JsonPropertyName("precip")]
-    public double Precip { get; set; }
+    public double Precip { get; set; } = double.NaN;
+
+    [JsonPropertyName("symbol")]
+    public string Symbol { get; set; } = string.Empty;
 
     [JsonPropertyName("icon")]
     public int Icon { get; set; }
 
     [JsonPropertyName("windSpd")]
-    public double WindSpd { get; set; }
+    public double WindSpd { get; set; } = double.NaN;
 
     [JsonPropertyName("windDir")]
-    public double WindDir { get; set; }
+    public double WindDir { get; set; } = double.NaN;
 
     [JsonPropertyName("rh")]
-    public double Rh { get; set; }
+    public double Rh { get; set; } = double.NaN;
 
     [JsonPropertyName("summary")]
     public string Summary { get; set; } = string.Empty;
@@ -157,13 +166,13 @@ public sealed class MsnDailySummary
     public string Valid { get; set; } = string.Empty;
 
     [JsonPropertyName("tempHi")]
-    public double TempHi { get; set; }
+    public double TempHi { get; set; } = double.NaN;
 
     [JsonPropertyName("tempLo")]
-    public double TempLo { get; set; }
+    public double TempLo { get; set; } = double.NaN;
 
     [JsonPropertyName("uv")]
-    public double Uv { get; set; }
+    public double Uv { get; set; } = double.NaN;
 
     [JsonPropertyName("pvdrCap")]
     public string PvdrCap { get; set; } = string.Empty;
@@ -177,20 +186,26 @@ public sealed class MsnDailySummary
 
 public sealed class MsnDayNightPeriod
 {
+    [JsonPropertyName("pvdrCap")]
+    public string PvdrCap { get; set; } = string.Empty;
+
     [JsonPropertyName("cap")]
     public string Cap { get; set; } = string.Empty;
+
+    [JsonPropertyName("symbol")]
+    public string Symbol { get; set; } = string.Empty;
 
     [JsonPropertyName("icon")]
     public int Icon { get; set; }
 
     [JsonPropertyName("precip")]
-    public double Precip { get; set; }
+    public double Precip { get; set; } = double.NaN;
 
     [JsonPropertyName("windSpd")]
-    public double WindSpd { get; set; }
+    public double WindSpd { get; set; } = double.NaN;
 
     [JsonPropertyName("windDir")]
-    public double WindDir { get; set; }
+    public double WindDir { get; set; } = double.NaN;
 
     [JsonPropertyName("summary")]
     public string Summary { get; set; } = string.Empty;

@@ -258,7 +258,8 @@ public sealed class CustomWidgetAiCredentialStore : IDisposable
         lock (_sync)
         {
             EnsureLoadedNoLock();
-            _cache![entry.ProviderId] = entry with
+            _cache!.TryGetValue(entry.ProviderId, out var previous);
+            _cache[entry.ProviderId] = entry with
             {
                 Region = AiProviderCatalog.NormalizeRegion(entry.Region),
                 FetchedModels = NormalizeModelCatalog(entry.FetchedModels),
@@ -267,7 +268,13 @@ public sealed class CustomWidgetAiCredentialStore : IDisposable
                 DiscoveredVisionModels = NormalizeModelCatalog(entry.DiscoveredVisionModels),
                 UserEnabledVisionModels = NormalizeModelCatalog(entry.UserEnabledVisionModels)
             };
-            SaveNoLock();
+            try { SaveNoLock(); }
+            catch
+            {
+                if (previous is null) _cache.Remove(entry.ProviderId);
+                else _cache[entry.ProviderId] = previous;
+                throw;
+            }
         }
 
         RaiseCredentialsChanged();
@@ -1413,7 +1420,6 @@ public sealed class CustomWidgetAiMonitorSource
             ? LocalizationService.ResolveAmbientCultureName()
             : cultureName;
         string normalizedRegion = AiProviderCatalog.NormalizeRegion(entry.Region);
-        AiMonitorProviderPreference? prevPref = CustomWidgetAiMonitorPreferencesStore.Shared.Get(entry.ProviderId);
 
         if (entry.ProviderId.Equals(CustomWidgetAiMonitorEngine.ProviderClaude, StringComparison.OrdinalIgnoreCase) ||
             entry.ProviderId.Equals(CustomWidgetAiMonitorEngine.ProviderCodex, StringComparison.OrdinalIgnoreCase) ||
@@ -1463,11 +1469,9 @@ public sealed class CustomWidgetAiMonitorSource
             cancellationToken,
             c);
 
-        bool hasWorkingFallback = prevPref is null &&
-                                  CustomWidgetAiCredentialStore.Shared.Get(entry.ProviderId) is { ApiKey.Length: > 0 };
-        if (snap.ErrorMessage is not null && hasWorkingFallback)
+        cancellationToken.ThrowIfCancellationRequested();
+        if (snap.ErrorMessage is not null)
         {
-            // Do not persist a mistyped monitor override key that would permanently shadow a valid global key.
             return (false, snap.ErrorMessage, snap);
         }
 
@@ -1488,20 +1492,12 @@ public sealed class CustomWidgetAiMonitorSource
             Interlocked.Decrement(ref _suppressCredentialEventCount);
         }
 
-        if (snap.ErrorMessage is null)
+        _cloudCache[entry.ProviderId] = snap;
+        if (!string.IsNullOrEmpty(rawBody))
         {
-            _cloudCache[entry.ProviderId] = snap;
-            if (!string.IsNullOrEmpty(rawBody))
-            {
-                _cloudRawBodyCache[entry.ProviderId] = (rawBody, candidateEntry.Region, fetchedAt);
-            }
+            _cloudRawBodyCache[entry.ProviderId] = (rawBody, candidateEntry.Region, fetchedAt);
         }
         await RefreshNowAsync(forceCloudRefresh: false, waitIfBusy: true);
-
-        if (snap.ErrorMessage is not null)
-        {
-            return (false, snap.ErrorMessage, snap);
-        }
 
         string detail = snap.BillingKind == AiProviderBillingKind.WalletBalance
             ? LocalizationService.FormatForCulture(

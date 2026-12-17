@@ -87,7 +87,7 @@ public sealed class FileDragReleaseRecoveryTests
 
         string completed = Section(surface, "private void CompleteDragItemsSession(",
             "internal static bool ShouldRecoverUnhandledSourceDrop(");
-        AssertBefore(completed, "_sourceDragSession.Complete(dragSessionId);",
+        AssertBefore(completed, "EndFileDrag(dragSessionId);",
             "TryCompleteReleasedStackPopoverReorder(");
         AssertBefore(completed, "ShouldRecoverUnhandledSourceDrop(", "CompleteReleasedDragSession()");
     }

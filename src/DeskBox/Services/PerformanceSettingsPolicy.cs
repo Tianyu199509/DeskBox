@@ -32,6 +32,7 @@ public readonly record struct EffectivePerformanceSettings(
 public static class PerformanceSettingsPolicy
 {
     public const string ModeBestVisual = "BestVisual";
+    public const string ModeResponsive = PerformanceOptionKinds.ModeResponsive;
     public const string ModeBalanced = PerformanceOptionKinds.ModeBalanced;
     public const string ModeResourceSaver = PerformanceOptionKinds.ModeResourceSaver;
     public const string ModeCustom = PerformanceOptionKinds.ModeCustom;
@@ -111,6 +112,16 @@ public static class PerformanceSettingsPolicy
         CacheBudgetBalanced,
         HiddenCacheCleanupScopeWarm,
         KeepCapsuleContentWarm: true);
+
+    // This is a new, bounded warm-cache policy. Old BestVisual values
+    // retain their historical migration to Balanced.
+    private static readonly EffectivePerformanceSettings s_responsivePreset = s_balancedPreset with
+    {
+        Mode = ModeResponsive,
+        HiddenCacheCleanupDelaySeconds = CleanupAfter5Minutes,
+        HiddenDeepCleanupDelaySeconds = CleanupAfter10Minutes,
+        CacheBudget = CacheBudgetLarge
+    };
 
     public static string NormalizeMode(string? mode) =>
         PerformanceOptionKinds.NormalizeMode(mode);
@@ -234,23 +245,13 @@ public static class PerformanceSettingsPolicy
         ArgumentNullException.ThrowIfNull(settings);
 
         string mode = NormalizeMode(settings.PerformanceMode);
-        return mode switch
+        if (mode == ModeCustom) return ResolveCustom(settings);
+        return ResolvePreset(mode) with
         {
-            ModeResourceSaver => s_resourceSaverPreset with
-            {
-                AllowTextMarqueeAnimations = settings.EnableTextMarqueeAnimations,
-                AllowVinylRotationAnimations = settings.EnableVinylRotationAnimations,
-                AllowGlanceImageAutoRotation = settings.EnableGlanceImageAutoRotation,
-                AllowCompactAmbientAnimations = settings.EnableCompactAmbientAnimations
-            },
-            ModeCustom => ResolveCustom(settings),
-            _ => s_balancedPreset with
-            {
-                AllowTextMarqueeAnimations = settings.EnableTextMarqueeAnimations,
-                AllowVinylRotationAnimations = settings.EnableVinylRotationAnimations,
-                AllowGlanceImageAutoRotation = settings.EnableGlanceImageAutoRotation,
-                AllowCompactAmbientAnimations = settings.EnableCompactAmbientAnimations
-            }
+            AllowTextMarqueeAnimations = settings.EnableTextMarqueeAnimations,
+            AllowVinylRotationAnimations = settings.EnableVinylRotationAnimations,
+            AllowGlanceImageAutoRotation = settings.EnableGlanceImageAutoRotation,
+            AllowCompactAmbientAnimations = settings.EnableCompactAmbientAnimations
         };
     }
 
@@ -399,9 +400,12 @@ public static class PerformanceSettingsPolicy
     }
 
     private static EffectivePerformanceSettings ResolvePreset(string mode) =>
-        string.Equals(NormalizeMode(mode), ModeResourceSaver, StringComparison.Ordinal)
-            ? s_resourceSaverPreset
-            : s_balancedPreset;
+        NormalizeMode(mode) switch
+        {
+            ModeResourceSaver => s_resourceSaverPreset,
+            ModeResponsive => s_responsivePreset,
+            _ => s_balancedPreset
+        };
 
     private static EffectivePerformanceSettings ResolveCustom(
         AppSettings settings)

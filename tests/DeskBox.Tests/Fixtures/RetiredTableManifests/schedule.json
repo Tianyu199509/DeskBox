@@ -1,0 +1,95 @@
+{
+  "schemaVersion": 1,
+  "id": "deskbox.schedule",
+  "name": "${$i18n.widgetName}",
+  "defaultSize": {
+    "width": 520,
+    "height": 300
+  },
+  "collections": {
+    "cells": {
+      "maxItems": 64
+    }
+  },
+  "root": "body",
+  "elements": {
+    "body": {
+      "type": "Stack",
+      "spacing": 8,
+      "children": [
+        "hint",
+        "week"
+      ],
+      "padding": "12"
+    },
+    "hint": {
+      "type": "Text",
+      "when": "${$settings.showHint}",
+      "text": "${$i18n.widgetDescription}",
+      "style": "caption",
+      "wrap": true
+    },
+    "week": {
+      "type": "Table",
+      "collection": "cells",
+      "allowAdd": true,
+      "allowImport": true,
+      "pageSize": 5,
+      "columns": [
+        {
+          "key": "mon",
+          "header": "${$i18n.mon}",
+          "editable": true,
+          "width": "*"
+        },
+        {
+          "key": "tue",
+          "header": "${$i18n.tue}",
+          "editable": true,
+          "width": "*"
+        },
+        {
+          "key": "wed",
+          "header": "${$i18n.wed}",
+          "editable": true,
+          "width": "*"
+        },
+        {
+          "key": "thu",
+          "header": "${$i18n.thu}",
+          "editable": true,
+          "width": "*"
+        },
+        {
+          "key": "fri",
+          "header": "${$i18n.fri}",
+          "editable": true,
+          "width": "*"
+        }
+      ]
+    }
+  },
+  "version": "1.0.0",
+  "author": "DeskBox",
+  "origin": "official",
+  "icon": "🗓️",
+  "description": "${$i18n.widgetDescription}",
+  "settings": [
+    {
+      "key": "showHint",
+      "type": "toggle",
+      "label": "${$i18n.hint}",
+      "default": false
+    }
+  ],
+  "capsule": {
+    "glyph": "🗓️",
+    "title": "${$i18n.widgetName}",
+    "summary": "${$i18n.widgetDescription}"
+  },
+  "minAppVersion": "1.6.4",
+  "requiredFeatures": [
+    "table.edit",
+    "table.tools"
+  ]
+}

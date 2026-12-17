@@ -3,6 +3,7 @@ using DeskBox.Helpers;
 using DeskBox.Platform;
 using DeskBox.Models;
 using DeskBox.Services;
+using DeskBox.Services.Storage;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -33,7 +34,7 @@ public sealed partial class OnboardingWindow
     private void SetupDropStep()
     {
         RefreshDropStepPathAndDrives();
-        _dropSceneShowsCopy = IsCurrentDropModeCopy();
+        _dropSceneShowsCopy = RefreshDropExplanation();
     }
 
     private void RefreshDropStepPathAndDrives()
@@ -41,10 +42,13 @@ public sealed partial class OnboardingWindow
         // Slice reads (never the AppSettings facade passthroughs — the
         // facade-access contract test pins this file's budget).
         string root = CurrentManagedStorageRoot();
-        string subfolder = _localizationService.T("Widget.ManagedFolderBaseName");
+        string subfolder = ManagedWidgetFolder.GetPreviewName(root, _settingsService.Settings.WidgetLayout);
+        SceneDropBoxTitle.Text = subfolder;
         string fullPath = System.IO.Path.Combine(root, subfolder);
-        Step2PathValue.Text = fullPath;
-        ToolTipService.SetToolTip(Step2PathValue, fullPath);
+        // The picker and Open button target the root. Only the animation
+        // uses a preview child, which need not exist yet.
+        Step2PathValue.Text = root;
+        ToolTipService.SetToolTip(Step2PathValue, root);
 
         string fileName = _localizationService.T("Onboarding.Scene.FileName1");
         string desktopTail = PathTail(Environment.GetFolderPath(Environment.SpecialFolder.Desktop));
@@ -175,15 +179,25 @@ public sealed partial class OnboardingWindow
             System.IO.Path.DirectorySeparatorChar,
             System.IO.Path.AltDirectorySeparatorChar));
 
-    /// <summary>
-    /// Returns whether the persisted unified drag-drop preference is Copy so
-    /// the Step 2 stage animation mirrors external Settings changes while open.
-    /// </summary>
-    private bool IsCurrentDropModeCopy() =>
-        string.Equals(
-            _settingsService.Settings.FileWidget.ManagedDropAction,
-            SettingsService.ManagedDropActionCopy,
-            StringComparison.Ordinal);
+    private bool RefreshDropExplanation()
+    {
+        string mode = _settingsService.Settings.FileWidget.ManagedDropAction;
+        Step2BodyText.Text = _localizationService.T(mode switch
+        {
+            ManagedDropActions.Copy => "Onboarding.Step2.CopyExplain",
+            ManagedDropActions.FollowWindows => "Onboarding.Step2.SystemExplain",
+            _ => "Onboarding.Step2.Body"
+        });
+
+        // Follow Windows uses the drives in the desktop example, not a
+        // guarantee about other sources or a particular drag operation.
+        return mode == ManagedDropActions.Copy ||
+               (mode == ManagedDropActions.FollowWindows &&
+                !string.Equals(
+                    System.IO.Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.Desktop)),
+                    System.IO.Path.GetPathRoot(CurrentManagedStorageRoot()),
+                    StringComparison.OrdinalIgnoreCase));
+    }
 
     private void Step2OpenFolder_Click(object sender, RoutedEventArgs e)
     {
@@ -490,18 +504,25 @@ public sealed partial class OnboardingWindow
     //  Step 3: summon / dismiss (live, wired to the real toggle path)
     // ════════════════════════════════════════════════════════════
 
+    private bool CanUseSummonHotkey =>
+        _settingsService.Settings.Core.GlobalHotkeyEnabled &&
+        App.Current.GlobalHotkeyService?.IsRegistered == true;
+
     private void SetupSummonStep()
     {
+        SceneMiniWidgetTitle.Text = ManagedWidgetFolder.GetPreviewName(
+            CurrentManagedStorageRoot(), _settingsService.Settings.WidgetLayout);
         string hotkeyText = GlobalHotkeyService.FormatActivation(
             GlobalHotkeyService.NormalizeActivation(
                 _settingsService.Settings.Core.GlobalHotkeyActivationKind,
                 _settingsService.Settings.Core.GlobalHotkeyModifiers,
                 _settingsService.Settings.Core.GlobalHotkeyKey),
             _localizationService);
-        Step3BodyText.Text = _localizationService.Format(
-            "Onboarding.Step3.Body",
-            hotkeyText);
-        SceneKeycapText.Text = hotkeyText;
+        bool available = CanUseSummonHotkey;
+        Step3BodyText.Text = available
+            ? _localizationService.Format("Onboarding.Step3.Body", hotkeyText)
+            : _localizationService.T("Onboarding.Step3.StatusReady");
+        SceneKeycapText.Text = available ? hotkeyText : "—";
         RefreshSummonStatus();
         SynchronizeDoubleClickToggle();
         RefreshSearchHotkeyStepControls();
@@ -674,6 +695,9 @@ public sealed partial class OnboardingWindow
         }
 
         bool hasVisible = App.Current.HasVisibleWidgetsForOnboarding;
+        string action = _localizationService.T(hasVisible ? "ShellMenu.Background.HideWidgets" : "ShellMenu.Background.ShowWidgets");
+        Step3TryButton.Content = action;
+        AutomationProperties.SetName(Step3TryButton, action);
         string key;
         string glyph;
         if (_hasCompletedSummonPractice)
@@ -694,6 +718,8 @@ public sealed partial class OnboardingWindow
             glyph = StatusInfoGlyph;
         }
 
+        Step3StatusBadge.Visibility = key == "Onboarding.Step3.StatusReady" && !CanUseSummonHotkey
+            ? Visibility.Collapsed : Visibility.Visible;
         Step3StatusIcon.Glyph = glyph;
         Step3StatusText.Text = _localizationService.T(key);
     }
@@ -1010,14 +1036,21 @@ public sealed partial class OnboardingWindow
             RefreshDropStepPathAndDrives();
         }
 
-        bool copy = IsCurrentDropModeCopy();
+        bool copy = RefreshDropExplanation();
         if (copy != _dropSceneShowsCopy)
         {
             SetDropSceneMode(copy, replay: true);
         }
 
-        SynchronizeDoubleClickToggle();
-        RefreshSearchHotkeyStepControls();
+        if (_stepIndex == 2)
+        {
+            SetupSummonStep();
+        }
+        else
+        {
+            SynchronizeDoubleClickToggle();
+            RefreshSearchHotkeyStepControls();
+        }
         if (_stepIndex == 3)
         {
             SetupTrayStep();

@@ -46,6 +46,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
     private readonly SpacePreviewBroker _spacePreviewService = new();
     private readonly ThemeService? _themeService;
     private DispatcherTimer? _searchDebounceTimer;
+    private long _enterRequest;
     private IDisposable? _morphAnimationRegistration;
     private long _heightSpringLastTimestamp;
     private double _heightSpringCurrentLogical;
@@ -73,6 +74,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
     // virtualized elements. The flag carries the configured style index.
     private DispatcherQueueTimer? _coldHiddenCleanupTimer;
     private DispatcherQueueTimer? _unfocusedAutoHideTimer;
+    private bool _waitingForForeground;
     private bool _isPopupInputActive;
     private bool _pendingInitialSearchBoxFocus;
     private AppWindow? _appWindow;
@@ -150,6 +152,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         ApplyTheme();
         SetupBindings();
 
+        AttachResumeBubble();
         _viewModel.ActionRequested += OnViewModelActionRequested;
         _viewModel.ContentRequested += OnViewModelContentRequested;
         _viewModel.PropertyChanged += OnViewModelPropertyChanged;
@@ -209,6 +212,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
                     if (IsPopupVisible && !_isWindowClosed && !_isWindowDragging && !_isWindowResizing)
                     {
                         UpdatePopupDynamicBounds(forceWhenOpening: true);
+                        if (ResumePopup.IsOpen) PositionResumeBubble();
                     }
                 });
             }
@@ -296,7 +300,9 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
             ActivateSearchInput();
             if (!string.IsNullOrWhiteSpace(initialQuery))
             {
-                _latchedInlineScope = SearchInlineScope.None;
+                CaptureSearchSession();
+                DismissResumeBubble();
+                ResetLatchedScopeState();
                 _suppressScopeLatchTextChange = true;
                 try
                 {
@@ -317,6 +323,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
             return;
         }
 
+        _resumeBubble.BeginOpening(initialQuery);
         var showStopwatch = Stopwatch.StartNew();
 
         // Cancel any in-flight exit animation (and its pending window hide) so a fast
@@ -330,7 +337,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
         // Sync initial query and dynamic capsule/anchored downward bounds before showing
         // so the first rendered frame already matches the exact capsule or recommendation height.
-        _latchedInlineScope = SearchInlineScope.None;
+        ResetLatchedScopeState();
         _suppressScopeLatchTextChange = true;
         try
         {
@@ -359,6 +366,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         _appWindow?.Show();
         IsPopupVisible = true;
         _isPopupInputActive = true;
+        UpdateHotkeyHint();
         PopupShown?.Invoke(this, EventArgs.Empty);
 
         // Bring the popup above all windows (including desktop-level widgets) at the
@@ -420,6 +428,13 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         PerformanceLogger.Mark(
             "SearchPopupFirstFrameYield",
             $"elapsedMs={showStopwatch.ElapsedMilliseconds}");
+
+        // Tab can restore a session before the first frame has yielded. Do
+        // not let empty-state loading clear the query the user just restored.
+        if (IsQuickCreating || (string.IsNullOrWhiteSpace(initialQuery) && HasActiveSearchOrScope))
+        {
+            return;
+        }
 
         if (!string.IsNullOrWhiteSpace(initialQuery))
         {
@@ -552,6 +567,12 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
             return;
         }
 
+        if (!_lockingSession) CaptureSearchSession();
+        DismissResumeBubble();
+        _restoredDetails = null;
+        _restoredSortHeader = null;
+        _resumeGeneration++;
+        _fileRequests.Invalidate();
         App.Log("[Search] Popup hidden");
         CancelUnfocusedAutoHideTimer();
         DisarmDragOutCandidate();
@@ -565,14 +586,12 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         RecommendedAppsGrid.CancelDrag();
         RecommendedAppsGrid.DisableEditMode();
         RecommendationOverlays.CloseOverlays(immediate: true);
-        if (_isCmdBarFlyoutOpen)
+        _resultViewMenu?.Hide();
+        if (_commandPalette.IsOpen)
         {
             CmdBarActionsFlyout.Hide();
         }
-        if (_isManageTabsFlyoutOpen)
-        {
-            ManageTabsFlyout.Hide();
-        }
+        _categoryWindow?.ClosePopover(restoreOwnerForeground: false);
         _activeRightDropMenu?.Hide();
         _activeRightDropMenu = null;
         _detailsUpdateCoalesceTimer?.Stop();
@@ -587,6 +606,9 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         ClearAllResultRowTransientStates();
         ClearMultiSelection();
         _viewModel.OnPopupHidden();
+        _suppressScopeLatchTextChange = true;
+        try { SearchTextBox.Text = string.Empty; }
+        finally { _suppressScopeLatchTextChange = false; }
         _searchDebounceTimer?.Stop();
         RecommendedAppsGrid.CancelSkeletonDelayAndHide();
         SearchProgressBar.IsIndeterminate = false;
@@ -702,18 +724,21 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         PerformanceLogger.RecordTransientUiTimerReleased();
     }
 
-    private bool HasActivePopupInteraction() =>
+    private bool HasActivePopupGesture() =>
         _isWindowDragging ||
         _isWindowResizing ||
         RecommendedAppsGrid.HasActiveInteraction ||
         RecommendationOverlays.HasActiveInteraction ||
         _isRubberBanding ||
-                        _isExternalFileDragActive ||
-        IsAnyPopupFlyoutOpen ||
-        _dragOutCandidate is not null ||
+        _dragOutCandidate is not null;
+
+    private bool HasActivePopupInteraction() =>
+        HasActivePopupGesture() ||
+        _isExternalFileDragActive ||
         _dragOutInProgress ||
+        IsAnyPopupFlyoutOpen ||
         (RootGrid.XamlRoot is { } xamlRoot &&
-         VisualTreeHelper.GetOpenPopupsForXamlRoot(xamlRoot).Count > 0);
+         VisualTreeHelper.GetOpenPopupsForXamlRoot(xamlRoot).Any(popup => !ReferenceEquals(popup, ResumePopup)));
 
     private bool IsPointerOverPopupWindow()
     {
@@ -742,18 +767,12 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
     private void ArmUnfocusedAutoHideTimer()
     {
-        if (!IsPopupVisible || _isWindowClosed)
+        _waitingForForeground = false;
+        if (!IsPopupVisible || _isWindowClosed || _dragOutInProgress || _isExternalFileDragActive)
         {
             CancelUnfocusedAutoHideTimer();
             return;
         }
-
-        int releaseDelaySeconds = PerformanceSettingsPolicy
-            .Resolve(_settingsService.Settings)
-            .TransientWindowReleaseDelaySeconds;
-        int autoHideSeconds = releaseDelaySeconds <= 0
-            ? 60
-            : Math.Clamp(releaseDelaySeconds, 60, 180);
 
         DispatcherQueue? queue = DispatcherQueue;
         if (queue is null)
@@ -761,7 +780,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
             return;
         }
 
-        TimeSpan interval = TimeSpan.FromSeconds(autoHideSeconds);
+        TimeSpan interval = SearchPopupFocusPolicy.FocusTransferDelay;
         if (_unfocusedAutoHideTimer is null)
         {
             DispatcherQueueTimer timer = queue.CreateTimer();
@@ -812,17 +831,22 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
             return;
         }
 
-        if (_isPopupInputActive ||
-            Win32Helper.GetForegroundWindow() == _hwnd ||
-            HasActivePopupInteraction() ||
-            IsPointerOverPopupWindow())
+        // Hover and tooltip visibility must not keep the window open on Alt+Tab.
+        nint foreground = Win32Helper.GetForegroundWindow();
+        SearchPopupFocusAction action = SearchPopupFocusPolicy.Evaluate(
+            _hwnd, foreground, _isPopupInputActive, _dragOutInProgress || _isExternalFileDragActive,
+            HasActivePopupGesture() || HasOpenModalOrContextPopup(), _waitingForForeground);
+        if (action == SearchPopupFocusAction.Recheck)
         {
-            ArmUnfocusedAutoHideTimer();
-            return;
+            _waitingForForeground = foreground == IntPtr.Zero;
+            sender.Interval = SearchPopupFocusPolicy.RecheckDelay;
+            sender.Start();
         }
-
-        App.Log("[Search] Unfocused popup auto-hiding after idle timeout");
-        HidePopup();
+        else if (action == SearchPopupFocusAction.Hide)
+        {
+            App.Log("[Search] Popup lost foreground, hiding");
+            HidePopup();
+        }
     }
 
     private void ColdHiddenCleanupTimer_Tick(DispatcherQueueTimer sender, object args)
@@ -941,6 +965,8 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
             if (IsPopupVisible)
             {
                 ApplyMaterialFromSettings();
+                if (_viewModel.QuickCreateKind is { } kind && !_viewModel.CanBeginQuickCreate(kind))
+                    ExitLatchedScope();
                 UpdatePanelVisibility();
                 RefreshPreparedResultRows();
             }
@@ -992,6 +1018,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         if (IsPopupVisible)
         {
             ApplyMaterialFromSettings();
+            UpdateHotkeyHint();
         }
     }
 
@@ -1023,6 +1050,10 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         }
         else if (IsPopupVisible && !_isWindowClosed)
         {
+            // Do not refocus the first frame or execute a pending Enter after the
+            // user has switched windows while results were still loading.
+            _pendingInitialSearchBoxFocus = false;
+            _enterRequest++;
             if (!IsPointerOverPopupWindow())
             {
                 RecommendedAppsGrid.ClearHoveredCard();
@@ -1327,7 +1358,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
             : Windows.UI.Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF);
 
         double accentMix = 0.07 * materialIntensity;
-        return BlendColors(baseColor, accentColor, accentMix);
+        return DeskBox.Helpers.AccentColorHelper.BlendOpaqueRgb(baseColor, accentColor, accentMix);
     }
 
     private bool ApplyMicaController(bool isDark, Windows.UI.Color tintColor, bool useAlt)
@@ -1584,17 +1615,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
         // Blend accent color into the base according to intensity.
         double accentMix = 0.05 * materialIntensity;
-        return BlendColors(baseColor, accentColor, accentMix);
-    }
-
-    private static Windows.UI.Color BlendColors(Windows.UI.Color from, Windows.UI.Color to, double amount)
-    {
-        amount = Math.Clamp(amount, 0.0, 1.0);
-        return Windows.UI.Color.FromArgb(
-            0xFF,
-            (byte)Math.Round(from.R + ((to.R - from.R) * amount)),
-            (byte)Math.Round(from.G + ((to.G - from.G) * amount)),
-            (byte)Math.Round(from.B + ((to.B - from.B) * amount)));
+        return DeskBox.Helpers.AccentColorHelper.BlendOpaqueRgb(baseColor, accentColor, accentMix);
     }
 
     private void SetupBindings()
@@ -1637,18 +1658,6 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         UpdateSortHeaders();
     }
 
-    private void UpdateHotkeyHint()
-    {
-        string hint = _viewModel.HotkeyHint;
-        HotkeyHintText.Text = hint;
-        bool hasText = !string.IsNullOrEmpty(SearchTextBox.Text);
-        HotkeyHintBadge.Visibility = !hasText &&
-                                     _latchedInlineScope == SearchInlineScope.None &&
-                                     !string.IsNullOrWhiteSpace(hint)
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-    }
-
     private bool HasOpenModalOrContextPopup()
     {
         if (IsAnyPopupFlyoutOpen)
@@ -1673,6 +1682,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
     private void RootGrid_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        _fileRequests.Invalidate();
         if (e.Handled || HasOpenModalOrContextPopup() ||
             DeskBox.Helpers.ImeCompositionGuard.IsImeCompositionKeyEvent(e))
         {
@@ -1682,6 +1692,14 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         if (!RecommendationOverlays.IsAnyOverlayOpen &&
             !RecommendationOverlays.IsEditingFolderTitle &&
             HandleCommandPaletteShortcutKeys(e))
+        {
+            e.Handled = true;
+            return;
+        }
+
+        if (IsQuickCreating) return;
+
+        if (e.Key == Windows.System.VirtualKey.Tab && TryResumeWithTab())
         {
             e.Handled = true;
             return;
@@ -1757,6 +1775,8 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
             return;
         }
 
+        if (IsQuickCreating) return;
+
         // ── Recommended apps panel takes priority when visible ──
         bool recommendedVisible =
             RecommendedAppsGrid.IsAppsPanelVisible &&
@@ -1767,13 +1787,13 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         // then hide popup.
         if (e.Key == Windows.System.VirtualKey.Escape)
         {
-            if (_isManageTabsFlyoutOpen)
+            if (IsCategoryWindowOpen)
             {
-                ManageTabsFlyout.Hide();
+                _categoryWindow?.ClosePopover(restoreOwnerForeground: true);
                 e.Handled = true;
                 return;
             }
-            if (_isCmdBarFlyoutOpen)
+            if (_commandPalette.IsOpen)
             {
                 CmdBarActionsFlyout.Hide();
                 e.Handled = true;
@@ -2052,7 +2072,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
     private void UpdateEverythingPromptBanner()
     {
         bool hasQuery = !string.IsNullOrWhiteSpace(SearchTextBox.Text);
-        bool allowBanner = hasQuery || _settingsService.Settings.Search.SearchShowRecommendations;
+        bool allowBanner = !IsQuickCreating && (hasQuery || _settingsService.Settings.Search.SearchShowRecommendations);
         EverythingPromptBanner.Visibility = allowBanner && _viewModel.IsEverythingPromptVisible
             ? Visibility.Visible
             : Visibility.Collapsed;
@@ -2123,7 +2143,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
             ResetSearchSessionVisualFlags();
         }
         bool searching = _viewModel.IsSearching;
-        bool hasResults = _viewModel.HasResults;
+        bool hasResults = !IsQuickCreating && _viewModel.HasResults;
         bool tabHasItems = _viewModel.HasCurrentResults;
         bool tabSelected = _viewModel.SelectedTab is not null;
         bool recommendationsEnabled = _settingsService.Settings.Search.SearchShowRecommendations;
@@ -2142,7 +2162,9 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         LoadingPanel.Visibility = Visibility.Collapsed;
 
         bool showResults = hasQuery && hasResults && tabHasItems;
-        bool showNoResults = hasQuery && !searching && !hasResults;
+        bool waitingForScopeInput = _latchedInlineScope != SearchInlineScope.None &&
+            SearchTextBox.Text.Length == 0 && !_viewModel.IsQueryActive;
+        bool showNoResults = !IsQuickCreating && !waitingForScopeInput && hasQuery && !searching && !hasResults;
         bool showResultChrome = hasQuery && hasResults && tabSelected;
 
         bool showCategoryBar = showResultChrome && _viewModel.ShouldShowCategoryBar;
@@ -2168,7 +2190,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         UpdateCommandBarForSelectedItem();
 
         bool holdRecommendationsForInitialSearch =
-            hasQuery &&
+            !IsQuickCreating && hasQuery &&
             searching &&
             !hasResults &&
             !showNoResults &&
@@ -2213,7 +2235,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         bool fileSortTab = _viewModel.SelectedTab?.SupportsFileSort == true;
         bool showSortHeader = showResults &&
                               fileSortTab &&
-                              _settingsService.Settings.Search.SearchShowSortHeader;
+                              ShowSearchSortHeader;
         if (!showSortHeader &&
             IsPopupVisible &&
             !_isWindowClosed &&
@@ -2342,7 +2364,8 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
             ShowNoResults: showNoResultsOrEmptyTab,
             ShowFooter: FooterBar.Visibility == Visibility.Visible,
             ShowDetailsPane: showDetailsPane,
-            PopupWidthLogical: desiredLogicalWidth);
+            PopupWidthLogical: desiredLogicalWidth,
+            ShowTodoSchedule: TodoScheduleHost.Visibility == Visibility.Visible);
 
         int maxLogicalHeight = SearchPopupSurfacePolicy.ComputeMaxLogicalHeight(workAreaLogicalHeight);
         int desiredLogicalHeight = SearchPopupSurfacePolicy.ComputeDesiredLogicalHeight(
@@ -2690,6 +2713,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
     private void SearchBoxBorder_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
+        _fileRequests.Invalidate();
         if (!e.GetCurrentPoint(SearchBoxBorder).Properties.IsLeftButtonPressed)
         {
             return;
@@ -2715,6 +2739,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
     {
         HideNativeSearchTextBoxDeleteButton();
 
+        if (IsPopupVisible && !_isWindowClosed) UpdateHotkeyHint();
         if (IsPopupVisible && !_isWindowClosed && _pendingInitialSearchBoxFocus)
         {
             _ = TryFocusSearchTextBoxForInput();
@@ -2734,6 +2759,12 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
     private void ClosePopupButton_Click(object sender, RoutedEventArgs e) => HidePopup();
 
+    private void ClearQuickCreateButton_Click(object sender, RoutedEventArgs e)
+    {
+        SearchTextBox.Text = string.Empty;
+        SearchTextBox.Focus(FocusState.Programmatic);
+    }
+
     private void SearchTextBox_TextChanged(object sender, TextChangedEventArgs e)
     {
         if (_suppressScopeLatchTextChange)
@@ -2741,6 +2772,25 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
             return;
         }
 
+        _enterRequest++;
+        if (SearchTextBox.Text.Length > 0)
+            DismissResumeBubble(animate: true);
+        if (IsQuickCreating)
+        {
+            if (SearchTextBox.Text.Length == 0 && !ImeCompositionGuard.IsActivelyComposing(SearchTextBox))
+                _viewModel.Session.DiscardDraft(_viewModel.QuickCreateKind);
+            // Only the draft and save buttons change while typing. Do not
+            // query providers, move the caret, or rerun the window layout.
+            UpdateQuickCreateInputState();
+            return;
+        }
+
+        if (SearchTextBox.Text.Length == 0 && !HasInputPrefix)
+        {
+            _viewModel.SuppressNaturalTodo = false;
+            _restoredDetails = null;
+            _restoredSortHeader = null;
+        }
         TryLatchInlineScopeFromInput(SearchTextBox.Text);
 
         // Typing a new query clears any recommended-app selection so that
@@ -2748,19 +2798,19 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         RecommendedAppsGrid.ClearSelection();
         _isNavigatingResults = false;
         ClearMultiSelection();
-        bool hasText = !string.IsNullOrEmpty(SearchTextBox.Text);
         if (HasActiveSearchOrScope)
         {
             RecommendedAppsGrid.DisableEditMode();
             RecommendedAppsGrid.CancelDrag();
             RecommendationOverlays.CloseOverlays(immediate: true);
         }
-        HotkeyHintBadge.Visibility = !hasText &&
-                                     _latchedInlineScope == SearchInlineScope.None &&
-                                     !string.IsNullOrWhiteSpace(_viewModel.HotkeyHint)
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        UpdateHotkeyHint();
         UpdateScopePrefixBadge(SearchTextBox.Text);
+        if (IsQuickCreating)
+        {
+            UpdatePanelVisibility();
+            return;
+        }
 
         // When the input becomes empty outside active CJK IME preedit composition,
         // cancel any in-flight Everything IPC search immediately and return directly
@@ -2803,9 +2853,17 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         ApplySearchInputWellVisuals();
     }
 
-    private void OnSearchDebounceTick(object? sender, object e)
+    private void OnSearchDebounceTick(object? sender, object e) => ApplySearchInput();
+
+    private void ApplySearchInput()
     {
         _searchDebounceTimer?.Stop();
+        if (IsQuickCreating)
+        {
+            UpdatePanelVisibility();
+            return;
+        }
+
         string effectiveQuery = GetEffectivePopupQuery();
         if (string.IsNullOrEmpty(effectiveQuery) && _latchedInlineScope == SearchInlineScope.None)
         {
@@ -2818,7 +2876,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         UpdatePanelVisibility();
     }
 
-    private void SearchTextBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    private async void SearchTextBox_KeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (DeskBox.Helpers.ImeCompositionGuard.IsImeCompositionKeyEvent(e))
         {
@@ -2828,13 +2886,13 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         switch (e.Key)
         {
             case Windows.System.VirtualKey.Escape:
-                if (_isManageTabsFlyoutOpen)
+                if (IsCategoryWindowOpen)
                 {
-                    ManageTabsFlyout.Hide();
+                    _categoryWindow?.ClosePopover(restoreOwnerForeground: true);
                     e.Handled = true;
                     break;
                 }
-                if (_isCmdBarFlyoutOpen)
+                if (_commandPalette.IsOpen)
                 {
                     CmdBarActionsFlyout.Hide();
                     e.Handled = true;
@@ -2907,12 +2965,32 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
                 }
 
                 bool controlPressed = Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Control);
+                if (IsQuickCreating)
+                {
+                    e.Handled = true;
+                    SubmitQuickCreate(openAfterSave: controlPressed);
+                    break;
+                }
                 if (!HasActiveSearchOrScope &&
                     RecommendedAppsGrid.IsAppsPanelVisible &&
                     RecommendedAppsGrid.HandleEnterKey(controlPressed))
                 {
                     e.Handled = true;
                     break;
+                }
+
+                e.Handled = true;
+                if (HasActiveSearchOrScope)
+                {
+                    _searchDebounceTimer?.Stop();
+                    long request = ++_enterRequest;
+                    string query = GetEffectivePopupQuery();
+                    if (!await _viewModel.EnsureQueryResultsAsync(query) ||
+                        request != _enterRequest || !IsPopupVisible || _isWindowClosed ||
+                        !string.Equals(query, GetEffectivePopupQuery(), StringComparison.Ordinal))
+                    {
+                        break;
+                    }
                 }
 
                 bool executed = controlPressed
@@ -2922,7 +3000,6 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
                 {
                     HidePopup();
                 }
-                e.Handled = true;
                 break;
 
             case Windows.System.VirtualKey.Space:
@@ -2999,27 +3076,11 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
                 break;
 
             case Windows.System.VirtualKey.C when Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Control):
-                if (_multiSelectedItems.Count > 0)
-                {
-                    _ = CopySelectedItemsAsync(DataPackageOperation.Copy);
-                    e.Handled = true;
-                }
-                break;
-
             case Windows.System.VirtualKey.X when Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Control):
-                if (_multiSelectedItems.Count > 0)
-                {
-                    _ = CopySelectedItemsAsync(DataPackageOperation.Move);
-                    e.Handled = true;
-                }
-                break;
-
+            case Windows.System.VirtualKey.V when Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Control):
+            case Windows.System.VirtualKey.F2:
             case Windows.System.VirtualKey.Delete:
-                if (_multiSelectedItems.Count > 0)
-                {
-                    _ = DeleteSelectedItemsAsync();
-                    e.Handled = true;
-                }
+                e.Handled = TryHandleResultFileKey(e.Key);
                 break;
 
             case Windows.System.VirtualKey.A when Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Control):
@@ -3162,6 +3223,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
             !ReferenceEquals(tab, _viewModel.SelectedTab))
         {
             _viewModel.SelectedTab = tab;
+            _viewModel.RememberTab(tab.Id);
         }
     }
 
@@ -3192,11 +3254,13 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
         _isWindowClosed = true;
         IsPopupVisible = false;
+        _categoryWindow?.ClosePopover(restoreOwnerForeground: false);
         App.Log(
             $"[Search] Popup window closed visible={IsPopupVisible} " +
             $"hwnd=0x{_hwnd.ToInt64():X}");
         RemovePopupCloseWatcherSubclass();
         Closed -= OnWindowClosed;
+        DetachResumeBubble();
         _viewModel.ActionRequested -= OnViewModelActionRequested;
         _viewModel.ContentRequested -= OnViewModelContentRequested;
         _viewModel.PropertyChanged -= OnViewModelPropertyChanged;

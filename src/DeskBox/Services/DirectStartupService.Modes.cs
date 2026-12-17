@@ -7,26 +7,58 @@ public sealed partial class DirectStartupService
     private readonly Func<StartupMode?>? _modeProvider;
     private readonly Action<StartupMode>? _modeWriter;
     private StartupMode? _selectedMode;
+    private readonly Func<StartupPreference>? _preferenceProvider;
+    private readonly Action<StartupPreference>? _preferenceWriter;
+    private StartupPreference? _selectedPreference;
+    private bool _usedFallback;
+
+    private StartupPreference Preference =>
+        _selectedPreference ?? _preferenceProvider?.Invoke() ?? StartupPreference.Automatic;
+
+    // Changing a preference must never turn startup on for a signed-out,
+    // unregistered or Windows-disabled user. Persist only after verification.
+    internal StartupOperationResult ChangePreference(StartupPreference choice)
+    {
+        if (_readOnly || !Enum.IsDefined(choice)) return new(StartupRegistrationState.BlockedOrFailed);
+        StartupMode? effective = null;
+        bool accepted = false;
+        var result = ExecuteSerialized(() =>
+        {
+            string? path = GetExecutablePath();
+            if (path is null) return new StartupOperationResult(StartupRegistrationState.BlockedOrFailed);
+            Inspection view = Inspect(path);
+            StartupOperationResult status = view.Status();
+            if (view.HasConflict || view.ReadFailed)
+                return new StartupOperationResult(view.HasConflict
+                    ? StartupRegistrationState.PathMismatch : StartupRegistrationState.BlockedOrFailed);
+
+            if (status.IsEnabled)
+            {
+                status = EnableCore(out effective, inspected: view, requested: choice);
+                if (!status.IsEnabled) return status;
+            }
+            else if (status.State != StartupRegistrationState.NotRegistered)
+            {
+                return status;
+            }
+            _selectedPreference = choice;
+            accepted = true;
+            return status with { Preference = choice };
+        });
+        if (accepted)
+        {
+            _preferenceWriter?.Invoke(choice);
+            if (effective is { } mode) PersistModeOutsideLock(mode);
+        }
+        return result;
+    }
 
     public StartupMode Mode =>
         ExecuteSerialized(() =>
         {
             string? executablePath = GetExecutablePath();
-            return GetActiveMode(executablePath) ?? ResolveMode(executablePath);
+            return GetStatusCore().EffectiveMode ?? ResolveMode(executablePath);
         });
-
-    private StartupMode? GetActiveMode(string? executablePath)
-    {
-        if (executablePath is null || GetStateCore() != StartupRegistrationState.Enabled)
-            return null;
-        DirectStartupTaskRegistration? task = _taskBackend.Read();
-        if (task?.IsOwnedBy(executablePath) == true && task.Enabled)
-            return StartupMode.ScheduledTask;
-        return IsCommandOwnedBy(_runEntryStore.Read(), executablePath) ||
-               IsLegacyShortcutOwnedBy(_legacyShortcutPath, executablePath) ||
-               IsLegacyShortcutOwnedBy(_legacyCommonShortcutPath, executablePath)
-            ? StartupMode.Standard : null;
-    }
 
     private StartupMode ResolveMode(string? executablePath)
     {
@@ -48,23 +80,23 @@ public sealed partial class DirectStartupService
             _modeWriter?.Invoke(mode);
     }
 
-    private StartupOperationResult EnableStandardAndRemoveAlternatives(string executablePath)
+    private StartupOperationResult EnableStandardAndRemoveAlternatives(Inspection expected, string? confirmedPath = null)
     {
-        string? previousRun = _runEntryStore.Read();
-        DirectStartupTaskRegistration? previousTask = _taskBackend.Read();
-        if (_taskBackend.ReadFailed)
+        string executablePath = expected.Executable;
+        Inspection current = Inspect(executablePath);
+        if (current.ReadFailed)
             return new(StartupRegistrationState.BlockedOrFailed, _taskBackend.LastError);
-        if ((!string.IsNullOrWhiteSpace(previousRun) &&
-                !IsCommandOwnedBy(previousRun, executablePath) &&
-                !IsSameInstallCompanionCommand(previousRun, executablePath) &&
-                CommandTargetExists(previousRun)) ||
-            (previousTask is not null &&
-                !previousTask.IsOwnedBy(executablePath) &&
-                !IsSameInstallCompanionTask(previousTask, executablePath) &&
-                File.Exists(previousTask.ExecutablePath)))
+        if ((current.HasConflict || confirmedPath is not null) && !current.MaySwitch(confirmedPath))
             return new(StartupRegistrationState.PathMismatch, "Another installation owns the startup registration.");
-
+        if (current.Run != expected.Run || current.Task?.Xml != expected.Task?.Xml ||
+            current.Legacy?.Xml != expected.Legacy?.Xml || current.DisabledTask != expected.DisabledTask ||
+            current.RunBlocked || current.ShortcutBlocked)
+            return new(StartupRegistrationState.BlockedOrFailed, "Startup changed before fallback.");
+        string? previousRun = current.Run;
+        DirectStartupTaskRegistration? previousTask = current.Task;
         bool runApproved = _runEntryApprovedProvider();
+        if (!runApproved && current.Task?.Enabled == true)
+            return new(StartupRegistrationState.BlockedOrFailed, "Windows has disabled the standard startup entry.");
         bool ownsPreviousRun = IsCommandOwnedBy(previousRun, executablePath);
         // Only short-circuit when our Run entry is ALREADY present for Windows
         // Startup Apps to show (and clean any bypassing task). When Run is absent
@@ -92,8 +124,9 @@ public sealed partial class DirectStartupService
                 throw new IOException(shortcutError);
             // Delete any previous task (SID-scoped or legacy twin) last. Any
             // earlier failure leaves it intact.
-            if ((previousTask is not null || _taskBackend.HasCurrentUserLegacyTask(executablePath)) &&
-                !_taskBackend.TryDelete(executablePath))
+            if ((previousTask is not null || current.LegacyTwin) &&
+                !_taskBackend.TryDelete(current.TaskTarget == StartupTarget.OtherInstallation
+                    ? confirmedPath! : executablePath))
                 throw new IOException($"The previous startup task could not be removed: {_taskBackend.LastError}");
         }
         catch (Exception ex)

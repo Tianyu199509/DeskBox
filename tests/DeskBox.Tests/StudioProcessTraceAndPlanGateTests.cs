@@ -34,18 +34,19 @@ public sealed class StudioProcessTraceAndPlanGateTests
     }
 
     [Fact]
-    public void VisiblePhases_OnlyObservedActivityInFirstSeenOrder()
+    public void PreferencesAndDescriptionsDoNotTriggerExtraGeneration()
     {
-        StudioStreamStepItem[] steps = [
-            new("script", StudioStreamStepState.Completed, "Script", Phase: StudioProcessPhase.Script),
-            new("edit", StudioStreamStepState.Running, "Edit", Phase: StudioProcessPhase.Assemble)];
-        foreach (bool live in new[] { true, false })
-        {
-            var groups = StudioProcessTracePlanner.BuildPhaseGroups(steps, live, AiGenerationStage.PatchingWorkspace,
-                null, "edit", k => k, (k, _) => k);
-            Assert.Equal([StudioProcessPhase.Script, StudioProcessPhase.Assemble],
-                DeskBox.Controls.Studio.StudioProcessTraceView.VisiblePhaseGroups(groups, steps).Select(g => g.Phase));
-        }
+        Assert.True(StudioToolTransport.TryParseFinishTurnArgs(
+            """{"kind":"clarify","reply":"请确认","briefUpdates":{"addConfirmed":["A","B"],"addStylePreferences":["warm"]}}""",
+            out var turn, out _));
+        Assert.Null(turn!.PlanChecklist);
+        Assert.Equal(["A","B"], turn.BriefUpdates!.AddConfirmed);
+        Assert.Empty(StudioProcessTracePlanner.NormalizeChecklistItems(null));
+        var request = new string('长', 150) + "保留数据";
+        Assert.Equal(["新建", request], StudioProcessTracePlanner.NormalizeChecklistItems(["- 新建", request]));
+        Assert.Empty(StudioProcessTracePlanner.NormalizeChecklistItems(["新建", new string('长', 601)]));
+        Assert.Empty(StudioProcessTracePlanner.NormalizeChecklistItems(
+            Enumerable.Range(1, StudioWorkPlan.Limit + 1).Select(i => "edit " + i).ToArray()));
     }
 
     [Fact]
@@ -63,8 +64,8 @@ public sealed class StudioProcessTraceAndPlanGateTests
     [Fact]
     public void ShouldRequestPlanConfirmation_DistinguishesNewCreationMajorOverhaulMinorTweaksAndOverrides()
     {
-        // 1. Turn-0 new widget creation pauses for confirmation by default
-        Assert.True(StudioProcessTracePlanner.ShouldRequestPlanConfirmation(
+        // 1. A local creation can be previewed without a plan card.
+        Assert.False(StudioProcessTracePlanner.ShouldRequestPlanConfirmation(
             "做一个温和亲切的「小日常微习惯打卡贴」格子，包含 2×3 打卡卡片与 28 天热力格",
             hasExistingManifest: false));
 
@@ -101,93 +102,10 @@ public sealed class StudioProcessTraceAndPlanGateTests
             hasExistingManifest: false,
             isConfirmedContinuation: true));
 
-        // 5. Existing widget full overhaul or new live data source integration requests confirmation
+        // 5. Choosing an external data source can require a decision.
         Assert.True(StudioProcessTracePlanner.ShouldRequestPlanConfirmation(
             "把这个组件整体改版重做，接入实时天气接口数据源",
             hasExistingManifest: true));
-    }
-
-    [Fact]
-    public void BuildPhaseGroups_ProjectsFixedFourPhases_AutoCollapsesCompleted_AndMarksSkippedPhases()
-    {
-        static string T(string k) => k switch
-        {
-            "CustomWidget.Workshop.Process.PhasePending" => "待开始",
-            "CustomWidget.Workshop.Process.SkipAssemble" => "无需改动界面结构",
-            "CustomWidget.Workshop.Process.SkipScript" => "无需改动计算脚本",
-            "CustomWidget.Workshop.Process.SkipValidate" => "仅文本回复，无需结构校验",
-            "CustomWidget.Workshop.Process.AwaitingConfirmSummary" => "请确认制作方案",
-            "CustomWidget.Workshop.Process.PhaseCompleted" => "已完成",
-            _ => k
-        };
-        static string F(string k, object[] args) =>
-            k == "CustomWidget.Workshop.Process.PhaseSummaryWithCount"
-                ? $"{args[0]}（共 {args[1]} 步）"
-                : string.Join("|", args);
-
-        // Case A: In-flight Phase 2 running -> Phase 1 auto-collapses, Phase 2 expands, Phases 3-4 stay Pending
-        StudioStreamStepItem[] liveSteps =
-        [
-            new("r1-think", StudioStreamStepState.Completed, "梳理习惯卡片与统计布局", StudioProcessPhase.Understand, StudioProcessStepKind.Thinking),
-            new("r1-inspect_capabilities", StudioStreamStepState.Completed, "查阅组件规范 (layout)", StudioProcessPhase.Understand, StudioProcessStepKind.ToolCall, DurationMs: 320),
-            new("r2-edit_manifest", StudioStreamStepState.Running, "正在生成局部布局补丁…", StudioProcessPhase.Assemble, StudioProcessStepKind.ToolCall)
-        ];
-
-        IReadOnlyList<StudioProcessPhaseGroup> inFlightGroups = StudioProcessTracePlanner.BuildPhaseGroups(
-            liveSteps,
-            isInFlight: true,
-            currentStage: AiGenerationStage.PatchingWorkspace,
-            activeToolName: "edit_manifest",
-            turnKind: null,
-            translate: T,
-            format: F);
-
-        Assert.Equal(4, inFlightGroups.Count);
-        Assert.Equal(StudioProcessPhaseVisualState.Completed, inFlightGroups[0].VisualState);
-        Assert.False(inFlightGroups[0].DefaultExpanded);
-        Assert.Equal(StudioProcessPhaseVisualState.Running, inFlightGroups[1].VisualState);
-        Assert.True(inFlightGroups[1].DefaultExpanded);
-        Assert.Equal(StudioProcessPhaseVisualState.Pending, inFlightGroups[2].VisualState);
-        Assert.Equal(StudioProcessPhaseVisualState.Pending, inFlightGroups[3].VisualState);
-
-        // Case B: Completed manifest-only edit -> Phase 3 (Script) is marked Skipped with clear reason
-        StudioStreamStepItem[] completedNoScriptSteps =
-        [
-            new("r1-think", StudioStreamStepState.Completed, "微调按钮配色与字号", StudioProcessPhase.Understand, StudioProcessStepKind.Thinking),
-            new("r1-edit_manifest", StudioStreamStepState.Completed, "应用布局补丁 (2 处)", StudioProcessPhase.Assemble, StudioProcessStepKind.ToolCall, TargetNodes: ["#btn_0", "#title"]),
-            new("validate", StudioStreamStepState.Completed, "结构与脚本预检通过", StudioProcessPhase.Validate, StudioProcessStepKind.Validation)
-        ];
-
-        IReadOnlyList<StudioProcessPhaseGroup> completedGroups = StudioProcessTracePlanner.BuildPhaseGroups(
-            completedNoScriptSteps,
-            isInFlight: false,
-            currentStage: AiGenerationStage.Validating,
-            activeToolName: null,
-            turnKind: "edit",
-            translate: T,
-            format: F);
-
-        Assert.Equal(StudioProcessPhaseVisualState.Completed, completedGroups[0].VisualState);
-        Assert.Equal(StudioProcessPhaseVisualState.Completed, completedGroups[1].VisualState);
-        Assert.Equal(StudioProcessPhaseVisualState.Skipped, completedGroups[2].VisualState);
-        Assert.Equal("无需改动计算脚本", completedGroups[2].Summary);
-        Assert.Equal(StudioProcessPhaseVisualState.Completed, completedGroups[3].VisualState);
-
-        // Case C: Clarify turn pauses at Phase 1 AwaitingConfirmation with Phases 2-4 Pending
-        IReadOnlyList<StudioProcessPhaseGroup> clarifyGroups = StudioProcessTracePlanner.BuildPhaseGroups(
-            [new("r1-inspect", StudioStreamStepState.Completed, "查阅组件规范", StudioProcessPhase.Understand)],
-            isInFlight: false,
-            currentStage: AiGenerationStage.Thinking,
-            activeToolName: null,
-            turnKind: "clarify",
-            translate: T,
-            format: F);
-
-        Assert.Equal(StudioProcessPhaseVisualState.AwaitingConfirmation, clarifyGroups[0].VisualState);
-        Assert.True(clarifyGroups[0].DefaultExpanded);
-        Assert.Equal(StudioProcessPhaseVisualState.Pending, clarifyGroups[1].VisualState);
-        Assert.Equal(StudioProcessPhaseVisualState.Pending, clarifyGroups[2].VisualState);
-        Assert.Equal(StudioProcessPhaseVisualState.Pending, clarifyGroups[3].VisualState);
     }
 
     [Fact]
@@ -211,7 +129,7 @@ public sealed class StudioProcessTraceAndPlanGateTests
             isChinese: true);
         Assert.DoesNotContain("static Grid", fallbackZh, StringComparison.OrdinalIgnoreCase);
 
-        // 3. ComposeConfirmedPlanPrompt merges checked PlanChecklist + selected options + supplementary note
+        // 3. Only actual selections and the note are included as user confirmation.
         var qStyle = new StudioClarifyQuestionSpec(
             "density",
             "布局密度",
@@ -221,15 +139,14 @@ public sealed class StudioProcessTraceAndPlanGateTests
 
         (string prompt, string receipt) = StudioClarifyCardBuilder.ComposeConfirmedPlanPrompt(
             [state],
-            checkedChecklistItems: ["2×3 六张习惯卡片点击切换打卡", "底部 28 天打卡热力格与连续天数"],
             supplementaryNote: "配色偏暖米色",
             cultureName: "zh-CN",
             loc: null);
 
-        Assert.Contains("- [x] 2×3 六张习惯卡片点击切换打卡", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("- [x]", prompt, StringComparison.Ordinal);
         Assert.Contains("舒展卡片", prompt, StringComparison.Ordinal);
         Assert.Contains("配色偏暖米色", prompt, StringComparison.Ordinal);
-        Assert.Contains("2", receipt, StringComparison.Ordinal);
+        Assert.Contains("配色偏暖米色", receipt, StringComparison.Ordinal);
         Assert.Contains("舒展卡片", receipt, StringComparison.Ordinal);
 
         // 4. CustomWidgetStudioSessionStore persists extended ExecutionSteps and PlanChecklist cleanly
@@ -431,7 +348,7 @@ public sealed class StudioProcessTraceAndPlanGateTests
 
             // All 4 phases (Understand, Assemble, Script, Validate) have concrete steps!
             var phasesRepresented = buildRes.ExecutionSteps!
-                .Select(StudioProcessTracePlanner.ClassifyStepPhase)
+                .Select(static step => step.Phase)
                 .ToHashSet();
             Assert.Contains(StudioProcessPhase.Understand, phasesRepresented);
             Assert.Contains(StudioProcessPhase.Assemble, phasesRepresented);
@@ -475,7 +392,7 @@ public sealed class StudioProcessTraceAndPlanGateTests
                 new("保存摘录和页码", "记书摘"), new("显示当前书名和进度，点击更新页码", "追踪阅读")])
         };
         choice.SelectedOptionIndices.Add(1);
-        var (prompt, _) = StudioClarifyCardBuilder.ComposeConfirmedPlanPrompt([choice], null, null,
+        var (prompt, _) = StudioClarifyCardBuilder.ComposeConfirmedPlanPrompt([choice], null,
             "zh-CN", loc: null, includeOptionValues: true);
         Assert.Contains("显示当前书名和进度，点击更新页码", prompt);
         Assert.DoesNotContain("保存摘录和页码", prompt);
@@ -543,6 +460,142 @@ public sealed class StudioProcessTraceAndPlanGateTests
         {
             Directory.Delete(dir, recursive: true);
         }
+    }
+
+    [Theory]
+    [InlineData("answer")]
+    [InlineData("clarify")]
+    [InlineData("proposal")]
+    public void OptionsSurviveRegardlessOfRoutingAndPersistInOrder(string kind)
+    {
+        string folder=Directory.CreateTempSubdirectory("StudioChoice-").FullName;
+        try
+        {
+            var options=Enumerable.Range(1,9).Select(number=>new {label=$"L{number}",value=$"Independent description {number}"}).ToArray();
+            var args=JsonSerializer.Serialize(new {kind,reply="Discuss",questions=new[]{new{header="Choices",options}}});
+            Assert.True(StudioToolTransport.TryParseFinishTurnArgs(args,out var spec,out _));
+            var turn=StudioDiscussionTurn.Complete(StudioTurnIntent.Answer,new StudioTurnResult(true,spec!.Kind,spec.Reply,
+                "",null,[],null,"",null,null,"local",ClarifyQuestions:spec.ClarifyQuestions));
+            Assert.Equal("answer",turn.Kind);
+            Assert.Equal(9,StudioDiscussionTurn.Count(turn.ClarifyQuestions));
+            Assert.False(StudioDiscussionDelivery.NeedsReview(turn));
+            var message=new StudioChatMessage { Id="m",Role="assistant",Kind=turn.Kind,Text=turn.Reply,
+                ExecutionSummary="model · 00:01 · ↑12 · ↓8 tokens",ClarifyQuestions=turn.ClarifyQuestions! };
+            var store=new CustomWidgetStudioSessionStore(folder);
+            store.SaveCreateDraft(new StudioDraftSnapshot { ChatMessages=[message] });
+            var loaded=Assert.Single(store.TryLoadCreateDraft()!.ChatMessages);
+            Assert.True(StudioDiscussionTurn.HasOptions(loaded));
+            Assert.Equal(message.ExecutionSummary,loaded.ExecutionSummary);
+            Assert.Contains("9. L9 — Independent description 9",StudioConversation.Context([loaded]));
+        }
+        finally { Directory.Delete(folder,true); }
+    }
+
+    [Fact]
+    public void DiscussionMergesVisibleProseAndRejectsTransportArtifacts()
+    {
+        Assert.Equal("A complete answer\n\nNext steps", StudioDiscussionTurn.MergeVisible("A complete answer","Next steps"));
+        Assert.Equal("One answer",StudioDiscussionTurn.MergeVisible("One answer","One answer"));
+        const string twoParts="Longer original body\n\nRecap";
+        Assert.Equal("Longer original body",StudioDiscussionDelivery.Consolidate("""{"duplicate":true}""",twoParts,"Recap"));
+        Assert.Equal(twoParts,StudioDiscussionDelivery.Consolidate("""{"duplicate":false}""",twoParts,"Recap"));
+        Assert.Equal(twoParts,StudioDiscussionDelivery.Consolidate("invalid",twoParts,"Recap"));
+        Assert.Equal("One answer",StudioDiscussionTurn.MergeVisible("{\"tool\":\"write_bundle\"}","One answer"));
+        Assert.Equal("One answer",StudioDiscussionTurn.MergeVisible("<think>internal</think>","One answer"));
+        Assert.Equal("Public\n\nSummary",StudioDiscussionTurn.MergeVisible("Public\n```deskbox-action\n{}\n```","Summary"));
+        Assert.Null(StudioDiscussionDelivery.Missing("""{"delivery":"missing","delivery":"present"}"""));
+        Assert.Null(StudioDiscussionDelivery.Missing("not JSON"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MissingAnswerReceivesOneReadOnlyCorrectionAndNeverEdits(bool recovered)
+    {
+        string dir=Directory.CreateTempSubdirectory("StudioRepair-").FullName;
+        try
+        {
+            using var keys=new CustomWidgetAiCredentialStore(dir);
+            keys.Upsert(new AiProviderCredentialEntry("openai","test-only",CustomModel:"gpt-4o",ThinkingMode:"disabled"));
+            using var prefs=new CustomWidgetStudioPreferencesStore(Path.Combine(dir,"prefs.json"));
+            var handler=new SequenceHttpHandler((_,body,n)=>
+            {
+                if (n%2==0)
+                {
+                    string check=JsonSerializer.Serialize(new {delivery=recovered && n==4 ? "present" : "missing"});
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content=new StringContent(
+                        JsonSerializer.Serialize(new { choices=new[]{new { message=new {role="assistant",content=check},finish_reason="stop"}}}),
+                        Encoding.UTF8,"application/json") };
+                }
+                string text=n==1 ? "Done." : "A public answer with details.";
+                return new HttpResponseMessage(HttpStatusCode.OK) {Content=new StringContent(
+                    BuildToolCallsSse([($"f{n}","finish_turn",JsonSerializer.Serialize(new {kind="answer",reply=text}))]),
+                    Encoding.UTF8,"text/event-stream")};
+            });
+            using var client=new HttpClient(handler);
+            var generator=new CustomWidgetAiGeneratorService(new DeskBoxAiService(keys,prefs,client));
+            var intents = new List<StudioTurnIntent>();
+            var turn = await generator.RunStudioTurnAsync("openai", "How would this work?",
+                uiLanguage: "en-US", turnIntent: StudioTurnIntent.Answer, onIntent: intents.Add);
+            Assert.Equal(StudioTurnIntent.Answer, Assert.Single(intents));
+            Assert.Equal(4,handler.RequestBodies.Count);
+            Assert.Equal(recovered,turn.Success);
+            Assert.Empty(turn.ManifestJson);
+            Assert.DoesNotContain("write_bundle",handler.RequestBodies[2]);
+            if(recovered) Assert.Contains("public answer",turn.Reply);
+            else Assert.Empty(turn.Reply);
+        }
+        finally { Directory.Delete(dir,true); }
+    }
+
+    [Fact]
+    public async Task TokenScopesSeparateConcurrentMessagesAndIncludeSubrequests()
+    {
+        string dir=Directory.CreateTempSubdirectory("StudioUsage-").FullName;
+        try
+        {
+            using var keys=new CustomWidgetAiCredentialStore(dir);
+            using var prefs=new CustomWidgetStudioPreferencesStore(Path.Combine(dir,"prefs.json"));
+            var service=new DeskBoxAiService(keys,prefs);
+            async Task<(long,long,long)> Measure(int value)
+            {
+                using var scope=service.MeasureMessage();
+                await Task.Yield();
+                service.RecordCallTelemetry(value,value/2,1,1);
+                await Task.Run(()=>service.RecordCallTelemetry(10,2,3,1));
+                return (scope.Input,scope.Cached,scope.Output);
+            }
+            var left=Measure(100);
+            var right=Measure(200);
+            service.RecordCallTelemetry(900,800,900,1);
+            Assert.Equal((110L,52L,4L),await left);
+            Assert.Equal((210L,102L,4L),await right);
+        }
+        finally { Directory.Delete(dir,true); }
+    }
+
+    [Fact]
+    public void StickyAnchorSurvivesTransientPanelReflow()
+    {
+        Assert.True(StudioUxInteractionHelper.ComputeNextChatStickToBottom(true,550,550,270,490));
+        Assert.True(StudioUxInteractionHelper.ComputeNextChatStickToBottom(true,270,490,270,490));
+        Assert.False(StudioUxInteractionHelper.ComputeNextChatStickToBottom(true,270,490,150,490));
+        Assert.True(StudioUxInteractionHelper.ComputeNextChatStickToBottom(false,150,490,490,490));
+    }
+
+    [Fact]
+    public void ReviewCanOnlyPromoteVerbatimOrderedTitlesAndCannotEdit()
+    {
+        string prose="A yellow kite floats upward. A moving compass points home.";
+        const string labels="""{"labels":["yellow kite","moving compass"]}""";
+        var group=Assert.Single(StudioDiscussionDelivery.GroundedChoices(labels,prose,"Options")!);
+        Assert.Equal(["yellow kite","moving compass"],group.Options.Select(p=>p.Label));
+        Assert.Null(StudioDiscussionDelivery.GroundedChoices(labels, "A yellow kite.", "Options"));
+        Assert.Null(StudioDiscussionDelivery.GroundedChoices(labels, "moving compass, yellow kite", "Options"));
+        var history=new[] {new StudioChatMessage {Id="a", Role="assistant", Kind="answer",Text=prose,ClarifyQuestions=[group]}};
+        Assert.Equal(StudioTurnIntent.Answer,StudioConversation.ForDispatch(StudioTurnIntent.Edit,"1 + 2",history,false));
+        Assert.Equal(StudioTurnIntent.Interpret,StudioConversation.ForDispatch(StudioTurnIntent.Edit,"Kombiniere die beiden Entwürfe",history,false));
+        Assert.Equal(StudioTurnIntent.Edit,StudioConversation.ForDispatch(StudioTurnIntent.Edit,"Build it",history,true));
     }
 
     private static string BuildToolCallsSse(
@@ -620,31 +673,6 @@ public sealed class StudioProcessTraceAndPlanGateTests
     }
 
     [Fact]
-    public void BuildPhaseGroups_ActiveRunningStepWinsOverEarlierValidationWarning()
-    {
-        StudioStreamStepItem[] steps =
-        [
-            new("r0-write", StudioStreamStepState.Completed, "Assemble", Phase: StudioProcessPhase.Assemble),
-            new("r0-validate", StudioStreamStepState.Warning, "Validate warn", Phase: StudioProcessPhase.Validate),
-            new("r1-write", StudioStreamStepState.Running, "Re-assembling", Phase: StudioProcessPhase.Assemble)
-        ];
-
-        IReadOnlyList<StudioProcessPhaseGroup> groups = StudioProcessTracePlanner.BuildPhaseGroups(
-            steps,
-            isInFlight: true,
-            currentStage: AiGenerationStage.PatchingWorkspace,
-            activeToolName: StudioToolTransport.ToolEditManifest,
-            turnKind: null,
-            translate: static k => k,
-            format: static (k, _) => k);
-
-        StudioProcessPhaseGroup assemble = groups.Single(static g => g.Phase == StudioProcessPhase.Assemble);
-        StudioProcessPhaseGroup validate = groups.Single(static g => g.Phase == StudioProcessPhase.Validate);
-        Assert.Equal(StudioProcessPhaseVisualState.Running, assemble.VisualState);
-        Assert.NotEqual(StudioProcessPhaseVisualState.Running, validate.VisualState);
-    }
-
-    [Fact]
     public void TryExtractThoughtTitleFromToolArgs_ValidJsonWithoutRootTitle_DoesNotLeakNested_AndDecodesEscapes()
     {
         string cleanJsonWithNested = """{"manifest":{"elements":[{"thoughtTitle":"nested-should-be-ignored"}]},"reply":"ok"}""";
@@ -671,7 +699,7 @@ public sealed class StudioProcessTraceAndPlanGateTests
             hasExistingManifest: false,
             hasReferenceImages: true));
 
-        // 14-locale SkipConfirmMarkers and MajorEditOverhaulMarkers + Turkish dotted-I normalization.
+        // 14-locale direct edits and source decisions + Turkish dotted-I normalization.
         Assert.False(StudioProcessTracePlanner.ShouldRequestPlanConfirmation(
             "İklim kartını doğrudan oluştur",
             hasExistingManifest: false));
@@ -684,20 +712,15 @@ public sealed class StudioProcessTraceAndPlanGateTests
         Assert.True(StudioProcessTracePlanner.ShouldRequestPlanConfirmation(
             "Kartı sıfırdan oluştur ve canlı veri kaynağı ekle",
             hasExistingManifest: true));
-        Assert.True(StudioProcessTracePlanner.ShouldRequestPlanConfirmation(
+        Assert.False(StudioProcessTracePlanner.ShouldRequestPlanConfirmation(
             "このウィジェットを全面改修して",
             hasExistingManifest: true));
 
         // Word-boundary protection for Latin build/consult tokens (e.g. "shadow" contains "how").
-        Assert.True(StudioProcessTracePlanner.ShouldRequestPlanConfirmation(
+        Assert.False(StudioProcessTracePlanner.ShouldRequestPlanConfirmation(
             "A weather card with soft shadow",
             hasExistingManifest: false));
 
-        // Clarify submit button disabled when checklist items exist, all are unchecked, and supplement is blank.
-        Assert.False(StudioClarifyCardBuilder.CanSubmitClarifyPlan(false, checklistCount: 3, checkedChecklistCount: 0, supplementaryNote: "   "));
-        Assert.True(StudioClarifyCardBuilder.CanSubmitClarifyPlan(false, checklistCount: 3, checkedChecklistCount: 1, supplementaryNote: ""));
-        Assert.True(StudioClarifyCardBuilder.CanSubmitClarifyPlan(false, checklistCount: 3, checkedChecklistCount: 0, supplementaryNote: "Use dark indigo card"));
-        Assert.True(StudioClarifyCardBuilder.CanSubmitClarifyPlan(false, checklistCount: 0, checkedChecklistCount: 0, supplementaryNote: ""));
     }
 
     [Fact]
@@ -772,23 +795,22 @@ public sealed class StudioProcessTraceAndPlanGateTests
                 observedProgress.Where(static p => p.Stage != AiGenerationStage.Thinking),
                 static p => Assert.True(string.IsNullOrEmpty(p.ThinkingText)));
 
-            // Verify strict chronological order inside Phase 1 (Understand):
+            // Keep tool calls and model reasoning in their actual order.
             // connect -> r0-think -> r0-inspect_capabilities -> r1-think -> r1-read_workspace
-            List<string> understandStepIds = res.ExecutionSteps!
-                .Where(static s => StudioProcessTracePlanner.ClassifyStepPhase(s) == StudioProcessPhase.Understand)
+            List<string> orderedStepIds = res.ExecutionSteps!
                 .Select(static s => s.Id)
                 .ToList();
 
-            int idxConnect = understandStepIds.IndexOf("connect");
-            int idxR0Think = understandStepIds.IndexOf("r0-think");
-            int idxR0Tool = understandStepIds.IndexOf("r0-inspect_capabilities");
-            int idxR1Think = understandStepIds.IndexOf("r1-think");
-            int idxR1Tool = understandStepIds.IndexOf("r1-read_workspace");
+            int idxConnect = orderedStepIds.IndexOf("connect");
+            int idxR0Think = orderedStepIds.IndexOf("r0-think");
+            int idxR0Tool = orderedStepIds.IndexOf("r0-inspect_capabilities");
+            int idxR1Think = orderedStepIds.IndexOf("r1-think");
+            int idxR1Tool = orderedStepIds.IndexOf("r1-read_workspace");
 
-            Assert.True(idxConnect >= 0 && idxR0Think > idxConnect, $"Expected connect before r0-think, got: {string.Join(", ", understandStepIds)}");
-            Assert.True(idxR0Tool > idxR0Think, $"Expected r0-think before r0-inspect_capabilities, got: {string.Join(", ", understandStepIds)}");
-            Assert.True(idxR1Think > idxR0Tool, $"Expected r0-inspect_capabilities before r1-think, got: {string.Join(", ", understandStepIds)}");
-            Assert.True(idxR1Tool > idxR1Think, $"Expected r1-think before r1-read_workspace, got: {string.Join(", ", understandStepIds)}");
+            Assert.True(idxConnect >= 0 && idxR0Think > idxConnect, $"Expected connect before r0-think, got: {string.Join(", ", orderedStepIds)}");
+            Assert.True(idxR0Tool > idxR0Think, $"Expected r0-think before r0-inspect_capabilities, got: {string.Join(", ", orderedStepIds)}");
+            Assert.True(idxR1Think > idxR0Tool, $"Expected r0-inspect_capabilities before r1-think, got: {string.Join(", ", orderedStepIds)}");
+            Assert.True(idxR1Tool > idxR1Think, $"Expected r1-think before r1-read_workspace, got: {string.Join(", ", orderedStepIds)}");
 
             // Verify each round's thinking detail is strictly isolated (no cross-round concatenation or title bleed).
             StudioStreamStepItem r0Think = res.ExecutionSteps!.Single(static s => s.Id == "r0-think");

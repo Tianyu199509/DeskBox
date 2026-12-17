@@ -142,6 +142,23 @@ public sealed class SearchSettingsCoordinatorTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ResumeBubble_DefaultsOnAndPersistsIndependentlyOfRecommendations()
+    {
+        var coordinator = Create(() => null, () => null);
+        Assert.True(coordinator.Read().Preferences.ShowResumeBubble);
+        coordinator.UpdatePreferences(new(ShowResumeBubble: false));
+        Assert.False(coordinator.Read().Preferences.ShowResumeBubble);
+        Assert.True(coordinator.Read().Preferences.ShowRecommendations);
+        await _settings.FlushPendingSaveAsync();
+        var reloaded = new SettingsService(_root);
+        await reloaded.LoadAsync();
+        Assert.False(reloaded.Settings.Search.SearchShowResumeBubble);
+        coordinator.UpdatePreferences(new(ShowResumeBubble: true, ShowRecommendations: false));
+        Assert.True(coordinator.Read().Preferences.ShowResumeBubble);
+        Assert.False(coordinator.Read().Preferences.ShowRecommendations);
+    }
+
+    [Fact]
     public void HotkeyFailure_IsReportedWithoutOverwritingThePreviousGesture()
     {
         var hotkey = new FakeHotkey(_settings) { RejectGesture = true };

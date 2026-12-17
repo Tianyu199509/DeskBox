@@ -2453,7 +2453,7 @@ public sealed class ClipboardWidgetTests
             settings.Settings.Clipboard.ClipboardTabLayout = "Pinned,Text,-All,-Images,-Links,-Files";
 
             var localization = TestServices.CreateLocalizationService("zh-CN");
-            Assert.Equal("自动记录剪贴板历史，支持快捷粘贴", localization.T("WidgetContent.Clipboard.StatusDescription"));
+            Assert.Equal("查看和粘贴剪贴板历史记录。", localization.T("WidgetContent.Clipboard.StatusDescription"));
 
             using var service = new ClipboardHistoryService(new ClipboardStore(tempRoot), settings);
             var config = new WidgetConfig { Id = "clip-tab-order", WidgetKind = WidgetKind.Clipboard };

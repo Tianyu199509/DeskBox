@@ -370,7 +370,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
     public IReadOnlyDictionary<string, string> Secrets => _secrets;
     public IReadOnlyDictionary<string, string> State => _state;
     public IReadOnlyDictionary<string, JsonElement> StateJson => _stateJson;
-    public IReadOnlyDictionary<string, JsonElement> Computed => _computedView;
+    public IReadOnlyDictionary<string, JsonElement> Computed => _manifest.FormulaPlan.IsEmpty ? _computedView : CreateEvaluationContext().Computed;
     public IReadOnlyDictionary<string, List<CustomWidgetRecord>> Collections => _collections;
     public CustomWidgetJobBus JobBus => _jobBus;
     public string? RawLogicJs => _scriptRuntime.RawLogicJs;
@@ -732,6 +732,12 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
     /// or unconfirmed Studio stage preview) where side-effecting local file/command/LAN sources must not auto-run.
     /// </summary>
     public bool IsUntrustedStagePreview { get; set; }
+    internal WidgetPerformanceMonitor Performance { get; } = new();
+    internal System.Text.Json.Nodes.JsonObject DescribePerformance(bool live = false) =>
+        Performance.Snapshot(_manifest.Script?.TickIntervalMs ?? 0, ResolveEffectiveScriptTickIntervalMs(),
+            PreviewRuntime is not null, includeHost: live);
+
+    internal WidgetPreviewRuntime? PreviewRuntime { get; init; }
 
     /// <summary>
     /// Fired when an action requests opening, closing, or toggling an anchored popover (`(mode, popoverId)`).
@@ -802,6 +808,11 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             normalizedMode = "toggle";
         }
 
+        if (PreviewRuntime is { } trial)
+        {
+            trial.Navigate(_manifest, normalizedMode, popoverId.Trim());
+            return;
+        }
         PopoverCommandRequested?.Invoke(normalizedMode, popoverId.Trim());
     }
 
@@ -851,7 +862,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             rawJson = await _store.ReadOrCreateManifestJsonAsync(
                 defaultTemplateId,
                 _remoteCatalogService,
-                createIfMissing: false);
+                createIfMissing: false, applyOfficialUpdates: false);
             if (_isDisposed)
             {
                 return;
@@ -950,7 +961,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             string rawJson = await _store.ReadOrCreateManifestJsonAsync(
                 defaultTemplateId,
                 _remoteCatalogService,
-                createIfMissing: false);
+                createIfMissing: false, applyOfficialUpdates: !_isPreviewOnly);
             if (string.IsNullOrWhiteSpace(rawJson) || _isDisposed)
             {
                 App.LogVerbose($"[CustomWidget] Reload skipped for {Config.Id}: manifest missing on disk or disposed.");
@@ -1160,6 +1171,9 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
     }
 
     public CustomWidgetEvaluationContext CreateEvaluationContext() =>
+        ApplyComputedValues(CreateRawContext());
+
+    private CustomWidgetEvaluationContext CreateRawContext() =>
         new()
         {
             I18n = _manifest.ResolveI18nDictionary(ActiveCultureName),
@@ -1180,6 +1194,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             TransformResult = _lastTransformResult,
             CultureName = ActiveCultureName,
             WidgetId = Config.Id,
+            ClockOverride = PreviewRuntime?.Now,
             SearchShortcutText = ResolveHostSearchShortcutText()
         };
 
@@ -1257,7 +1272,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
         }
 
         RefreshCapsuleProjection(bumpLiveState: false);
-        if (effectiveTransientScrub || (notifyLiveBindings && valueChanged))
+        if (effectiveTransientScrub || ((notifyLiveBindings || !_manifest.FormulaPlan.IsEmpty) && valueChanged))
         {
             NotifyMetricsRefreshed();
         }
@@ -1665,22 +1680,6 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
         }
     }
 
-    public async Task<(bool Success, string Message)> SaveAndTestAiCredentialAsync(AiProviderCredentialEntry entry)
-    {
-        var (ok, msg, _) = await CustomWidgetAiMonitorSource.Shared.TestAndSaveCredentialAsync(entry);
-        if (ok && entry.Enabled && !_isDisposed)
-        {
-            _state[CustomWidgetAiMonitorEngine.KeySelectedProvider] = entry.ProviderId;
-            await PersistStoreAsync();
-        }
-        return (ok, msg);
-    }
-
-    public async Task RemoveAiCredentialAsync(string providerId)
-    {
-        await CustomWidgetAiMonitorSource.Shared.RemoveCredentialAsync(providerId);
-    }
-
     internal static bool NodeTreeContainsType(CustomWidgetNodeSpec node, string targetType) =>
         node.EnumerateAllNodes().Any(n => string.Equals(n.Type, targetType, StringComparison.OrdinalIgnoreCase));
 
@@ -1852,6 +1851,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
     {
         _computed.Clear();
         _computedView.ClearCache();
+        InvalidateFormulaCache();
         _hasDirtyStateSinceLastScriptInit = false;
         var secretKeys = new HashSet<string>(
             _manifest.Settings
@@ -2054,7 +2054,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             }
         }
 
-        if (ManifestUsesStorageDrives())
+        if (PreviewRuntime is null && ManifestUsesStorageDrives())
         {
             RefreshStorageDrivesNow(triggerRebuild: false);
         }
@@ -2071,7 +2071,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             CustomWidgetScriptEngine.DefaultInitOrSourceTimeoutMs,
             persistIfMutated: !_isPreviewOnly);
 
-        if (ManifestUsesNetworkSources())
+        if (PreviewRuntime is null && ManifestUsesNetworkSources())
         {
             HydrateNetworkSourcesFromDiskCache();
         }
@@ -2748,7 +2748,8 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
         string? eventKind = null,
         string? eventText = null,
         IReadOnlyList<CustomWidgetDropItemRecord>? eventItems = null,
-        IReadOnlyDictionary<string, JsonElement>? argsJson = null) =>
+        IReadOnlyDictionary<string, JsonElement>? argsJson = null,
+        JsonValueKind eventValueKind = JsonValueKind.String) =>
         _scriptRuntime.InvokeScriptCore(
             functionName,
             arg,
@@ -2779,7 +2780,8 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             eventKind,
             eventText,
             eventItems,
-            argsJson);
+            argsJson,
+            eventValueKind);
     internal void InvalidateComputedRecordCacheKeys(HashSet<string>? changedRootKeys) =>
         _computedView.InvalidateKeys(changedRootKeys);
 
@@ -2960,7 +2962,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
 
     private void UpdateSourceSubscriptions()
     {
-        if (_isDisposed)
+        if (_isDisposed || PreviewRuntime is not null)
         {
             return;
         }
@@ -3059,18 +3061,20 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
         return k;
     }
 
-    internal static void CopyTextToClipboard(string text)
+    internal static bool CopyTextToClipboard(string text)
     {
         try
         {
             var package = new DataPackage();
             package.SetText(text);
+            if (!Platform.ClipboardAccess.TryWrite(package, flush: false)) return false;
             DeskBoxClipboardWriteScope.MarkText(text);
-            Clipboard.SetContent(package);
+            return true;
         }
         catch (Exception ex)
         {
-            App.Log($"[CustomWidget] Clipboard copy failed: {ex.Message}");
+            App.Log($"[CustomWidget] Clipboard copy failed hr=0x{ex.HResult:X8}");
+            return false;
         }
     }
 

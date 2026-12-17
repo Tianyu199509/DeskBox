@@ -497,11 +497,11 @@ public sealed partial class QuickCaptureService
         DataPackageView? dataView,
         long maxImageBytes = 32L * 1024 * 1024)
     {
-        if (dataView is not null && dataView.Contains(StandardDataFormats.Bitmap))
+        if (dataView is not null && Platform.ClipboardAccess.Contains(dataView, StandardDataFormats.Bitmap))
         {
             try
             {
-                IRandomAccessStreamReference bmpRef = await dataView.GetBitmapAsync();
+                IRandomAccessStreamReference bmpRef = await Platform.ClipboardAccess.ReadBitmapAsync(dataView);
                 using IRandomAccessStreamWithContentType stream = await bmpRef.OpenReadAsync();
                 if (stream.Size > 0 && (long)stream.Size <= maxImageBytes * 4)
                 {
@@ -520,8 +520,7 @@ public sealed partial class QuickCaptureService
 
         try
         {
-            if (ClipboardPlatformInterop.TryReadClipboardDibAsBmpOnce(maxImageBytes, out byte[]? dibBmpBytes) &&
-                dibBmpBytes is { Length: > 0 })
+            if (await ClipboardAccess.ReadDibAsync(maxImageBytes) is { Length: > 0 } dibBmpBytes)
             {
                 using var ms = new MemoryStream(dibBmpBytes, writable: false);
                 using IRandomAccessStream winrtStream = ms.AsRandomAccessStream();

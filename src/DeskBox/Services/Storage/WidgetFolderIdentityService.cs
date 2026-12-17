@@ -576,7 +576,7 @@ internal static class WidgetFolderIdentityService
         }
     }
 
-    private static unsafe bool TryGetNormalizedFinalPathByHandle(
+    internal static unsafe bool TryGetNormalizedFinalPathByHandle(
         SafeFileHandle handle,
         out string finalPath)
     {

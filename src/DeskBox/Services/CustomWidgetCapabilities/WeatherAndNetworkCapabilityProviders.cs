@@ -278,15 +278,13 @@ internal sealed class WeatherCapabilityProvider : ICustomWidgetCapabilityProvide
         }
     }
 
-    private void SeedStudioPreviewWeatherStandIn()
+    internal static CustomWidgetWeatherSnapshot BuildPreviewWeather(string culture, DateOnly today)
     {
-        string culture = _vm.ActiveCultureName;
         bool isZh = !string.IsNullOrWhiteSpace(culture) && culture.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
         string sampleCity = LocalizationService.TranslateForCulture(
             culture,
             isZh ? "CustomWidget.Weather.DefaultCity" : "CustomWidget.Weather.FallbackCity");
 
-        DateOnly today = DateOnly.FromDateTime(DateTime.Now);
         var sampleData = new WeatherData
         {
             LocationName = sampleCity,
@@ -318,7 +316,12 @@ internal sealed class WeatherCapabilityProvider : ICustomWidgetCapabilityProvide
             }
         };
 
-        CustomWidgetWeatherSnapshot standIn = CustomWidgetWeatherSource.BuildSnapshotFromWeatherData(sampleData, sampleCity, culture);
+        return CustomWidgetWeatherSource.BuildSnapshotFromWeatherData(sampleData, sampleCity, culture);
+    }
+
+    private void SeedStudioPreviewWeatherStandIn()
+    {
+        var standIn = BuildPreviewWeather(_vm.ActiveCultureName, DateOnly.FromDateTime(DateTime.Now));
         string targetCollection = _vm.ManifestInternal.Sources
             .FirstOrDefault(static s => string.Equals(s.Type, "weather", StringComparison.OrdinalIgnoreCase))
             ?.TargetCollection ?? "forecast";

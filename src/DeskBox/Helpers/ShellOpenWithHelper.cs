@@ -44,8 +44,8 @@ public sealed class OpenWithHandlerEntry : IDisposable
 
     /// <summary>
     /// Opens <paramref name="filePath"/> with this application through the
-    /// Shell (works for desktop and store applications). Must be called on
-    /// the UI thread from a user gesture.
+    /// Shell (works for desktop and store applications). Must run on the same STA
+    /// that enumerated the handler, in response to a user gesture.
     /// </summary>
     public bool TryInvoke(string filePath)
     {
@@ -53,6 +53,8 @@ public sealed class OpenWithHandlerEntry : IDisposable
         {
             return false;
         }
+
+        if (IsolatedShellLaunch.InvokeHandler(filePath, AssocName) is bool invoked) return invoked;
 
         if (!ShellOpenWithInterop.TryCreateDataObjectForPath(
                 filePath,
@@ -63,8 +65,6 @@ public sealed class OpenWithHandlerEntry : IDisposable
 
         try
         {
-            using IDisposable? childScope =
-                DeskBox.Services.ProcessEnvironmentSyncService.AcquireChildLaunchContaminationScope();
             _ = Win32Helper.AllowSetForegroundWindow(uint.MaxValue);
             int hr = ShellOpenWithInterop.HandlerInvoke(_handler, dataObject);
             if (hr < 0)
@@ -282,14 +282,13 @@ public static class ShellOpenWithHelper
             {
             }
 
-            byte[]? extracted = IconHelper.GetIndexedIconPngBytes(
-                resolvedPath,
-                descriptor.IconSourceIndex,
-                targetPixelSize);
-            if (extracted is { Length: > 0 })
+            try
             {
-                return extracted;
+                var extracted = IconHelper.GetIndexedIconPngBytes(
+                    resolvedPath, descriptor.IconSourceIndex, targetPixelSize);
+                if (extracted is { Length: > 0 }) return extracted;
             }
+            catch { /* The registered icon may point to an obsolete app version. */ }
         }
 
         if (!string.IsNullOrWhiteSpace(descriptor.AssocName) &&
@@ -307,17 +306,26 @@ public static class ShellOpenWithHelper
                     if (stream.Size > 0 && stream.Size <= 2 * 1024 * 1024)
                     {
                         byte[] buffer = new byte[(int)stream.Size];
-                        await stream.ReadAsync(buffer.AsBuffer(), (uint)buffer.Length, InputStreamOptions.None);
-                        if (buffer.Length > 0)
-                        {
-                            return buffer;
-                        }
+                        var result = await stream.ReadAsync(buffer.AsBuffer(), (uint)buffer.Length, InputStreamOptions.None);
+                        if (result.Length > 0) return result.ToArray();
                     }
                 }
             }
             catch
             {
             }
+        }
+
+        // For Win32 handlers GetName can return the full executable path
+        // even when GetIconLocation fails. Never resolve a bare name via PATH.
+        string? executable = descriptor.AssocName?.Trim().Trim('"');
+        if (!string.IsNullOrEmpty(executable) && Path.IsPathFullyQualified(executable) &&
+            executable.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
+            !executable.StartsWith(@"\\", StringComparison.Ordinal) &&
+            (descriptor.IconSourceIndex != 0 || !string.Equals(executable, resolvedPath, StringComparison.OrdinalIgnoreCase)))
+        {
+            try { return IconHelper.GetIndexedIconPngBytes(executable, 0, targetPixelSize); }
+            catch { /* Keep the app placeholder. */ }
         }
 
         return null;
@@ -420,7 +428,7 @@ public static class ShellOpenWithHelper
                 out IntPtr iconPtr,
                 out iconIndex) >= 0)
         {
-            // No icon location is fine; the entry stays text-only.
+            // An executable path or app user model ID can also provide the icon.
             iconPath = PtrToStringOrNull(iconPtr);
         }
 
@@ -475,9 +483,8 @@ public static class ShellOpenWithHelper
 
         try
         {
-            return ShellOpenWithInterop.TryShowOpenAsDialog(
-                ownerWindow,
-                filePath);
+            return IsolatedShellLaunch.ChooseApp(ownerWindow, filePath) ??
+                ShellOpenWithInterop.TryShowOpenAsDialog(ownerWindow, filePath);
         }
         catch (Exception ex)
         {

@@ -19,19 +19,18 @@ public sealed partial class FileSurfaceContent
         TimeSpan.FromSeconds(1);
     private CancellationTokenSource? _folderNavigationLoadingDelayCancellation;
     private DispatcherTimer? _folderNavigationSpringBackTimer;
-    private Button? _highlightedFolderNavigationButton;
+    private ContentControl? _highlightedFolderNavigationButton;
     private bool _isFolderNavigationOperationActive;
     private bool _folderNavigationVisualPrepared;
     private Visual? _folderNavigationAnimatedVisual;
 
     private void InitializeFolderNavigationPresentation()
     {
-        string upLabel = T("Widget.FolderNavigation.Up");
-        string rootLabel = T("Widget.FolderNavigation.ReturnToRoot");
-        AutomationProperties.SetName(FolderNavigationUpButton, upLabel);
-        ToolTipService.SetToolTip(FolderNavigationUpButton, upLabel);
-        AutomationProperties.SetName(FolderNavigationRootButton, rootLabel);
-        ToolTipService.SetToolTip(FolderNavigationRootButton, rootLabel);
+        SizeChanged += FolderPathSpaceChanged;
+        Root.PreviewKeyDown += FolderNavigationKeyDown;
+        Root.PointerPressed += FolderHistoryPointerPressed;
+        _folderStrip.PreviewKeyDown += FolderNavigationKeyDown;
+        _folderStrip.PointerPressed += FolderHistoryPointerPressed;
         AutomationProperties.SetName(
             FolderNavigationLoadingRing,
             T("Widget.FolderNavigation.Loading"));
@@ -130,82 +129,78 @@ public sealed partial class FileSurfaceContent
         }
 
         CompleteFolderNavigationVisuals(navigatingUp: false);
+        QueueFolderViewportRestore();
     }
 
-    private async void FolderNavigationUpButton_Click(
-        object sender,
-        RoutedEventArgs e)
+    private Task NavigateUpFromSurfaceAsync() =>
+        NavigateFromSurfaceAsync(ViewModel.NavigateUpAsync, navigatingUp: true);
+
+    private Task NavigateHistoryFromSurfaceAsync(bool forward) =>
+        NavigateFromSurfaceAsync(prepare => ViewModel.NavigateHistoryAsync(forward, prepare), !forward);
+
+    private Task NavigatePathAsync(string path)
     {
-        await NavigateUpFromSurfaceAsync();
+        if (ViewModel.TryGetRootNavigationFolderTarget(out string root, out _) &&
+            FolderNavigationPathPolicy.ArePathsEqual(path, root))
+        {
+            if (ViewModel.IsFolderReturnPending)
+            {
+                return ApplyFolderOpenBehaviorChangeAsync();
+            }
+            return NavigateFromSurfaceAsync(ViewModel.ResetFolderNavigationToMappedRootAsync, true);
+        }
+        return NavigateFromSurfaceAsync(prepare => ViewModel.NavigateToAncestorAsync(path, prepare), true);
     }
 
-    private async Task NavigateUpFromSurfaceAsync()
+    private async Task NavigateFromSurfaceAsync(Func<Action, Task<bool>> operation, bool navigatingUp)
     {
-        if (_isFolderNavigationOperationActive)
+        if (_isDisposed || _isFolderNavigationOperationActive)
         {
             return;
         }
 
         string? exitedFolderPath = ViewModel.CurrentFolderPath;
-        if (!await RunFolderNavigationOperationAsync(
-                ViewModel.NavigateUpAsync,
-                navigatingUp: true))
+        if (!await RunFolderNavigationOperationAsync(operation, navigatingUp))
         {
-            RestoreFolderNavigationVisuals();
+            if (!_isDisposed)
+            {
+                RestoreFolderNavigationVisuals();
+                ShowFeedback(new WidgetFeedbackRequest(
+                    T("Widget.FolderNavigation.Unavailable"),
+                    WidgetFeedbackSeverity.Warning,
+                    "folder-navigation-unavailable"));
+            }
             return;
         }
-
-        CompleteFolderNavigationVisuals(navigatingUp: true);
-        if (!string.IsNullOrWhiteSpace(exitedFolderPath))
+        if (!_isDisposed)
         {
-            DispatcherQueue.TryEnqueue(() =>
-                ScrollExitedFolderIntoView(exitedFolderPath));
+            CompleteFolderNavigationVisuals(navigatingUp);
+            QueueFolderViewportRestore(exitedFolderPath);
         }
-    }
-
-    private async void FolderNavigationRootButton_Click(
-        object sender,
-        RoutedEventArgs e)
-    {
-        if (_isFolderNavigationOperationActive)
-        {
-            return;
-        }
-
-        bool navigated = await RunFolderNavigationOperationAsync(
-            ViewModel.ResetFolderNavigationToMappedRootAsync,
-            navigatingUp: true);
-        if (!navigated)
-        {
-            RestoreFolderNavigationVisuals();
-            ShowFeedback(new WidgetFeedbackRequest(
-                T("Widget.FolderNavigation.Unavailable"),
-                WidgetFeedbackSeverity.Warning,
-                "folder-navigation-root-unavailable"));
-            return;
-        }
-
-        CompleteFolderNavigationVisuals(navigatingUp: true);
     }
 
     internal async Task ApplyFolderOpenBehaviorChangeAsync()
     {
+        ViewModel.EndTemporaryBrowse();
         string? previousPath = ViewModel.CurrentFolderPath;
-        await RunFolderNavigationOperationAsync(
-            async beforeItemsReplaced =>
-            {
-                await ViewModel.RefreshFolderOpenBehaviorAsync(
-                    beforeItemsReplaced);
-                return true;
-            },
-            navigatingUp: true);
+        bool switched = await RunFolderNavigationOperationAsync(
+            ViewModel.RefreshFolderOpenBehaviorAsync, navigatingUp: true);
+        if (_isDisposed)
+        {
+            return;
+        }
+        if (!switched && ViewModel.IsFolderReturnPending)
+        {
+            ShowFeedback(new(T("Widget.FolderNavigation.RetryRoot"),
+                WidgetFeedbackSeverity.Warning, "folder-navigation-retry-root"));
+        }
         UpdateEmptyState();
         if (!string.Equals(
                 previousPath,
                 ViewModel.CurrentFolderPath,
                 StringComparison.OrdinalIgnoreCase))
         {
-            AnimateFolderNavigation(navigatingUp: true);
+            CompleteFolderNavigationVisuals(navigatingUp: true);
             return;
         }
 
@@ -221,9 +216,12 @@ public sealed partial class FileSurfaceContent
             return false;
         }
 
+        SaveFolderViewport();
+        _viewportRevision++;
         _isFolderNavigationOperationActive = true;
         FileItemsViewport.IsHitTestVisible = false;
-        FolderNavigationBar.IsHitTestVisible = false;
+        // Keep routed DragOver/Drop on the confirmed path during spring navigation.
+        _folderStrip.IsHitTestVisible = _lastSpring is not null;
 
         var delayCancellation = CancellationTokenSource.CreateLinkedTokenSource(
             _lifetimeCancellation.Token);
@@ -253,7 +251,7 @@ public sealed partial class FileSurfaceContent
 
             delayCancellation.Dispose();
             FileItemsViewport.IsHitTestVisible = true;
-            FolderNavigationBar.IsHitTestVisible = true;
+            _folderStrip.IsHitTestVisible = true;
             _isFolderNavigationOperationActive = false;
         }
     }
@@ -319,6 +317,11 @@ public sealed partial class FileSurfaceContent
         }
 
         ListViewBase activeView = GetActiveItemsView();
+        if (!activeView.Items.Contains(folder))
+        {
+            int index = ViewModel.DisplayedItems.TakeWhile(item => !ReferenceEquals(item, folder)).Count();
+            ViewModel.EnsureRenderWindowCoversViewport(index + 1);
+        }
         if (activeView.Items.Contains(folder))
         {
             // Keep the return location visible without selecting the folder
@@ -441,62 +444,125 @@ public sealed partial class FileSurfaceContent
         }
     }
 
-    internal WidgetItem? TryResolveFolderNavigationDropTarget(
-        int screenX,
-        int screenY,
-        out bool isUpButton)
+    private (Win32Helper.POINT Point, FolderLocation Target)? _lastSpring;
+
+    private FolderLocation? StationaryDropTarget(int x, int y)
     {
-        isUpButton = false;
-        if (_isDisposed || !ViewModel.CanNavigateUp ||
-            FolderNavigationBar.Visibility != Visibility.Visible)
+        if (_lastSpring is not { } spring)
+        {
+            return null;
+        }
+        if (!FolderNavigationDrop.IsStationary(x, y, spring.Point.X, spring.Point.Y))
+        {
+            _lastSpring = null;
+            return null;
+        }
+        return _isFolderNavigationOperationActive ||
+            FolderNavigationPathPolicy.ArePathsEqual(spring.Target.Path, ViewModel.CurrentFolderPath)
+            ? spring.Target : null;
+    }
+
+    internal bool NavigationBlocksDrop => _isFolderNavigationOperationActive && _lastSpring is null;
+
+    private async Task<bool> ValidatePathDropAsync(FolderNavigationDrop navigation)
+    {
+        string? mapping = ViewModel.MappedFolderPath;
+        bool available = await Task.Run(() => navigation.IsAvailable(mapping));
+        if (!_isDisposed && !_isImportBusy && available &&
+            FolderNavigationPathPolicy.ArePathsEqual(mapping, ViewModel.MappedFolderPath))
+        {
+            return true;
+        }
+        if (!_isDisposed)
+        {
+            ShowFeedback(new(T("Widget.CannotMoveToFolder"), WidgetFeedbackSeverity.Warning,
+                "navigation-drop-unavailable"));
+        }
+        return false;
+    }
+
+    internal bool AllowsNavigationDrop(WidgetItem? item) =>
+        !_isFolderNavigationOperationActive ||
+        (_lastSpring is { } spring && item is FolderNavigationDrop &&
+         FolderNavigationPathPolicy.ArePathsEqual(spring.Target.Path, item.Path));
+
+    private FolderLocation? ResolvePathDrop(ContentControl button)
+    {
+        if (!_folderTargets.TryGetValue(button, out var target))
+        {
+            return null;
+        }
+        var held = _lastSpring is not null && Win32Helper.GetCursorPos(out var point)
+            ? StationaryDropTarget(point.X, point.Y) : null;
+        return held ?? (_isFolderNavigationOperationActive ? null : target);
+    }
+
+    internal WidgetItem? TryResolveFolderNavigationDropTarget(
+        int screenX, int screenY, out ContentControl? hit)
+    {
+        hit = null;
+        if (_isDisposed)
         {
             return null;
         }
 
-        if (IsScreenPointInsideElement(FolderNavigationRootButton, screenX, screenY) &&
-            ViewModel.TryGetRootNavigationFolderTarget(out string rootPath, out string rootName))
+        var held = StationaryDropTarget(screenX, screenY);
+        if (held is not null)
         {
-            return new WidgetItem
-            {
-                Name = rootName,
-                Path = rootPath,
-                IsFolder = true,
-            };
+            hit = _folderTargets.FirstOrDefault(pair =>
+                FolderNavigationPathPolicy.ArePathsEqual(pair.Value.Path, held.Path)).Key;
+            return new FolderNavigationDrop(held, ViewModel.MappedFolderPath);
         }
-
-        if (IsScreenPointInsideElement(FolderNavigationUpButton, screenX, screenY) &&
-            ViewModel.TryGetParentNavigationFolderTarget(out string parentPath, out string parentName))
+        if (_isFolderNavigationOperationActive || !ViewModel.CanNavigateUp ||
+            !IsScreenPointInsideElement(_folderStrip, screenX, screenY))
         {
-            isUpButton = true;
-            return new WidgetItem
-            {
-                Name = parentName,
-                Path = parentPath,
-                IsFolder = true,
-            };
+            return null;
         }
-
+        foreach (var (button, location) in _folderTargets)
+        {
+            if (IsScreenPointInsideElement(button, screenX, screenY))
+            {
+                hit = button;
+                return new FolderNavigationDrop(location, ViewModel.MappedFolderPath);
+            }
+        }
         return null;
     }
 
-    private void ObserveFolderNavigationSpringBack(bool hoveringUpButton)
+    private void ObserveFolderNavigationSpringBack(ContentControl? button)
     {
-        if (!hoveringUpButton || !ViewModel.CanNavigateUp || _isFolderNavigationOperationActive)
+        if (button is null || ResolvePathDrop(button) is not { } target ||
+            _isFolderNavigationOperationActive || _isImportBusy || !ViewModel.CanNavigateUp)
         {
             CancelFolderNavigationSpringBack();
             return;
         }
 
-        SetHighlightedFolderNavigationButton(FolderNavigationUpButton);
+        if (_lastSpring is not null && FolderNavigationPathPolicy.ArePathsEqual(target.Path, ViewModel.CurrentFolderPath))
+        {
+            // A drop without pointer movement still belongs to the folder just opened.
+            button = _folderTargets.LastOrDefault(entry =>
+                FolderNavigationPathPolicy.ArePathsEqual(entry.Value.Path, target.Path)).Key ?? button;
+        }
+        if (!ReferenceEquals(button, _highlightedFolderNavigationButton))
+        {
+            _folderNavigationSpringBackTimer?.Stop();
+            SetHighlightedFolderNavigationButton(button);
+        }
+        if (FolderNavigationPathPolicy.ArePathsEqual(target.Path, ViewModel.CurrentFolderPath))
+        {
+            _folderNavigationSpringBackTimer?.Stop();
+            return;
+        }
+
         if (_folderNavigationSpringBackTimer is null)
         {
             _folderNavigationSpringBackTimer = new DispatcherTimer
             {
-                Interval = TimeSpan.FromMilliseconds(FolderNavigationSpringBackDelayMs),
+                Interval = TimeSpan.FromMilliseconds(FolderNavigationSpringBackDelayMs)
             };
             _folderNavigationSpringBackTimer.Tick += FolderNavigationSpringBackTimer_Tick;
         }
-
         if (!_folderNavigationSpringBackTimer.IsEnabled)
         {
             _folderNavigationSpringBackTimer.Start();
@@ -506,10 +572,11 @@ public sealed partial class FileSurfaceContent
     private async void FolderNavigationSpringBackTimer_Tick(object? sender, object e)
     {
         _folderNavigationSpringBackTimer?.Stop();
-        if (_isDisposed || !ViewModel.CanNavigateUp || _isFolderNavigationOperationActive ||
+        if (_isDisposed || _isImportBusy || !ViewModel.CanNavigateUp || _isFolderNavigationOperationActive ||
+            _highlightedFolderNavigationButton is not { } button || !_folderTargets.TryGetValue(button, out var target) ||
             !Win32Helper.IsAnyMouseButtonDown() ||
             !Win32Helper.GetCursorPos(out Win32Helper.POINT cursor) ||
-            !IsScreenPointInsideElement(FolderNavigationUpButton, cursor.X, cursor.Y))
+            !IsScreenPointInsideElement(button, cursor.X, cursor.Y))
         {
             ClearHighlightedFolderNavigationButton();
             return;
@@ -517,24 +584,22 @@ public sealed partial class FileSurfaceContent
 
         try
         {
-            await NavigateUpFromSurfaceAsync();
-            // If still deeper than root and user keeps hovering over Up, re-arm next level.
-            if (!_isDisposed && ViewModel.CanNavigateUp &&
-                Win32Helper.IsAnyMouseButtonDown() &&
-                Win32Helper.GetCursorPos(out Win32Helper.POINT afterCursor) &&
-                IsScreenPointInsideElement(FolderNavigationUpButton, afterCursor.X, afterCursor.Y))
+            // Navigation may put a different ancestor under a stationary cursor.
+            // Repeated OLE DragOver messages must not walk it all the way to root.
+            _lastSpring = (cursor, target);
+            await NavigatePathAsync(target.Path);
+            if (!FolderNavigationPathPolicy.ArePathsEqual(target.Path, ViewModel.CurrentFolderPath))
             {
-                _folderNavigationSpringBackTimer?.Start();
-            }
-            else
-            {
-                ClearHighlightedFolderNavigationButton();
+                _lastSpring = null;
             }
         }
         catch (Exception ex)
         {
+            App.Log($"[FileSurface] Spring-back navigate failed: {ex}");
+        }
+        finally
+        {
             ClearHighlightedFolderNavigationButton();
-            App.Log($"[FileSurface] Spring-back navigate up failed: {ex}");
         }
     }
 
@@ -544,7 +609,7 @@ public sealed partial class FileSurfaceContent
         ClearHighlightedFolderNavigationButton();
     }
 
-    private void SetHighlightedFolderNavigationButton(Button? button)
+    private void SetHighlightedFolderNavigationButton(ContentControl? button)
     {
         if (ReferenceEquals(_highlightedFolderNavigationButton, button))
         {
@@ -568,39 +633,29 @@ public sealed partial class FileSurfaceContent
     private void ClearHighlightedFolderNavigationButton() =>
         SetHighlightedFolderNavigationButton(null);
 
-    private void FolderNavigationUpButton_DragOver(object sender, DragEventArgs e)
-    {
-        HandleFolderNavigationButtonDragOver(e, isRootTarget: false);
-    }
-
-    private void FolderNavigationRootButton_DragOver(object sender, DragEventArgs e)
-    {
-        HandleFolderNavigationButtonDragOver(e, isRootTarget: true);
-    }
-
-    private void HandleFolderNavigationButtonDragOver(DragEventArgs e, bool isRootTarget)
+    private void FolderPath_DragOver(object sender, DragEventArgs e)
     {
         e.Handled = true;
         ClearFolderDropTarget();
         ClearStackMemberDropTarget();
         ResetExternalDropPreview();
 
-        bool resolved = isRootTarget
-            ? ViewModel.TryGetRootNavigationFolderTarget(out string targetPath, out string targetName)
-            : ViewModel.TryGetParentNavigationFolderTarget(out targetPath, out targetName);
-        if (!resolved || _isImportBusy)
+        if (sender is not ContentControl button || ResolvePathDrop(button) is not { } target ||
+            _isImportBusy)
         {
             CancelFolderNavigationSpringBack();
             e.AcceptedOperation = DataPackageOperation.None;
             return;
         }
 
+        string targetPath = target.Path;
+        string targetName = target.Name;
         DragPayloadSnapshot payload = GetDragPayload(e.DataView);
         if (!string.IsNullOrWhiteSpace(payload.StackReorderKey))
         {
             // Whole-stack tile headers are projections, not filesystem transfers;
             // still allow 500ms spring-back on Up without advertising a file drop.
-            ObserveFolderNavigationSpringBack(!isRootTarget);
+            ObserveFolderNavigationSpringBack(button);
             e.AcceptedOperation = DataPackageOperation.None;
             return;
         }
@@ -616,15 +671,7 @@ public sealed partial class FileSurfaceContent
             return;
         }
 
-        if (isRootTarget)
-        {
-            _folderNavigationSpringBackTimer?.Stop();
-            SetHighlightedFolderNavigationButton(FolderNavigationRootButton);
-        }
-        else
-        {
-            ObserveFolderNavigationSpringBack(hoveringUpButton: true);
-        }
+        ObserveFolderNavigationSpringBack(button);
 
         FileDropIntent intent = payload.IsInternalReorder
             ? ResolveElevatedInternalFolderIntent(hoverPaths, targetPath)
@@ -651,35 +698,35 @@ public sealed partial class FileSurfaceContent
 
     private void FolderNavigationTarget_DragLeave(object sender, DragEventArgs e)
     {
+        if (_lastSpring is not null && Win32Helper.GetCursorPos(out var point))
+        {
+            _ = StationaryDropTarget(point.X, point.Y);
+        }
         CancelFolderNavigationSpringBack();
     }
 
-    private async void FolderNavigationUpButton_Drop(object sender, DragEventArgs e)
+    private async void FolderPath_Drop(object sender, DragEventArgs e)
     {
-        await HandleFolderNavigationButtonDropAsync(e, isRootTarget: false);
+        await HandleFolderNavigationButtonDropAsync(e, (ContentControl)sender);
     }
 
-    private async void FolderNavigationRootButton_Drop(object sender, DragEventArgs e)
-    {
-        await HandleFolderNavigationButtonDropAsync(e, isRootTarget: true);
-    }
-
-    private async Task HandleFolderNavigationButtonDropAsync(DragEventArgs e, bool isRootTarget)
+    private async Task HandleFolderNavigationButtonDropAsync(DragEventArgs e, ContentControl button)
     {
         e.Handled = true;
         e.AcceptedOperation = DataPackageOperation.None;
         CancelFolderNavigationSpringBack();
+        var target = ResolvePathDrop(button);
+        _lastSpring = null;
         StopInteractiveAutoScroll();
 
-        bool resolved = isRootTarget
-            ? ViewModel.TryGetRootNavigationFolderTarget(out string targetPath, out string targetName)
-            : ViewModel.TryGetParentNavigationFolderTarget(out targetPath, out targetName);
-        if (!resolved || _isImportBusy)
+        if (target is null || _isImportBusy)
         {
             ResetDragPayloadCache();
             return;
         }
 
+        string targetPath = target.Path;
+        string targetName = target.Name;
         DragPayloadSnapshot payload = GetDragPayload(e.DataView);
         if (!payload.HasSurfacePathData || !string.IsNullOrWhiteSpace(payload.StackReorderKey))
         {
@@ -688,12 +735,7 @@ public sealed partial class FileSurfaceContent
         }
 
         _activeDragHandledAsStackMembership = payload.IsInternalReorder;
-        var targetFolder = new WidgetItem
-        {
-            Name = targetName,
-            Path = targetPath,
-            IsFolder = true,
-        };
+        var targetFolder = new FolderNavigationDrop(target, ViewModel.MappedFolderPath);
         var deferral = e.GetDeferral();
         try
         {
@@ -799,6 +841,7 @@ public sealed partial class FileSurfaceContent
 
     private void StopFolderNavigationVisuals()
     {
+        _lastSpring = null;
         CancelFolderNavigationSpringBack();
         if (_folderNavigationSpringBackTimer is not null)
         {

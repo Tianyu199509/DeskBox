@@ -66,6 +66,22 @@ public static class WidgetBorderCustomization
         config.Metadata[ModeMetadataKey] = normalized;
     }
 
+    // A right-click edit may arrive while the settings dialog is still open.
+    // Only remove the exact overrides the user saw and chose to reset.
+    internal static int ResetSelected(
+        IEnumerable<WidgetConfig> widgets, IReadOnlyDictionary<string, string> expectedModes)
+    {
+        int changed = 0;
+        foreach (var widget in widgets)
+        {
+            if (!expectedModes.TryGetValue(widget.Id, out var expected) ||
+                GetModeOverride(widget) is not { } current || current != expected) continue;
+            SetModeOverride(widget, ModeFollowGlobal);
+            changed++;
+        }
+        return changed;
+    }
+
     public static bool NormalizeOverrides(WidgetConfig config)
     {
         ArgumentNullException.ThrowIfNull(config);

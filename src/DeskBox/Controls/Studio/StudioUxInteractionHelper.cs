@@ -34,17 +34,10 @@ internal static class StudioUxInteractionHelper
         bool isNearBottom = distanceFromBottom <= ChatBottomSnapThresholdPx;
         if (wasStickingToBottom)
         {
-            // If scrollable height grew faster than layout scrolled (before queued ScrollToBottom runs),
-            // only disengage when the viewport actually moved upward rather than content growing below it.
-            bool scrolledUpward = currentVerticalOffset + 1.0 < previousVerticalOffset;
-            if (!isNearBottom && scrolledUpward)
-            {
-                return false;
-            }
-
-            // Also disengage if user dragged scrollbar / PageUp while scrollable height stayed steady.
-            bool extentGrew = currentScrollableHeight > previousScrollableHeight + 1.0;
-            return isNearBottom || extentGrew;
+            // A reflow can change both offset and extent. It is never itself a scroll-up gesture.
+            bool movedUp=currentVerticalOffset+1.0<previousVerticalOffset;
+            bool extentChanged=Math.Abs(currentScrollableHeight-previousScrollableHeight)>1;
+            return isNearBottom || !movedUp || extentChanged;
         }
 
         // User had explicitly scrolled up: only re-engage sticky scroll if the user scrolled downward
@@ -71,7 +64,8 @@ internal static class StudioUxInteractionHelper
             string emptyContentMsg = loc.T("CustomWidget.AiApi.Error.EmptyContent");
             string streamTimeoutMsg = loc.T("CustomWidget.AiApi.Error.StreamTimeout");
             if (string.Equals(trimmed, emptyContentMsg, StringComparison.Ordinal) ||
-                string.Equals(trimmed, streamTimeoutMsg, StringComparison.Ordinal))
+                string.Equals(trimmed, streamTimeoutMsg, StringComparison.Ordinal) ||
+                string.Equals(trimmed, loc.T("CustomWidget.AiHelp.Timeout"), StringComparison.Ordinal))
             {
                 return true;
             }
@@ -135,6 +129,7 @@ internal static class StudioUxInteractionHelper
         }
 
         string trimmed = errorDetail.Trim();
+        if (AiServiceFeedback.IsGuidance(trimmed, loc.CurrentCultureName)) return trimmed;
         string[] selfContainedKeys =
         [
             "CustomWidget.AiApi.Error.EmptyContent",

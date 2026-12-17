@@ -259,6 +259,10 @@ public sealed partial class LocalizationResourceContractTests
         Assert.False(LocalizationService.IsPureSettingsUiKey("Settings.Clipboard.DoubleCopy.Pin"));
         Assert.False(LocalizationService.IsPureSettingsUiKey("Settings.Clipboard.Hotkey.Status.GlobalHotkeyConflict"));
         Assert.False(LocalizationService.IsPureSettingsUiKey("Settings.ContentEditor.EnterBehavior.EnterSaves"));
+        Assert.False(LocalizationService.IsPureSettingsUiKey("Settings.Caption.Alignment"));
+        Assert.False(LocalizationService.IsPureSettingsUiKey("Settings.WidgetTitleIcon.Title"));
+        Assert.False(LocalizationService.IsPureSettingsUiKey("Settings.Weather.Skin.Title"));
+        Assert.True(LocalizationService.IsPureSettingsUiKey("Settings.Weather.Skin.Description"));
 
         Assert.True(LocalizationService.IsPureSettingsUiKey("Settings.About.Description"));
         Assert.True(LocalizationService.IsPureSettingsUiKey("Settings.About.Version"));

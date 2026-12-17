@@ -41,8 +41,9 @@ public sealed class CoreSettingsSlice
     /// </summary>
     public bool AutoStartDefaultApplied { get; set; }
 
-    /// <summary>Null adopts the existing registration on upgrade; new installs use Standard.</summary>
+    /// <summary>Last verified Windows registration, independent of the user's choice.</summary>
     public StartupMode? AutoStartMode { get; set; }
+    public StartupPreference AutoStartPreference { get; set; }
 
     /// <summary>
     /// Whether widgets stay hidden after launch. The first reveal arrives
@@ -115,7 +116,12 @@ public sealed class CoreSettingsSlice
     public bool HasResolvedInitialFileWidgetSetup { get; set; }
 
     /// <summary>Whether the native Explorer shell context menu ("Send to DeskBox") is enabled.</summary>
+#if DESKBOX_STORE
+    // Store registers the COM extension at install time. Only expose commands after opt-in.
+    public bool EnableShellContextMenu { get; set; }
+#else
     public bool EnableShellContextMenu { get; set; } = true;
+#endif
 
     /// <summary>
     /// When the one-time fully-elevated-desktop informed notice (built-in

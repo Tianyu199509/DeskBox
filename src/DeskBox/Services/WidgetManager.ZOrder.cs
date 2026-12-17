@@ -432,11 +432,14 @@ public sealed partial class WidgetManager
             // mode alone returned before any window was touched, so a resting
             // window only picked up the desktop owner on its next restore.
             _lastKeepWidgetsVisibleOnShowDesktop = keepVisibleOnShowDesktop;
+            if (layerMode != SettingsService.WidgetLayerModeDynamic) return;
+            _showDesktopSession.Reset();
             App.Log($"[WidgetManager] Keep visible on show desktop changed -> {keepVisibleOnShowDesktop}");
             refreshLayers("show-desktop-visibility-changed");
             return;
         }
 
+        _showDesktopSession.Reset();
         string previousMode = _lastWidgetLayerMode;
         _lastWidgetLayerMode = layerMode;
         _lastKeepWidgetsVisibleOnShowDesktop = keepVisibleOnShowDesktop;

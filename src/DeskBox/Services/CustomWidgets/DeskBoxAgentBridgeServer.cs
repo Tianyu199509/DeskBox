@@ -21,7 +21,13 @@ public sealed record AgentCommitApprovalRequest(
     bool OverwritesExisting,
     bool ClearsExistingData,
     bool DeclaresPrivilegedCapabilities,
-    string? WidgetName = null);
+    string? WidgetName = null,
+    string? TodoOperation = null,
+    bool TodoSessionGrant = false)
+{
+    internal bool IncludesBodyTitle { get; init; }
+    internal IReadOnlyList<PersonalApprovalLine>? PersonalActions { get; init; }
+}
 
 /// <summary>
 /// Per-user, session-scoped Named Pipe bridge allowing external AI Agents (<c>DeskBox.exe --mcp</c>
@@ -29,7 +35,7 @@ public sealed record AgentCommitApprovalRequest(
 /// PNG previews, and push live telemetry to DeskBox Custom Widgets. External writes are staged by
 /// default; only an explicit commit (or the Workshop's user confirmation) changes the desktop.
 /// </summary>
-public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
+public sealed partial class DeskBoxAgentBridgeServer : IAsyncDisposable
 {
     private const int MaxConcurrentClients = 16;
     private static readonly TimeSpan ClientIdleTimeout = TimeSpan.FromMinutes(15);
@@ -40,6 +46,7 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
     private readonly Func<(int Width, int Height)>? _hostDefaultSizeProvider;
     private readonly Func<string?, bool, TimeSpan, Task<(byte[] PngBytes, int Width, int Height, int OverflowPx)?>>? _studioPreviewCapturer;
     private readonly Func<AgentCommitApprovalRequest, Task<bool>>? _commitApprovalProvider;
+    private readonly Action<string, bool>? _openNote;
     private readonly CancellationTokenSource _cts = new();
     private readonly SemaphoreSlim _connectionSlots = new(MaxConcurrentClients, MaxConcurrentClients);
     private readonly List<Task> _workerTasks = [];
@@ -80,7 +87,8 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
         Func<bool, Task<string>>? studioContextProvider = null,
         Func<(int Width, int Height)>? hostDefaultSizeProvider = null,
         Func<string?, bool, TimeSpan, Task<(byte[] PngBytes, int Width, int Height, int OverflowPx)?>>? studioPreviewCapturer = null,
-        Func<AgentCommitApprovalRequest, Task<bool>>? commitApprovalProvider = null)
+        Func<AgentCommitApprovalRequest, Task<bool>>? commitApprovalProvider = null,
+        Action<string, bool>? openNote = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pipeName);
         ArgumentNullException.ThrowIfNull(widgetManagerProvider);
@@ -90,6 +98,7 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
         _hostDefaultSizeProvider = hostDefaultSizeProvider;
         _studioPreviewCapturer = studioPreviewCapturer;
         _commitApprovalProvider = commitApprovalProvider;
+        _openNote = openNote;
     }
 
     public string PipeName => _pipeName;
@@ -206,6 +215,7 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
                         NewLine = "\n"
                     };
 
+                    var todoSession = new TodoSession();
                     const int MaxBridgeRequestChars = 16 * 1024 * 1024;
                     while (!cancellationToken.IsCancellationRequested && stream.IsConnected)
                     {
@@ -225,7 +235,7 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
                             continue;
                         }
 
-                        string responseJson = await DispatchRequestJsonAsync(line, cancellationToken).ConfigureAwait(false);
+                        string responseJson = await DispatchRequestJsonCoreAsync(line, false, cancellationToken, todoSession).ConfigureAwait(false);
                         await writer.WriteLineAsync(responseJson.AsMemory(), cancellationToken).ConfigureAwait(false);
                     }
                 }
@@ -267,7 +277,7 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
     private async Task<string> DispatchRequestJsonCoreAsync(
         string requestJson,
         bool trustedHostUiInitiated,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, TodoSession? todoSession = null)
     {
         try
         {
@@ -328,6 +338,8 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
                     }
                 }),
 
+                _ when PersonalTools.ByOp(normalizedOp) is { } personal =>
+                    await HandlePersonalAsync(personal, root, todoSession, cancellationToken),
                 "mcp_hello" => HandleMcpHello(root),
                 "studio_context" => await HandleStudioContextAsync(root),
                 "validate" => HandleValidate(root),
@@ -342,6 +354,10 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
                 "stage_discard" => HandleStageDiscard(root),
                 "push_data" => await HandlePushDataAsync(root),
                 "capture_preview" => await HandleCapturePreviewAsync(root),
+                "test_widget" => await TestStagedWidgetAsync(root, cancellationToken),
+                "market" => await MarketAsync(root,cancellationToken),
+                "remix" => await RemixAsync(root,cancellationToken),
+                "analyze_reference" => await AnalyzeStudioReferenceAsync(root, cancellationToken),
                 "sync_icon" => await HandleSyncIconAsync(root),
                 _ => BuildErrorJson($"Unsupported operation '{op}'.")
             };
@@ -407,7 +423,9 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
             locales,
             extraDiagnostics: null,
             indented: false,
-            out _);
+            out _,
+            root.TryGetProperty("sampleData", out var sample) ? sample.GetRawText() : null,
+            WidgetElementRequirements.ParseArgument(root));
         return "{\"ok\":true,\"result\":" + reportJson + "}";
     }
 
@@ -445,7 +463,7 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
         });
     }
 
-    internal const int McpContractVersion = 2;
+    internal const int McpContractVersion = 5;
 
     internal static void WriteCommonStudioContextHeader(
         Utf8JsonWriter writer,
@@ -494,7 +512,9 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
         CustomWidgetLocaleCatalog? locales,
         IReadOnlyList<CustomWidgetValidationDiagnostic>? extraDiagnostics,
         bool indented,
-        out bool isValid)
+        out bool isValid,
+        string? sampleDataJson = null,
+        IReadOnlyList<string>? requiredIds = null)
     {
         string syncedManifestJson = !string.IsNullOrWhiteSpace(logicJs)
             ? CustomWidgetTemplates.SyncManifestScriptPropertyJson(rawManifestJson, logicJs)
@@ -503,13 +523,15 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
             syncedManifestJson,
             logicJs,
             locales,
-            sampleDataJson: null,
+            sampleDataJson: sampleDataJson,
             cultureName: null,
             storePayload: null,
             runOnInitDryRun: true,
             normalizeDom: true,
             autoWireCapabilities: true);
 
+        if (requiredIds is { Count: > 0 } && compiled.Manifest is not null)
+            extraDiagnostics = [.. extraDiagnostics ?? [], .. WidgetElementRequirements.Check(compiled.Manifest, requiredIds)];
         int extraErrorCount = extraDiagnostics?.Count(static d => d.IsError) ?? 0;
         isValid = compiled.Manifest is not null && !compiled.HasHardErrors && extraErrorCount == 0;
         bool validResult = isValid;
@@ -658,6 +680,11 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
             writer.WriteBoolean("visible", vis);
         }
         writer.WriteBoolean("liveLoaded", liveSnapshot?.LiveLoaded == true);
+        if (liveSnapshot?.Performance is { } performance)
+        {
+            writer.WritePropertyName("performance");
+            performance.WriteTo(writer);
+        }
         writer.WriteString("displayMode", liveSnapshot?.DisplayMode ?? "offline");
         writer.WriteString("directory", directory);
         writer.WriteString("manifestPath", manifestPath);
@@ -932,7 +959,8 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
         }
 
         CustomWidgetDataStore store = CustomWidgetDataStore.ForWidget(config.Id);
-        string manifestJson = await store.ReadOrCreateManifestJsonAsync();
+        string? manifestJson = await store.TryReadExistingManifestJsonAsync();
+        if (string.IsNullOrWhiteSpace(manifestJson)) return BuildErrorJson("Widget manifest unavailable.");
         CustomWidgetManifest? parsedManifest = CustomWidgetManifestParser.Parse(manifestJson).Manifest;
         string? logicJs = await store.ReadLogicJsOrNullAsync();
         CustomWidgetLocaleCatalog? locales = await store.ReadLocaleCatalogAsync();
@@ -941,6 +969,7 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
 
         return BuildSuccessJson(writer =>
         {
+            WidgetEditConstraints.WriteScopes(writer, WidgetEditConstraints.ReadStored(config.Id).Brief);
             WriteWidgetInspectionBodyJson(
                 writer,
                 config.Id,
@@ -1013,7 +1042,22 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
         {
             w.WriteString("stageId", stage.StageId);
             w.WriteString("widgetId", stage.WidgetId);
-            if (active) w.WriteString("revision", ReadOptionalString(context, "revision"));
+            if (active)
+            {
+                w.WriteString("revision", ReadOptionalString(context, "revision"));
+                WidgetEditConstraints.WriteScopes(w,ReadOptionalString(context,"briefMarkdown"));
+                foreach (string field in new[] { "workPlan","selectedNode" })
+                    if (context.TryGetProperty(field,out var value))
+                    {
+                        w.WritePropertyName(field);
+                        value.WriteTo(w);
+                    }
+            }
+            if (contents)
+            {
+                string? initial=active ? ReadOptionalString(context,"manifestJson") : stage.ManifestJson;
+                if (WidgetBehaviorContinuity.Describe(initial) is {Length:>0} outline) w.WriteString("priorInteractions",outline);
+            }
             w.WritePropertyName("previewReview");
             if (active && context.TryGetProperty("previewReview", out var receipt))
                 receipt.WriteTo(w);
@@ -1204,6 +1248,15 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
             return BuildErrorJson("Use the restage operation for conditional draft edits.");
         string? baseStageId = null;
         string? checkedRevision = null;
+        string? appearanceBaseline=null;
+        string? priorStageLogic=null;
+        CustomWidgetLocaleCatalog? priorStageLocales=null;
+        string? request=ReadOptionalString(root,"request");
+        if (root.TryGetProperty("request",out _) && (commit || request is not {Length:>0 and <=6000}))
+            return BuildErrorJson("request is only valid for staging, 1-6000 characters.");
+        bool appearanceOnly=request is not null && WidgetAppearanceEdit.Requested(request);
+        if (appearanceOnly && (hasCallerLogicJs || hasCallerLocales || root.TryGetProperty("scriptHunks",out _) || resizeToDefault))
+            return BuildErrorJson("Appearance-only changes must omit script, locales and resize. Send only the visual patch.");
         if (restage)
         {
             baseStageId = ReadOptionalString(root, "baseStageId");
@@ -1223,12 +1276,19 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
                 (active && requestedRevision is null && checkedRevision != ReadOptionalString(context, "stageRevision")))
                 return BuildErrorJson($"Preview changed (current revision: {checkedRevision ?? "unavailable"}). Read get_studio_context and retry with its revision.");
             bool usePreview = active && requestedRevision is not null;
-            if (!hasCallerManifest) manifestJson = usePreview ? ReadOptionalString(context, "manifestJson") ?? "" : parent.ManifestJson;
+            appearanceBaseline = usePreview ? ReadOptionalString(context, "manifestJson") : parent.ManifestJson;
+            priorStageLogic=usePreview ? ReadOptionalString(context,"logicJs") : parent.LogicJs;
+            if (parent.HasLocales || usePreview)
+            {
+                string? priorRaw=usePreview ? (context.TryGetProperty("locales",out var currentCatalog) ? currentCatalog.GetRawText() : null) : parent.LocalesJson;
+                if (!string.IsNullOrWhiteSpace(priorRaw)) priorStageLocales=CustomWidgetLocaleCatalog.ParseCatalogJson(priorRaw);
+            }
+            if (!hasCallerManifest) manifestJson = appearanceBaseline ?? "";
             if (string.IsNullOrWhiteSpace(manifestJson)) return BuildErrorJson("Draft contents unavailable. Refresh Studio context.");
             if (!hasCallerLogicJs)
             {
                 updateLogicJs = usePreview || parent.HasLogicJs;
-                logicJs = usePreview ? ReadOptionalString(context, "logicJs") : parent.LogicJs;
+                logicJs = priorStageLogic;
             }
             if (!hasCallerLocales)
             {
@@ -1416,6 +1476,43 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
             }
         }
 
+        if (appearanceOnly)
+        {
+            string? prior = restage ? appearanceBaseline : existingDiskManifest;
+            if (string.IsNullOrWhiteSpace(prior))
+                return BuildErrorJson("For appearance-only edits provide baseStageId or widgetId to preserve the current draft.");
+            try
+            {
+                manifestJson=WidgetAppearanceEdit.Apply(prior,manifestJson,WidgetNativeAuthoring.From(request!).Accent);
+                if (manifestJson==prior)
+                    return BuildErrorJson("No matching visual changes. Reuse current element IDs, types and visual fields.");
+            }
+            catch (Exception ex) when (ex is ArgumentException or JsonException or InvalidOperationException)
+            {
+                return BuildErrorJson("Cannot verify the visual change. Refresh the draft and use an element patch.");
+            }
+        }
+
+        if (!restage && existingTarget is null && string.IsNullOrWhiteSpace(widgetId) &&
+            !string.IsNullOrWhiteSpace(request))
+        {
+            try
+            {
+                if (StudioWorkspaceEngine.ParsePermissiveJsonNode(manifestJson) is System.Text.Json.Nodes.JsonObject generated)
+                {
+                    bool changed = StudioWorkspaceEngine.NormalizeNewControlBindings(generated);
+                    changed |= CustomWidgetScriptValidator.AlignGeneratedArguments(generated,logicJs);
+                    if (changed) manifestJson = generated.ToJsonString();
+                    if (CustomWidgetScriptValidator.RemoveIdenticalDefinitions(logicJs) is { } module)
+                        logicJs = module;
+                }
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                // Let the regular compiler report the invalid source, as for all other upserts.
+            }
+        }
+
         string effectiveManifestJson = updateLogicJs
             ? CustomWidgetTemplates.SyncManifestScriptPropertyJson(manifestJson, logicJs)
             : manifestJson;
@@ -1429,6 +1526,18 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
                 ? await existingStore.ReadLocaleCatalogAsync()
                 : null);
 
+        // A staged title can be requested, but only the host UI may approve its inclusion.
+        var titlePreference = StudioTitlePolicy.Preference(request);
+        string normalizedBody = StudioTitlePolicy.Normalize(effectiveManifestJson, existingDiskManifest, validationLocales,
+            titlePreference == InnerTitlePreference.Remove ? titlePreference : InnerTitlePreference.Default, out bool blockedTitle);
+        bool includesBodyTitle = blockedTitle || normalizedBody != effectiveManifestJson;
+        if (!commit && titlePreference != InnerTitlePreference.Allow)
+        {
+            if (blockedTitle) return BuildErrorJson(StudioTitlePolicy.Repair);
+            effectiveManifestJson = normalizedBody;
+        }
+        if (commit && includesBodyTitle && !trustedHostUiInitiated && _commitApprovalProvider is null)
+            return BuildErrorJson("Explicit desktop approval required for an inner widget title.");
         CustomWidgetCompilerResult compiled = CustomWidgetCompilerPipeline.Compile(
             effectiveManifestJson,
             validationLogicJs,
@@ -1447,6 +1556,36 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
             return BuildErrorJson(firstErr);
         }
 
+        // Read only host-owned constraints. A client cannot supply replacement pins in its patch.
+        async Task<string?> CheckLocksAsync(string proposed, bool refresh)
+        {
+            var snapshot = await ReadPreviewContextAsync(includeManifest:true);
+            string? pendingId = baseStageId ?? stageId;
+            bool sameStage = pendingId is not null && string.Equals(pendingId,
+                ReadOptionalString(snapshot,"pendingPreviewStageId"),StringComparison.OrdinalIgnoreCase);
+            string? activeId = ReadOptionalString(snapshot,"targetWidgetId");
+            bool sameWidget = existingTarget is not null && string.Equals(existingTarget.Id,activeId,StringComparison.OrdinalIgnoreCase);
+            bool sameDraft = existingTarget is null && activeId is null &&
+                string.Equals(compiled.Manifest.Id, ReadOptionalString(snapshot,"manifestId"), StringComparison.OrdinalIgnoreCase);
+            if ((sameStage || sameWidget || sameDraft) && ReadOptionalString(snapshot,"manifestJson") is { } current)
+                return WidgetEditConstraints.Check(ReadOptionalString(snapshot,"briefMarkdown"), current,
+                    ReadOptionalString(snapshot,"logicJs"), proposed, validationLogicJs);
+
+            if (existingTarget is null || existingStore is null) return null;
+            var (brief, draft) = WidgetEditConstraints.ReadStored(existingTarget.Id);
+            if (WidgetEditConstraints.Read(brief).Length == 0) return null;
+            if (draft is not null)
+                return WidgetEditConstraints.Check(brief, draft.ManifestJson, draft.LogicJs, proposed, validationLogicJs);
+            string? prior = refresh ? await existingStore.TryReadExistingManifestJsonAsync() : existingDiskManifest;
+            string? priorJs = refresh ? await existingStore.ReadLogicJsOrNullAsync() : existingDiskLogicJs;
+            if (string.IsNullOrWhiteSpace(prior)) return "Cannot verify the locked widget.";
+            return WidgetEditConstraints.Check(brief, prior, priorJs, proposed, validationLogicJs);
+        }
+
+        if ((existingTarget is not null || baseStageId is not null || commit || _studioContextProvider is not null) &&
+            await CheckLocksAsync(compiled.NormalizedManifestJson ?? effectiveManifestJson, false) is { } locked)
+            return BuildErrorJson(locked);
+
         CustomWidgetManifest? previousManifest = !string.IsNullOrWhiteSpace(existingDiskManifest)
             ? CustomWidgetManifestParser.Parse(existingDiskManifest).Manifest
             : null;
@@ -1463,6 +1602,30 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
             string manifestToStage = !string.IsNullOrWhiteSpace(compiled.NormalizedManifestJson)
                 ? compiled.NormalizedManifestJson
                 : effectiveManifestJson;
+            // Opt in only on a new draft. Never rewrite an existing or approved revision here.
+            string reviewStatus="not_applicable";
+            if (!restage && existingTarget is null && request is not null && string.IsNullOrWhiteSpace(validationLogicJs) &&
+                compiled.Manifest is {Script:null,Sources.Count:0})
+            {
+                var review=await WidgetDraftReview.ImproveAsync(new(manifestToStage,null,validationLocales),request,CancellationToken.None);
+                reviewStatus=review.Status;
+                if (review.Manifest is { } improved)
+                {
+                    if (await CheckLocksAsync(improved,true) is null) manifestToStage=improved;
+                    else reviewStatus="locked";
+                }
+            }
+            WidgetBehaviorContinuity.Review? continuity=null;
+            string? previousGraph=restage?appearanceBaseline:existingDiskManifest;
+            if (!string.IsNullOrWhiteSpace(previousGraph) && request is not null &&
+                WidgetBehaviorContinuity.ShouldPreserve(request,appearanceOnly))
+            {
+                var priorLocales=restage ? priorStageLocales : existingStore is null ? null : await existingStore.ReadLocaleCatalogAsync();
+                continuity=await WidgetBehaviorContinuity.CheckAsync(
+                    new WidgetPreviewBundle(previousGraph,restage?priorStageLogic:existingDiskLogicJs,priorLocales),
+                    new WidgetPreviewBundle(manifestToStage,validationLogicJs,validationLocales),CancellationToken.None);
+                if(continuity.Conflict is { } conflict)return BuildErrorJson(conflict);
+            }
             bool preserveCommunityStageOrigin = string.Equals(
                 compiled.Manifest.Origin,
                 CustomWidgetOriginKinds.Community,
@@ -1501,6 +1664,17 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
                 writer.WriteBoolean("staged", true);
                 writer.WriteBoolean("committed", false);
                 writer.WriteString("stageId", newStageId);
+                if (appearanceOnly) writer.WriteBoolean("appearanceOnly",true);
+                if (request is not null)
+                {
+                    writer.WriteBoolean("presentationRefined",reviewStatus=="verified");
+                    writer.WriteString("presentationReview",reviewStatus);
+                    if(continuity is not null)
+                    {
+                        writer.WriteString("priorBehavior",continuity.Status);
+                        writer.WriteNumber("priorAssertions",continuity.Assertions);
+                    }
+                }
                 if (!string.IsNullOrWhiteSpace(widgetId))
                 {
                     writer.WriteString("widgetId", widgetId);
@@ -1601,7 +1775,7 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
                 compiled.Manifest,
                 !string.IsNullOrWhiteSpace(compiled.NormalizedManifestJson) ? compiled.NormalizedManifestJson : effectiveManifestJson,
                 validationLogicJs);
-            if (overwritesExisting || clearsExistingData || declaresPrivileged)
+            if (overwritesExisting || clearsExistingData || declaresPrivileged || includesBodyTitle)
             {
                 bool approved;
                 try
@@ -1611,7 +1785,7 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
                         overwritesExisting,
                         clearsExistingData,
                         declaresPrivileged,
-                        approvalWidgetName)).ConfigureAwait(false);
+                        approvalWidgetName) { IncludesBodyTitle = includesBodyTitle }).ConfigureAwait(false);
                 }
                 catch
                 {
@@ -1679,6 +1853,11 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
         GlanceWidgetInstanceInfo info;
         try
         {
+            if (await CheckLocksAsync(manifestToCommit, true) is { } changedLock)
+            {
+                CustomWidgetAgentStageStore.AbortCommit(stageId!);
+                return BuildErrorJson(changedLock);
+            }
             info = await manager.UpsertCustomWidgetFromAgentAsync(
                 widgetId,
                 manifestToCommit,
@@ -1717,6 +1896,9 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
         writer.WritePropertyName("dataSafetyRisk");
         writer.WriteStartObject();
         writer.WriteBoolean("hasDataLossRisk", report.HasDataLossRisk);
+        writer.WriteStartArray("incompatibleFields");
+        foreach (string field in report.IncompatibleFields) writer.WriteStringValue(field);
+        writer.WriteEndArray();
         writer.WriteStartArray("droppedCollections");
         foreach (CustomWidgetDroppedCollectionRisk col in report.DroppedCollections)
         {
@@ -1881,6 +2063,30 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
             _ => "expanded"
         };
 
+        int? previewWidth = null, previewHeight = null;
+        string? previewSample = null;
+        if (root.TryGetProperty("width", out var width))
+        {
+            if (width.ValueKind != JsonValueKind.Number || !width.TryGetInt32(out var value) || value is < 200 or > 640)
+                return BuildErrorJson("Preview width must be 200..640 DIP.");
+            previewWidth = value;
+        }
+        if (root.TryGetProperty("height", out var height))
+        {
+            if (height.ValueKind != JsonValueKind.Number || !height.TryGetInt32(out var value) || value is < 64 or > 900)
+                return BuildErrorJson("Preview height must be 64..900 DIP.");
+            previewHeight = value;
+        }
+        if (root.TryGetProperty("sampleData", out var data))
+        {
+            if (data.ValueKind != JsonValueKind.Object || data.GetRawText().Length > WidgetTableImport.MaxChars)
+                return BuildErrorJson("Expected a preview sample object of at most 512K characters.");
+            previewSample = data.GetRawText();
+        }
+        if ((previewWidth.HasValue || previewHeight.HasValue || previewSample is not null) &&
+            (string.IsNullOrWhiteSpace(stageId) || effectiveMode != "expanded"))
+            return BuildErrorJson("Preview overrides require stageId and expanded mode.");
+
         if (string.IsNullOrWhiteSpace(stageId) &&
             effectiveMode != "live" &&
             (string.IsNullOrWhiteSpace(widgetId) ||
@@ -1914,7 +2120,7 @@ public sealed class DeskBoxAgentBridgeServer : IAsyncDisposable
             widgetId,
             theme,
             effectiveMode,
-            stageId);
+            stageId, previewWidth, previewHeight, previewSample);
         if (capture.PngBytes is null || capture.PngBytes.Length == 0)
         {
             return BuildErrorJson(capture.Error ?? "Failed to capture widget preview.");

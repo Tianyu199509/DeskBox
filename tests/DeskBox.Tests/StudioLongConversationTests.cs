@@ -23,6 +23,11 @@ public sealed class StudioLongConversationTests(Xunit.Abstractions.ITestOutputHe
         {
             using var wire = JsonDocument.Parse(await req.Content!.ReadAsStringAsync(token));
             var messages = wire.RootElement.GetProperty("messages").EnumerateArray().ToArray();
+            // The delivery check has no tools. Only inspect the actual conversation request.
+            if (!wire.RootElement.TryGetProperty("tools",out _))
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content=new StringContent(
+                    JsonSerializer.Serialize(new {choices=new[]{new{message=new{role="assistant",content="""{"delivery":"present"}"""},finish_reason="stop"}}}),
+                    Encoding.UTF8,"application/json") };
             LastUser = messages.Last(m => m.GetProperty("role").GetString() == "user").GetProperty("content").GetString()!;
             PackIndex = messages[1].GetProperty("content").GetString()!;
             var finish = new Dictionary<string, object>(Changes)

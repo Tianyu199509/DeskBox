@@ -254,7 +254,7 @@ public sealed class DeskBoxAiService
 
         CustomWidgetAiProviderPreset preset = FindProviderPreset(providerId);
         AiProviderCredentialEntry existing = _credentialStore.Get(preset.Id)
-            ?? new AiProviderCredentialEntry(preset.Id, string.Empty);
+            ?? new AiProviderCredentialEntry(preset.Id, string.Empty, Enabled: false);
 
         string trimmedModel = model?.Trim() ?? string.Empty;
         var enabledModels = existing.UserEnabledVisionModels is { Count: > 0 }
@@ -431,6 +431,37 @@ public sealed class DeskBoxAiService
         Interlocked.Exchange(ref _lastCallLatencyMs, 0);
     }
 
+    // Each asynchronous invocation owns its counters. Other windows and background
+    // jobs can continue using the shared service without being billed to this message.
+    private readonly AsyncLocal<MessageUsage?> _messageUsage = new();
+    internal MessageUsage MeasureMessage() => new(_messageUsage);
+
+    internal sealed class MessageUsage : IDisposable
+    {
+        private readonly AsyncLocal<MessageUsage?> _slot;
+        private readonly MessageUsage? _previous;
+        private long _input, _cached, _output;
+        internal MessageUsage(AsyncLocal<MessageUsage?> slot)
+        {
+            _slot=slot;
+            _previous=slot.Value;
+            slot.Value=this;
+        }
+        internal void Add(int input,int cached,int output)
+        {
+            Interlocked.Add(ref _input, Math.Max(input,0));
+            Interlocked.Add(ref _cached, Math.Clamp(cached,0,Math.Max(input,0)));
+            Interlocked.Add(ref _output, Math.Max(output,0));
+        }
+        internal long Input => Interlocked.Read(ref _input);
+        internal long Cached => Interlocked.Read(ref _cached);
+        internal long Output => Interlocked.Read(ref _output);
+        public void Dispose()
+        {
+            if (ReferenceEquals(_slot.Value,this)) _slot.Value=_previous;
+        }
+    }
+
     public void RecordCallTelemetry(
         int promptTokens,
         int cachedPromptTokens,
@@ -438,6 +469,7 @@ public sealed class DeskBoxAiService
         long latencyMs,
         bool isAutoRepair = false)
     {
+        _messageUsage.Value?.Add(promptTokens,cachedPromptTokens,completionTokens);
         Interlocked.Increment(ref _totalCalls);
         if (isAutoRepair)
         {
@@ -553,8 +585,15 @@ public sealed class DeskBoxAiService
         AiThinkingMode? thinkingOverride = null)
     {
         CustomWidgetAiProviderPreset preset = AiProviderCatalog.FindProviderPreset(providerId);
-        AiProviderCredentialEntry? entry = _credentialStore.Get(preset.Id);
+        return ResolveSettings(preset, _credentialStore.Get(preset.Id), endpointOverride, modelOverride, apiKeyOverride, thinkingOverride);
+    }
 
+    internal static ResolvedAiInvocation ResolveCandidate(AiProviderCredentialEntry candidate) =>
+        ResolveSettings(FindProviderPreset(candidate.ProviderId), candidate, null, null, null, null);
+
+    private static ResolvedAiInvocation ResolveSettings(CustomWidgetAiProviderPreset preset, AiProviderCredentialEntry? entry,
+        string? endpointOverride, string? modelOverride, string? apiKeyOverride, AiThinkingMode? thinkingOverride)
+    {
         string apiKey = (apiKeyOverride ?? entry?.ApiKey)?.Trim() ?? string.Empty;
         AiThinkingMode thinkingMode = thinkingOverride ?? AiProviderCatalog.ParseThinkingMode(entry?.ThinkingMode);
 
@@ -840,10 +879,12 @@ public sealed class DeskBoxAiService
             return new AiModelListResult(false, resolved.Preset.Models, Localized.T("CustomWidget.AiApi.Error.EnterApiKeyFirst"));
         }
 
+        if (string.IsNullOrWhiteSpace(resolved.Endpoint))
+            return new AiModelListResult(false, resolved.Preset.Models, AiServiceFeedback.Text("Address"));
         string modelsUrl = AiProviderCatalog.DeriveModelsEndpoint(resolved.Endpoint);
         if (string.IsNullOrWhiteSpace(modelsUrl))
         {
-            return new AiModelListResult(false, resolved.Preset.Models, "Invalid HTTP/HTTPS endpoint URL.");
+            return new AiModelListResult(false, resolved.Preset.Models, AiServiceFeedback.Text("Address"));
         }
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -865,7 +906,9 @@ public sealed class DeskBoxAiService
             List<string> discovered = AiChatTransportClient.ParseModelListJson(body);
             if (discovered.Count == 0)
             {
-                return new AiModelListResult(false, resolved.Preset.Models, Localized.T("CustomWidget.AiApi.Error.NoModelsReturned"));
+                var error = AiChatTransportClient.TryExtractStructuredJsonErrorMessage(body);
+                return new AiModelListResult(false, resolved.Preset.Models, error is not null
+                    ? AiServiceFeedback.FromResponse(resp.StatusCode, error) : AiServiceFeedback.Text("NoModels"));
             }
 
             Dictionary<string, int> parsedContextLengths = AiContextBudgetResolver.ParseModelContextLengthsFromModelsJson(body);
@@ -922,8 +965,7 @@ public sealed class DeskBoxAiService
                         AiProviderCatalog.ResolveConfiguredEndpointUrl(resolved.Preset, existingEntry?.Region, existingEntry?.CustomEndpoint),
                         resolved.Endpoint,
                         StringComparison.OrdinalIgnoreCase);
-                if (matchesStoredEndpoint &&
-                    (existingEntry is not null || !resolved.Preset.RequiresApiKey))
+                if (matchesStoredEndpoint && existingEntry is not null && IsProviderConfigured(resolved.Preset, existingEntry))
                 {
                     _credentialStore.UpdateFetchedModels(
                         resolved.Preset.Id,
@@ -945,7 +987,7 @@ public sealed class DeskBoxAiService
         }
         catch (Exception ex)
         {
-            return new AiModelListResult(false, resolved.Preset.Models, ex.Message);
+            return new AiModelListResult(false, resolved.Preset.Models, AiServiceFeedback.FromTransport(ex, resolved));
         }
     }
 
@@ -963,7 +1005,49 @@ public sealed class DeskBoxAiService
             modelOverride: modelOverride,
             apiKeyOverride: apiKeyOverride,
             thinkingOverride: thinkingOverride);
+        return await ProbeAsync(resolved, cancellationToken);
+    }
 
+    internal async Task<AiConnectionTestResult> SwitchProviderAsync(string providerId, string? model,
+        string? thinking, Func<bool> stillCurrent, CancellationToken token)
+    {
+        var preset = FindProviderPreset(providerId);
+        var entry = _credentialStore.Get(preset.Id);
+        if (entry is null || !IsProviderConfigured(preset, entry))
+            return new(false, 0, "", "", null, AiServiceFeedback.Text("Missing"));
+
+        if (model is not null || thinking is not null)
+        {
+            var (choice, mode) = SynchronizeModelAndThinkingSelection(preset, entry.CustomModel,
+                entry.ThinkingMode, model, thinking, entry.FetchedModels);
+            entry = entry with { CustomModel = choice, ThinkingMode = mode };
+        }
+        var result = await TestAndSaveProviderAsync(entry, stillCurrent, token);
+        if (result.Success) _preferencesStore.SetPreferredStudioChannel(CustomWidgetStudioPreferencesStore.ChannelDirect);
+        return result;
+    }
+
+    internal async Task<AiConnectionTestResult> TestAndSaveProviderAsync(
+        AiProviderCredentialEntry candidate, Func<bool> stillCurrent, CancellationToken cancellationToken)
+    {
+        var resolved = ResolveCandidate(candidate);
+        long generation = _credentialStore.Generation;
+        string preferred = _preferencesStore.PreferredAiProviderId;
+        var result = await ProbeAsync(resolved, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!result.Success) return result;
+        if (!stillCurrent() || generation != _credentialStore.Generation || preferred != _preferencesStore.PreferredAiProviderId)
+            return result with { Success = false, ErrorMessage = AiServiceFeedback.Text("Changed") };
+
+        _credentialStore.Upsert(candidate);
+        _preferencesStore.SetPreferredAiProviderId(candidate.ProviderId);
+        return result;
+    }
+
+    private async Task<AiConnectionTestResult> ProbeAsync(ResolvedAiInvocation resolved, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(resolved.Endpoint))
+            return new AiConnectionTestResult(false, 0, resolved.Endpoint, resolved.Model, null, AiServiceFeedback.Text("Address"));
         if (resolved.Preset.RequiresApiKey && string.IsNullOrWhiteSpace(resolved.ApiKey))
         {
             return new AiConnectionTestResult(
@@ -1037,7 +1121,7 @@ public sealed class DeskBoxAiService
             return new AiStructuredCompletionResult(
                 false,
                 string.Empty,
-                Localized.T("CustomWidget.AiApi.Error.MissingConfiguredApiKey"),
+                AiServiceFeedback.Text("Missing"),
                 providerIdOverride?.Trim() ?? string.Empty,
                 string.Empty,
                 0);
@@ -1053,7 +1137,7 @@ public sealed class DeskBoxAiService
             return new AiStructuredCompletionResult(
                 false,
                 string.Empty,
-                Localized.T("CustomWidget.AiApi.Error.MissingConfiguredApiKey"),
+                AiServiceFeedback.Text("Missing"),
                 resolved.Preset.Id,
                 resolved.Model,
                 0);
@@ -1149,6 +1233,8 @@ public sealed class DeskBoxAiService
         int? maxOutputTokens = null)
     {
         bool includeThinkingParams = resolved.ThinkingMode != AiThinkingMode.Auto && !IsThinkingParamsUnsupportedRoute(resolved);
+        // Keep provider diagnostics private while preserving parameter negotiation and context retries.
+        string? rejection = null;
         (bool ok, int statusCode, string content, string? err) = await AiChatTransportClient.SendSingleNonStreamingCompletionAsync(
             this,
             resolved,
@@ -1158,7 +1244,8 @@ public sealed class DeskBoxAiService
             isProbe: false,
             requestToken,
             callerToken,
-            maxOutputTokens);
+            maxOutputTokens,
+            onParameterError: body => rejection = body);
 
         if (ok)
         {
@@ -1166,7 +1253,7 @@ public sealed class DeskBoxAiService
         }
 
         if (statusCode is 400 or 422 &&
-            AiContextBudgetResolver.ErrorLooksLikeContextOverflow(err, out int? parsedLimit))
+            AiContextBudgetResolver.ErrorLooksLikeContextOverflow(rejection, out int? parsedLimit))
         {
             int learnedLimit = parsedLimit ?? 16_384;
             RecordLearnedContextLimit(resolved, learnedLimit);
@@ -1184,7 +1271,8 @@ public sealed class DeskBoxAiService
                 requestToken,
                 callerToken,
                 compactMaxOut,
-                omitTemperature: true);
+                omitTemperature: true,
+                onParameterError: body => rejection = body);
             if (ctxOk)
             {
                 return (true, ctxContent, resolved.Model, null);
@@ -1197,7 +1285,7 @@ public sealed class DeskBoxAiService
         // Fallback 1: Strip vendor-specific thinking parameters & fixed temperature constraints if rejected with HTTP 400 / 422.
         if (statusCode is 400 or 422)
         {
-            if (includeThinkingParams && AiChatTransportClient.ErrorMentionsUnsupportedThinkingParams(err))
+            if (includeThinkingParams && AiChatTransportClient.ErrorMentionsUnsupportedThinkingParams(rejection))
             {
                 MarkThinkingParamsUnsupportedRoute(resolved);
             }

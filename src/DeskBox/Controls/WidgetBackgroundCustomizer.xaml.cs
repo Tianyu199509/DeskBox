@@ -27,8 +27,8 @@ public sealed partial class WidgetBackgroundCustomizer : UserControl
     public event EventHandler? Changed;
 
     /// <summary>
-    /// Raised when the user asked for the system image picker; the hosting
-    /// flyout has already been hidden.
+    /// Raised when the user asked for the system image picker; the host
+    /// dismisses the flyout before showing the picker.
     /// </summary>
     public event EventHandler? PickImageRequested;
 
@@ -56,8 +56,7 @@ public sealed partial class WidgetBackgroundCustomizer : UserControl
         GotFocus += (_, e) => FlyoutTextInputActivation.ActivateVisibleBridges("WidgetBackgroundCustomizer", e.OriginalSource);
         ChooseImageButton.Click += (_, _) =>
         {
-            HostFlyout?.Hide();
-            PickImageRequested?.Invoke(this, EventArgs.Empty);
+            if (IsLoaded && HostFlyout?.IsOpen == true) PickImageRequested?.Invoke(this, EventArgs.Empty);
         };
     }
 
@@ -85,7 +84,7 @@ public sealed partial class WidgetBackgroundCustomizer : UserControl
 
     private void SetFit(string fit)
     {
-        if (_config is null)
+        if (!IsLoaded || HostFlyout?.IsOpen != true || _config is null)
         {
             return;
         }
@@ -97,7 +96,7 @@ public sealed partial class WidgetBackgroundCustomizer : UserControl
 
     private void DimSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
-        if (_isSyncingControls || _config is null)
+        if (_isSyncingControls || !IsLoaded || HostFlyout?.IsOpen != true || _config is null)
         {
             return;
         }
@@ -111,7 +110,7 @@ public sealed partial class WidgetBackgroundCustomizer : UserControl
         ColorPicker sender,
         ColorChangedEventArgs args)
     {
-        if (_isSyncingControls || _config is null)
+        if (_isSyncingControls || !IsLoaded || HostFlyout?.IsOpen != true || _config is null)
         {
             return;
         }
@@ -132,7 +131,7 @@ public sealed partial class WidgetBackgroundCustomizer : UserControl
 
     private void ResetToDefault()
     {
-        if (_config is null)
+        if (!IsLoaded || HostFlyout?.IsOpen != true || _config is null)
         {
             return;
         }

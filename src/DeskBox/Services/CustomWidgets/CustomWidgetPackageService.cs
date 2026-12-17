@@ -349,7 +349,7 @@ public static partial class CustomWidgetPackageService
         ArgumentException.ThrowIfNullOrWhiteSpace(destinationPath);
 
         CustomWidgetDataStore store = CustomWidgetDataStore.ForWidget(widgetId);
-        string rawManifestJson = await store.ReadOrCreateManifestJsonAsync();
+        string rawManifestJson = await store.TryReadExistingManifestJsonAsync() ?? throw new FileNotFoundException("Widget manifest unavailable.");
         string? rawLogicJs = await store.ReadLogicJsOrNullAsync();
         CustomWidgetLocaleCatalog? locales = await store.ReadLocaleCatalogAsync();
         return await ExportSharePackageFromBundleAsync(
@@ -395,6 +395,7 @@ public static partial class CustomWidgetPackageService
             sanitizedLogicJs = rawLogicJs;
         }
 
+        sanitizedJson = WidgetFeatureRequirements.Stamp(sanitizedJson);
         string? dir = Path.GetDirectoryName(destinationPath);
         if (!string.IsNullOrWhiteSpace(dir))
         {
@@ -482,9 +483,15 @@ public static partial class CustomWidgetPackageService
         return (bundle.Manifest, bundle.RawJson);
     }
 
-    public static async Task<CustomWidgetImportedBundle> ReadPackageBundleAsync(
+    public static Task<CustomWidgetImportedBundle> ReadPackageBundleAsync(
         string filePath,
-        bool markExternalAsCommunity = true)
+        bool markExternalAsCommunity = true) => ReadLocalPackageAsync(filePath, markExternalAsCommunity, null);
+
+    internal static Task<CustomWidgetImportedBundle> ReadWorkshopImportAsync(string filePath, Func<Task<bool>> confirmCopy)
+        => ReadLocalPackageAsync(filePath, true, confirmCopy);
+
+    private static async Task<CustomWidgetImportedBundle> ReadLocalPackageAsync(
+        string filePath, bool markExternalAsCommunity, Func<Task<bool>>? confirmCopy)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
         if (!File.Exists(filePath))
@@ -564,6 +571,11 @@ public static partial class CustomWidgetPackageService
         if (!string.IsNullOrWhiteSpace(effectiveLogicJs))
         {
             manifestJson = CustomWidgetTemplates.SyncManifestScriptPropertyJson(manifestJson, effectiveLogicJs);
+        }
+        if (confirmCopy is not null && isZip && WidgetFeatureRequirements.PreviewExportCopy(manifestJson) is { } copy)
+        {
+            if (!await confirmCopy()) throw new OperationCanceledException("Preview export recovery declined.");
+            manifestJson = copy;
         }
         (CustomWidgetManifest manifest, string preparedJson) =
             ParseAndPrepareImportedManifest(
@@ -784,6 +796,8 @@ public static partial class CustomWidgetPackageService
             ? CustomWidgetTemplates.SyncManifestScriptPropertyJson(rawManifestJson, effectiveLogicJs)
             : rawManifestJson;
 
+        if (effectiveLogicJs is null) manifestJson = WidgetFeatureRequirements.NormalizePreviewMinimum(manifestJson);
+        if (markExternalAsCommunity) manifestJson = WidgetFeatureRequirements.Stamp(manifestJson);
         if (!enforceBundledLocales && effectiveLocales is not { HasAnyLocale: true })
         {
             effectiveLocales = TryResolveBuiltInTemplateLocales(manifestJson);

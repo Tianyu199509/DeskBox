@@ -166,7 +166,7 @@ public static class DeskBoxDragData
 
     public static bool HasDroppedFiles(DataPackageView dataView)
     {
-        if (GetInternalDroppedFiles(dataView).Count > 0 ||
+        if (GetRawInternalSourcePaths(dataView).Any() ||
             dataView.Contains(StandardDataFormats.StorageItems) ||
             dataView.Contains(StandardDataFormats.Bitmap))
         {
@@ -236,10 +236,10 @@ public static class DeskBoxDragData
 
         if (allowsFiles && HasDroppedFiles(dataView))
         {
-            IReadOnlyList<DroppedFilePath> internalFiles = GetInternalDroppedFiles(dataView);
+            string[] internalFiles = GetRawInternalSourcePaths(dataView).ToArray();
             if (allowedExtensions is { Count: > 0 } &&
-                internalFiles.Count > 0 &&
-                !internalFiles.Any(f => CustomWidgetDropAcceptHelper.MatchesFileExtensionFilter(f.Path, allowedExtensions)))
+                internalFiles.Length > 0 &&
+                !internalFiles.Any(path => CustomWidgetDropAcceptHelper.MatchesFileExtensionFilter(path, allowedExtensions)))
             {
                 // Internal file drag has concrete paths right away and none matched the extension filter.
             }
@@ -563,14 +563,12 @@ public static class DeskBoxDragData
 
     public static async Task<DroppedFileBatch> TryGetDroppedFilesAsync(DataPackageView dataView)
     {
-        IReadOnlyList<DroppedFilePath> internalFiles =
-            GetInternalDroppedFiles(dataView);
-        if (internalFiles.Count > 0)
+        // Copy WinRT properties on their owning thread. An explicit selection
+        // must not fall through to a different, possibly partial representation.
+        string[] paths = GetRawInternalSourcePaths(dataView).ToArray();
+        if (paths.Length > 0)
         {
-            return new DroppedFileBatch(
-                internalFiles,
-                temporaryDirectory: null,
-                skippedCount: 0);
+            return await Task.Run(() => ResolveDropPaths(paths)).ConfigureAwait(false);
         }
 
         var files = new List<DroppedFilePath>();
@@ -780,40 +778,56 @@ public static class DeskBoxDragData
     }
 
     public static IReadOnlyList<DroppedFilePath> GetInternalDroppedFiles(
-        DataPackageView dataView)
-    {
-        IEnumerable<string> paths = GetRawInternalSourcePaths(dataView);
+        DataPackageView dataView) =>
+        ResolveDropPaths(GetRawInternalSourcePaths(dataView).ToArray()).Files;
 
-        var files = new List<DroppedFilePath>();
+    // Paths supplied as a batch are a single selection. Validate before
+    // transferring anything. Virtual streams record their own materialization
+    // failures separately, before this step.
+    internal static DroppedFileBatch ResolveDropPaths(
+        IReadOnlyList<string> paths,
+        bool containsTemporaryFiles = false,
+        IReadOnlyList<DroppedItemOriginKind>? itemOrigins = null)
+    {
+        var files = new List<DroppedFilePath>(paths.Count);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (string path in paths)
+        int invalid = 0;
+        for (int i = 0; i < paths.Count; i++)
         {
-            if (string.IsNullOrWhiteSpace(path) ||
-                (!File.Exists(path) && !Directory.Exists(path)))
+            string path = paths[i];
+            if (string.IsNullOrWhiteSpace(path))
             {
+                invalid++;
                 continue;
             }
 
+            string fullPath;
             try
             {
-                string fullPath = Path.GetFullPath(path);
-                if (seen.Add(fullPath))
-                {
-                    files.Add(new DroppedFilePath(
-                        fullPath,
-                        Path.GetFileName(fullPath),
-                        ForceManagedCopy: false));
-                }
+                fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException)
             {
-                App.Log(
-                    $"[DragDrop] Ignored invalid internal path '{path}': " +
-                    ex.Message);
+                invalid++;
+                continue;
             }
+
+            if (!seen.Add(fullPath) || (!File.Exists(fullPath) && !Directory.Exists(fullPath)))
+                continue;
+
+            DroppedItemOriginKind origin = itemOrigins is not null && i < itemOrigins.Count
+                ? itemOrigins[i]
+                : containsTemporaryFiles || NativeDropTarget.ContainsVirtualDropStagedPaths([fullPath])
+                    ? DroppedItemOriginKind.MaterializedVirtualStream
+                    : DroppedItemOriginKind.RealFileSystemPath;
+            files.Add(new DroppedFilePath(fullPath, Path.GetFileName(fullPath),
+                ForceManagedCopy: origin != DroppedItemOriginKind.RealFileSystemPath, OriginKind: origin));
         }
 
-        return files;
+        int requested = seen.Count + invalid;
+        return files.Count == requested
+            ? new DroppedFileBatch(files, null, 0)
+            : new DroppedFileBatch([], null, requested);
     }
 
     public static async Task<string?> TryGetInternalTextAsync(DataPackageView dataView)

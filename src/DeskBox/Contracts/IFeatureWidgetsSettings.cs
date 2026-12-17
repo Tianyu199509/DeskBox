@@ -154,6 +154,8 @@ public interface IFeatureWidgetsSettings
 
     bool SetWeatherAutoLocation(bool enabled);
 
+    bool SelectWeatherPlace(WeatherCitySearchResult result);
+
     /// <summary>
     /// Persists a manually selected city. Returns false when the coordinates
     /// are rejected by the shared weather policy, exactly like the previous

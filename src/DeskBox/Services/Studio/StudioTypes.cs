@@ -47,7 +47,8 @@ internal enum OnboardingOverlayKind
 internal enum StartGallerySourceMode
 {
     Templates,
-    MyWidgets
+    MyWidgets,
+    Recent
 }
 
 internal enum TemplateGalleryCategory
@@ -70,7 +71,9 @@ internal sealed record ExistingWidgetCardItem(
     long LastUpdatedUtcTicks,
     string? LogicJs = null,
     CustomWidgetLocaleCatalog? Locales = null,
-    string ManifestVersion = "1.0.0");
+    string ManifestVersion = "1.0.0",
+    long HistoryUtcTicks = 0,
+    string HistorySummary = "");
 
 internal sealed record WorkshopCardSpec(
     string Id,
@@ -88,7 +91,9 @@ internal sealed record WorkshopCardSpec(
     string? LogicJs = null,
     string Version = "1.0.0",
     bool IsRemoteOnly = false,
-    bool IsRemoteUpgraded = false);
+    bool IsRemoteUpgraded = false,
+    WidgetMarketRelease? Market = null,
+    bool PackageRequired = false);
 
 internal sealed record StudioShellVisualSettings(
     double DefaultWidgetWidth,
@@ -102,4 +107,22 @@ internal sealed record StudioShellVisualSettings(
     string WidgetBorderColorMode,
     string WidgetTitleIconMode,
     double TextSize,
-    double IconSize);
+    double IconSize)
+{
+    internal static StudioShellVisualSettings From(WidgetShellSettingsSlice shell)
+    {
+        return new StudioShellVisualSettings(
+            DefaultWidgetWidth: shell.DefaultWidgetWidth,
+            DefaultWidgetHeight: shell.DefaultWidgetHeight,
+            WidgetMaterialType: shell.WidgetMaterialType,
+            WidgetOpacity: shell.WidgetOpacity,
+            WidgetMaterialIntensity: shell.WidgetMaterialIntensity,
+            WidgetCornerPreference: shell.WidgetCornerPreference,
+            WidgetTextShadowEnabled: shell.WidgetTextShadowEnabled,
+            WidgetBorderStyle: shell.WidgetBorderStyle,
+            WidgetBorderColorMode: shell.WidgetBorderColorMode,
+            WidgetTitleIconMode: shell.WidgetTitleIconMode,
+            TextSize: shell.TextSize,
+            IconSize: shell.IconSize);
+    }
+}

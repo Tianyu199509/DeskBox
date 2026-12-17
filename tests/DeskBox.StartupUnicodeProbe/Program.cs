@@ -35,7 +35,9 @@ internal static partial class Program
                 {
                     try
                     {
-                        string xml = DirectStartupTaskXmlReader.Read(taskName);
+                        var snapshot = DirectStartupTaskXmlReader.Read(taskName, includeHistory: true);
+                        Check(snapshot.LastResult.HasValue, "Cannot query the scheduled task's last result.");
+                        string xml = snapshot.Xml;
                         DirectStartupTaskRegistration registration = DirectStartupTaskBackend.ParseTaskXml(xml);
                         Check(registration.ExecutablePath == executable, "Unicode executable path changed.");
                         Check(!registration.Enabled, "The probe task must stay disabled.");

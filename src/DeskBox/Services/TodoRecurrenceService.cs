@@ -46,6 +46,24 @@ public static class TodoRecurrenceService
         };
     }
 
+    public static string Describe(TodoRecurrence recurrence, Func<string, string> translate)
+    {
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        if (recurrence.Mode == TodoRecurrenceMode.Daily && recurrence.IntervalDays > 1)
+        {
+            return string.Format(culture, translate("Todo.Schedule.Interval"), recurrence.IntervalDays);
+        }
+
+        if (recurrence.Mode == TodoRecurrenceMode.Weekly && recurrence.WeekdayMask != 0)
+        {
+            return string.Join(" · ", Enumerable.Range(1, 7)
+                .Where(i => (recurrence.WeekdayMask & (1 << (i % 7))) != 0)
+                .Select(i => culture.DateTimeFormat.GetAbbreviatedDayName((DayOfWeek)(i % 7))));
+        }
+
+        return translate(GetLocalizationKey(recurrence.Mode));
+    }
+
     public static bool TryCreateNextOccurrence(TodoItem sourceItem, DateTimeOffset completedAt, out TodoItem? nextItem)
     {
         nextItem = null;
@@ -77,11 +95,14 @@ public static class TodoRecurrenceService
                 })
                 .ToList(),
             Notes = sourceItem.Notes,
+            LinkedNoteIds = sourceItem.LinkedNoteIds?.ToList(),
             Attachments = sourceItem.Attachments
                 .Select(attachment => new TodoAttachment
                 {
                     Id = Guid.NewGuid().ToString("N"),
                     FilePath = attachment.FilePath,
+                    ManagedRelativePath = attachment.ManagedRelativePath,
+                    StorageMode = attachment.StorageMode,
                     DisplayName = attachment.DisplayName,
                     Type = attachment.Type,
                     AddedAt = completedAt
@@ -133,7 +154,10 @@ public static class TodoRecurrenceService
 
         nextDueDate = mode switch
         {
-            TodoRecurrenceMode.Daily => AdvanceByFixedDays(localDueDate, localCompletedAt, 1, hasDueTime),
+            TodoRecurrenceMode.Daily => AdvanceByFixedDays(localDueDate, localCompletedAt,
+                item.Recurrence.IntervalDays is >= 2 and <= 365 ? item.Recurrence.IntervalDays : 1, hasDueTime),
+            TodoRecurrenceMode.Weekly when (item.Recurrence.WeekdayMask & 127) != 0 =>
+                AdvanceWeekdays(localDueDate, localCompletedAt, hasDueTime, item.Recurrence.WeekdayMask),
             TodoRecurrenceMode.Weekly => AdvanceByFixedDays(localDueDate, localCompletedAt, 7, hasDueTime),
             TodoRecurrenceMode.Monthly => AdvanceMonthly(localDueDate, anchorDueDate, localCompletedAt, hasDueTime),
             TodoRecurrenceMode.Weekdays => AdvanceWeekdays(localDueDate, localCompletedAt, hasDueTime),
@@ -159,6 +183,8 @@ public static class TodoRecurrenceService
         if (generatedItem.CreatedAt != generatedItem.UpdatedAt)
         {
             if (!generatedItem.IsGeneratedOccurrence ||
+                !(sourceItem.LinkedNoteIds ?? []).SequenceEqual(generatedItem.LinkedNoteIds ?? []) ||
+                !sourceItem.Attachments.Select(f => f.FilePath).SequenceEqual(generatedItem.Attachments.Select(f => f.FilePath)) ||
                 generatedItem.Steps.Any(step => step.IsCompleted) ||
                 !string.Equals(sourceItem.Notes, generatedItem.Notes, StringComparison.Ordinal) ||
                 !sourceItem.Steps.Select(step => step.Text).SequenceEqual(
@@ -199,7 +225,7 @@ public static class TodoRecurrenceService
         return seriesId.Trim();
     }
 
-    private static bool AreEquivalent(TodoRecurrence? left, TodoRecurrence? right)
+    internal static bool AreEquivalent(TodoRecurrence? left, TodoRecurrence? right)
     {
         string leftMode = TodoRecurrenceMode.Normalize(left?.Mode);
         string rightMode = TodoRecurrenceMode.Normalize(right?.Mode);
@@ -213,7 +239,9 @@ public static class TodoRecurrenceService
             return true;
         }
 
-        return Nullable.Equals(left?.AnchorDueDate, right?.AnchorDueDate);
+        return left?.IntervalDays == right?.IntervalDays &&
+               left?.WeekdayMask == right?.WeekdayMask &&
+               Nullable.Equals(left?.AnchorDueDate, right?.AnchorDueDate);
     }
 
     private static DateTimeOffset AdvanceByFixedDays(
@@ -234,14 +262,15 @@ public static class TodoRecurrenceService
     private static DateTimeOffset AdvanceWeekdays(
         DateTimeOffset currentDueDate,
         DateTimeOffset completedAt,
-        bool hasDueTime)
+        bool hasDueTime,
+        int mask = 0b0111110)
     {
         DateTimeOffset candidate = currentDueDate;
         do
         {
             candidate = AddLocalDays(candidate, 1);
         }
-        while (HasCandidatePassed(candidate, completedAt, hasDueTime) || IsWeekend(candidate.DayOfWeek));
+        while (HasCandidatePassed(candidate, completedAt, hasDueTime) || (mask & (1 << (int)candidate.DayOfWeek)) == 0);
 
         return candidate;
     }
@@ -293,11 +322,6 @@ public static class TodoRecurrenceService
             anchorLocal.Second,
             DateTimeKind.Local);
         return new DateTimeOffset(localCandidate);
-    }
-
-    private static bool IsWeekend(DayOfWeek dayOfWeek)
-    {
-        return dayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday;
     }
 
     private static DateTimeOffset AddLocalDays(DateTimeOffset value, int days)

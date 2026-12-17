@@ -12,7 +12,8 @@ internal static class WidgetCollapseMenuBuilder
         LocalizationService localizationService,
         Action<WidgetCollapseBehavior> applyBehavior,
         Action<string?> applyExpansionDirection,
-        Action resetCompactWidth)
+        Action resetCompactWidth,
+        Action<Microsoft.UI.Xaml.Controls.Primitives.FlyoutBase> openNext)
     {
         WidgetCollapseBehavior selectedBehavior = WidgetCollapseBehaviorNames.GetOverride(config);
         var subItem = new MenuFlyoutSubItem
@@ -38,8 +39,15 @@ internal static class WidgetCollapseMenuBuilder
             subItem.Items.Add(item);
         }
 
-        subItem.Items.Add(new MenuFlyoutSeparator());
+        var effective = selectedBehavior == WidgetCollapseBehavior.System
+            ? WidgetCollapseBehaviorNames.Normalize(defaultBehavior, WidgetCollapseBehavior.Expanded)
+            : selectedBehavior;
+        if (effective == WidgetCollapseBehavior.Expanded)
+        {
+            return subItem;
+        }
 
+        var options = new MenuFlyout { ShouldConstrainToRootBounds = false };
         string? selectedDirection =
             WidgetCompactExpansionDirectionPolicy.GetOverride(config);
         string globalDirectionText = GetDirectionText(
@@ -65,10 +73,10 @@ internal static class WidgetCollapseMenuBuilder
             };
             string? captured = direction;
             item.Click += (_, _) => applyExpansionDirection(captured);
-            subItem.Items.Add(item);
+            options.Items.Add(item);
         }
 
-        subItem.Items.Add(new MenuFlyoutSeparator());
+        options.Items.Add(new MenuFlyoutSeparator());
         var resetWidthItem = new MenuFlyoutItem
         {
             Text = localizationService.T("Widget.Compact.RestoreAutomaticWidth"),
@@ -76,7 +84,10 @@ internal static class WidgetCollapseMenuBuilder
             IsEnabled = config.CompactWidth is not null
         };
         resetWidthItem.Click += (_, _) => resetCompactWidth();
-        subItem.Items.Add(resetWidthItem);
+        options.Items.Add(resetWidthItem);
+        subItem.Items.Add(new MenuFlyoutSeparator());
+        subItem.Items.Add(DeskBox.Controls.WidgetMenuPanels.Link(
+            localizationService.T("ExplorerMenu.Capsule"), "\uE73F", () => openNext(options)));
 
         return subItem;
     }

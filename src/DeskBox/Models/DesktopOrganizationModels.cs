@@ -266,6 +266,11 @@ public sealed class DesktopOrganizationRecoveryJournal
 /// </summary>
 public sealed class DesktopOrganizationDestinationIdentity
 {
+    // Optional guard for newer file-widget transfers. Historical receipts keep
+    // their existing identity checks when the additional data is absent.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReplayProof { get; set; }
+
     public ulong VolumeSerialNumber { get; set; }
 
     public ulong FileIdHigh { get; set; }

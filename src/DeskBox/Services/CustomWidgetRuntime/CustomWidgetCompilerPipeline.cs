@@ -79,6 +79,7 @@ public static class CustomWidgetCompilerPipeline
             }
         }
 
+        if (normalizeDom) workingManifestJson = WidgetFeatureRequirements.Stamp(workingManifestJson);
         CustomWidgetWorkspaceValidationResult validation = CustomWidgetScriptValidator.ValidateWorkspaceBundle(
             workingManifestJson,
             workingLogicJs,
@@ -87,14 +88,18 @@ public static class CustomWidgetCompilerPipeline
             sampleDataJson: sampleDataJson,
             strictAuthoring: strictAuthoring);
 
-        var hardDiagnostics = validation.Diagnostics
+        IEnumerable<CustomWidgetValidationDiagnostic> allDiagnostics = validation.Diagnostics;
+        if (validation.Manifest is { } parsed && autoWireCapabilities)
+            allDiagnostics = allDiagnostics.Concat(CustomWidgetTableValidation.Check(parsed, null, rawManifestJson)
+                .Where(d => d.Code == "table.binding")).ToArray();
+        var hardDiagnostics = allDiagnostics
             .Where(static d => d.IsError)
             .ToList();
 
         var softDiagnostics = new List<CustomWidgetCompilerDiagnostic>();
         var seenSoft = new HashSet<string>(StringComparer.Ordinal);
 
-        foreach (CustomWidgetValidationDiagnostic diag in validation.Diagnostics.Where(static d => !d.IsError))
+        foreach (CustomWidgetValidationDiagnostic diag in allDiagnostics.Where(static d => !d.IsError))
         {
             string code = string.IsNullOrWhiteSpace(diag.Code) ? "validation.warning" : diag.Code!;
             string key = $"{code}|{diag.Path}|{diag.Message}";
@@ -206,6 +211,7 @@ public static class CustomWidgetCompilerPipeline
             "interaction.invalid_system_control" or
             "script.invalid_ctx_sources" or
             "script.state_computed_mismatch" or
+            "script.empty_collection_binding" or
             "layout.vertical_overflow" or
             "layout.cjk_column_squeeze" or
             "layout.empty_container" or

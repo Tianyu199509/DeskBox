@@ -999,9 +999,17 @@ public sealed class StudioAgentV2CrossDomainRegressionTests
             Assert.Equal(2, unsupRes.Suggestions.Count);
             Assert.True(string.IsNullOrWhiteSpace(unsupRes.ManifestJson));
 
-            int qaCalls = 0;
-            using var qaHttp = new HttpClient(new StubHttpHandler((_, _, _) =>
+            int qaCalls = 0, deliveryChecks = 0;
+            using var qaHttp = new HttpClient(new StubHttpHandler(async (request, _, ct) =>
             {
+                string payload=await request.Content!.ReadAsStringAsync(ct);
+                if (payload.Contains("Review delivery",StringComparison.Ordinal))
+                {
+                    deliveryChecks++;
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content=new StringContent(
+                        JsonSerializer.Serialize(new {choices=new[]{new{message=new{role="assistant",content="""{"delivery":"present"}"""},finish_reason="stop"}}}),
+                        Encoding.UTF8,"application/json") };
+                }
                 qaCalls++;
                 string sse = "data: " + JsonSerializer.Serialize(new
                 {
@@ -1014,10 +1022,10 @@ public sealed class StudioAgentV2CrossDomainRegressionTests
                         }
                     }
                 }) + "\n\ndata: [DONE]\n\n";
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                return new HttpResponseMessage(HttpStatusCode.OK)
                 {
                     Content = new StringContent(sse, Encoding.UTF8, "text/event-stream")
-                });
+                };
             }));
 
             var qaGen = new CustomWidgetAiGeneratorService(new DeskBoxAiService(credStore, httpClient: qaHttp));
@@ -1035,6 +1043,7 @@ public sealed class StudioAgentV2CrossDomainRegressionTests
             Assert.True(qaRes.Success, qaRes.ErrorMessage);
             Assert.Equal("answer", qaRes.Kind);
             Assert.Equal(1, qaCalls);
+            Assert.Equal(1,deliveryChecks);
             Assert.Contains("天气", qaRes.Reply, StringComparison.Ordinal);
         }
         finally
@@ -1347,19 +1356,25 @@ public sealed class StudioAgentV2CrossDomainRegressionTests
             credStore.UpdateStudioSettings("openai", thinkingMode: DeskBoxAiService.ToThinkingWireValue(AiThinkingMode.Auto));
             Assert.Equal(AiThinkingMode.Auto, DeskBoxAiService.ParseThinkingMode(credStore.Get("openai")?.ThinkingMode));
 
-            // 4. Studio composer send-shortcut preference defaults to Ctrl+Enter (SendOnEnter == false) and round-trips cleanly
+            // 4. Studio composer send-shortcut preference defaults to Enter and round-trips cleanly
             string prefsPath = Path.Combine(tempDir, "studio-prefs.json");
             using (var prefs1 = new CustomWidgetStudioPreferencesStore(prefsPath))
             {
-                Assert.False(prefs1.SendOnEnter);
-                prefs1.SetSendOnEnter(true);
                 Assert.True(prefs1.SendOnEnter);
+                Assert.True(prefs1.SetSendOnEnter(false));
+                Assert.True(prefs1.SetStageRatio(0.41));
             }
             using (var prefs2 = new CustomWidgetStudioPreferencesStore(prefsPath))
             {
-                Assert.True(prefs2.SendOnEnter);
-                prefs2.SetSendOnEnter(false);
                 Assert.False(prefs2.SendOnEnter);
+                Assert.Equal(0.41, prefs2.StageRatio);
+                Assert.True(prefs2.SetSendOnEnter(true));
+                Assert.True(prefs2.SetStageRatio(null));
+            }
+            using (var reopened = new CustomWidgetStudioPreferencesStore(prefsPath))
+            {
+                Assert.True(reopened.SendOnEnter);
+                Assert.Null(reopened.StageRatio);
             }
         }
         finally

@@ -273,36 +273,24 @@ public sealed partial class ContentWidgetWindow
 
     private void CompleteTrayHideAnimation()
     {
-        if (Visible)
+        if (Visible || IsClosing || _hideInProgress || !IsHideAnimationRunning)
         {
-            LogTrayWindow("CompleteHide skipped reason=visible-again");
             return;
         }
 
-        IsHideAnimationRunning = false;
-        _isHidePrepared = false;
-        TrayAnimation.Stop();
-        WidgetLayerService.ClearTopMost(HWnd);
-        Win32Helper.ShowWindow(HWnd, Win32Helper.SW_HIDE);
-        SuppressAppWindowCompactVisibilityNotification = true;
+        _hideInProgress = true;
         try
         {
-            AppWindow.Hide();
+            IsHideAnimationRunning = false;
+            _isHidePrepared = false;
+            TrayAnimation.Stop();
+            FinishWindowHide(Environment.TickCount64, releaseBackdrop: false);
+            LogTrayWindow("CompleteHide");
         }
         finally
         {
-            SuppressAppWindowCompactVisibilityNotification = false;
+            _hideInProgress = false;
         }
-        SetTrayHideInputSuppressed(false);
-        WidgetShellControl.SuspendVisualActivity();
-        NotifyCompactHostVisibilityChanged(false);
-        TrayAnimation.RevealWindowForTrayShow();
-        TrayAnimation.RestoreVisualState();
-        try { TrayAnimation.RestoreWindowPosition(); }
-        catch (Exception ex) { LogTrayWindow($"CompleteHide position restore failed: {ex.Message}"); }
-        _contentHost.OnDeactivated();
-        NotifyVisibleContentSuspended();
-        LogTrayWindow("CompleteHide");
     }
 
     // ── Title bar & layout ─────────────────────────────────────

@@ -150,6 +150,8 @@ public sealed class SettingsSliceOwnershipContractTests
 
     private static object? NonDefaultValue(Type type)
     {
+        if (type == typeof(DeskBox.Contracts.FileIconProfile))
+            return DeskBox.Contracts.FileIconProfile.FromPreset(DeskBox.Contracts.LayoutDensityKinds.DesktopMedium);
         if (Nullable.GetUnderlyingType(type) is { IsEnum: true } enumType)
             return Enum.GetValues(enumType).Cast<object>().First();
         if (type == typeof(string))
@@ -226,9 +228,6 @@ public sealed class SettingsSliceOwnershipContractTests
         // the restore-defaults command carries (R9 — snapshots strip the
         // layout domain, so the reset rides ApplyGroupNavigationDefaults).
         ["src/DeskBox/Services/InProcessSettingsWidgetActions.cs"] = 10,
-        // Capsule override resetter (batch R2): 8 = Widgets/WidgetGroups
-        // scans shared by the host mirror and the main-process executor.
-        ["src/DeskBox/Services/CapsuleOverrideResetter.cs"] = 8,
         // Settings host (batch 3c-3b): 8 = the reload bridge diffing theme
         // (3 fields), language, and nothing else against the pre-reload
         // state to decide which host-side replay to run. Deep review R13-3
@@ -376,7 +375,6 @@ public sealed class SettingsSliceOwnershipContractTests
         // only the ResizeSnapEnabled read of the restore-defaults
         // guide-overlay sync remains).
         ["src/DeskBox/ViewModels/SettingsViewModel.AppearanceOptions.cs"] = 1,
-        ["src/DeskBox/ViewModels/SettingsViewModel.CapsuleOptions.cs"] = 20,
         ["src/DeskBox/ViewModels/SettingsViewModel.DesktopOrganization.cs"] = 1,
         ["src/DeskBox/ViewModels/SettingsViewModel.FileStackOptions.cs"] = 1,
         // Batch 37 moved the group-navigation default writes (wheel switch,
@@ -392,9 +390,6 @@ public sealed class SettingsSliceOwnershipContractTests
         ["src/DeskBox/ViewModels/TodoWidgetViewModel.DetailAndAttachments.cs"] = 1,
         ["src/DeskBox/ViewModels/TodoWidgetViewModel.FilteringAndAppearance.cs"] = 21,
         ["src/DeskBox/ViewModels/TodoWidgetViewModel.cs"] = 12,
-        ["src/DeskBox/ViewModels/WeatherWidgetViewModel.DataProcessing.cs"] = 21,
-        ["src/DeskBox/ViewModels/WeatherWidgetViewModel.RefreshAndLayout.cs"] = 1,
-        ["src/DeskBox/ViewModels/WeatherWidgetViewModel.cs"] = 24,
         ["src/DeskBox/ViewModels/WidgetViewModel.ItemHydration.cs"] = 3,
         ["src/DeskBox/ViewModels/WidgetViewModel.LayoutAndSettings.cs"] = 17,
         ["src/DeskBox/ViewModels/WidgetViewModel.Operations.cs"] = 2,

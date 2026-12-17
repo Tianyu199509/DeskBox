@@ -61,7 +61,8 @@ internal sealed record SettingsWindowFactoryInput(
                 FeatureWidgetsSettings,
                 T,
                 Format,
-                ex => ReportError("[WeatherSettings] Update failed:", ex)),
+                ex => ReportError("[WeatherSettings] Update failed:", ex),
+                () => new WeatherPlaceBook(SettingsService).DefaultName(LocalizationService.CurrentCultureName)),
             new SearchSettingsViewModel(
                 SearchSettings,
                 TryEnqueueOnUi,

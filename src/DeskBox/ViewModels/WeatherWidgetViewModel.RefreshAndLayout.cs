@@ -29,7 +29,7 @@ public sealed partial class WeatherWidgetViewModel
 
         if (_isWindowRevealCompleted)
         {
-            _refreshTimer?.Start();
+            ScheduleRefresh();
             _ = RefreshAsync();
         }
     }
@@ -70,34 +70,49 @@ public sealed partial class WeatherWidgetViewModel
 
         int requestVersion = Interlocked.Increment(ref _refreshRequestVersion);
 
+        using var request = new CancellationTokenSource();
+        _activePlaceRequest = request;
         _refreshWasUserTriggered = userTriggered;
         IsRefreshing = true;
         bool refreshSucceeded = false;
         try
         {
-            await EnsureLocationAsync();
+            bool relocate = _relocateRequested;
+            _relocateRequested = false;
+            bool located = await EnsureLocationAsync(requestVersion, relocate, userTriggered && !relocate)
+                .WaitAsync(request.Token);
             if (_isDisposed || requestVersion != Volatile.Read(ref _refreshRequestVersion))
             {
+                return;
+            }
+
+            if (!located)
+            {
+                _locationUnavailable = true;
+                OnPropertyChanged(nameof(ErrorBody));
+                RegisterRefreshFailure();
                 return;
             }
 
             TimeSpan cacheDuration = GetConfiguredRefreshInterval();
-            _weatherData = await _weatherService.GetWeatherAsync(
+            var fetched = await _weatherService.GetWeatherAsync(
                 _latitude,
                 _longitude,
                 _locationName,
                 forceRefresh: userTriggered || forceRefresh,
-                cacheDuration: cacheDuration);
+                cacheDuration: cacheDuration, dataSource: Source, cancellationToken: request.Token);
             if (_isDisposed || requestVersion != Volatile.Read(ref _refreshRequestVersion))
             {
                 return;
             }
 
-            if (_weatherData?.Current is not null)
+            if (fetched?.Current is not null)
             {
-                ApplyWeatherData(_weatherData);
+                fetched.LocationName = _locationName;
+                _weatherData = fetched;
+                ApplyWeatherData(fetched);
                 HasData = true;
-                refreshSucceeded = !_weatherData.IsStale;
+                refreshSucceeded = !fetched.IsStale;
                 if (refreshSucceeded)
                 {
                     RegisterRefreshSuccess(cacheDuration);
@@ -117,11 +132,13 @@ public sealed partial class WeatherWidgetViewModel
         }
         catch (Exception ex)
         {
-            App.Log($"[WeatherWidget] Refresh failed: {ex.Message}");
+            if (_isDisposed || requestVersion != _refreshRequestVersion) return;
+            App.Log($"[WeatherWidget] Refresh failed: {ex.GetType().Name}");
             RegisterRefreshFailure();
         }
         finally
         {
+            _activePlaceRequest = null;
             IsRefreshing = false;
 
             // Only show the toast for user-triggered refreshes (not auto-timer)
@@ -132,6 +149,7 @@ public sealed partial class WeatherWidgetViewModel
             }
 
             _refreshWasUserTriggered = false;
+            ScheduleRefresh();
             if (_refreshPending && !_isDisposed)
             {
                 bool pendingUserTriggered = _pendingUserTriggeredRefresh;
@@ -147,7 +165,8 @@ public sealed partial class WeatherWidgetViewModel
     private void RegisterRefreshSuccess(TimeSpan refreshInterval)
     {
         _consecutiveRefreshFailures = 0;
-        _automaticRefreshNotBeforeUtc = DateTimeOffset.UtcNow + refreshInterval;
+        var fetchedAt = _weatherData?.FetchedAtUtc ?? default;
+        _automaticRefreshNotBeforeUtc = (fetchedAt == default ? DateTimeOffset.UtcNow : fetchedAt) + refreshInterval;
         MarkRefreshAttempted();
     }
 
@@ -156,7 +175,7 @@ public sealed partial class WeatherWidgetViewModel
         _consecutiveRefreshFailures++;
         TimeSpan delay = WeatherRefreshBackoffPolicy.GetFailureDelay(
             _consecutiveRefreshFailures);
-        _automaticRefreshNotBeforeUtc = DateTimeOffset.UtcNow + delay;
+        _automaticRefreshNotBeforeUtc = DateTimeOffset.UtcNow + delay + TimeSpan.FromSeconds(Random.Shared.Next(0, 12));
         App.Log(
             $"[WeatherWidget] Refresh backoff failures={_consecutiveRefreshFailures} " +
             $"delayMinutes={delay.TotalMinutes:0}");
@@ -186,8 +205,9 @@ public sealed partial class WeatherWidgetViewModel
             return;
         }
 
-        TextSize = SettingsService.NormalizeTextSize(_settingsService.Settings.TextSize);
-        ApplyWeatherSettings(_settingsService.Settings);
+        var settings = _settingsService.Settings;
+        TextSize = SettingsService.NormalizeTextSize(settings.WidgetShell.TextSize);
+        ApplyWeatherSettings(settings.Weather);
     }
 
     public void OnActivated()
@@ -233,6 +253,8 @@ public sealed partial class WeatherWidgetViewModel
             _pendingForceRefresh = false;
             _pendingUserTriggeredRefresh = false;
             _refreshTimer?.Stop();
+            _forecastClock?.Stop();
+            StopNetworkWatch();
         }
     }
 
@@ -244,8 +266,26 @@ public sealed partial class WeatherWidgetViewModel
         }
 
         _isWindowRevealCompleted = true;
-        _refreshTimer?.Start();
+        StartNetworkWatch();
+        ScheduleRefresh();
+        AdvanceForecastClock();
         _ = RefreshAsync();
+    }
+
+    internal string PreferredLayout { get; private set; }
+
+    internal void SetPreferredLayout(string layout)
+    {
+        string normalized = WeatherWidgetViewModeSettings.NormalizeLayout(layout);
+        if (_isDisposed || PreferredLayout == normalized)
+        {
+            return;
+        }
+
+        PreferredLayout = normalized;
+        WeatherWidgetViewModeSettings.WriteLayout(_config, normalized);
+        _settingsService?.UpdateWidget(_config, notifySubscribers: false);
+        UpdateAvailableSize(_lastAvailableWidth, _lastAvailableHeight);
     }
 
     public void ToggleViewMode()
@@ -255,9 +295,15 @@ public sealed partial class WeatherWidgetViewModel
 
     public void SetViewMode(bool useWeekView)
     {
+        bool leavingDetails = _inspectingDetails;
+        _inspectingDetails = false;
         if (IsWeekView != useWeekView)
         {
             IsWeekView = useWeekView;
+        }
+        else if (leavingDetails)
+        {
+            NotifyWeatherPage();
         }
 
         _hasViewModeOverride = true;
@@ -272,7 +318,7 @@ public sealed partial class WeatherWidgetViewModel
     }
 
     /// <summary>
-    /// Called when the widget is resized. Determines the layout mode (Mini/Compact/Expanded).
+    /// Called when the widget is resized. Determines the layout mode (Mini/Compact/Wide/Expanded).
     /// </summary>
     public void UpdateAvailableSize(double width, double height)
     {
@@ -358,7 +404,8 @@ public sealed partial class WeatherWidgetViewModel
             height,
             _layoutMode,
             TextSize,
-            _systemTextScaleFactor);
+            _systemTextScaleFactor,
+            PreferredLayout);
         if (!string.Equals(newLayout, _layoutMode, StringComparison.Ordinal))
         {
             LayoutMode = newLayout;
@@ -374,15 +421,24 @@ public sealed partial class WeatherWidgetViewModel
             OnPropertyChanged(nameof(WeekTempMinSize));
             OnPropertyChanged(nameof(HourlyCardWidth));
             OnPropertyChanged(nameof(SunriseVisibility));
+            OnPropertyChanged(nameof(IsWideLayout));
+            OnPropertyChanged(nameof(ViewSwitchVisibility));
+            NotifyWeatherPage();
         }
 
         // SizeChanged can be raised repeatedly while XAML is arranging the same
         // visual tree. Re-notifying unchanged height-derived properties creates a
         // layout feedback loop and needlessly rewrites the compact presentation.
         WeatherLayoutPresentationState currentState = CaptureLayoutPresentationState();
-        if (previousState.ExpandedSunriseVisibility != currentState.ExpandedSunriseVisibility)
+        if (previousState.OverviewCapacity != currentState.OverviewCapacity)
         {
-            OnPropertyChanged(nameof(ExpandedSunriseVisibility));
+            UpdateOverviewDays();
+            OnPropertyChanged(nameof(OverviewDayHeight));
+        }
+
+        if (previousState.MiniRangeVisibility != currentState.MiniRangeVisibility)
+        {
+            OnPropertyChanged(nameof(MiniRangeVisibility));
         }
 
         if (previousState.ExpandedHourlyPrecipVisibility != currentState.ExpandedHourlyPrecipVisibility)
@@ -395,14 +451,9 @@ public sealed partial class WeatherWidgetViewModel
             OnPropertyChanged(nameof(ExpandedHourlyCardHeight));
         }
 
-        if (previousState.ExpandedSecondaryMetricsVisibility != currentState.ExpandedSecondaryMetricsVisibility)
+        if (previousState.CompactHoursVisibility != currentState.CompactHoursVisibility)
         {
-            OnPropertyChanged(nameof(ExpandedSecondaryMetricsVisibility));
-        }
-
-        if (previousState.ExpandedHourlyDividerVisibility != currentState.ExpandedHourlyDividerVisibility)
-        {
-            OnPropertyChanged(nameof(ExpandedHourlyDividerVisibility));
+            OnPropertyChanged(nameof(CompactHoursVisibility));
         }
 
         if (previousState.PrimaryMetricsVisibility != currentState.PrimaryMetricsVisibility)
@@ -435,11 +486,11 @@ public sealed partial class WeatherWidgetViewModel
     private WeatherLayoutPresentationState CaptureLayoutPresentationState()
     {
         return new WeatherLayoutPresentationState(
-            ExpandedSunriseVisibility,
+            OverviewCapacity,
+            MiniRangeVisibility,
             ExpandedHourlyPrecipVisibility,
             ExpandedHourlyCardHeight,
-            ExpandedSecondaryMetricsVisibility,
-            ExpandedHourlyDividerVisibility,
+            CompactHoursVisibility,
             PrimaryMetricsVisibility,
             MiniHeaderVisibility,
             MiniDescriptionVisibility,
@@ -448,11 +499,11 @@ public sealed partial class WeatherWidgetViewModel
     }
 
     private readonly record struct WeatherLayoutPresentationState(
-        Visibility ExpandedSunriseVisibility,
+        int OverviewCapacity,
+        Visibility MiniRangeVisibility,
         Visibility ExpandedHourlyPrecipVisibility,
         double ExpandedHourlyCardHeight,
-        Visibility ExpandedSecondaryMetricsVisibility,
-        Visibility ExpandedHourlyDividerVisibility,
+        Visibility CompactHoursVisibility,
         Visibility PrimaryMetricsVisibility,
         Visibility MiniHeaderVisibility,
         Visibility MiniDescriptionVisibility,
@@ -463,7 +514,7 @@ public sealed partial class WeatherWidgetViewModel
     /// Determines layout mode using hysteresis: once in a higher layout, the
     /// widget stays there until size drops significantly below the upgrade
     /// threshold. This prevents flickering and the "almost fits" problem.
-    /// Three levels: Mini, Compact, Expanded (merged Standard+Detailed).
+    /// Wide shares Expanded content but has no page controls.
     /// </summary>
     internal static string DetermineLayoutMode(
         double width,
@@ -471,7 +522,8 @@ public sealed partial class WeatherWidgetViewModel
         string currentLayout,
         double textSize = SettingsService.DefaultTextSize,
         double systemTextScaleFactor =
-            WindowsCompatibilityService.MinSystemTextScaleFactor)
+            WindowsCompatibilityService.MinSystemTextScaleFactor,
+        string preferredLayout = WeatherWidgetViewModeSettings.Automatic)
     {
         // The content area excludes the standard title row. Breakpoints grow
         // with the effective typography, so accessibility text scaling moves
@@ -492,6 +544,31 @@ public sealed partial class WeatherWidgetViewModel
         if (width <= miniDowngradeW || height <= miniDowngradeH)
         {
             return "Mini";
+        }
+
+        // Keep the requested mode across resizes. A smaller presentation is
+        // temporary when text scaling or a very small host would clip the controls.
+        switch (preferredLayout)
+        {
+            case "Mini":
+                return "Mini";
+            case "Compact":
+                return "Compact";
+            case "Wide" when width >= 260 + 110 * typographyDelta && height >= 174 + 116 * typographyDelta:
+                return "Wide";
+            case "Expanded" when width >= expandedDowngradeW && height >= expandedDowngradeH:
+                return "Expanded";
+        }
+
+        // A landscape card can fit one complete strip before it has space for
+        // page navigation. Keep the existing Expanded hysteresis on the way down.
+        bool wasWide = currentLayout == "Wide";
+        if (width >= (wasWide ? 260 : 270) + 110 * typographyDelta &&
+            height >= (wasWide ? 170 : 178) + 116 * typographyDelta &&
+            (currentLayout == "Expanded" ? height <= expandedDowngradeH : height < expandedUpgradeH) &&
+            width >= height * (wasWide ? 1.15 : 1.25))
+        {
+            return "Wide";
         }
 
         switch (currentLayout)

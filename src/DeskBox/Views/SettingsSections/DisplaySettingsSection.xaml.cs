@@ -6,31 +6,25 @@ using DeskBox.Services;
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Automation;
+using Color = Windows.UI.Color;
 using Microsoft.UI.Xaml.Media;
 using WidgetSurfaceRow = DeskBox.Services.WidgetSurfacePreviewItem;
 
 namespace DeskBox.Views.SettingsSections;
 
 /// <summary>
-/// The "displays & widgets" settings page, modeled on the Windows display
-/// settings page: a frameless arrangement preview of monitor cards (big
-/// centered number, proportional mini-widget blocks, the selected card fully
-/// accent-filled like Windows with luminance-derived contrast foreground),
-/// the selected display's settings card below it, scaling/disconnect policy,
-/// and filterable inline "show on" combos per widget surface. Pure code-behind
-/// on purpose — runtime state, not persisted settings (DesktopOrganization
-/// section precedent).
+/// Displays Windows' monitor arrangement and edits DeskBox placement only.
+/// Selection is local to this view and never changes display bindings.
 /// </summary>
 public sealed partial class DisplaySettingsSection : UserControl
 {
-    private const double PreviewPaddingPx = 16;
     private const string FilterTagAll = "all";
     private const string FilterTagSelected = "selected";
     private const string FilterTagBorrowed = "borrowed";
 
     private IReadOnlyList<WidgetScreenInfo> _screens = [];
     private WidgetScreenInfo? _selectedScreen;
-    private bool _hasUserSelectedScreen;
     private string _widgetFilterTag = FilterTagAll;
     private bool _isRefreshing;
     private ISettingsWidgetActions _widgetActions = null!;
@@ -39,14 +33,9 @@ public sealed partial class DisplaySettingsSection : UserControl
     public DisplaySettingsSection()
     {
         InitializeComponent();
-        ApplyPreviewHintForeground();
         Loaded += OnSectionLoaded;
         Unloaded += OnSectionUnloaded;
-        ActualThemeChanged += (_, _) =>
-        {
-            ApplyPreviewHintForeground();
-            Refresh();
-        };
+        ActualThemeChanged += (_, _) => RenderDisplays();
     }
 
     public static string BuildEntrySummary(
@@ -147,50 +136,6 @@ public sealed partial class DisplaySettingsSection : UserControl
         }
     }
 
-    /// <summary>
-    /// Workspace card surfaces resolve themed brushes against the section's
-    /// effective theme in code-behind (SettingsWindow.Feedback precedent)
-    /// because a ThemeResource brush in late-created trees can resolve against
-    /// the startup system theme instead of the settings window's active theme.
-    /// </summary>
-    private void ApplyPreviewHintForeground()
-    {
-        if (Helpers.NeutralInteractionBrush.ResolveThemedResource(
-                "TextFillColorSecondaryBrush",
-                this) is Brush secondaryBrush)
-        {
-            SelectPromptText.Foreground = secondaryBrush;
-            SelectedScreenDescriptionText.Foreground = secondaryBrush;
-        }
-
-        if (Helpers.NeutralInteractionBrush.ResolveThemedResource(
-                "TextFillColorPrimaryBrush",
-                this) is Brush primaryBrush)
-        {
-            SelectedScreenTitleText.Foreground = primaryBrush;
-            SelectedScreenIcon.Foreground = primaryBrush;
-        }
-
-        if (Helpers.NeutralInteractionBrush.ResolveThemedResource(
-                "CardBackgroundFillColorDefaultBrush",
-                PreviewArea) is Brush stageBg)
-        {
-            PreviewArea.Background = stageBg;
-        }
-
-        if (Helpers.NeutralInteractionBrush.ResolveThemedResource(
-                "CardStrokeColorDefaultBrush",
-                PreviewArea) is Brush stageStroke)
-        {
-            PreviewArea.BorderBrush = stageStroke;
-            WorkspaceFooterDivider.Background =
-                Helpers.NeutralInteractionBrush.ResolveThemedResource(
-                    "DividerStrokeColorDefaultBrush",
-                    WorkspaceFooterDivider)
-                ?? stageStroke;
-        }
-    }
-
     public void Refresh()
     {
         if (global::DeskBox.App.Current?.SettingsService is null)
@@ -207,37 +152,10 @@ public sealed partial class DisplaySettingsSection : UserControl
         try
         {
             _screens = WidgetScreenCatalog.Capture();
-            if (_screens.Count == 1)
-            {
-                _selectedScreen = _screens[0];
-            }
-            else if (_screens.Count > 1)
-            {
-                if (_hasUserSelectedScreen && _selectedScreen is { } currentScreen)
-                {
-                    _selectedScreen = WidgetScreenCatalog.TryFindScreen(_screens, currentScreen.StableId);
-                    if (_selectedScreen is null)
-                    {
-                        _hasUserSelectedScreen = false;
-                    }
-                }
-                else
-                {
-                    _selectedScreen = null;
-                }
-            }
-            else
-            {
-                _selectedScreen = null;
-                _hasUserSelectedScreen = false;
-            }
-
-            // Windows shows the arrangement even for a single monitor — the page
-            // keeps a compact preview so "identify" and the default badge stay
-            // meaningful; multi-monitor layouts get the full-size arrangement.
-            bool hasScreens = _screens.Count > 0;
-            PreviewArea.Visibility = hasScreens ? Visibility.Visible : Visibility.Collapsed;
-            PreviewViewbox.MaxHeight = _screens.Count > 1 ? 260 : 196;
+            _selectedScreen = DisplayPreviewLayout.Select(_screens, _chosenDisplayId);
+            PreviewHint.Visibility = _screens.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+            PreviewArea.Visibility = _screens.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            DisplayPreviewCanvas.Height = _screens.Count == 1 ? 180 : 222;
             RecalibrateLayoutButton.IsEnabled = _widgetActions is not null && _widgetActions.IsHostAvailable;
 
             List<WidgetSurfaceRow> surfaces = EnumerateSurfaces();
@@ -245,7 +163,9 @@ public sealed partial class DisplaySettingsSection : UserControl
             NewWidgetsCard.Visibility = showMultiDisplayControls ? Visibility.Visible : Visibility.Collapsed;
             WidgetListPanel.Visibility = showMultiDisplayControls ? Visibility.Visible : Visibility.Collapsed;
 
-            RebuildPreview(surfaces);
+            _previewSurfaces = surfaces;
+            ShowPositions.Visibility = surfaces.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            RenderDisplays();
             UpdateScreenDetailCard(surfaces);
             RefreshPlacementCombos();
             RefreshWidgetFilterCombo(surfaces);
@@ -282,518 +202,176 @@ public sealed partial class DisplaySettingsSection : UserControl
              WidgetScreenCatalog.TryFindScreen(_screens, surface.BoundScreenId) is null));
     }
 
-    // ── Arrangement preview ────────────────────────────────────
+    // The arrangement uses Windows desktop bounds. Only the explicit
+    // binding actions below may move widgets or change stored preferences.
+    private IReadOnlyList<WidgetSurfaceRow> _previewSurfaces = [];
+    private string? _chosenDisplayId;
 
-    private void RebuildPreview(IReadOnlyList<WidgetSurfaceRow> surfaces)
+    private static SolidColorBrush Paint(Color color) => new(color);
+
+    private void DisplayPreviewCanvas_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        Canvas canvas = DisplayPreviewCanvas;
-        canvas.Children.Clear();
-        if (_screens.Count == 0)
-        {
-            canvas.Width = 0;
-            canvas.Height = 0;
-            return;
-        }
-
-        // Design-size canvas in physical pixels; the wrapping Viewbox scales
-        // the whole arrangement uniformly. Typography keys off scaleRef so
-        // numbers and badges stay at native Windows 11 proportions across
-        // single, dual, and triple-monitor arrangements.
-        int unionLeft = _screens.Min(screen => screen.Monitor.X);
-        int unionTop = _screens.Min(screen => screen.Monitor.Y);
-        int unionRight = _screens.Max(screen => screen.Monitor.X + screen.Monitor.Width);
-        int unionBottom = _screens.Max(screen => screen.Monitor.Y + screen.Monitor.Height);
-        int unionWidth = Math.Max(1, unionRight - unionLeft);
-        int unionHeight = Math.Max(1, unionBottom - unionTop);
-        double scaleRef = Math.Clamp(
-            Math.Max(unionHeight, unionWidth * 0.28),
-            unionHeight,
-            unionHeight * 1.45);
-        canvas.Width = unionWidth + PreviewPaddingPx * 2;
-        canvas.Height = unionHeight + PreviewPaddingPx * 2;
-
-        // When the user hides all widgets globally via tray / shortcut (F7),
-        // every surface reports IsVisible=false in persisted state; keep
-        // normal region visibility in that global-hide state.
-        bool allHidden = surfaces.Count > 0 && surfaces.All(surface => !surface.IsVisible);
-
-        foreach (WidgetScreenInfo screen in _screens)
-        {
-            canvas.Children.Add(CreateScreenCard(
-                screen,
-                unionLeft,
-                unionTop,
-                unionHeight,
-                scaleRef,
-                surfaces,
-                allHidden));
-        }
+        bool narrow = e.NewSize.Width < 565;
+        Grid.SetColumn(MonitorButtons, narrow ? 0 : 1);
+        Grid.SetColumnSpan(MonitorButtons, narrow ? 2 : 1);
+        Grid.SetRow(MonitorButtons, narrow ? 1 : 0);
+        Grid.SetColumnSpan(ShowPositions, narrow ? 2 : 1);
+        DisplayActions.RowSpacing = narrow && ShowPositions.Visibility == Visibility.Visible ? 6 : 0;
+        RenderDisplays();
     }
 
-    private Button CreateScreenCard(
-        WidgetScreenInfo screen,
-        int unionLeft,
-        int unionTop,
-        int unionHeight,
-        double scaleRef,
-        IReadOnlyList<WidgetSurfaceRow> surfaces,
-        bool allHidden)
+    private void ShowPositions_Click(object sender, RoutedEventArgs e) => RenderDisplays();
+
+    private async void OpenDisplaySettings_Click(object sender, RoutedEventArgs e)
     {
-        bool isSelected = _selectedScreen is not null &&
-            string.Equals(_selectedScreen.StableId, screen.StableId, StringComparison.OrdinalIgnoreCase);
-
-        WidgetLayoutSettingsSlice layoutSlice = global::DeskBox.App.Current.SettingsService.Settings.WidgetLayout;
-        string placementTarget = SettingsService.NormalizeWidgetNewPlacementTarget(
-            layoutSlice.WidgetNewPlacementTarget);
-        bool isDefault = placementTarget switch
-        {
-            SettingsService.WidgetNewPlacementMainDisplay => screen.IsPrimary,
-            SettingsService.WidgetNewPlacementSpecificDisplay =>
-                layoutSlice.WidgetDefaultBoundScreenId is { } defaultId &&
-                string.Equals(defaultId.Trim(), screen.StableId.Trim(), StringComparison.OrdinalIgnoreCase),
-            _ => false
-        };
-
-        bool isDarkTheme = Helpers.NeutralInteractionBrush.IsDarkTheme(this);
-        double bezelInset = _screens.Count > 1
-            ? Math.Round(Math.Clamp(unionHeight * 0.012, 8, 28))
-            : 0;
-        double cardW = Math.Max(48, screen.Monitor.Width - (bezelInset * 2));
-        double cardH = Math.Max(48, screen.Monitor.Height - (bezelInset * 2));
-        double monitorRadius = Math.Clamp(unionHeight * 0.028, 16, 64);
-        double borderPx = Math.Clamp(unionHeight * 0.005, 4, 12);
-
-        Windows.UI.Color accentFill = ResolveAccentFillColor(isDarkTheme);
-        Windows.UI.Color foregroundColor = isSelected
-            ? ResolveOnAccentForegroundColor(accentFill)
-            : (ResolveThemeColor("TextFillColorPrimaryBrush")
-                ?? (isDarkTheme ? Colors.White : Windows.UI.Color.FromArgb(0xE4, 0x00, 0x00, 0x00)));
-
-        List<WidgetSurfaceRow> onScreen = surfaces
-            .Where(surface =>
-                surface.ActualScreen is { } actual &&
-                string.Equals(actual.StableId, screen.StableId, StringComparison.OrdinalIgnoreCase) &&
-                surface.PreviewBounds is { Width: > 0, Height: > 0 })
-            .ToList();
-
-        var root = new Grid
-        {
-            Width = cardW,
-            Height = cardH,
-            CornerRadius = new CornerRadius(monitorRadius)
-        };
-
-        // 1. Pure borderless 1:1 widget & capsule regions (no borders, no text,
-        //    no inner chrome — calm geometric silhouette behind the number).
-        root.Children.Add(CreateMiniWidgetOverlay(
-            screen,
-            cardW,
-            cardH,
-            unionHeight,
-            isSelected,
-            isDarkTheme,
-            accentFill,
-            foregroundColor,
-            onScreen,
-            allHidden));
-
-        // 2. Native Windows 11 centered monitor number ("1", "2").
-        root.Children.Add(new TextBlock
-        {
-            Text = screen.Number.ToString(),
-            FontSize = Math.Clamp(scaleRef * 0.25, 60, 340),
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            Foreground = Brush(foregroundColor),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            IsHitTestVisible = false
-        });
-
-        // 3. Clean Windows 11 bottom attribute pills (主显示器 / 新格子).
-        if (screen.IsPrimary || isDefault)
-        {
-            double pillFontSize = Math.Clamp(scaleRef * 0.068, 30, 148);
-            var badges = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = pillFontSize * 0.36,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Bottom,
-                Margin = new Thickness(0, 0, 0, cardH * 0.058),
-                IsHitTestVisible = false
-            };
-
-            if (screen.IsPrimary)
-            {
-                badges.Children.Add(CreateMonitorBadge(
-                    T("Settings.Displays.PrimaryBadge"),
-                    pillFontSize,
-                    filled: true,
-                    isSelected,
-                    isDarkTheme,
-                    foregroundColor));
-            }
-
-            if (isDefault)
-            {
-                badges.Children.Add(CreateMonitorBadge(
-                    T("Settings.Displays.DefaultBadge"),
-                    pillFontSize,
-                    filled: false,
-                    isSelected,
-                    isDarkTheme,
-                    foregroundColor));
-            }
-
-            root.Children.Add(badges);
-        }
-
-        var card = new Button
-        {
-            MinWidth = 0,
-            MinHeight = 0,
-            Padding = new Thickness(0),
-            BorderThickness = new Thickness(isSelected ? 0 : borderPx),
-            Width = cardW,
-            Height = cardH,
-            CornerRadius = new CornerRadius(monitorRadius),
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            VerticalContentAlignment = VerticalAlignment.Stretch,
-            Content = root,
-            Tag = screen
-        };
-        ApplyMonitorCardStyle(card, isSelected, isDarkTheme, accentFill, foregroundColor);
-        card.Click += ScreenCard_Click;
-
-        Canvas.SetLeft(card, PreviewPaddingPx + screen.Monitor.X - unionLeft + bezelInset);
-        Canvas.SetTop(card, PreviewPaddingPx + screen.Monitor.Y - unionTop + bezelInset);
-        return card;
-    }
-
-    private static Canvas CreateMiniWidgetOverlay(
-        WidgetScreenInfo screen,
-        double cardW,
-        double cardH,
-        int unionHeight,
-        bool isSelected,
-        bool isDarkTheme,
-        Windows.UI.Color accentFill,
-        Windows.UI.Color foregroundColor,
-        IReadOnlyList<WidgetSurfaceRow> onScreenSurfaces,
-        bool allHidden)
-    {
-        var miniCanvas = new Canvas
-        {
-            Width = cardW,
-            Height = cardH,
-            IsHitTestVisible = false
-        };
-
-        if (screen.Monitor.Width <= 0 || screen.Monitor.Height <= 0 || onScreenSurfaces.Count == 0)
-        {
-            return miniCanvas;
-        }
-
-        double scaleX = cardW / screen.Monitor.Width;
-        double scaleY = cardH / screen.Monitor.Height;
-        double edgePad = Math.Clamp(unionHeight * 0.006, 4, 14);
-        double cardCorner = Math.Clamp(unionHeight * 0.015, 6, 22);
-
-        // Selected monitor fills with the Windows accent color: lift regions
-        // gently with white frost on mid/dark accents (keeping dark text high-
-        // contrast in Dark mode), and step to a soft dark tonal shade only on
-        // very high-luminance accents so blocks never clip to white.
-        Windows.UI.Color normalToneBase;
-        byte visibleAlpha;
-        byte hiddenAlpha;
-        if (isSelected)
-        {
-            bool useLightFrost = RelativeLuminance(accentFill) < 0.72;
-            normalToneBase = useLightFrost ? Colors.White : Colors.Black;
-            visibleAlpha = useLightFrost
-                ? (RelativeLuminance(foregroundColor) < 0.25 ? (byte)0x38 : (byte)0x26)
-                : (byte)0x1E;
-            hiddenAlpha = (byte)0x12;
-        }
-        else
-        {
-            normalToneBase = isDarkTheme ? Colors.White : Colors.Black;
-            visibleAlpha = isDarkTheme ? (byte)0x18 : (byte)0x11;
-            hiddenAlpha = isDarkTheme ? (byte)0x0B : (byte)0x08;
-        }
-
-        foreach (WidgetSurfaceRow surface in onScreenSurfaces.OrderBy(item => item.IsCompact ? 1 : 0))
-        {
-            if (surface.PreviewBounds is not { Width: > 0, Height: > 0 } rect)
-            {
-                continue;
-            }
-
-            double w = Math.Min(rect.Width * scaleX, Math.Max(16, cardW - (edgePad * 2)));
-            double h = Math.Min(rect.Height * scaleY, Math.Max(12, cardH - (edgePad * 2)));
-            double left = Math.Clamp(
-                (rect.X - screen.Monitor.X) * scaleX,
-                edgePad,
-                Math.Max(edgePad, cardW - w - edgePad));
-            double top = Math.Clamp(
-                (rect.Y - screen.Monitor.Y) * scaleY,
-                edgePad,
-                Math.Max(edgePad, cardH - h - edgePad));
-
-            bool individuallyHidden = !surface.IsVisible && !allHidden;
-            double radius = surface.IsCompact
-                ? Math.Min(h * 0.5, cardCorner * 1.4)
-                : cardCorner;
-
-            Windows.UI.Color regionColor = surface.IsBorrowedFallback
-                ? Windows.UI.Color.FromArgb(
-                    individuallyHidden ? (byte)0x1A : (byte)0x36,
-                    0xF5,
-                    0x9E,
-                    0x0B)
-                : Windows.UI.Color.FromArgb(
-                    individuallyHidden ? hiddenAlpha : visibleAlpha,
-                    normalToneBase.R,
-                    normalToneBase.G,
-                    normalToneBase.B);
-
-            var block = new Border
-            {
-                Width = w,
-                Height = h,
-                CornerRadius = new CornerRadius(radius),
-                Background = Brush(regionColor)
-            };
-            Canvas.SetLeft(block, left);
-            Canvas.SetTop(block, top);
-            miniCanvas.Children.Add(block);
-        }
-
-        return miniCanvas;
-    }
-
-    private static Border CreateMonitorBadge(
-        string text,
-        double pillFontSize,
-        bool filled,
-        bool isSelected,
-        bool isDarkTheme,
-        Windows.UI.Color foregroundColor)
-    {
-        double cornerRadius = Math.Clamp(pillFontSize * 0.30, 8, 26);
-        double strokeThickness = Math.Clamp(pillFontSize * 0.085, 2.2, 5.5);
-
-        Windows.UI.Color bgColor;
-        Windows.UI.Color borderColor;
-        if (isSelected)
-        {
-            bgColor = Windows.UI.Color.FromArgb(
-                filled ? (byte)0x24 : (byte)0x0E,
-                foregroundColor.R,
-                foregroundColor.G,
-                foregroundColor.B);
-            borderColor = Windows.UI.Color.FromArgb(
-                0x68,
-                foregroundColor.R,
-                foregroundColor.G,
-                foregroundColor.B);
-        }
-        else
-        {
-            Windows.UI.Color neutral = isDarkTheme ? Colors.White : Colors.Black;
-            bgColor = Windows.UI.Color.FromArgb(
-                filled ? (isDarkTheme ? (byte)0x1E : (byte)0x14) : (byte)0x06,
-                neutral.R,
-                neutral.G,
-                neutral.B);
-            borderColor = Windows.UI.Color.FromArgb(
-                isDarkTheme ? (byte)0x42 : (byte)0x34,
-                neutral.R,
-                neutral.G,
-                neutral.B);
-        }
-
-        return new Border
-        {
-            Background = Brush(bgColor),
-            BorderBrush = filled ? null : Brush(borderColor),
-            BorderThickness = new Thickness(filled ? 0 : strokeThickness),
-            CornerRadius = new CornerRadius(cornerRadius),
-            Padding = new Thickness(
-                pillFontSize * 0.56,
-                pillFontSize * 0.16,
-                pillFontSize * 0.56,
-                pillFontSize * 0.22),
-            Child = new TextBlock
-            {
-                Text = text,
-                FontSize = pillFontSize,
-                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                Foreground = Brush(foregroundColor)
-            }
-        };
-    }
-
-    private void ApplyMonitorCardStyle(
-        Button card,
-        bool isSelected,
-        bool isDarkTheme,
-        Windows.UI.Color accentFill,
-        Windows.UI.Color foregroundColor)
-    {
-        Brush fgBrush = Brush(foregroundColor);
-        if (isSelected)
-        {
-            Brush normalBrush = Helpers.NeutralInteractionBrush.ResolveThemedResource(
-                    "AccentFillColorDefaultBrush",
-                    this)
-                ?? Brush(accentFill);
-            Brush hoverBrush = Helpers.NeutralInteractionBrush.ResolveThemedResource(
-                    "AccentFillColorSecondaryBrush",
-                    this)
-                ?? Brush(Blend(accentFill, isDarkTheme ? Colors.White : Colors.Black, 0.08));
-            Brush pressedBrush = Helpers.NeutralInteractionBrush.ResolveThemedResource(
-                    "AccentFillColorTertiaryBrush",
-                    this)
-                ?? Brush(Blend(accentFill, Colors.Black, 0.14));
-            Brush transparent = Brush(Colors.Transparent);
-
-            card.Background = normalBrush;
-            card.Foreground = fgBrush;
-            card.BorderBrush = transparent;
-            card.Resources["ButtonBackground"] = normalBrush;
-            card.Resources["ButtonBackgroundPointerOver"] = hoverBrush;
-            card.Resources["ButtonBackgroundPressed"] = pressedBrush;
-            card.Resources["ButtonBorderBrush"] = transparent;
-            card.Resources["ButtonBorderBrushPointerOver"] = transparent;
-            card.Resources["ButtonBorderBrushPressed"] = transparent;
-            card.Resources["ButtonForeground"] = fgBrush;
-            card.Resources["ButtonForegroundPointerOver"] = fgBrush;
-            card.Resources["ButtonForegroundPressed"] = fgBrush;
-            return;
-        }
-
-        Brush restBg = Helpers.NeutralInteractionBrush.ResolveThemedResource(
-                "ControlFillColorDefaultBrush",
-                this)
-            ?? Brush(isDarkTheme
-                ? Windows.UI.Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF)
-                : Colors.White);
-        Brush hoverBg = Helpers.NeutralInteractionBrush.ResolveThemedResource(
-                "ControlFillColorSecondaryBrush",
-                this)
-            ?? Brush(isDarkTheme
-                ? Windows.UI.Color.FromArgb(0x1F, 0xFF, 0xFF, 0xFF)
-                : Windows.UI.Color.FromArgb(0xFF, 0xF6, 0xF6, 0xF6));
-        Brush pressBg = Helpers.NeutralInteractionBrush.ResolveThemedResource(
-                "ControlFillColorTertiaryBrush",
-                this)
-            ?? Brush(isDarkTheme
-                ? Windows.UI.Color.FromArgb(0x0D, 0xFF, 0xFF, 0xFF)
-                : Windows.UI.Color.FromArgb(0xFF, 0xEE, 0xEE, 0xEE));
-        Brush borderBrush = Helpers.NeutralInteractionBrush.ResolveThemedResource(
-                "ControlStrokeColorDefaultBrush",
-                this)
-            ?? Brush(isDarkTheme
-                ? Windows.UI.Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)
-                : Windows.UI.Color.FromArgb(0x22, 0x00, 0x00, 0x00));
-
-        card.Background = restBg;
-        card.Foreground = fgBrush;
-        card.BorderBrush = borderBrush;
-        card.Resources["ButtonBackground"] = restBg;
-        card.Resources["ButtonBackgroundPointerOver"] = hoverBg;
-        card.Resources["ButtonBackgroundPressed"] = pressBg;
-        card.Resources["ButtonBorderBrush"] = borderBrush;
-        card.Resources["ButtonBorderBrushPointerOver"] = borderBrush;
-        card.Resources["ButtonBorderBrushPressed"] = borderBrush;
-        card.Resources["ButtonForeground"] = fgBrush;
-        card.Resources["ButtonForegroundPointerOver"] = fgBrush;
-        card.Resources["ButtonForegroundPressed"] = fgBrush;
-    }
-
-    private Windows.UI.Color? ResolveThemeColor(string key) =>
-        Helpers.NeutralInteractionBrush.ResolveThemedResource(key, this) is SolidColorBrush brush
-            ? brush.Color
-            : null;
-
-    private Windows.UI.Color ResolveAccentFillColor(bool isDarkTheme)
-    {
-        if (ResolveThemeColor("AccentFillColorDefaultBrush") is { A: > 0 } themed)
-        {
-            return themed;
-        }
-
         try
         {
-            var ui = new Windows.UI.ViewManagement.UISettings();
-            return isDarkTheme
-                ? ui.GetColorValue(Windows.UI.ViewManagement.UIColorType.AccentLight2)
-                : ui.GetColorValue(Windows.UI.ViewManagement.UIColorType.Accent);
+            if (await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:display"))) return;
         }
-        catch
+        catch (Exception ex)
         {
-            return Windows.UI.Color.FromArgb(0xFF, 0x00, 0x67, 0xC0);
+            global::DeskBox.App.Log($"[Displays] Cannot launch Windows display settings: {ex.Message}");
         }
+        ShowStatus(InfoBarSeverity.Warning, T("Settings.Displays.OpenSystem"), T("Common.Failed"));
     }
 
-    private Windows.UI.Color ResolveOnAccentForegroundColor(Windows.UI.Color accentFill)
+    private void RenderDisplays()
     {
-        if (ResolveThemeColor("TextOnAccentFillColorPrimaryBrush") is { A: > 0 } themed)
+        var canvas = DisplayPreviewCanvas;
+        if (canvas is null) return;
+        var tiles = DisplayPreviewLayout.Fit(_screens, canvas.ActualWidth, canvas.ActualHeight);
+        bool dark = NeutralInteractionBrush.IsDarkTheme(this);
+        bool highContrast = WindowsCompatibilityService.IsHighContrast;
+        var colors = new Windows.UI.ViewManagement.UISettings();
+        Color accent = highContrast
+            ? colors.UIElementColor(Windows.UI.ViewManagement.UIElementType.Highlight)
+            : colors.GetColorValue(Windows.UI.ViewManagement.UIColorType.Accent);
+        Color card = highContrast
+            ? colors.UIElementColor(Windows.UI.ViewManagement.UIElementType.Window)
+            : dark ? Color.FromArgb(255, 45, 45, 45) : Colors.White;
+        Color text = highContrast
+            ? colors.UIElementColor(Windows.UI.ViewManagement.UIElementType.WindowText)
+            : dark ? Colors.White : Colors.Black;
+        Color onAccent = highContrast
+            ? colors.UIElementColor(Windows.UI.ViewManagement.UIElementType.HighlightText)
+            : AccentColorHelper.GetRelativeLuminance(accent) > .24 ? Colors.Black : Colors.White;
+        PreviewArea.Background = Paint(highContrast ? card :
+            dark ? Color.FromArgb(255, 25, 25, 25) : Color.FromArgb(255, 243, 243, 243));
+        PreviewArea.BorderBrush = Paint(highContrast ? text :
+            dark ? Color.FromArgb(255, 74, 74, 74) : Color.FromArgb(255, 207, 207, 207));
+
+        bool allHidden = _previewSurfaces.All(item => !item.IsVisible);
+        while (canvas.Children.Count > tiles.Length) canvas.Children.RemoveAt(canvas.Children.Count - 1);
+        for (int i = 0; i < tiles.Length; i++)
         {
-            return themed;
+            var tile = tiles[i];
+            var screen = tile.Screen;
+            bool selected = ReferenceEquals(_selectedScreen, screen);
+            if (canvas.Children.Count == i)
+            {
+                var button = new Button
+                {
+                    Padding = new Thickness(0), MinWidth = 0, MinHeight = 0,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    VerticalContentAlignment = VerticalAlignment.Stretch,
+                    CornerRadius = new CornerRadius(5)
+                };
+                button.Click += ScreenCard_Click;
+                canvas.Children.Add(button);
+            }
+
+            // Reuse the button so a selection does not discard keyboard focus.
+            var item = (Button)canvas.Children[i];
+            item.Tag = screen;
+            item.Width = tile.Width;
+            item.Height = tile.Height;
+            Canvas.SetLeft(item, tile.X);
+            Canvas.SetTop(item, tile.Y);
+            var bg = Paint(selected ? accent : card);
+            var fg = Paint(selected ? onAccent : text);
+            item.Background = bg;
+            item.Foreground = fg;
+            item.BorderThickness = new Thickness(highContrast || (!dark && !selected) ? 1 : 0);
+            item.BorderBrush = highContrast ? fg : Paint(Color.FromArgb(30, 0, 0, 0));
+            item.Resources["ButtonBackground"] = bg;
+            item.Resources["ButtonBackgroundPointerOver"] = Paint(Blend(bg.Color, fg.Color, .08));
+            item.Resources["ButtonBackgroundPressed"] = Paint(Blend(bg.Color, fg.Color, .14));
+            item.Resources["ButtonBorderBrushPointerOver"] = fg;
+            item.Resources["ButtonBorderBrushPressed"] = fg;
+            var face = new Grid { IsHitTestVisible = false };
+            if (ShowPositions.IsChecked == true)
+                DrawWidgetPositions(face, tile, fg.Color, allHidden);
+            face.Children.Add(new TextBlock
+            {
+                Text = screen.Number.ToString(), Foreground = fg,
+                FontSize = Math.Max(1, Math.Min(27, Math.Min(tile.Height, tile.Width) * .36)),
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+            });
+            item.Content = face;
+            string name = ScreenTitle(screen);
+            ToolTipService.SetToolTip(item, name);
+            AutomationProperties.SetName(item, name);
+            AutomationProperties.SetItemStatus(item, selected ? T("Settings.Displays.Selected") : "");
         }
-
-        // WCAG crossover (~0.18 relative luminance) matches WinUI's dark text
-        // on light-pastel Dark-theme accents and white text on rich Light-theme
-        // accents.
-        return RelativeLuminance(accentFill) > 0.24
-            ? Windows.UI.Color.FromArgb(0xE4, 0x00, 0x00, 0x00)
-            : Colors.White;
     }
 
-    private static Brush Brush(Windows.UI.Color color) => new SolidColorBrush(color);
-
-    private static Windows.UI.Color Blend(
-        Windows.UI.Color source,
-        Windows.UI.Color overlay,
-        double amount) => Windows.UI.Color.FromArgb(
-            0xFF,
-            (byte)Math.Round(source.R + (overlay.R - source.R) * amount),
-            (byte)Math.Round(source.G + (overlay.G - source.G) * amount),
-            (byte)Math.Round(source.B + (overlay.B - source.B) * amount));
-
-    private static double RelativeLuminance(Windows.UI.Color color)
+    private void DrawWidgetPositions(Grid face, DisplayPreviewLayout.Tile tile, Color color, bool allHidden)
     {
-        static double Channel(double value) =>
-            value <= 0.03928 ? value / 12.92 : Math.Pow((value + 0.055) / 1.055, 2.4);
-        return (0.2126 * Channel(color.R / 255.0))
-            + (0.7152 * Channel(color.G / 255.0))
-            + (0.0722 * Channel(color.B / 255.0));
+        var layer = new Canvas { IsHitTestVisible = false };
+        face.Children.Add(layer);
+        var monitor = tile.Screen.Monitor;
+        double scaleX = tile.Width / monitor.Width;
+        double scaleY = tile.Height / monitor.Height;
+        const double pad = 3;
+        if (tile.Width <= pad * 2 || tile.Height <= pad * 2) return;
+        foreach (var surface in _previewSurfaces)
+        {
+            if (!OnScreen(surface, tile.Screen) || surface.PreviewBounds is not { Width: > 0, Height: > 0 } bounds) continue;
+            double w = Math.Min(bounds.Width * scaleX, tile.Width - 2 * pad);
+            double h = Math.Min(bounds.Height * scaleY, tile.Height - 2 * pad);
+            var fill = surface.IsBorrowedFallback ? Colors.Orange : color;
+            var block = new Border
+            {
+                Width = w, Height = h,
+                CornerRadius = new CornerRadius(surface.IsCompact ? h / 2 : 2),
+                Background = Paint(fill),
+                Opacity = !surface.IsVisible && !allHidden ? .10 : surface.IsBorrowedFallback ? .56 : .23
+            };
+            Canvas.SetLeft(block, Math.Clamp((bounds.X - monitor.X) * scaleX, pad, Math.Max(pad, tile.Width - w - pad)));
+            Canvas.SetTop(block, Math.Clamp((bounds.Y - monitor.Y) * scaleY, pad, Math.Max(pad, tile.Height - h - pad)));
+            layer.Children.Add(block);
+        }
     }
 
-    // ── Selected screen card ───────────────────────────────────
+    private static bool OnScreen(WidgetSurfaceRow row, WidgetScreenInfo screen) =>
+        row.ActualScreen is { } current && string.Equals(current.StableId.Trim(),
+            screen.StableId.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    private static string ScreenTitle(WidgetScreenInfo screen)
+    {
+        string title = string.IsNullOrWhiteSpace(screen.FriendlyName)
+            ? Format("Settings.Displays.Number", screen.Number)
+            : Format("Widget.ScreenBinding.MonitorFormat", screen.Number, screen.DisplayName);
+        return screen.IsPrimary ? title + T("Widget.ScreenBinding.PrimarySuffix") : title;
+    }
+
+    private static Color Blend(Color source, Color overlay, double amount) => Color.FromArgb(
+        255, (byte)Math.Round(source.R + (overlay.R - source.R) * amount),
+        (byte)Math.Round(source.G + (overlay.G - source.G) * amount),
+        (byte)Math.Round(source.B + (overlay.B - source.B) * amount));
 
     private void ScreenCard_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: WidgetScreenInfo screen })
-        {
-            return;
-        }
-
-        _hasUserSelectedScreen = true;
+        if (_isRefreshing || sender is not Button { Tag: WidgetScreenInfo screen }) return;
+        _chosenDisplayId = screen.StableId;
         _selectedScreen = screen;
         _isRefreshing = true;
         try
         {
-            List<WidgetSurfaceRow> surfaces = EnumerateSurfaces();
-            RebuildPreview(surfaces);
-            UpdateScreenDetailCard(surfaces);
-            RefreshWidgetFilterCombo(surfaces);
-            if (string.Equals(_widgetFilterTag, FilterTagSelected, StringComparison.Ordinal))
-            {
-                RefreshWidgetCards(surfaces);
-            }
+            RenderDisplays();
+            UpdateScreenDetailCard(_previewSurfaces);
+            RefreshWidgetFilterCombo(_previewSurfaces);
+            if (_widgetFilterTag == FilterTagSelected) RefreshWidgetCards(_previewSurfaces);
         }
         finally
         {
@@ -803,64 +381,25 @@ public sealed partial class DisplaySettingsSection : UserControl
 
     private void UpdateScreenDetailCard(IReadOnlyList<WidgetSurfaceRow> surfaces)
     {
-        RecalibrateLayoutButton.IsEnabled = _widgetActions is not null && _widgetActions.IsHostAvailable;
         if (_selectedScreen is not { } screen)
         {
-            SelectedScreenInfoPanel.Visibility = Visibility.Collapsed;
-            MoveAllWidgetsButton.Visibility = Visibility.Collapsed;
-            SelectPromptText.Visibility = _screens.Count > 1
-                ? Visibility.Visible
-                : Visibility.Collapsed;
+            SelectedScreenCard.Visibility = Visibility.Collapsed;
             return;
         }
 
-        SelectPromptText.Visibility = Visibility.Collapsed;
-        SelectedScreenInfoPanel.Visibility = Visibility.Visible;
-        MoveAllWidgetsButton.Visibility = _screens.Count > 1
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-
-        string title = Format(
-            "Widget.ScreenBinding.MonitorFormat",
-            screen.Number,
-            screen.DisplayName);
-        SelectedScreenTitleText.Text = screen.IsPrimary
-            ? title + T("Widget.ScreenBinding.PrimarySuffix")
-            : title;
-
-        int hereCount = 0;
-        int borrowedCount = 0;
-        foreach (WidgetSurfaceRow surface in surfaces)
-        {
-            if (surface.ActualScreen is { } actual &&
-                string.Equals(
-                    actual.StableId.Trim(),
-                    screen.StableId.Trim(),
-                    StringComparison.OrdinalIgnoreCase))
-            {
-                hereCount++;
-                if (surface.IsBorrowedFallback)
-                {
-                    borrowedCount++;
-                }
-            }
-        }
-
-        const string nameToken = "\uE000";
-        string rawSummary = borrowedCount > 0
-            ? Format(
-                "Settings.Displays.ScreenSummaryWithBorrowed",
-                nameToken,
-                Math.Round(screen.EffectiveDpiScale * 100),
-                hereCount,
-                borrowedCount)
-            : Format(
-                "Settings.Displays.ScreenSummary",
-                nameToken,
-                Math.Round(screen.EffectiveDpiScale * 100),
-                hereCount);
-        SelectedScreenDescriptionText.Text = NormalizeParentheticalToMiddleDot(rawSummary)
-            .Replace(nameToken, screen.DisplayName, StringComparison.Ordinal);
+        SelectedScreenCard.Visibility = Visibility.Visible;
+        MoveAllWidgetsButton.Visibility = _screens.Count > 1 && surfaces.Count > 0
+            ? Visibility.Visible : Visibility.Collapsed;
+        int here = surfaces.Count(row => OnScreen(row, screen));
+        int borrowed = surfaces.Count(row => row.IsBorrowedFallback && OnScreen(row, screen));
+        string title = ScreenTitle(screen);
+        string summary = FormatWithMiddleDots(borrowed > 0
+                ? "Settings.Displays.ScreenSummaryWithBorrowed" : "Settings.Displays.ScreenSummary",
+            screen.PhysicalSizeText, Math.Round(screen.EffectiveDpiScale * 100), here, borrowed);
+        SelectedScreenCard.Header = title;
+        SelectedScreenCard.Description = summary;
+        AutomationProperties.SetName(SelectedScreenCard, title);
+        AutomationProperties.SetHelpText(SelectedScreenCard, summary);
     }
 
     private async void RecalibrateLayoutButton_Click(object sender, RoutedEventArgs e)
@@ -1164,11 +703,7 @@ public sealed partial class DisplaySettingsSection : UserControl
         _ = _widgetActions.ApplyLayoutPreferences(new LayoutPreferencesChange(
             NewPlacementTarget: newPlacementTarget,
             DefaultBoundScreenId: defaultBoundScreenId));
-        // The preview's "新格子" badge mirrors this setting — schedule a
-        // refresh instead of calling Refresh() inline: this handler runs
-        // inside the combo's own SelectionChanged, and a synchronous rebuild
-        // here re-enters the selector while it is still settling (the
-        // primary-switch crash family).
+        // Rebuilding the selector inside SelectionChanged can reenter the handler.
         ScheduleRefresh();
     }
 
@@ -1393,7 +928,16 @@ public sealed partial class DisplaySettingsSection : UserControl
             }
         }
 
-        if (selectedIndex < 0)
+        if (surface.Mode == WidgetScreenBindingMode.Unbound)
+        {
+            // Showing the current screen as a selected item would prevent
+            // the user from explicitly pinning the widget to that screen.
+            string unbound = T("Settings.Displays.Unbound");
+            combo.PlaceholderText = surface.ActualScreen is { } current
+                ? Format("Settings.Displays.Number", current.Number) + " · " + unbound
+                : unbound;
+        }
+        else if (selectedIndex < 0)
         {
             // Pinned to a monitor that is not attached right now: the combo
             // item stays compact ("DELL U2720Q · 未连接"); the explanatory
@@ -1414,6 +958,7 @@ public sealed partial class DisplaySettingsSection : UserControl
         }
 
         combo.SelectedIndex = selectedIndex;
+        AutomationProperties.SetName(combo, surface.DisplayName);
         // SelectionChanged is wired only after the initial selection, and
         // _isRefreshing stays held for the same reason as the placement
         // combos: the outer Refresh() is the single release point.
@@ -1422,7 +967,7 @@ public sealed partial class DisplaySettingsSection : UserControl
         string description = BuildRowDescription(surface);
         return new SettingsCard
         {
-            HeaderIcon = new FontIcon { Glyph = "\uE71D" },
+            HeaderIcon = new FontIcon { Glyph = string.IsNullOrWhiteSpace(surface.MembersText) ? "\uE8FD" : "\uF246" },
             Header = surface.DisplayName,
             Description = string.IsNullOrWhiteSpace(description) ? null! : description,
             HorizontalContentAlignment = HorizontalAlignment.Right,

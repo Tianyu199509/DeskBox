@@ -40,6 +40,7 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
     private string? _lastRenderedActivePopoverPreviewId;
     private int _lastRenderedMissingSecretsCount = -1;
     private bool _lastRenderedMissingGlobalAi;
+    private string? _lastAiFailure;
     private bool _lastRenderedHasErrors;
 
     internal event Action<string>? SettingsNavigationRequested;
@@ -405,7 +406,7 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
             return;
         }
 
-        UpdateAiCredentialSubscription(IsLoaded && _viewModel.Manifest.Capabilities.Contains("ai.run", StringComparer.OrdinalIgnoreCase));
+        UpdateAiCredentialSubscription(IsLoaded && _viewModel.UsesAiService);
         _coalescedRebuildDirty = false;
         if (forceFullRebuild)
         {
@@ -499,6 +500,7 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
                string.Equals(_lastRenderedActivePopoverPreviewId, _renderer.ActivePopoverPreviewId, StringComparison.OrdinalIgnoreCase) &&
                _lastRenderedMissingSecretsCount == missingSecretsCount &&
                _lastRenderedMissingGlobalAi == missingGlobalAi &&
+               _lastAiFailure == CustomWidgetNativeRenderer.AiFailure(_viewModel) &&
                _lastRenderedHasErrors == hasErrors;
     }
 
@@ -518,6 +520,7 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
         _lastRenderedActivePopoverPreviewId = _renderer.ActivePopoverPreviewId;
         _lastRenderedMissingSecretsCount = _viewModel.GetUnconfiguredSecretSettings().Count;
         _lastRenderedMissingGlobalAi = CustomWidgetNativeRenderer.NeedsGlobalAiSetupBanner(_viewModel);
+        _lastAiFailure = CustomWidgetNativeRenderer.AiFailure(_viewModel);
         _lastRenderedHasErrors = _viewModel.Diagnostics.Any(static d => d.IsError);
     }
 
@@ -553,19 +556,16 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
             return;
         }
 
-        if (DispatcherQueue is { } dq && !dq.HasThreadAccess)
+        void Refresh()
         {
-            dq.TryEnqueue(() =>
-            {
-                if (!_isDisposed && IsLoaded)
-                {
-                    RequestCoalescedRebuild();
-                }
-            });
-            return;
+            if (_isDisposed || !IsLoaded) return;
+            _viewModel.ClearStaleAiFailure();
+            RequestCoalescedRebuild();
         }
-
-        RequestCoalescedRebuild();
+        if (DispatcherQueue is { } dq && !dq.HasThreadAccess)
+            dq.TryEnqueue(() => Refresh());
+        else
+            Refresh();
     }
 
     internal bool HasOpenFlyout => _renderer.HasOpenFlyout;

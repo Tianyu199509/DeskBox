@@ -67,7 +67,6 @@ public sealed partial class CustomWidgetStudioWindow : Window
     private readonly StudioComposerCardBuilder _composerBuilder;
     private readonly StudioStartGalleryView _startGallery;
     private readonly StudioPreviewFrameThemeRenderer _previewTheme;
-    private readonly StudioStageInspectorBar _stageInspector;
     private readonly StudioStageDialogsAndFlyouts _stageDialogs;
     private readonly StudioStageViewportController _stageViewport;
     private readonly StudioCoCreationChatPanel _chatPanel;
@@ -137,7 +136,6 @@ public sealed partial class CustomWidgetStudioWindow : Window
         _composerBuilder = new StudioComposerCardBuilder(this);
         _startGallery = new StudioStartGalleryView(this);
         _previewTheme = new StudioPreviewFrameThemeRenderer(this);
-        _stageInspector = new StudioStageInspectorBar(this);
         _stageDialogs = new StudioStageDialogsAndFlyouts(this);
         _stageViewport = new StudioStageViewportController(this);
         _chatPanel = new StudioCoCreationChatPanel(this);
@@ -211,7 +209,6 @@ public sealed partial class CustomWidgetStudioWindow : Window
     internal StudioComposerCardBuilder ComposerBuilder => _composerBuilder;
     internal StudioStartGalleryView StartGallery => _startGallery;
     internal StudioPreviewFrameThemeRenderer PreviewTheme => _previewTheme;
-    internal StudioStageInspectorBar StageInspector => _stageInspector;
     internal StudioStageDialogsAndFlyouts StageDialogs => _stageDialogs;
     internal StudioStageViewportController StageViewport => _stageViewport;
     internal StudioCoCreationChatPanel ChatPanel => _chatPanel;
@@ -302,6 +299,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
                     _session.RevisionIndex = _session.Revisions.Count - 1;
                 }
 
+                _session.RestoreRevisionPlan();
                 _session.ChatMessages.AddRange(loaded.ChatMessages);
                 _session.PendingRecoveryDraft = loaded.PendingDraft;
                 _session.WasReconciledExternalOnOpen = loaded.WasReconciledWithExternalEdit;
@@ -345,6 +343,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
 
     private void OnRemoteCatalogUpdated(object? sender, EventArgs e)
     {
+        _ = _hostBridge.NotifyCatalogChangedAsync();
         if (_isClosed)
         {
             return;
@@ -399,7 +398,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
 
     private void TryAutoLoadLatestAgentStageIntoPreview()
     {
-        if ((_session.IsInPlaceGenerating && _session.WaitingKind != WaitingKind.AgentMcp) || _session.IsI18nQueueRunning)
+        if (_session.IsWorkPlanRunning || (_session.IsInPlaceGenerating && _session.WaitingKind != WaitingKind.AgentMcp) || _session.IsI18nQueueRunning)
         {
             return;
         }
@@ -418,7 +417,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
             return;
         }
 
-        if (!_session.HasUnsavedWork)
+        if (!HasUnsavedWork)
         {
             _stageViewport.HideIncomingAgentStageBanner();
             LoadAgentStageIntoPreview(latest, forceLoadOverUnsaved: false);
@@ -435,7 +434,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
             return;
         }
 
-        if ((_session.IsInPlaceGenerating && _session.WaitingKind != WaitingKind.AgentMcp) || _session.IsI18nQueueRunning)
+        if (_session.IsWorkPlanRunning || (_session.IsInPlaceGenerating && _session.WaitingKind != WaitingKind.AgentMcp) || _session.IsI18nQueueRunning)
         {
             return;
         }
@@ -520,6 +519,9 @@ public sealed partial class CustomWidgetStudioWindow : Window
         }
         _session.PendingAgentStageManifest = _session.CurrentManifestJson;
         _session.PendingStageRevision = _session.Revisions.ElementAtOrDefault(_session.RevisionIndex)?.ManifestSha256;
+        if (_session.WorkPlan?.Active is {Reason:"awaiting_mcp"} &&
+            _session.WorkPlan.Active.Before!=_session.PendingStageRevision)
+            DispatcherQueue.TryEnqueue(()=>_ = _generation.ResumePendingWorkAsync(verifyOnly:true));
         UpdateWindowTitle();
         ShowPageMessage(
             InfoBarSeverity.Informational,
@@ -551,7 +553,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
             return;
         }
 
-        if (_session.Page != StudioPage.Start && _session.HasUnsavedWork && !await ConfirmDiscardCleanlyAsync())
+        if (_session.Page != StudioPage.Start && HasUnsavedWork && !await ConfirmDiscardCleanlyAsync())
         {
             return;
         }
@@ -660,7 +662,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
             return;
         }
 
-        if (_session.Page != StudioPage.Start && _session.HasUnsavedWork)
+        if (_session.Page != StudioPage.Start && HasUnsavedWork)
         {
             _ = OpenExternalManifestPreviewWithDiscardPromptAsync(
                 manifestJson,
@@ -755,7 +757,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
             return;
         }
 
-        if (_session.Page != StudioPage.Start && _session.HasUnsavedWork)
+        if (_session.Page != StudioPage.Start && HasUnsavedWork)
         {
             _ = InitializeForkFromWidgetWithDiscardPromptAsync(sourceWidgetId, initialIdea, autoStartGeneration);
             return;
@@ -1058,7 +1060,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
             string.IsNullOrWhiteSpace(widgetId) ? null : widgetId.Trim(),
             _session.TargetWidgetId,
             StringComparison.Ordinal);
-        if (_session.HasUnsavedWork || (sameTarget && string.IsNullOrWhiteSpace(initialIdea) && _session.Page != StudioPage.Start))
+        if (HasUnsavedWork || (sameTarget && string.IsNullOrWhiteSpace(initialIdea) && _session.Page != StudioPage.Start))
         {
             return;
         }
@@ -1094,8 +1096,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
     internal void RestoreFromDraftSnapshot(StudioDraftSnapshot draft)
     {
         bool hasRevisions = _session.RestoreDraftState(draft);
-        _apiDocsDrawerHandle?.RefreshPinnedState();
-        _composerBuilder.RefreshActiveComposerCapabilityChrome();
+        _composerBuilder.RefreshActiveComposerImagesChrome();
         if (hasRevisions || _session.ChatMessages.Count > 0)
         {
             _stageViewport.ShowPreviewPage(justLoaded: true);
@@ -1180,91 +1181,6 @@ public sealed partial class CustomWidgetStudioWindow : Window
         }
     }
 
-    internal void ApplyZeroTokenNodeEditInPlace(
-        string nodePath,
-        string? jsonProperty,
-        JsonNode? nextPropertyValue,
-        string? i18nKeyToUpdate = null,
-        string? i18nValue = null,
-        string? coalesceGroupKey = null,
-        string? changeSummary = null)
-    {
-        string? current = _session.CurrentManifestJson;
-        if (_session.IsAnyStudioJobRunning || string.IsNullOrWhiteSpace(current) || string.IsNullOrWhiteSpace(nodePath))
-        {
-            return;
-        }
-
-        CustomWidgetLocaleCatalog? prevLocales = _session.CurrentLocales;
-        CustomWidgetLocaleCatalog? nextLocales = prevLocales;
-        string updatedJson = current;
-
-        if (!string.IsNullOrWhiteSpace(i18nKeyToUpdate) && i18nValue is not null && prevLocales is { HasAnyLocale: true })
-        {
-            nextLocales = CustomWidgetManifestCompatibility.WithUpdatedLocaleKey(
-                prevLocales,
-                i18nKeyToUpdate!,
-                i18nValue,
-                _session.EffectivePreviewCultureName);
-        }
-
-        if (!string.IsNullOrWhiteSpace(jsonProperty))
-        {
-            try
-            {
-                if (StudioWorkspaceEngine.ParsePermissiveJsonNode(current) is not JsonObject rootObj ||
-                    !StudioManifestInspector.TryResolveJsonNodeByPath(rootObj, nodePath, out JsonObject? targetObj) ||
-                    targetObj is null)
-                {
-                    return;
-                }
-
-                if (nextPropertyValue is null)
-                {
-                    targetObj.Remove(jsonProperty);
-                }
-                else
-                {
-                    targetObj[jsonProperty] = nextPropertyValue;
-                }
-
-                using var ms = new MemoryStream();
-                using (var writer = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true }))
-                {
-                    rootObj.WriteTo(writer);
-                }
-                updatedJson = Encoding.UTF8.GetString(ms.ToArray());
-            }
-            catch (Exception ex)
-            {
-                _hostBridge.Log($"[CustomWidgetStudio] ApplyZeroTokenNodeEditInPlace failed: {ex.Message}");
-                return;
-            }
-        }
-
-        bool localesChanged = !string.Equals(
-            prevLocales?.ComputeSha256() ?? string.Empty,
-            nextLocales?.ComputeSha256() ?? string.Empty,
-            StringComparison.Ordinal);
-        if (string.Equals(updatedJson, current, StringComparison.Ordinal) && !localesChanged)
-        {
-            return;
-        }
-
-        _session.AddRevision(
-            updatedJson,
-            changeSummary ?? _loc.T("CustomWidget.Workshop.CoCreate.ManualQuickEdit"),
-            isAiChange: false,
-            source: "manual",
-            isCommitted: false,
-            markDirty: true,
-            locales: nextLocales,
-            hasExplicitLocales: true,
-            coalesceGroupKey: coalesceGroupKey);
-        _session.PersistActiveDraftIfDirty();
-        _stageViewport.ApplyLivePreviewUpdateInPlace();
-    }
-
     internal void RecordStudioCommitDiagnostic(
         string commitSource,
         string widgetId,
@@ -1314,6 +1230,10 @@ public sealed partial class CustomWidgetStudioWindow : Window
             measuredHeight: measuredH,
             cultureName: _session.EffectivePreviewCultureName,
             logicJs: _session.CurrentLogicJs);
+
+        if (report.Issues.Any(issue => issue.Code == "layout.duplicate_header") &&
+            StudioTitlePolicy.ApprovedInConversation(_session.ChatMessages))
+            report = report with { Issues = report.Issues.Where(issue => issue.Code != "layout.duplicate_header").ToArray() };
 
         // Studio-preview-only render-tree geometry verification (layout.render_overlap / layout.render_clipped).
         if (_isClosed || !DispatcherQueue.HasThreadAccess)
@@ -1411,10 +1331,8 @@ public sealed partial class CustomWidgetStudioWindow : Window
             _apiDocsDrawerHandle = CustomWidgetApiDocsDialogHelper.CreateReferenceView(
                 _loc,
                 initialCapabilityId,
-                _session.IsCapabilityPinned,
-                TogglePinnedCapability,
-                InsertTextIntoActiveComposer,
-                CloseApiDocsDrawer,
+                onInsertIntoPrompt: InsertTextIntoActiveComposer,
+                onRequestClose: CloseApiDocsDrawer,
                 isSideDrawerMode: true,
                 requestedTheme: RootGrid.ActualTheme);
             ApiDrawerBorder.Child = _apiDocsDrawerHandle.RootElement;
@@ -1423,10 +1341,6 @@ public sealed partial class CustomWidgetStudioWindow : Window
         {
             _apiDocsDrawerHandle.SelectCapability(initialCapabilityId);
         }
-        else
-        {
-            _apiDocsDrawerHandle.RefreshPinnedState();
-        }
 
         ApplyApiDrawerLayout(WorkspaceShellGrid.ActualWidth);
         if (!wasOpen)
@@ -1434,7 +1348,6 @@ public sealed partial class CustomWidgetStudioWindow : Window
             FluentMotionHelper.PlayEntranceSlideAndFade(ApiDrawerBorder, offsetX: 16f, offsetY: 0f, durationMs: 170);
         }
 
-        _composerBuilder.RefreshApiDocsToggleButtons();
     }
 
     private async void CloseApiDocsDrawer()
@@ -1453,7 +1366,6 @@ public sealed partial class CustomWidgetStudioWindow : Window
 
             _isApiDocsDrawerOpen = false;
             ApiDrawerOverlayScrim.Visibility = Visibility.Collapsed;
-            _composerBuilder.RefreshApiDocsToggleButtons();
 
             if (ApiDrawerBorder.Visibility == Visibility.Visible)
             {
@@ -1570,24 +1482,6 @@ public sealed partial class CustomWidgetStudioWindow : Window
         box.Focus(FocusState.Programmatic);
     }
 
-    internal void TogglePinnedCapability(string id)
-    {
-        if (_session.TogglePinnedCapability(id))
-        {
-            _composerBuilder.RefreshActiveComposerCapabilityChrome();
-            _apiDocsDrawerHandle?.RefreshPinnedState();
-        }
-    }
-
-    internal void ClearPinnedCapabilities()
-    {
-        if (_session.ClearPinnedCapabilities())
-        {
-            _composerBuilder.RefreshActiveComposerCapabilityChrome();
-            _apiDocsDrawerHandle?.RefreshPinnedState();
-        }
-    }
-
     internal void CancelWaiting()
     {
         _generation.CancelGeneration();
@@ -1600,21 +1494,13 @@ public sealed partial class CustomWidgetStudioWindow : Window
 
     internal void SetClipboardText(string text)
     {
-        _commitAndWorkspace.LastSelfCopiedText = text;
         try
         {
             var package = new DataPackage();
             package.SetText(text);
+            if (!Platform.ClipboardAccess.TryWrite(package)) return;
             DeskBoxClipboardWriteScope.MarkText(text);
-            Clipboard.SetContent(package);
-            try
-            {
-                Clipboard.Flush();
-            }
-            catch (Exception flushEx)
-            {
-                _hostBridge.Log($"[CustomWidgetStudio] Clipboard content was set but flush failed: {flushEx.Message}");
-            }
+            _commitAndWorkspace.LastSelfCopiedText = text;
         }
         catch (Exception ex)
         {
@@ -1658,7 +1544,6 @@ public sealed partial class CustomWidgetStudioWindow : Window
         _commitAndWorkspace.DisposeCodeToolWatcher();
         _stageViewport.DisposePreview();
         _startGallery.DisposeTemplatePreviews();
-        _apiDocsDrawerHandle?.RefreshPinnedState();
         if (_channelOnboarding.IsOnboardingActive)
         {
             _channelOnboarding.CloseOnboardingOverlay();
@@ -1667,7 +1552,6 @@ public sealed partial class CustomWidgetStudioWindow : Window
         _channelOnboarding.ResetUiDelegates();
         _chatPanel.LastRenderedChatMessageCount = 0;
         _composerBuilder.ResetUiDelegates();
-        _stageInspector.ClearPreviewElementRefs();
         _chatPanel.ClearPreviewElementRefs();
         _chatPanel.ResetRenderState();
         _session.ResetState();
@@ -1725,7 +1609,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
                 string.IsNullOrWhiteSpace(_session.TargetWidgetName) ? _loc.T("CustomWidget.Title") : _session.TargetWidgetName)
             : _loc.T("CustomWidget.Workshop.Title");
         Title = title;
-        TitleTextBlock.Text = title;
+        TitleTextBlock.Text = _loc.T("CustomWidget.Workshop.Title");
     }
 
     private async Task<DiscardDecision> AskDiscardOrSaveDraftAsync()
@@ -1939,7 +1823,7 @@ public sealed partial class CustomWidgetStudioWindow : Window
             return;
         }
 
-        if (_session.IsInPlaceGenerating)
+        if (_session.IsGenerationRunning)
         {
             e.Handled = true;
             CancelWaiting();
@@ -1954,27 +1838,10 @@ public sealed partial class CustomWidgetStudioWindow : Window
             return;
         }
 
-        if (_session.SelectedTargetNode is not null)
+        if (_session.SelectedTargetNode is not null || _session.IsInspectorModeEnabled)
         {
             e.Handled = true;
-            _session.SelectedTargetNode = null;
-            if (_stageViewport.PreviewContent is not null)
-            {
-                _stageViewport.PreviewContent.SelectedNodePath = null;
-            }
-            _chatPanel.RefreshTargetNodePillChrome();
-            return;
-        }
-
-        if (_session.IsInspectorModeEnabled)
-        {
-            e.Handled = true;
-            _session.IsInspectorModeEnabled = false;
-            if (_stageViewport.PreviewContent is not null)
-            {
-                _stageViewport.PreviewContent.IsNodeSelectionEnabled = false;
-            }
-            _stageViewport.RefreshStageToolbarChrome();
+            _stageViewport.SetInspectorMode(false);
         }
     }
 
@@ -2040,6 +1907,11 @@ public sealed partial class CustomWidgetStudioWindow : Window
         bool isDark = StudioUiPrimitives.GetStudioExplicitTheme(this) == ElementTheme.Dark;
         bool isHighContrast = WindowsCompatibilityService.IsHighContrast;
         Win32Helper.SetWindowTheme(_hWnd, isDark);
+        // Neutral working surface, with the system backdrop visible through the title bar.
+        ContentLayer.Background = isHighContrast
+            ? new SolidColorBrush(WindowsCompatibilityService.ResolveHighContrastBackgroundColor(isDark))
+            : new SolidColorBrush(isDark ? Windows.UI.Color.FromArgb(244, 32, 32, 32)
+                : Windows.UI.Color.FromArgb(244, 247, 247, 247));
         if (_usesSolidWindowBackdrop)
         {
             RootGrid.Background = new SolidColorBrush(isHighContrast
@@ -2223,7 +2095,6 @@ public sealed partial class CustomWidgetStudioWindow : Window
         _composerBuilder.ResetUiDelegates();
         _startGallery.Dispose();
         _previewTheme.Dispose();
-        _stageInspector.ClearPreviewElementRefs();
         _stageViewport.Dispose();
         _chatPanel.Dispose();
         _generation.Dispose();
@@ -2298,6 +2169,9 @@ public sealed partial class CustomWidgetStudioWindow : Window
         UIntPtr subclassId,
         UIntPtr refData)
     {
+        if (DeskBox.Services.DisplayAreaWatcherService.IsEnvironmentSettingChange(message, lParam))
+            DeskBox.Services.ProcessEnvironmentSyncService.ScheduleRefreshFromSettingChange();
+
         if (message == Win32Helper.WM_DROPFILES)
         {
             IReadOnlyList<string> rawPaths = Win32Helper.GetDroppedFilePathsAndScreenPoint(

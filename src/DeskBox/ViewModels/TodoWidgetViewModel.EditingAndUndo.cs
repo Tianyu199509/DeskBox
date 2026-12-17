@@ -515,6 +515,8 @@ public sealed partial class TodoWidgetViewModel
                 item.Recurrence = new TodoRecurrence
                 {
                     Mode = item.Recurrence.Mode,
+                    IntervalDays = item.Recurrence.IntervalDays,
+                    WeekdayMask = item.Recurrence.WeekdayMask,
                     AnchorDueDate = nextDueDate
                 };
             }
@@ -675,6 +677,9 @@ public sealed partial class TodoWidgetViewModel
             }
         }
 
+        foreach (var entries in AssistantUndo.Snapshots)
+            foreach (var copy in entries) AddAttachmentPaths(copy.Attachments);
+
         foreach (TodoItemViewModel liveItem in Items)
         {
             AddAttachmentPaths(liveItem.Item.Attachments);
@@ -718,11 +723,22 @@ public sealed partial class TodoWidgetViewModel
         _tombstones.Add(item.Item);
     }
 
-    public async Task<bool> AddExternalItemAsync(
+    public Task<bool> AddExternalItemAsync(
         string title,
         DateTimeOffset? dueDate,
         TodoPriority priority,
-        string? explicitItemId = null)
+        string? explicitItemId = null,
+        string? externalSource = null,
+        string? externalId = null,
+        bool completed = false) =>
+        AddExternalCoreAsync(title, dueDate, priority, explicitItemId, externalSource, externalId, completed, null);
+
+    internal Task<bool> AddScheduledItemAsync(Helpers.TodoSchedule schedule, string itemId) =>
+        AddExternalCoreAsync(schedule.Title, null, TodoPriority.Normal, itemId, null, null, false, schedule);
+
+    private async Task<bool> AddExternalCoreAsync(
+        string title, DateTimeOffset? dueDate, TodoPriority priority, string? explicitItemId,
+        string? externalSource, string? externalId, bool completed, Helpers.TodoSchedule? schedule)
     {
         string normalizedText = NormalizeText(title);
         if (string.IsNullOrWhiteSpace(normalizedText))
@@ -742,6 +758,10 @@ public sealed partial class TodoWidgetViewModel
         var item = new TodoItem
         {
             Id = string.IsNullOrWhiteSpace(explicitItemId) ? Guid.NewGuid().ToString("N") : explicitItemId,
+            ExternalSource = externalSource,
+            ExternalId = externalId,
+            IsCompleted = completed,
+            CompletedAt = completed ? now : null,
             Text = normalizedText,
             IsImportant = isImportant,
             ColorMarker = colorMarker,
@@ -752,6 +772,7 @@ public sealed partial class TodoWidgetViewModel
             DeviceId = DeviceIdentity.Id,
             SortOrder = 0
         };
+        schedule?.ApplyTo(item);
         TodoItemViewModel viewModel = CreateItemViewModel(item);
         if (string.Equals(effectivePosition, SettingsService.TodoNewTaskPositionBottom, StringComparison.Ordinal))
         {
@@ -833,7 +854,9 @@ public sealed partial class TodoWidgetViewModel
         return true;
     }
 
-    public async Task<bool> RemoveExternalItemAsync(string itemId)
+    public Task<bool> RemoveExternalItemAsync(string itemId) => RemoveExternalItemAsync(itemId, null);
+
+    private async Task<bool> RemoveExternalItemAsync(string itemId, List<TodoItem>? undo)
     {
         TodoItemViewModel? item = FindLiveItemByIdCaseInsensitive(itemId);
         if (item is null)
@@ -872,6 +895,7 @@ public sealed partial class TodoWidgetViewModel
         RefreshVisibleItems();
         RefreshCountProperties();
         await SaveAsync();
+        if (undo is not null) AssistantUndo.Keep(item.Id, item.Item.UpdatedAt, undo);
         await ReclaimUnreferencedAttachmentsAsync();
         return true;
     }
@@ -978,7 +1002,8 @@ public sealed partial class TodoWidgetViewModel
         string? title,
         DateTimeOffset? dueDate,
         bool updateDueDate,
-        TodoPriority? priority)
+        TodoPriority? priority,
+        bool? completed = null)
     {
         TodoItemViewModel? item = FindLiveItemByIdCaseInsensitive(itemId);
         if (item is null)
@@ -987,7 +1012,7 @@ public sealed partial class TodoWidgetViewModel
         }
 
         string? normalizedText = string.IsNullOrWhiteSpace(title) ? null : NormalizeText(title);
-        if (normalizedText is null && !updateDueDate && priority is null)
+        if (normalizedText is null && !updateDueDate && priority is null && !completed.HasValue)
         {
             return false;
         }
@@ -1004,6 +1029,8 @@ public sealed partial class TodoWidgetViewModel
                 ? TodoWidgetStore.NormalizeAllDayDueDate(dueDate.Value)
                 : null;
             item.HasDueTime = false;
+            item.Item.ReminderLastNotifiedAt = null;
+            item.Item.ReminderDismissedForDueDate = null;
             item.SnoozedUntil = null;
             item.Item.SnoozeLastNotifiedAt = null;
         }
@@ -1022,6 +1049,11 @@ public sealed partial class TodoWidgetViewModel
             }
         }
 
+        // Use the same recurrence and deferred occurrence handling, with a single save.
+        if (completed.HasValue && item.IsCompleted != completed.Value)
+        {
+            return await ToggleExternalItemAsync(itemId);
+        }
         item.UpdatedAt = now;
         item.Item.DeviceId = DeviceIdentity.Id;
         item.RefreshDateDependentProperties();

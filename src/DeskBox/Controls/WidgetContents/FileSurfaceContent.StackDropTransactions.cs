@@ -79,16 +79,6 @@ public sealed partial class FileSurfaceContent
     private bool CommitSameStackReorderTransaction(Func<bool> applyReorder) =>
         CommitLayoutUndoTransaction(applyReorder);
 
-    private bool CommitDetachStackItemsTransaction(
-        string sourceStackKey,
-        WidgetItem[] detachItems,
-        int detachInsertionIndex) =>
-        CommitLayoutUndoTransaction(() =>
-            DetachStackItemsToSurfaceIndex(
-                sourceStackKey,
-                detachItems,
-                detachInsertionIndex));
-
     private void NotifyHostWidgetShellDropCompleted()
     {
         for (DependencyObject? current = VisualTreeHelper.GetParent(this);

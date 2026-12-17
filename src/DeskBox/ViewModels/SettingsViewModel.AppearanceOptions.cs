@@ -37,6 +37,8 @@ public partial class SettingsViewModel
     // shell because it reaches the host's widget manager.
     private void OnInteractionLayerModeUserChanged()
     {
+        OnPropertyChanged(nameof(AutoStartStatusText));
+        OnPropertyChanged(nameof(AutoStartStatusVisibility));
         _widgetActions.RefreshVisibleWidgetDesktopLayers("settings-layer-mode");
     }
 

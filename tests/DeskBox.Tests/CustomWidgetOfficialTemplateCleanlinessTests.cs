@@ -707,8 +707,8 @@ public sealed class CustomWidgetOfficialTemplateCleanlinessTests
     {
         var promptBlocks = new (string Label, string Content)[]
         {
-            ("ArchetypeCatalog(zh)", CustomWidgetArchetypeCatalog.SelectPromptBlueprintBlock(null, "新建组件", isChinese: true)),
-            ("ArchetypeCatalog(en)", CustomWidgetArchetypeCatalog.SelectPromptBlueprintBlock(null, "Create widget", isChinese: false)),
+            ("ArchetypeCatalog(zh)", CustomWidgetArchetypeCatalog.SelectPromptBlueprintBlock(null, "课程表", isChinese: true)),
+            ("ArchetypeCatalog(en)", CustomWidgetArchetypeCatalog.SelectPromptBlueprintBlock(null, "timetable", isChinese: false)),
             ("CapabilityRegistry.Tier0(zh,host)", CustomWidgetCapabilityRegistry.BuildTier0DirectoryPromptBlock(isChinese: true, includeHostStyleRules: true)),
             ("CapabilityRegistry.Tier0(zh,plain)", CustomWidgetCapabilityRegistry.BuildTier0DirectoryPromptBlock(isChinese: true, includeHostStyleRules: false)),
             ("CapabilityRegistry.Tier0(en,host)", CustomWidgetCapabilityRegistry.BuildTier0DirectoryPromptBlock(isChinese: false, includeHostStyleRules: true)),
@@ -751,7 +751,7 @@ public sealed class CustomWidgetOfficialTemplateCleanlinessTests
     }
 
     [Fact]
-    public void AllFourteenOfficialTemplates_ValidateCleanlyWithDryRunAndNeverExportDeadOnSettingsChangedHook()
+    public void AllOfficialTemplates_ValidateCleanlyWithDryRunAndNeverExportDeadOnSettingsChangedHook()
     {
         Assert.Equal(14, CustomWidgetTemplates.BuiltInTemplateIds.Count);
         foreach (string id in CustomWidgetTemplates.BuiltInTemplateIds)

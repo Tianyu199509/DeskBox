@@ -76,6 +76,7 @@ public abstract partial class WidgetWindowBase : Window
     protected bool HasMovedTitleBarDrag;
     private readonly WidgetResizeGesture _resizeGesture = new();
     protected bool IsResizing => _resizeGesture.IsActive;
+    internal bool IsDesktopLayerRepairBlocked => IsClosing || IsDragging || IsResizing;
     protected bool IsApplyingBounds;
     protected string ResizeDirection = string.Empty;
     protected Win32Helper.POINT InitialPointerPt;
@@ -154,6 +155,8 @@ public abstract partial class WidgetWindowBase : Window
 
     /// <summary>The opacity value (0–1) used for backdrop tinting.</summary>
     protected abstract double WidgetOpacity { get; }
+
+    protected abstract bool IsWidgetVisible { get; }
 
     protected virtual bool IsWindowVisibleForBackdrop => true;
 

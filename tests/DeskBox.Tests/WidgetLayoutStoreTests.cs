@@ -127,6 +127,60 @@ public sealed class WidgetLayoutStoreTests : IDisposable
     // ── Store behavior ─────────────────────────────────────────────────
 
     [Fact]
+    public async Task ReEnumeratedMonitor_UpgradesFiveWidgetLayoutAndPersistsBindingsAcrossRestart()
+    {
+        const string previous = @"\\?\DISPLAY#TCL2702#old-port#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}";
+        const string current = @"\\?\DISPLAY#TCL2702#new-port#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}";
+        const string oldKey = "v4-000000000000000000000001";
+        var layout = new WidgetLayoutSettingsSlice { ActiveWidgetTopologyKey = oldKey };
+        var monitor = new WidgetTopologyMonitorProfile
+        {
+            StableId = previous, DeviceName = @"\\.\DISPLAY1", IsPrimary = true,
+            MonitorWidth = 3840, MonitorHeight = 2160, WorkAreaWidth = 3840, WorkAreaHeight = 2052,
+            DpiScale = 2.25
+        };
+        layout.WidgetTopologyLayouts[oldKey] = new() { Monitors = [monitor] };
+        for (int i = 0; i < 5; i++)
+        {
+            layout.Widgets.Add(new WidgetConfig
+            {
+                Id = $"widget-{i}", X = 90 + i * 720, Y = 90, Width = 250 + i, Height = 300 + i,
+                BoundsCoordinateVersion = WidgetConfig.CurrentBoundsCoordinateVersion,
+                PositionMonitorStableId = previous, PositionAnchor = WidgetPositionAnchors.LeftTop,
+                PositionMarginX = 40 + i * 320, PositionMarginY = 40,
+                ScreenBindingMode = WidgetScreenBindingMode.Pinned, BoundScreenId = previous,
+                LastUserPlacementTopologyKey = oldKey
+            });
+        }
+
+        var store = new WidgetLayoutStore(LayoutPath);
+        await store.LoadAsync(layout);
+        var settings = new AppSettings();
+        settings.WidgetLayout.CopyFrom((await store.LoadAsync(new())).Data);
+        monitor.StableId = current;
+        monitor.HardwareId = "verified-serial";
+        var snapshot = WidgetTopologyLayoutService.CreateSnapshotForTest(monitor);
+        var service = new WidgetTopologyLayoutService();
+        Assert.True(service.Activate(settings, snapshot));
+        Assert.True(await store.SaveCheckedAsync(WriterFor(settings.WidgetLayout)));
+
+        var restored = new AppSettings();
+        restored.WidgetLayout.CopyFrom((await new WidgetLayoutStore(LayoutPath).LoadAsync(new())).Data);
+        new WidgetTopologyLayoutService().Activate(restored, snapshot);
+        Assert.Equal(snapshot.Key, Assert.Single(restored.WidgetTopologyLayouts).Key);
+        Assert.Equal("verified-serial", restored.WidgetTopologyLayouts[snapshot.Key].Monitors.Single().HardwareId);
+        Assert.Equal(5, restored.Widgets.Count);
+        for (int i = 0; i < 5; i++)
+        {
+            var widget = restored.Widgets[i];
+            Assert.Equal((90d + i * 720, 90d, 250d + i, 300d + i), (widget.X, widget.Y, widget.Width, widget.Height));
+            Assert.Equal(current, widget.BoundScreenId);
+            Assert.Equal(current, widget.PositionMonitorStableId);
+            Assert.Equal(snapshot.Key, widget.LastUserPlacementTopologyKey);
+        }
+    }
+
+    [Fact]
     public async Task LoadAsync_AdoptsSeed_WritesFile_ThenAuthoritative()
     {
         var store = new WidgetLayoutStore(LayoutPath);

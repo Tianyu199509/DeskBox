@@ -108,6 +108,7 @@ public sealed partial class QuickCapturePopoutWindow : Window
         _isQuickJotMode = _itemId is null;
         _previousForegroundHwnd = previousForegroundHwnd;
         _quickCaptureService = quickCaptureService;
+        _quickCaptureService.TrackEditor(this, () => !_isClosed && _isEditing ? _itemId : null);
         _settingsService = settingsService;
         _themeService = themeService;
         _localizationService = localizationService;
@@ -829,10 +830,10 @@ public sealed partial class QuickCapturePopoutWindow : Window
         try
         {
             var pkg = new DataPackage();
-            DeskBoxClipboardWriteScope.MarkWrite(text: text);
             pkg.SetText(text);
-            Clipboard.SetContent(pkg);
-            Clipboard.Flush();
+            if (!await Platform.ClipboardAccess.TryWriteAsync(pkg)) return;
+            DeskBoxClipboardWriteScope.MarkWrite(text: text);
+            if (_isClosed) return;
         }
         catch (Exception ex)
         {

@@ -174,7 +174,7 @@ public sealed partial class TodoWidgetContent
         try
         {
             if (ViewModel.SelectedDetailItem is { } selected &&
-                (ViewModel.IsCreatingDetailItem || ViewModel.VisibleItems.Contains(selected)))
+                (ViewModel.DetailSchedule is { Creating: true } || ViewModel.VisibleItems.Contains(selected)))
             {
                 return;
             }

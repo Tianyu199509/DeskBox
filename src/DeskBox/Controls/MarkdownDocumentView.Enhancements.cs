@@ -104,10 +104,10 @@ public sealed partial class MarkdownDocumentView
     {
         try
         {
-            DeskBoxClipboardWriteScope.MarkText(rawCode);
             var pkg = new DataPackage();
             pkg.SetText(rawCode);
-            Clipboard.SetContent(pkg);
+            if (!Platform.ClipboardAccess.TryWrite(pkg, flush: false)) return;
+            DeskBoxClipboardWriteScope.MarkText(rawCode);
 
             icon.Glyph = "\uE73E";
             _ = ResetCopyIconGlyphAsync(icon);

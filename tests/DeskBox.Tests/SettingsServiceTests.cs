@@ -24,6 +24,67 @@ public sealed class SettingsServiceTests : IDisposable
         _settingsRoot = Directory.CreateDirectory(Path.Combine(_tempRoot, "settings")).FullName;
     }
 
+    [Theory]
+    [InlineData("Up")]
+    [InlineData("Down")]
+    [InlineData("Auto")]
+    public async Task CapsuleDirectionOnly_IsListedAndCanBeResetAfterReopen(string direction)
+    {
+        var service = new SettingsService(_settingsRoot);
+        await service.LoadAsync();
+        var widget = new WidgetConfig { Id = "one", Name = "One", WidgetKind = WidgetKind.Todo };
+        WidgetCompactExpansionDirectionPolicy.SetOverride(widget, direction);
+        service.Settings.Widgets.Add(widget);
+        await service.SaveAsync();
+
+        var reopened = new SettingsService(_settingsRoot);
+        await reopened.LoadAsync();
+        var state = Assert.Single(CapsuleOverrideState.Enumerate(reopened.Settings));
+        Assert.Equal("Settings.Capsule.ExpansionDirection." + direction, state.DirectionLabelKey);
+        var reset = new CapsuleOverrideReset(CapsuleOverrideResetScope.WidgetAndGroup, state.Widget.Id);
+        Assert.True(CapsuleOverrideResetter.Run(reopened.Settings, reset));
+        Assert.False(CapsuleOverrideResetter.Run(reopened.Settings, reset));
+        await reopened.SaveAsync();
+
+        var final = new SettingsService(_settingsRoot);
+        await final.LoadAsync();
+        Assert.Contains(final.Settings.Widgets, w => w.Id == state.Widget.Id);
+        Assert.Empty(CapsuleOverrideState.Enumerate(final.Settings));
+    }
+
+    [Fact]
+    public void GroupOnlyOverrides_ShowOnMembersAndRespectPartialResets()
+    {
+        var other = new WidgetConfig { Id = "other" };
+        WidgetCompactExpansionDirectionPolicy.SetOverride(other, "Down");
+        var settings = new AppSettings
+        {
+            Widgets = [new() { Id = "a" }, new() { Id = "b" }, other],
+            WidgetGroups = [new() { MemberIds = ["a", "b"], CollapseBehavior = "Smart",
+                CompactExpansionDirection = "Up", CompactWidth = 180, CompactPlacement = new() }]
+        };
+        var states = CapsuleOverrideState.Enumerate(settings).ToArray();
+        Assert.Equal(3, states.Length);
+        Assert.All(states.Take(2), state =>
+        {
+            Assert.Equal("Settings.Capsule.ExpansionDirection.Up", state.DirectionLabelKey);
+            Assert.Equal(WidgetCollapseBehavior.Smart, state.Behavior);
+            Assert.Equal(180d, state.Width);
+            Assert.True(state.HasPlacement);
+        });
+        Assert.True(CapsuleOverrideResetter.Run(settings, new(CapsuleOverrideResetScope.WidthsOnly)));
+        Assert.True(CapsuleOverrideResetter.Run(settings, new(CapsuleOverrideResetScope.BehaviorOnly)));
+        var member = CapsuleOverrideState.Enumerate(settings).First();
+        Assert.Null(member.Width);
+        Assert.Equal(WidgetCollapseBehavior.System, member.Behavior);
+        Assert.True(member.HasPlacement);
+        Assert.NotNull(member.DirectionLabelKey);
+        Assert.True(CapsuleOverrideResetter.Run(settings, new(CapsuleOverrideResetScope.WidgetAndGroup, "b")));
+        Assert.Same(other, Assert.Single(CapsuleOverrideState.Enumerate(settings)).Widget);
+        Assert.True(CapsuleOverrideResetter.Run(settings, new(CapsuleOverrideResetScope.All)));
+        Assert.Empty(CapsuleOverrideState.Enumerate(settings));
+    }
+
     [Fact]
     public async Task LoadAsync_MissingSettingsKeepsInitialFileWidgetSetupPending()
     {
@@ -1912,6 +1973,8 @@ public sealed class SettingsServiceTests : IDisposable
 
     private static object? CreateNonDefaultSettingValue(Type type, object? defaultValue)
     {
+        if (type == typeof(DeskBox.Contracts.FileIconProfile))
+            return DeskBox.Contracts.FileIconProfile.FromPreset(DeskBox.Contracts.LayoutDensityKinds.DesktopMedium);
         if (Nullable.GetUnderlyingType(type) is { IsEnum: true } enumType)
             return Enum.GetValues(enumType).Cast<object>().First(value => !Equals(value, defaultValue));
         if (type == typeof(string))

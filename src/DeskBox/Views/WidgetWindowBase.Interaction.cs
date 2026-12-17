@@ -67,6 +67,8 @@ public abstract partial class WidgetWindowBase
         StartTopMostSafetyTimer();
     }
 
+    internal void EmphasizeNewPlacement() => WidgetShellControl.PlayLayerRaiseMicroImpulse();
+
     public void RaiseTemporarilyFromManager()
     {
         if (!Visible || IsClosing)
@@ -748,6 +750,9 @@ public abstract partial class WidgetWindowBase
         {
             _interactiveResizeMinimumSize = ApplyExpandedCapsuleFloor(_interactiveResizeMinimumSize);
         }
+        _gridResize = !_resizeStartedInCompactBoundsState && SettingsService.Settings.WidgetShell.FileGridSnapEnabled
+            ? CaptureFileGrid(initialBounds) : null;
+        _gridLatch = default;
         BeginInteractiveResizePerformanceSession();
         SimplifyBackdropForInteraction();
         App.Current.ResizeGuideOverlay.BeginResize(HWnd, RootElement);
@@ -768,6 +773,12 @@ public abstract partial class WidgetWindowBase
         }
         e.Handled = true;
     }
+
+    private FileGridResize? _gridResize;
+    private FileGridLatch _gridLatch;
+    private RectInt32? _gridWorkArea;
+    private protected virtual FileGridResize? CaptureFileGrid(RectInt32 bounds) => null;
+    private protected virtual void ShowGridSize((double Columns, double Rows)? size) { }
 
     private RectInt32 ResolveInteractiveResizeBounds(PointInt32 currentPt)
     {
@@ -806,6 +817,20 @@ public abstract partial class WidgetWindowBase
             return compactSnapped;
         }
 
+        var overlay = App.Current.ResizeGuideOverlay;
+        if (_gridResize is { } captured)
+        {
+            var display = overlay.ResizeDisplay(currentPt);
+            if (!_gridWorkArea.Equals(display.WorkArea) || Math.Abs(display.Scale - captured.Scale) > .0001)
+            {
+                _gridLatch = default;
+                _gridWorkArea = display.WorkArea;
+                _gridResize = captured.AtScale(display.Scale);
+                if (display.WorkArea is { } area)
+                    _interactiveResizeMinimumSize = ApplyExpandedCapsuleFloor(
+                        GetPhysicalMinimumWindowSize(area.X, area.Y, area.Width, area.Height));
+            }
+        }
         SizeInt32 minSize = _interactiveResizeMinimumSize;
 
         if (ResizeDirection.Contains("Right"))
@@ -831,7 +856,17 @@ public abstract partial class WidgetWindowBase
         }
 
         var proposed = new RectInt32(newX, newY, newWidth, newHeight);
-        var snapped = App.Current.ResizeGuideOverlay.UpdateGuidesAndSnap(proposed, ResizeDirection);
+        bool bypass = _gridResize.HasValue && Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Menu);
+        var snapped = overlay.UpdateGuidesAndSnap(proposed, ResizeDirection, minimumWidth: minSize.Width,
+            minimumHeight: minSize.Height, bypass: bypass);
+        if (_gridResize is { } grid)
+        {
+            if (bypass) _gridLatch = default;
+            else
+                snapped = grid.Snap(snapped, ResizeDirection, minSize.Width, minSize.Height,
+                    overlay.ResizeXMatched || deltaX == 0, overlay.ResizeYMatched || deltaY == 0, _gridWorkArea, ref _gridLatch);
+            ShowGridSize(bypass ? null : grid.Measure(snapped));
+        }
         return AnchorExpandedResizeBounds(snapped);
     }
 
@@ -840,12 +875,17 @@ public abstract partial class WidgetWindowBase
         _resizeGesture.Finish(
             () =>
             {
+                // Commit the displayed geometry. Never run a second rounding policy on release.
                 FlushPendingInteractiveResizeBounds();
                 return GetActualWindowBounds();
             },
             PersistCompletedWidgetResize,
             () =>
             {
+                if (_gridResize.HasValue) ShowGridSize(null);
+                _gridLatch = default;
+                _gridResize = null;
+                _gridWorkArea = null;
                 _resizeStartedInCompactBoundsState = false;
                 _deferInteractiveResizeConfigUpdates = false;
                 try

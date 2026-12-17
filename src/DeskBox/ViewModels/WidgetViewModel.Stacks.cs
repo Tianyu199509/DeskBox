@@ -2729,7 +2729,7 @@ public partial class WidgetViewModel
         }
 
         IReadOnlyList<WidgetStackGroup> automaticGroups =
-            FileStacksEnabled && _settingsService.Settings.FileStackAutoStacking
+            FileStacksEnabled && AutoStacking
             ? WidgetStackGroupingService.Group(
                 Items,
                 FileStackGroupBy,

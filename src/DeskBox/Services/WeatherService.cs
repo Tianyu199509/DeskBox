@@ -38,16 +38,18 @@ public sealed class WeatherService : IDisposable
     };
 
     private readonly WeatherCacheStore _cacheStore;
-    private readonly object _cacheLoadSync = new();
-    private Task<WeatherCacheState>? _cacheLoadTask;
-    private WeatherData? _cachedData;
-    private DateTimeOffset _cacheTimestamp;
-    private string _cacheLocationKey = string.Empty;
-    private string _cacheSourceKey = string.Empty;
+    private readonly Func<string, double, double, CancellationToken, Task<WeatherData?>> _fetch =
+        FetchFromSourceAsync;
     private bool _isDisposed;
 #if DESKBOX_NATIVE_AOT
     private readonly Func<double, double, string, WeatherData>? _aotWeatherDataFactory;
 #endif
+
+    internal WeatherService(WeatherCacheStore cacheStore,
+        Func<string, double, double, CancellationToken, Task<WeatherData?>> fetch) : this(cacheStore)
+    {
+        _fetch = fetch;
+    }
 
     public WeatherService()
         : this(WeatherCacheStore.Current)
@@ -84,11 +86,7 @@ public sealed class WeatherService : IDisposable
 
         try
         {
-            string apiLanguage = NormalizeGeocodingLanguage(language);
-            string url = $"{GeocodingBaseUrl}?name={Uri.EscapeDataString(query)}&count=10&language={apiLanguage}&format=json";
-            await using Stream stream = await s_httpClient.GetStreamAsync(url, cancellationToken).ConfigureAwait(false);
-            var result = await DeserializeGeocodingResponseAsync(stream, cancellationToken).ConfigureAwait(false);
-            return result?.Results ?? [];
+            return await SearchCityCheckedAsync(query, language, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -96,9 +94,19 @@ public sealed class WeatherService : IDisposable
         }
         catch (Exception ex)
         {
-            App.Log($"[WeatherService] SearchCityAsync failed: {ex.Message}");
+            App.Log($"[WeatherService] SearchCityAsync failed: {ex.GetType().Name}");
             return [];
         }
+    }
+
+    internal async Task<List<WeatherGeocodingItem>> SearchCityCheckedAsync(
+        string query, string language, CancellationToken cancellationToken)
+    {
+        string apiLanguage = NormalizeGeocodingLanguage(language);
+        string url = $"{GeocodingBaseUrl}?name={Uri.EscapeDataString(query)}&count=10&language={apiLanguage}&format=json";
+        await using Stream stream = await s_httpClient.GetStreamAsync(url, cancellationToken).ConfigureAwait(false);
+        var result = await DeserializeGeocodingResponseAsync(stream, cancellationToken).ConfigureAwait(false);
+        return result?.Results ?? [];
     }
 
     /// <summary>
@@ -138,89 +146,59 @@ public sealed class WeatherService : IDisposable
             throw new ObjectDisposedException(nameof(WeatherService));
         }
 
-        await LoadCacheStateAsync();
         cancellationToken.ThrowIfCancellationRequested();
-
-        string cacheKey = GetLocationKey(latitude, longitude);
-        string sourceKey = dataSource ?? GetCurrentDataSource();
-        TimeSpan effectiveCacheDuration = cacheDuration.GetValueOrDefault(DefaultCacheDuration);
-        if (effectiveCacheDuration < TimeSpan.Zero)
+        string source = dataSource ?? GetCurrentDataSource();
+        var ttl = cacheDuration ?? DefaultCacheDuration;
+        var state = await LoadCacheStateAsync().ConfigureAwait(false);
+        var cached = state.Find(source, latitude, longitude);
+        if (!forceRefresh && cached is not null && !cached.NeedsRefresh(DateTimeOffset.UtcNow, ttl))
         {
-            effectiveCacheDuration = TimeSpan.Zero;
+            return cached.Snapshot(locationName, stale: false);
         }
 
-        if (!forceRefresh &&
-            _cachedData is not null &&
-            string.Equals(_cacheLocationKey, cacheKey, StringComparison.Ordinal) &&
-            string.Equals(_cacheSourceKey, sourceKey, StringComparison.Ordinal) &&
-            DateTimeOffset.UtcNow - _cacheTimestamp < effectiveCacheDuration)
-        {
-            _cachedData.LocationName = locationName;
-            return _cachedData;
-        }
+        cancellationToken.ThrowIfCancellationRequested();
+        var entry = await _cacheStore.FetchOnceAsync(WeatherCacheStore.Key(source, latitude, longitude),
+            () => FetchForecastAsync(source, latitude, longitude, locationName, cached), cancellationToken)
+            .ConfigureAwait(false);
+        return entry?.Snapshot(locationName, stale: false) ?? cached?.Snapshot(locationName, stale: true);
+    }
 
-        // Try preferred source first, then fallback. Requests stay asynchronous
-        // and each source has a six-second ceiling so an unreachable network
-        // cannot hold a refresh cycle for the old 16-second weather budget.
+    private async Task<WeatherCachedForecast?> FetchForecastAsync(string source, double latitude,
+        double longitude, string locationName, WeatherCachedForecast? previous)
+    {
         var stopwatch = Stopwatch.StartNew();
-        string actualSource = sourceKey;
-        WeatherData? data = await FetchFromSourceAsync(
-            sourceKey,
-            latitude,
-            longitude,
-            cancellationToken);
-        if (data is null)
+        var primary = await _fetch(source, latitude, longitude, CancellationToken.None).ConfigureAwait(false);
+        string alternateName = source == SettingsService.WeatherDataSourceMsn
+            ? SettingsService.WeatherDataSourceOpenMeteo : SettingsService.WeatherDataSourceMsn;
+        WeatherData? alternate = null;
+        WeatherForecastQuality.IncludeCurrentHour(primary, DateTimeOffset.UtcNow);
+        if (WeatherForecastQuality.NeedsSupplement(primary, DateTimeOffset.UtcNow))
         {
-            string fallbackSource = sourceKey == SettingsService.WeatherDataSourceMsn
-                ? SettingsService.WeatherDataSourceOpenMeteo
-                : SettingsService.WeatherDataSourceMsn;
-            App.Log($"[WeatherService] Primary source '{sourceKey}' failed, trying fallback '{fallbackSource}'");
-            actualSource = fallbackSource;
-            data = await FetchFromSourceAsync(
-                fallbackSource,
-                latitude,
-                longitude,
-                cancellationToken);
-            if (data is not null)
-            {
-                data.IsFallback = true;
-            }
+            alternate = await _fetch(alternateName, latitude, longitude, CancellationToken.None).ConfigureAwait(false);
+            WeatherForecastQuality.IncludeCurrentHour(alternate, DateTimeOffset.UtcNow);
+        }
+        var now = DateTimeOffset.UtcNow;
+        bool primaryValid = WeatherForecastQuality.HasObservation(primary);
+        var data = WeatherForecastQuality.Combine(primary, alternate, alternateName, now);
+        // A response without forecast rows should not erase a usable same-city
+        // snapshot when both providers have failed to return a forecast.
+        if (data is null || (data.Daily is null && data.Hourly is not { Time.Count: > 1 } &&
+            previous?.Data?.Daily is { Time.Count: > 0 }))
+        {
+            App.Log("[WeatherService] No usable weather response, retaining cached forecast");
+            return null;
         }
 
-        if (data is not null)
+        var forecast = new WeatherCachedForecast
         {
-            data.LocationName = locationName;
-            data.IsStale = false;
-            _cachedData = data;
-            _cacheTimestamp = DateTimeOffset.UtcNow;
-            _cacheLocationKey = cacheKey;
-            _cacheSourceKey = sourceKey;
-            await _cacheStore.SaveForecastAsync(new WeatherCachedForecast
-            {
-                Latitude = latitude,
-                Longitude = longitude,
-                LocationName = locationName,
-                RequestedSource = sourceKey,
-                ActualSource = actualSource,
-                FetchedAtUtc = _cacheTimestamp,
-                Data = data
-            });
-            App.Log(
-                $"[WeatherService] Fetch succeeded source={actualSource} " +
-                $"fallback={data.IsFallback} elapsedMs={stopwatch.ElapsedMilliseconds}");
-        }
-        else
-        {
-            App.Log("[WeatherService] All weather data sources failed");
-            // Return stale cache if it's for the same location.
-            if (string.Equals(_cacheLocationKey, cacheKey, StringComparison.Ordinal) && _cachedData is not null)
-            {
-                _cachedData.IsStale = true;
-                return _cachedData;
-            }
-        }
-
-        return data;
+            Latitude = latitude, Longitude = longitude, LocationName = locationName,
+            RequestedSource = source, ActualSource = primaryValid ? source : alternateName,
+            FetchedAtUtc = now, Data = data
+        };
+        await _cacheStore.SaveForecastAsync(forecast).ConfigureAwait(false);
+        App.Log($"[WeatherService] Fetch succeeded source={forecast.ActualSource} " +
+            $"fallback={!primaryValid} supplemented={data.SupplementalSources.Count} elapsedMs={stopwatch.ElapsedMilliseconds}");
+        return forecast;
     }
 
     internal Task<WeatherCacheState> LoadCacheStateAsync()
@@ -232,53 +210,23 @@ public sealed class WeatherService : IDisposable
         }
 #endif
 
-        lock (_cacheLoadSync)
-        {
-            return _cacheLoadTask ??= LoadAndHydrateCacheAsync();
-        }
+        return _cacheStore.LoadAsync();
     }
 
     internal Task<bool> SaveResolvedLocationAsync(
         double latitude,
         double longitude,
         string name,
-        DateTimeOffset resolvedAtUtc)
+        DateTimeOffset resolvedAtUtc, string source = "Windows", double? accuracyMeters = null)
     {
         return _cacheStore.SaveLocationAsync(new WeatherCachedLocation
         {
             Latitude = latitude,
             Longitude = longitude,
             Name = name,
-            ResolvedAtUtc = resolvedAtUtc
+            Source = source, AccuracyMeters = accuracyMeters, ResolvedAtUtc = resolvedAtUtc
         });
     }
-
-    private async Task<WeatherCacheState> LoadAndHydrateCacheAsync()
-    {
-        WeatherCacheState state = await _cacheStore.LoadAsync();
-        WeatherCachedForecast? forecast = state.LastForecast;
-        if (forecast?.IsValid == true && forecast.Data is not null)
-        {
-            _cachedData = forecast.Data;
-            _cachedData.LocationName = forecast.LocationName;
-            _cachedData.IsStale = false;
-            _cachedData.IsFallback = !string.Equals(
-                forecast.RequestedSource,
-                forecast.ActualSource,
-                StringComparison.Ordinal);
-            _cacheTimestamp = forecast.FetchedAtUtc;
-            _cacheLocationKey = GetLocationKey(forecast.Latitude, forecast.Longitude);
-            _cacheSourceKey = forecast.RequestedSource;
-            App.Log(
-                $"[WeatherCache] Loaded forecast location='{forecast.LocationName}' " +
-                $"ageMinutes={Math.Max(0, (DateTimeOffset.UtcNow - forecast.FetchedAtUtc).TotalMinutes):F1}");
-        }
-
-        return state;
-    }
-
-    private static string GetLocationKey(double latitude, double longitude) =>
-        FormattableString.Invariant($"{latitude:F4},{longitude:F4}");
 
     /// <summary>
     /// Try to resolve a city name to coordinates via geocoding.
@@ -286,8 +234,14 @@ public sealed class WeatherService : IDisposable
     /// </summary>
     public async Task<WeatherGeocodingItem?> ResolveCityAsync(string cityName, string language = "zh")
     {
+        var local = await Task.Run(() => CitySearchService.LocalSuggestions(cityName, language));
         var results = await SearchCityAsync(cityName, language);
-        return results.Count > 0 ? results[0] : null;
+        var match = CitySearchService.UniqueExact(CitySearchService.Merge(cityName, language, local, results));
+        return match is null ? null : new WeatherGeocodingItem
+        {
+            Id = match.GeoId, Name = match.Name, Latitude = match.Latitude, Longitude = match.Longitude,
+            Country = match.Country, Admin1 = match.Admin1, Timezone = match.Timezone, CountryCode = match.CountryCode
+        };
     }
 
     internal static string NormalizeGeocodingLanguage(string? language)
@@ -368,12 +322,36 @@ public sealed class WeatherService : IDisposable
         try
         {
             return App.Current?.Services?.SettingsService is { } svc
-                ? svc.Settings.WeatherDataSource
+                ? svc.Settings.Weather.WeatherDataSource
                 : SettingsService.WeatherDataSourceMsn;
         }
         catch
         {
             return SettingsService.WeatherDataSourceMsn;
+        }
+    }
+
+    // A provider throttle applies across widgets, including forced refreshes.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTimeOffset> s_throttledUntil = new();
+
+    private static async Task<HttpResponseMessage?> RequestForecastAsync(string url, string provider, CancellationToken token)
+    {
+        if (s_throttledUntil.TryGetValue(provider, out var until) && until > DateTimeOffset.UtcNow)
+            return null;
+        var response = await s_httpClient.GetAsync(url, token).ConfigureAwait(false);
+        if (response.IsSuccessStatusCode) return response;
+
+        using (response)
+        {
+            if (response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable)
+            {
+                var now = DateTimeOffset.UtcNow;
+                var retry = response.Headers.RetryAfter;
+                var next = retry?.Date ?? now + (retry?.Delta ?? TimeSpan.FromMinutes(2));
+                if (next > now) s_throttledUntil.AddOrUpdate(provider, next, (_, old) => old > next ? old : next);
+            }
+            App.Log($"[WeatherService] {provider} HTTP {(int)response.StatusCode}");
+            return null;
         }
     }
 
@@ -397,7 +375,7 @@ public sealed class WeatherService : IDisposable
         }
         catch (Exception ex)
         {
-            App.Log($"[WeatherService] FetchFromSourceAsync({source}) failed: {ex.Message}");
+            App.Log($"[WeatherService] FetchFromSourceAsync({source}) failed: {ex.GetType().Name}");
             return null;
         }
     }
@@ -410,7 +388,9 @@ public sealed class WeatherService : IDisposable
         CancellationToken cancellationToken)
     {
         string url = BuildOpenMeteoForecastUrl(lat, lon);
-        await using Stream stream = await s_httpClient.GetStreamAsync(url, cancellationToken).ConfigureAwait(false);
+        using var response = await RequestForecastAsync(url, SettingsService.WeatherDataSourceOpenMeteo, cancellationToken).ConfigureAwait(false);
+        if (response is null) return null;
+        await using Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         return await DeserializeOpenMeteoResponseAsync(stream, cancellationToken).ConfigureAwait(false);
     }
 
@@ -420,7 +400,7 @@ public sealed class WeatherService : IDisposable
                $"?latitude={lat.ToString("F4", CultureInfo.InvariantCulture)}" +
                $"&longitude={lon.ToString("F4", CultureInfo.InvariantCulture)}" +
                "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m,pressure_msl,is_day" +
-               "&hourly=temperature_2m,precipitation_probability,weather_code" +
+               "&hourly=temperature_2m,precipitation_probability,weather_code,is_day" +
                "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max" +
                "&timezone=auto" +
                "&forecast_days=7" +
@@ -439,7 +419,9 @@ public sealed class WeatherService : IDisposable
         string url = $"{MsnWeatherUrl}?apikey={MsnApiKey}" +
                      $"&lat={lat.ToString("F4", CultureInfo.InvariantCulture)}" +
                      $"&lon={lon.ToString("F4", CultureInfo.InvariantCulture)}&units=C";
-        await using Stream stream = await s_httpClient.GetStreamAsync(url, cancellationToken).ConfigureAwait(false);
+        using var response = await RequestForecastAsync(url, SettingsService.WeatherDataSourceMsn, cancellationToken).ConfigureAwait(false);
+        if (response is null) return null;
+        await using Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         var msnResponse = await DeserializeMsnResponseAsync(stream, cancellationToken).ConfigureAwait(false);
 
         var msnWeather = msnResponse?.Value?.FirstOrDefault()?.Responses?.FirstOrDefault()?.Weather?.FirstOrDefault();
@@ -460,7 +442,7 @@ public sealed class WeatherService : IDisposable
     {
         var current = msn.Current;
         int currentWmo = current is not null
-            ? WeatherCodeMapper.MsnDescriptionOrIconToWmoCode(current.Cap, current.Icon)
+            ? WeatherCodeMapper.MsnDescriptionOrIconToWmoCode(current.Cap, current.Icon, current.PvdrCap, current.Symbol)
             : 0;
 
         var data = new WeatherData
@@ -484,6 +466,11 @@ public sealed class WeatherService : IDisposable
                 : null,
         };
 
+        if (current is not null)
+        {
+            data.MsnConditions["current"] = new(current.Cap, current.PvdrCap, current.Symbol, current.Icon);
+        }
+
         // Convert daily forecast
         var forecastDays = msn.Forecast?.Days;
         if (forecastDays is { Count: > 0 })
@@ -505,17 +492,22 @@ public sealed class WeatherService : IDisposable
                     dateStr = dt.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
                 }
 
+                if (dateStr.Length == 0) continue;
                 daily.Time.Add(dateStr);
+                var period = day.Daily.Day ?? day.Daily.Night;
+                var sample = new WeatherConditionSample(day.Daily.PvdrCap, period?.Cap ?? string.Empty,
+                    period?.Symbol ?? string.Empty, period?.Icon ?? 0);
+                data.MsnConditions[dateStr] = sample;
                 int dayWmo = WeatherCodeMapper.MsnDescriptionOrIconToWmoCode(
-                    day.Daily.PvdrCap, day.Daily.Day?.Icon ?? 0);
+                    sample.Caption, sample.Icon, sample.Alternate, sample.Symbol);
                 daily.WeatherCode.Add(dayWmo);
                 daily.TemperatureMax.Add(day.Daily.TempHi);
                 daily.TemperatureMin.Add(day.Daily.TempLo);
 
                 // Precipitation probability: take max of day and night
-                double precipMax = Math.Max(
-                    day.Daily.Day?.Precip ?? 0,
-                    day.Daily.Night?.Precip ?? 0);
+                double precipMax = double.MaxNumber(
+                    day.Daily.Day?.Precip ?? double.NaN,
+                    day.Daily.Night?.Precip ?? double.NaN);
                 daily.PrecipitationProbabilityMax.Add(precipMax);
 
                 // UV
@@ -592,13 +584,14 @@ public sealed class WeatherService : IDisposable
                 }
                 else
                 {
-                    hourly.Time.Add(h.Valid);
+                    continue;
                 }
 
                 hourly.Temperature.Add(h.Temp);
                 hourly.PrecipitationProbability.Add(h.Precip);
 
-                int hourWmo = WeatherCodeMapper.MsnDescriptionOrIconToWmoCode(h.Cap, h.Icon);
+                data.MsnConditions[hourly.Time[^1]] = new(h.Cap, h.PvdrCap, h.Symbol, h.Icon);
+                int hourWmo = WeatherCodeMapper.MsnDescriptionOrIconToWmoCode(h.Cap, h.Icon, h.PvdrCap, h.Symbol);
                 hourly.WeatherCode.Add(hourWmo);
             }
 
@@ -691,7 +684,8 @@ public sealed class WeatherService : IDisposable
 
 [JsonSourceGenerationOptions(
     GenerationMode = JsonSourceGenerationMode.Metadata,
-    PropertyNameCaseInsensitive = true)]
+    PropertyNameCaseInsensitive = true,
+    Converters = [typeof(WeatherNumberConverter), typeof(WeatherIntegerConverter)])]
 [JsonSerializable(typeof(List<PredefinedCity>), TypeInfoPropertyName = "PredefinedCityList")]
 [JsonSerializable(typeof(WeatherGeocodingResult), TypeInfoPropertyName = "GeocodingResult")]
 [JsonSerializable(typeof(WeatherData), TypeInfoPropertyName = "OpenMeteoWeather")]

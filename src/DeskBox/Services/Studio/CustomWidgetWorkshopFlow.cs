@@ -58,23 +58,8 @@ public static class CustomWidgetWorkshopFlow
         availableWidth >= 800 ? 3 : 2;
 
     /// <summary>
-    /// Computes a compact width for the left-hand live widget preview stage so the
-    /// widget displays near 1:1 desktop scale without empty surrounding dead space,
-    /// leaving the majority (~62–70%) of the window for the primary AI workspace on the right.
+    /// Reserve a readable conversation column and center the live widget on the remaining stage.
     /// </summary>
-    public static double ResolvePreviewStageWidth(double availableWidth, double widgetWidth = 320)
-    {
-        bool wideWidget = widgetWidth > 440;
-        double clampedWidget = Math.Clamp(widgetWidth, 240, 640);
-        double idealStage = Math.Max(304, clampedWidget + 40);
-        if (availableWidth <= 0)
-        {
-            return Math.Min(idealStage, wideWidget ? 480 : 360);
-        }
-
-        double ratio = wideWidget ? 0.44 : 0.38;
-        double maxCeiling = wideWidget ? 560 : 460;
-        double maxStage = Math.Clamp(Math.Round(availableWidth * ratio), 276, maxCeiling);
-        return Math.Clamp(idealStage, 276, maxStage);
-    }
+    public static double ResolvePreviewStageWidth(double availableWidth, double widgetWidth = 320) =>
+        StudioWorkspaceLayout.StageWidth(availableWidth,widgetWidth);
 }

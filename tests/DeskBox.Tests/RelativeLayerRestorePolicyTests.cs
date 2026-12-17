@@ -8,20 +8,21 @@ namespace DeskBox.Tests;
 public sealed class RelativeLayerRestorePolicyTests
 {
     [Theory]
-    [InlineData(false, false, false)]
-    [InlineData(false, true, true)]
-    [InlineData(true, false, true)]
-    [InlineData(true, true, true)]
-    public void DesktopAttachment_RespectsDynamicPreferenceButAlwaysPinsPinnedMode(
-        bool usesDesktopPinnedMode,
-        bool keepVisibleOnShowDesktop,
-        bool expected)
+    [InlineData(WidgetLayerModes.DesktopPinned, false, true)]
+    [InlineData(WidgetLayerModes.DesktopPinned, true, true)]
+    [InlineData(WidgetLayerModes.Dynamic, false, false)]
+    [InlineData(WidgetLayerModes.Dynamic, true, true)]
+    [InlineData(WidgetLayerModes.QuickReveal, false, false)]
+    [InlineData(WidgetLayerModes.QuickReveal, true, false)]
+    public void DesktopProtectionAgreesAcrossAttachmentMinimizeAndRepair(
+        string mode, bool preference, bool expected)
     {
-        Assert.Equal(
-            expected,
-            RelativeLayerRestorePolicy.ShouldAttachToDesktop(
-                usesDesktopPinnedMode,
-                keepVisibleOnShowDesktop));
+        var settings = new WidgetShellSettingsSlice
+        {
+            WidgetLayerMode = mode,
+            KeepWidgetsVisibleOnShowDesktop = preference,
+        };
+        Assert.Equal(expected, RelativeLayerRestorePolicy.KeepsWidgetsOnDesktop(settings));
     }
 
     [Fact]
@@ -226,35 +227,5 @@ public sealed class RelativeLayerRestorePolicyTests
 
         Assert.Contains("UsesDynamicAllDisplaysClickRaiseMode()", zOrderSource, StringComparison.Ordinal);
         Assert.Contains("RelativeLayerRestorePolicy.FilterToMonitor(", zOrderSource, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ShowDesktopMinimizeSuppression_ProtectsFocusedWidgetsUnlessQuickReveal()
-    {
-        Assert.True(RelativeLayerRestorePolicy.ShouldSuppressSystemMinimize(
-            keepVisibleOnShowDesktop: true,
-            isQuickRevealMode: false));
-        Assert.False(RelativeLayerRestorePolicy.ShouldSuppressSystemMinimize(
-            keepVisibleOnShowDesktop: true,
-            isQuickRevealMode: true));
-        Assert.False(RelativeLayerRestorePolicy.ShouldSuppressSystemMinimize(
-            keepVisibleOnShowDesktop: false,
-            isQuickRevealMode: false));
-
-        Assert.True(RelativeLayerRestorePolicy.ShouldReattachDetachedWidgetForShowDesktop(
-            keepVisibleOnShowDesktop: true,
-            isQuickRevealMode: false,
-            isDesktopHostTopMost: true,
-            isOwnedByDesktopShell: false));
-        Assert.False(RelativeLayerRestorePolicy.ShouldReattachDetachedWidgetForShowDesktop(
-            keepVisibleOnShowDesktop: true,
-            isQuickRevealMode: false,
-            isDesktopHostTopMost: true,
-            isOwnedByDesktopShell: true));
-        Assert.False(RelativeLayerRestorePolicy.ShouldReattachDetachedWidgetForShowDesktop(
-            keepVisibleOnShowDesktop: true,
-            isQuickRevealMode: false,
-            isDesktopHostTopMost: false,
-            isOwnedByDesktopShell: false));
     }
 }

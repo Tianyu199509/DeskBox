@@ -38,13 +38,15 @@ internal static class SearchResultRanker
         IEnumerable<SearchResultItem> results,
         string query,
         int maxResults,
-        Func<string, double>? frecencyBoostProvider = null)
+        Func<string, double>? frecencyBoostProvider = null,
+        string? preferredApplication = null)
     {
         if (maxResults <= 0)
         {
             return [];
         }
 
+        string[] terms = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var byIdentity = new Dictionary<string, SearchResultItem>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in results)
         {
@@ -60,7 +62,15 @@ internal static class SearchResultRanker
             }
             else
             {
-                double adjustedScore = AdjustScore(item, query);
+                double adjustedScore = AdjustScore(item, query, terms);
+                // Only reorder live launcher candidates. A stored choice is never a launch command.
+                if (preferredApplication is not null &&
+                    string.Equals(identity, preferredApplication, StringComparison.OrdinalIgnoreCase) &&
+                    (item.Kind == SearchResultKind.PackagedApp || Helpers.ShortcutHelper.IsShortcutPath(item.DetailPath)) &&
+                    !SearchApplication.IsUninstaller(item.Title))
+                {
+                    adjustedScore += 2200;
+                }
                 if (frecencyBoostProvider is not null)
                 {
                     double frecency = frecencyBoostProvider(identity);
@@ -107,6 +117,11 @@ internal static class SearchResultRanker
             !string.IsNullOrWhiteSpace(item.DetailPath))
         {
             return $"path:{NormalizePath(item.DetailPath)}";
+        }
+
+        if (item.Kind == SearchResultKind.PackagedApp && !string.IsNullOrWhiteSpace(item.AppUserModelId))
+        {
+            return $"app:{item.AppUserModelId}";
         }
 
         if (item.Kind == SearchResultKind.Todo && !string.IsNullOrWhiteSpace(item.TodoItemId))
@@ -176,7 +191,7 @@ internal static class SearchResultRanker
         }
     }
 
-    private static double AdjustScore(SearchResultItem item, string query)
+    private static double AdjustScore(SearchResultItem item, string query, ReadOnlySpan<string> terms)
     {
         double score = item.RelevanceScore;
         score += item.Kind switch
@@ -190,10 +205,9 @@ internal static class SearchResultRanker
             _ => 0
         };
 
-        if (item.Kind == SearchResultKind.File &&
-            FileCategoryHelper.Categorize(item.Title) == FileCategory.App)
+        if (item.IsApplication)
         {
-            score += 3;
+            score += 3 + GetLaunchPriority(item, query, terms);
         }
 
         if (IsNoisyPath(item.DetailPath))
@@ -207,6 +221,54 @@ internal static class SearchResultRanker
         }
 
         return score;
+    }
+
+    // Leave explicit commands, calculator and URLs (>= 10,000) in front. The gaps
+    // keep a recent document or executable from overtaking a matching launcher,
+    // including when another Everything page is merged by score in the popup.
+    private static int GetLaunchPriority(SearchResultItem item, string query, ReadOnlySpan<string> terms)
+    {
+        if (string.IsNullOrWhiteSpace(query) || SearchQuerySyntaxParser.LooksLikeFileSystemPath(query))
+        {
+            return 0;
+        }
+
+        bool shortcut = item.Kind == SearchResultKind.File && Helpers.ShortcutHelper.IsShortcutPath(item.Title);
+        if (!shortcut && item.Kind != SearchResultKind.PackagedApp)
+        {
+            return 0;
+        }
+
+        string name = item.AppDisplayName;
+        if (SearchApplication.IsUninstaller(name) && !SearchApplication.IsUninstaller(query))
+        {
+            return 0;
+        }
+
+        int match = name.Equals(query, StringComparison.OrdinalIgnoreCase) ||
+                    item.Title.Equals(query, StringComparison.OrdinalIgnoreCase) ? 4
+            : name.StartsWith(query, StringComparison.OrdinalIgnoreCase) ? 3
+            : name.Contains(query, StringComparison.OrdinalIgnoreCase) ? 2
+            : item.IsIndexedAppNameMatch || MatchesShortcutName(name, terms) ? 1
+            : 0;
+        if (match == 0)
+        {
+            return 0;
+        }
+
+        const int matchSpacing = 200;
+        const int indexedBonus = 60;
+        const int shortcutBonus = 1000;
+        return match * matchSpacing + (item.IsIndexedAppNameMatch ? indexedBonus : 0) +
+               (shortcut ? shortcutBonus : 0);
+    }
+
+    private static bool MatchesShortcutName(string name, ReadOnlySpan<string> terms)
+    {
+        // Everything can match separate words or Pinyin, or just the parent path.
+        // Only promote the first two cases when the file is outside the catalog.
+        return SettingsSearchMatcher.GetScore(terms, name, string.Empty, string.Empty, includeSynonyms: false)
+            != SettingsSearchMatcher.NoMatch;
     }
 
     private static bool IsBetterDuplicate(SearchResultItem candidate, SearchResultItem existing)

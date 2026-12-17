@@ -7,23 +7,27 @@ public sealed class LocalDumpsSupportContractTests
     private const string DocumentationPath = "docs/support/crash-dumps.md";
 
     [Fact]
-    public void Scripts_UseCurrentUserPerExecutableLocalDumpsOnly()
+    public void Scripts_UseDocumentedMachinePerExecutableKeysAndAllowLegacyRemoval()
     {
         string enable = File.ReadAllText(TestPaths.FromRepository(EnableScriptPath));
         string disable = File.ReadAllText(TestPaths.FromRepository(DisableScriptPath));
         string combined = enable + Environment.NewLine + disable;
 
         Assert.Contains(
-            "HKCU:\\Software\\Microsoft\\Windows\\Windows Error Reporting\\LocalDumps",
-            combined,
+            "HKLM:\\Software\\Microsoft\\Windows\\Windows Error Reporting\\LocalDumps",
+            enable,
             StringComparison.Ordinal);
+        Assert.Contains("HKLM:\\Software\\Microsoft\\Windows\\Windows Error Reporting\\LocalDumps", disable);
+        Assert.Contains("LegacyCurrentUser", disable);
+        Assert.Contains("HKCU:\\Software\\Microsoft\\Windows\\Windows Error Reporting\\LocalDumps", disable);
+        Assert.Contains("Is64BitProcess", enable);
+        Assert.Contains("WindowsBuiltInRole]::Administrator", enable);
         Assert.Contains(
             "[ValidateSet('DeskBox.exe', 'DeskBox.Updater.exe')]",
             enable,
             StringComparison.Ordinal);
         Assert.Contains("Join-Path $localDumpsRoot $exeName", combined, StringComparison.Ordinal);
-        Assert.DoesNotContain("HKLM:", combined, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("HKEY_LOCAL_MACHINE", combined, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("HKCU:", enable, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("CurrentControlSet", combined, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("-Verb RunAs", combined, StringComparison.OrdinalIgnoreCase);
     }
@@ -33,12 +37,28 @@ public sealed class LocalDumpsSupportContractTests
     {
         string enable = File.ReadAllText(TestPaths.FromRepository(EnableScriptPath));
 
-        Assert.Contains("GetFolderPath('LocalApplicationData')", enable, StringComparison.Ordinal);
-        Assert.Contains("'DeskBox\\CrashDumps'", enable, StringComparison.Ordinal);
+        Assert.Contains("[Environment]::ExpandEnvironmentVariables($DumpFolder)", enable, StringComparison.Ordinal);
+        Assert.Contains("'%LOCALAPPDATA%\\DeskBox\\CrashDumps'", enable, StringComparison.Ordinal);
+        Assert.Contains("-PropertyType ExpandString", enable);
+        Assert.Contains("DoNotExpandEnvironmentNames", enable);
         Assert.Contains("[int]$DumpCount = 5", enable, StringComparison.Ordinal);
         Assert.Contains("[string]$DumpType = 'Mini'", enable, StringComparison.Ordinal);
         Assert.Contains("[ValidateRange(1, 50)]", enable, StringComparison.Ordinal);
         Assert.Contains("[IO.Path]::IsPathRooted", enable, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void VerificationRequiresActualEvidenceAndNeverChangesRegistry()
+    {
+        string verifier = File.ReadAllText(TestPaths.FromRepository("scripts/Test-DeskBoxLocalDumps.ps1"));
+        Assert.Contains("0x504D444D", verifier);
+        Assert.Contains("DumpHeaderFound", verifier);
+        Assert.Contains("MachinePerExeKeyPresent", verifier);
+        Assert.Contains("LastWriteTimeUtc -ge $Since.UtcDateTime", verifier);
+        Assert.DoesNotContain("New-Item", verifier);
+        Assert.DoesNotContain("Set-Item", verifier);
+        Assert.DoesNotContain("Remove-Item", verifier);
+        Assert.DoesNotContain("Start-Process", verifier);
     }
 
     [Fact]

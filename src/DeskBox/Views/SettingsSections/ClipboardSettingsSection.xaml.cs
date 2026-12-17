@@ -1459,10 +1459,10 @@ public sealed partial class ClipboardSettingsSection : UserControl
                 _localization.T("Clipboard.Title")),
             Content = new TextBlock
             {
-                Text = _localization.T("Settings.FeatureWidgets.ResetDialogBody"),
+                Text = _localization.T("Clipboard.Settings.Reset.Description"),
                 TextWrapping = TextWrapping.Wrap
             },
-            PrimaryButtonText = _localization.T("Settings.FeatureWidgets.ResetConfirm"),
+            PrimaryButtonText = _localization.T("Clipboard.Settings.ClearAndReset"),
             CloseButtonText = _localization.T("Common.Cancel"),
             DefaultButton = ContentDialogButton.Close
         };

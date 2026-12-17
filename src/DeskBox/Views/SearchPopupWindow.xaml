@@ -444,12 +444,21 @@
                             <Button svc:Localized.AutomationNameKey="Search.Scope.Back"
                                     x:Name="ScopeBackButton"
                                     Style="{StaticResource ClearInputButtonStyle}"
-                                    Width="28" Height="28"
+                                    Width="Auto" MinWidth="28" Height="28"
                                     Click="ScopeBackButton_Click"
                                     svc:Localized.ToolTipKey="Search.Scope.Back">
-                                <FontIcon Glyph="&#xE76B;" FontSize="12"/>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE76B;" FontSize="12" Width="26"/>
+                                    <TextBlock x:Name="QuickCreateTitle" Visibility="Collapsed"
+                                               FontSize="14" FontWeight="SemiBold" MaxWidth="154"
+                                               TextTrimming="CharacterEllipsis" Margin="2,0,5,0"
+                                               Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                               VerticalAlignment="Center"/>
+                                </StackPanel>
                             </Button>
-                            <Border Width="22" Height="22" CornerRadius="5"
+                            <Border x:Name="QuickCreateDivider" Visibility="Collapsed" Width="1" Height="18"
+                                    Background="{ThemeResource DividerStrokeColorDefaultBrush}" VerticalAlignment="Center"/>
+                            <Border x:Name="ScopeHeaderSymbol" Width="22" Height="22" CornerRadius="5"
                                     Background="{ThemeResource SubtleFillColorSecondaryBrush}"
                                     BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
                                     BorderThickness="1"
@@ -516,6 +525,13 @@
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                        VerticalAlignment="Center"/>
                         </Border>
+                        <Button x:Name="ClearQuickCreateButton" Visibility="Collapsed"
+                                svc:Localized.AutomationNameKey="Widget.Search.Clear"
+                                svc:Localized.ToolTipKey="Widget.Search.Clear"
+                                Style="{StaticResource ClearInputButtonStyle}"
+                                Click="ClearQuickCreateButton_Click">
+                            <FontIcon Glyph="&#xE8BB;" FontSize="10"/>
+                        </Button>
                         <Button x:Name="ClosePopupButton"
                                 svc:Localized.AutomationNameKey="Common.Close"
                                 Style="{StaticResource ClearInputButtonStyle}"
@@ -536,6 +552,11 @@
                     Background="{ThemeResource DividerStrokeColorDefaultBrush}"
                     Visibility="Collapsed" IsHitTestVisible="False"/>
         </Grid>
+
+        <ScrollViewer x:Name="TodoScheduleHost" Grid.Row="1" Height="36" Margin="14,4,14,4"
+                    VerticalContentAlignment="Center"
+                    Visibility="Collapsed" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Hidden"
+                    VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled" />
 
         <!-- ── Row 1: Everything connection guidance banner ── -->
         <Border x:Name="EverythingPromptBanner" Grid.Row="1" Visibility="Collapsed"
@@ -619,76 +640,10 @@
             <Button svc:Localized.AutomationNameKey="Search.Tab.Manage"
                     x:Name="ManageTabsButton"
                     Grid.Column="1"
-                    Style="{StaticResource ClearInputButtonStyle}"
-                    Width="28" Height="28"
-                    CornerRadius="14">
-                <Button.Flyout>
-                    <Flyout x:Name="ManageTabsFlyout"
-                            Placement="BottomEdgeAlignedRight"
-                            Opening="ManageTabsFlyout_Opening"
-                            Opened="ManageTabsFlyout_Opened"
-                            Closed="ManageTabsFlyout_Closed">
-                        <Flyout.FlyoutPresenterStyle>
-                            <Style TargetType="FlyoutPresenter">
-                                <Setter Property="Padding" Value="0"/>
-                                <Setter Property="CornerRadius" Value="10"/>
-                                <Setter Property="MinWidth" Value="314"/>
-                                <Setter Property="MaxWidth" Value="334"/>
-                                <Setter Property="Background" Value="{ThemeResource AcrylicBackgroundFillColorDefaultBrush}"/>
-                                <Setter Property="BorderBrush" Value="{ThemeResource SurfaceStrokeColorFlyoutBrush}"/>
-                                <Setter Property="BorderThickness" Value="1"/>
-                            </Style>
-                        </Flyout.FlyoutPresenterStyle>
-                        <Grid Width="320">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="1"/>
-                                <RowDefinition Height="Auto"/>
-                            </Grid.RowDefinitions>
-                            <Grid Grid.Row="0" Padding="12,8,8,6" ColumnSpacing="6">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBlock x:Name="ManageTabsFlyoutTitle" Grid.Column="0"
-                                           FontSize="12.5" FontWeight="SemiBold"
-                                           Foreground="{ThemeResource TextFillColorPrimaryBrush}"
-                                           VerticalAlignment="Center"
-                                           TextTrimming="CharacterEllipsis"/>
-                                <Button svc:Localized.AutomationNameKey="Settings.Clipboard.TabLayout.Reset"
-                                        x:Name="ManageTabsResetButton" Grid.Column="1"
-                                        Style="{StaticResource CmdBarGhostButtonStyle}"
-                                        Height="24" MinHeight="24" Padding="6,0"
-                                        Click="ManageTabsResetButton_Click">
-                                    <TextBlock x:Name="ManageTabsResetLabel" FontSize="11.5"
-                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                </Button>
-                                <Button svc:Localized.AutomationNameKey="Search.Action.OpenSettings"
-                                        x:Name="ManageTabsOpenSettingsButton" Grid.Column="2"
-                                        Style="{StaticResource ClearInputButtonStyle}"
-                                        Width="24" Height="24"
-                                        Click="ManageTabsOpenSettingsButton_Click">
-                                    <FontIcon Glyph="&#xE713;" FontSize="12"/>
-                                </Button>
-                            </Grid>
-                            <Border Grid.Row="1" Height="1"
-                                    Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
-                            <ListView x:Name="ManageTabsListView" Grid.Row="2"
-                                      MaxHeight="264" Padding="6,4,6,6"
-                                      SelectionMode="None"
-                                      IsItemClickEnabled="False"
-                                      AllowFocusOnInteraction="False"
-                                      IsTabStop="False"
-                                      AllowDrop="True"
-                                      CanDragItems="True"
-                                      CanReorderItems="True"
-                                      ReorderMode="Enabled"
-                                      DragItemsCompleted="ManageTabsListView_DragItemsCompleted"/>
-                        </Grid>
-                    </Flyout>
-                </Button.Flyout>
-                <FontIcon Glyph="&#xE71C;" FontSize="12.5"/>
+                    Style="{StaticResource SubtleButtonStyle}"
+                    Width="32" Height="32" MinWidth="0" Padding="6"
+                    Click="ManageTabsButton_Click">
+                <FontIcon Glyph="&#xE71C;" FontSize="16"/>
             </Button>
         </Grid>
 
@@ -1134,12 +1089,22 @@
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
 
-                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                        <TextBlock x:Name="CmdBarContextTitle" FontSize="12"
+                    <Grid Grid.Column="0" ColumnSpacing="8" VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Border x:Name="QuickCreateEscapeKey" Visibility="Collapsed" Height="20" Padding="5,0"
+                                CornerRadius="4" Background="{ThemeResource ControlFillColorSecondaryBrush}"
+                                BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}" BorderThickness="1">
+                            <TextBlock Text="Esc" FontSize="11" VerticalAlignment="Center"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        </Border>
+                        <TextBlock x:Name="CmdBarContextTitle" Grid.Column="1" FontSize="12"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                    VerticalAlignment="Center"
                                    TextTrimming="CharacterEllipsis" MaxLines="1"/>
-                    </StackPanel>
+                    </Grid>
 
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2"
                                 HorizontalAlignment="Right" VerticalAlignment="Center">
@@ -1291,10 +1256,17 @@
                             </StackPanel>
                         </Button>
 
-                        <Border Width="1" Height="14" Margin="2,0"
+                        <Border x:Name="ResultViewDivider" Width="1" Height="14" Margin="2,0"
                                 Background="{ThemeResource DividerStrokeColorDefaultBrush}"
                                 Opacity="0.65" VerticalAlignment="Center" IsHitTestVisible="False"/>
 
+                        <Button x:Name="ResultViewMenuButton" svc:Localized.AutomationNameKey="Settings.Search.ResultsView.Title"
+                                svc:Localized.ToolTipKey="Settings.Search.ResultsView.Title"
+                                Style="{StaticResource ClearInputButtonStyle}"
+                                Width="28" Height="28"
+                                Click="ResultViewMenu_Click">
+                            <FontIcon Glyph="&#xE8FD;" FontSize="14"/>
+                        </Button>
                         <Button svc:Localized.AutomationNameKey="Search.Details.ToggleHide"
                                 x:Name="ToggleDetailsPaneButton"
                                 Style="{StaticResource ClearInputButtonStyle}"
@@ -1306,6 +1278,49 @@
                 </Grid>
             </Grid>
         </Grid>
+
+        <!-- A non-modal windowed popup leaves the entire input row available for text. -->
+        <Popup x:Name="ResumePopup" Grid.RowSpan="5" HorizontalAlignment="Left" VerticalAlignment="Top"
+               ShouldConstrainToRootBounds="False" IsLightDismissEnabled="False">
+            <Grid x:Name="ResumePanel">
+                <Border Margin="0,6" CornerRadius="10" BorderThickness="1"
+                        Background="{ThemeResource SolidBackgroundFillColorTertiaryBrush}"
+                        BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="ResumeButton" Style="{StaticResource CmdBarGhostButtonStyle}"
+                                Height="34" CornerRadius="9,0,0,9" Padding="11,0,9,0" Click="ResumeButton_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <FontIcon Glyph="&#xE81C;" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                <TextBlock x:Name="ResumeText" FontSize="13" MaxWidth="188" MaxLines="1"
+                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                           Foreground="{ThemeResource TextFillColorPrimaryBrush}"/>
+                                <Border Padding="6,0" Height="19" CornerRadius="4"
+                                        Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                                    <TextBlock Text="Tab" FontSize="11" VerticalAlignment="Center"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                </Border>
+                            </StackPanel>
+                        </Button>
+                        <Border Width="1" Height="14" VerticalAlignment="Center" IsHitTestVisible="False"
+                                Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
+                        <Button x:Name="ResumeOptionsButton" Style="{StaticResource CmdBarGhostButtonStyle}"
+                                Width="32" Height="34" Padding="0" CornerRadius="0,9,9,0"
+                                svc:Localized.AutomationNameKey="Search.CmdBar.More" Click="ResumeOptionsButton_Click">
+                            <FontIcon Glyph="&#xE70D;" FontSize="10" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        </Button>
+                    </StackPanel>
+                </Border>
+                <Path x:Name="ResumePointerDown" HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                      Margin="15,0,0,0" IsHitTestVisible="False" Data="M 0,0 L 7,7 L 14,0"
+                      Fill="{ThemeResource SolidBackgroundFillColorTertiaryBrush}"
+                      Stroke="{ThemeResource SurfaceStrokeColorFlyoutBrush}" StrokeThickness="1"/>
+                <Path x:Name="ResumePointerUp" HorizontalAlignment="Left" VerticalAlignment="Top"
+                      Margin="15,0,0,0" IsHitTestVisible="False" Data="M 0,7 L 7,0 L 14,7"
+                      Fill="{ThemeResource SolidBackgroundFillColorTertiaryBrush}"
+                      Stroke="{ThemeResource SurfaceStrokeColorFlyoutBrush}" StrokeThickness="1"
+                      Visibility="Collapsed"/>
+            </Grid>
+        </Popup>
 
         <searchControls:RecommendationFolderOverlayControl x:Name="RecommendationOverlays" Grid.Row="1" Grid.RowSpan="4" Canvas.ZIndex="18"/>
 

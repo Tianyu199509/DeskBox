@@ -40,6 +40,7 @@ public sealed class DisplayAreaWatcherService : IDisposable
     /// during rapid display configuration changes.
     /// </summary>
     public event Action? DisplaysChanged;
+    internal event Action? WallpaperChanged;
 
     internal bool IsWindowSubclassAttached => _isMessageSubclassInstalled;
     internal bool IsFallbackPollRunning => _pollTimer.IsRunning;
@@ -127,6 +128,9 @@ public sealed class DisplayAreaWatcherService : IDisposable
         UIntPtr subclassId,
         UIntPtr refData)
     {
+        if (WallpaperSample.IsWallpaperChange(message, wParam))
+            WallpaperChanged?.Invoke();
+
         if (message is WmDisplayChange or WmDpiChanged ||
             message == WmSettingChange && wParam.ToUInt64() == SpiSetWorkArea)
         {
@@ -225,7 +229,7 @@ public sealed class DisplayAreaWatcherService : IDisposable
                 .ThenBy(a => a.Monitor.Left)
                 .ThenBy(a => a.Monitor.Top)
                 .Select(a =>
-                FormattableString.Invariant($"{a.DeviceName};{a.IsPrimary};{a.DpiScale:F3};{a.Monitor.Left},{a.Monitor.Top},{a.Monitor.Right},{a.Monitor.Bottom};{a.WorkArea.Left},{a.WorkArea.Top},{a.WorkArea.Right},{a.WorkArea.Bottom}")));
+                FormattableString.Invariant($"{a.DeviceName};{a.StableId};{a.IsPrimary};{a.DpiScale:F3};{a.Monitor.Left},{a.Monitor.Top},{a.Monitor.Right},{a.Monitor.Bottom};{a.WorkArea.Left},{a.WorkArea.Top},{a.WorkArea.Right},{a.WorkArea.Bottom}")));
         }
         catch
         {
@@ -253,6 +257,7 @@ public sealed class DisplayAreaWatcherService : IDisposable
         }
 
         _isDisposed = true;
+        WallpaperChanged = null;
         _pollTimer.Stop();
         _pollTimer.Tick -= PollTimer_Tick;
         _debounceTimer.Stop();

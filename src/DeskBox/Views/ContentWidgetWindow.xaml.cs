@@ -42,6 +42,7 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
     private readonly LinkedList<string> _cachedGroupContentOrder = [];
 
     private bool _isHidePrepared;
+    private bool _hideInProgress;
     private bool _isCommittingTitleRename;
     private bool _isCancellingTitleRename;
     private long _titleRenameOpenedAtTick;
@@ -107,6 +108,7 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
 
     public override WidgetConfig Config => _config;
     protected override double WidgetOpacity => SettingsService.Settings.WidgetOpacity;
+    protected override bool IsWidgetVisible => Visible && !_hideInProgress;
     protected override bool IsWindowVisibleForBackdrop => Visible || IsHideAnimationRunning;
     protected override FrameworkElement RootElement => RootGrid;
     protected override WidgetShell WidgetShellControl => ContentWidgetShell;
@@ -896,8 +898,13 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
         string materialType = WindowsCompatibilityService.ResolveWidgetMaterialType(
             SettingsService.Settings.WidgetMaterialType);
 
-        // Simplified layering: only apply surface color overlay for Solid mode.
-        if (materialType is SettingsService.WidgetMaterialTypeSolid && !IsSolidColorBackdropActive)
+        if (HasBuiltInMica)
+        {
+            ContentWidgetShell.BackgroundSurface.Background = GetOrUpdateSolidColorBrush(
+                ContentWidgetShell.BackgroundSurface.Background,
+                MicaWallpaper.BaseColor(isDark, materialType == SettingsService.WidgetMaterialTypeMicaAlt, accentColor));
+        }
+        else if (materialType is SettingsService.WidgetMaterialTypeSolid && !IsSolidColorBackdropActive)
         {
             var surfaceColor = WidgetMaterialVisualCalculator.BuildContentSolidSurfaceColor(
                 isDark,
@@ -968,7 +975,7 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
             ContentWidgetShell.Divider.Background,
             dividerColor);
         ContentWidgetShell.TitleIconAccentColor = iconForeground;
-        ContentWidgetShell.TitleIconMode = SettingsService.Settings.WidgetTitleIconMode;
+        ContentWidgetShell.TitleIconMode = WidgetTitleStyle.Resolve(SettingsService.Settings.WidgetShell, Config).IconMode;
         ApplyCustomTitleIcon();
         ApplyCustomWidgetBackground();
         bool hasImageBackground =
@@ -984,7 +991,7 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
                 surfaceOpacity,
                 SettingsService.Settings.WidgetMaterialIntensity,
                 acrylicControllerAttached: AcrylicController is { IsClosed: false } && AcrylicControllerAttached,
-                micaControllerAttached: MicaController is not null && MicaControllerAttached,
+                micaControllerAttached: HasBuiltInMica || (MicaController is not null && MicaControllerAttached),
                 legacyAccentBackdropActive: LegacyAccentBackdropActive,
                 usesLegacyWindowAcrylic: WindowsCompatibilityService.UsesLegacyWindowAcrylic,
                 hasOpaqueCustomColor: ContentWidgetShell.CustomBackgroundSource is null &&
@@ -1046,6 +1053,16 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
     internal IWidgetContent? CurrentContent => _contentHost.CurrentContent;
 
     internal Task ContentReadyTask => _contentLoadTask;
+
+    private protected override FileGridResize? CaptureFileGrid(RectInt32 bounds) =>
+        (CurrentContent as FileWidgetContentAdapter)?.Surface?.CaptureGridResize(bounds);
+
+    private protected override void ShowGridSize((double Columns, double Rows)? size)
+    {
+        if (size is { } measured)
+            GridSizeText.Text = App.Current.LocalizationService.Format("Widget.GridDimensions", measured.Columns, measured.Rows);
+        GridSizeHint.Visibility = size.HasValue ? Visibility.Visible : Visibility.Collapsed;
+    }
 
     public void ApplyAppearancePreview()
     {
@@ -1333,12 +1350,13 @@ private bool PrepareTrayShowAnimationCore(bool restoreBoundsForCurrentTopology)
 
     public bool PrepareTrayHideAnimation(bool persistVisibility = true)
     {
-        if (!Visible || IsHideAnimationRunning)
+        if (!Visible || IsHideAnimationRunning || _hideInProgress || IsClosing)
         {
             LogTrayWindow($"PrepareHide skipped visible={Visible} hideRunning={IsHideAnimationRunning}");
             return false;
         }
 
+        InvalidateWindowInteractions();
         if (ContentWidgetShell.TitleEditorContent is not null)
         {
             CancelTitleRename();
@@ -1504,37 +1522,111 @@ IsHideAnimationRunning = true;
 
     public void HideWindow()
     {
-        if (ContentWidgetShell.TitleEditorContent is not null)
+        if (IsClosing || _hideInProgress)
         {
-            CancelTitleRename();
+            return;
         }
 
-        if (CurrentContent is FileWidgetContentAdapter fileAdapter)
+        _hideInProgress = true;
+        InvalidateWindowInteractions();
+        long started = Environment.TickCount64;
+        try
         {
-            fileAdapter.CloseOpenStackPopover();
+            RecordHideStage("prepare", started);
+            if (ContentWidgetShell.TitleEditorContent is not null)
+            {
+                CancelTitleRename();
+            }
+
+            if (CurrentContent is FileWidgetContentAdapter fileAdapter)
+            {
+                fileAdapter.CloseOpenStackPopover();
+            }
+
+            App.Current?.WidgetManager?.CancelWidgetSurfaceSwitch(_config.Id);
+            TrayAnimation.NextGeneration();
+            TrayAnimation.Stop();
+            IsHideAnimationRunning = false;
+            IsTrayShowAnimationInFlight = false;
+            _isHidePrepared = false;
+            Visible = false;
+            _autoRestoreTimer?.Stop();
+            CancelPendingDesktopLayerRestore();
+            RecordHideStage("visibility", started);
+            UpdatePersistedVisibility(isVisible: false, persistVisibility: true);
+            FinishWindowHide(started, releaseBackdrop: true);
+        }
+        finally
+        {
+            _hideInProgress = false;
+        }
+    }
+
+    private void RecordHideStage(string stage, long started) =>
+        InteractionBreadcrumbRecorder.Record("widget-hide",
+            $"{stage} hwnd=0x{HWnd.ToInt64():X} kind={_config.WidgetKind} " +
+            $"layer={SettingsService.Settings.WidgetShell.WidgetLayerMode} elapsedMs={Environment.TickCount64 - started}");
+
+    private void FinishWindowHide(long started, bool releaseBackdrop)
+    {
+        // Hide once, outside the pointer callback. Reattaching a disappearing
+        // window to Explorer before hiding it can synchronously reorder the
+        // entire desktop owner band. ShowPrepared* establishes the next layer.
+        bool wasSuppressed = SuppressAppWindowCompactVisibilityNotification;
+        SuppressAppWindowCompactVisibilityNotification = true;
+        try
+        {
+            RecordHideStage("appwindow-hide", started);
+            try
+            {
+                AppWindow.Hide();
+            }
+            catch (Exception ex)
+            {
+                App.Log($"[ContentWidget] AppWindow.Hide failed: {ex.Message}");
+            }
+
+            if (!Visible && !IsClosing && Win32Helper.IsWindowVisible(HWnd))
+            {
+                RecordHideStage("native-hide", started);
+                Win32Helper.ShowWindow(HWnd, Win32Helper.SW_HIDE);
+            }
+        }
+        finally
+        {
+            SuppressAppWindowCompactVisibilityNotification = wasSuppressed;
+            SetTrayHideInputSuppressed(false);
         }
 
-        App.Current?.WidgetManager?.CancelWidgetSurfaceSwitch(_config.Id);
-        TrayAnimation.Stop();
-        TrayAnimation.RevealWindowForTrayShow();
-        IsHideAnimationRunning = false;
-        _isHidePrepared = false;
-        SetTrayHideInputSuppressed(false);
-        Visible = false;
-        _autoRestoreTimer?.Stop();
-        CancelPendingDesktopLayerRestore();
-        UpdatePersistedVisibility(isVisible: false, persistVisibility: true);
-        WidgetLayerService.ClearTopMost(HWnd);
-        Win32Helper.ShowWindow(HWnd, Win32Helper.SW_HIDE);
-        AppWindow.Hide();
-        SuspendBackdropTargetsForHiddenWindow();
-        ContentWidgetShell.ClearCompactBitmaps();
+        if (Visible || IsClosing)
+        {
+            return;
+        }
+
+        if (Win32Helper.IsWindowTopMost(HWnd))
+        {
+            RecordHideStage("clear-topmost", started);
+            Win32Helper.ClearWindowTopMost(HWnd);
+        }
+
+        if (releaseBackdrop)
+        {
+            RecordHideStage("backdrop", started);
+            SuspendBackdropTargetsForHiddenWindow();
+            ContentWidgetShell.ClearCompactBitmaps();
+        }
+
+        RecordHideStage("suspend-visuals", started);
         WidgetShellControl.SuspendVisualActivity();
         NotifyCompactHostVisibilityChanged(false);
+        TrayAnimation.RevealWindowForTrayShow();
         TrayAnimation.RestoreVisualState();
-        TrayAnimation.RestoreWindowPosition();
+        try { TrayAnimation.RestoreWindowPosition(); }
+        catch (Exception ex) { LogTrayWindow($"CompleteHide position restore failed: {ex.Message}"); }
+        RecordHideStage("suspend-content", started);
         _contentHost.OnDeactivated();
         NotifyVisibleContentSuspended();
+        RecordHideStage("complete", started);
     }
 
     public void CloseWindow()
@@ -1551,6 +1643,7 @@ IsHideAnimationRunning = true;
         }
 
         IsClosing = true;
+        InvalidateWindowInteractions();
         TrayAnimation.RevealWindowForTrayShow();
         WidgetLayerService.ReleaseWindow(HWnd);
         Close();
@@ -1601,7 +1694,8 @@ IsHideAnimationRunning = true;
         object? sender,
         WidgetFeedbackRequestedEventArgs e)
     {
-        ContentWidgetShell.ShowFeedback(e.Request);
+        if (!e.PresentedInline || IsWidgetCollapsed)
+            ContentWidgetShell.ShowFeedback(e.Request);
     }
 
     private void AttachHostContextMenuSource(IWidgetContent content)
@@ -1856,6 +1950,7 @@ IsHideAnimationRunning = true;
     {
         Closed -= ContentWidgetWindow_Closed;
         IsClosing = true;
+        InvalidateWindowInteractions();
         Visible = false;
         ReleaseAutoRestoreTimer();
         try { RemoveGroupFileDropFallbackHandlers(); } catch (Exception ex) { App.Log($"[ContentWidget] Remove group drop fallback failed during close: {ex.Message}"); }

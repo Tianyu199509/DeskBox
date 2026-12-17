@@ -54,10 +54,24 @@ public sealed record CustomWidgetWeatherSnapshot
             };
         }
 
-        string tempInt = Math.Round(Temperature).ToString("0", CultureInfo.InvariantCulture);
-        string feelsInt = Math.Round(ApparentTemperature).ToString("0", CultureInfo.InvariantCulture);
-        string highInt = Math.Round(HighTemperature).ToString("0", CultureInfo.InvariantCulture);
-        string lowInt = Math.Round(LowTemperature).ToString("0", CultureInfo.InvariantCulture);
+        if (path.Trim() switch
+        {
+            "temp" or "temperature" or "tempExact" or "tempText" => !double.IsFinite(Temperature),
+            "feelsLike" or "apparentTemp" or "feelsLikeText" => !double.IsFinite(ApparentTemperature),
+            "high" or "maxTemp" or "tempMax" => !double.IsFinite(HighTemperature),
+            "low" or "minTemp" or "tempMin" => !double.IsFinite(LowTemperature),
+            "range" or "rangeText" => !double.IsFinite(HighTemperature) || !double.IsFinite(LowTemperature),
+            "humidity" or "humidityValue" => !double.IsFinite(Humidity),
+            "wind" or "windText" or "windSpeed" => !double.IsFinite(WindSpeedKmh),
+            "precip" or "precipProb" or "rainProb" => !double.IsFinite(PrecipitationProbability),
+            "uv" or "uvIndex" => !double.IsFinite(UvIndex),
+            _ => false
+        }) return "—";
+
+        string tempInt = WeatherData.RoundedDegrees(Temperature).ToString("0", CultureInfo.InvariantCulture);
+        string feelsInt = WeatherData.RoundedDegrees(ApparentTemperature).ToString("0", CultureInfo.InvariantCulture);
+        string highInt = WeatherData.RoundedDegrees(HighTemperature).ToString("0", CultureInfo.InvariantCulture);
+        string lowInt = WeatherData.RoundedDegrees(LowTemperature).ToString("0", CultureInfo.InvariantCulture);
         string condText = CustomWidgetWeatherSource.FormatWmoCondition(WeatherCode, IsDay, c);
 
         return path.Trim() switch
@@ -156,6 +170,7 @@ public sealed class CustomWidgetWeatherSource
                 lon,
                 resolvedCity,
                 forceRefresh: forceRefresh,
+                dataSource: _settingsService?.Settings.Weather.WeatherDataSource,
                 cancellationToken: cancellationToken).ConfigureAwait(false);
 
             if (data?.Current is null)
@@ -207,14 +222,16 @@ public sealed class CustomWidgetWeatherSource
         }
 
         WeatherCurrent cur = data.Current ?? new WeatherCurrent();
-        WeatherDaily? daily = data.Daily;
+        var today = WeatherForecastQuality.CityTime(DateTimeOffset.UtcNow, data.UtcOffsetSeconds, data.Timezone).Date;
+        WeatherDaily? daily = data.FetchedAtUtc == default ? data.Daily : WeatherForecastQuality.FromDate(data.Daily, today);
+        bool hasToday = daily is { Time.Count: > 0 } && daily.Time[0] == today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
-        double todayHigh = daily is { TemperatureMax.Count: > 0 } ? daily.TemperatureMax[0] : cur.Temperature;
-        double todayLow = daily is { TemperatureMin.Count: > 0 } ? daily.TemperatureMin[0] : cur.Temperature;
-        double todayPrecip = daily is { PrecipitationProbabilityMax.Count: > 0 } ? daily.PrecipitationProbabilityMax[0] : 0;
-        double todayUv = daily is { UvIndexMax.Count: > 0 } ? daily.UvIndexMax[0] : 0;
-        string sunrise = FormatClockPart(daily is { Sunrise.Count: > 0 } ? daily.Sunrise[0] : null);
-        string sunset = FormatClockPart(daily is { Sunset.Count: > 0 } ? daily.Sunset[0] : null);
+        double todayHigh = hasToday && daily!.TemperatureMax.Count > 0 ? daily.TemperatureMax[0] : double.NaN;
+        double todayLow = hasToday && daily!.TemperatureMin.Count > 0 ? daily.TemperatureMin[0] : double.NaN;
+        double todayPrecip = hasToday && daily!.PrecipitationProbabilityMax.Count > 0 ? daily.PrecipitationProbabilityMax[0] : double.NaN;
+        double todayUv = hasToday && daily!.UvIndexMax.Count > 0 ? daily.UvIndexMax[0] : double.NaN;
+        string sunrise = FormatClockPart(hasToday && daily is { Sunrise.Count: > 0 } ? daily.Sunrise[0] : null);
+        string sunset = FormatClockPart(hasToday && daily is { Sunset.Count: > 0 } ? daily.Sunset[0] : null);
 
         var forecast = new List<CustomWidgetRecord>();
         if (daily?.Time is { Count: > 0 })
@@ -224,17 +241,17 @@ public sealed class CustomWidgetWeatherSource
             for (int i = 0; i < count; i++)
             {
                 string rawDate = daily.Time[i];
-                int code = i < daily.WeatherCode.Count ? daily.WeatherCode[i] : cur.WeatherCode;
-                double hi = i < daily.TemperatureMax.Count ? daily.TemperatureMax[i] : todayHigh;
-                double lo = i < daily.TemperatureMin.Count ? daily.TemperatureMin[i] : todayLow;
-                double pop = i < daily.PrecipitationProbabilityMax.Count ? daily.PrecipitationProbabilityMax[i] : 0;
+                int code = i < daily.WeatherCode.Count ? daily.WeatherCode[i] : -1;
+                double hi = i < daily.TemperatureMax.Count ? daily.TemperatureMax[i] : double.NaN;
+                double lo = i < daily.TemperatureMin.Count ? daily.TemperatureMin[i] : double.NaN;
+                double pop = i < daily.PrecipitationProbabilityMax.Count ? daily.PrecipitationProbabilityMax[i] : double.NaN;
 
                 string weekday = rawDate;
                 string shortDate = rawDate;
                 if (DateOnly.TryParse(rawDate, CultureInfo.InvariantCulture, DateTimeStyles.None, out DateOnly parsedDate))
                 {
                     shortDate = parsedDate.ToString("MM-dd", CultureInfo.InvariantCulture);
-                    weekday = i == 0
+                    weekday = i == 0 && hasToday
                         ? LocalizationService.TranslateForCulture(culture, "Weather.Today")
                         : parsedDate.ToDateTime(TimeOnly.MinValue).ToString("ddd", ci);
                 }
@@ -248,12 +265,16 @@ public sealed class CustomWidgetWeatherSource
                 rec.Fields["date"] = rawDate;
                 rec.Fields["shortDate"] = shortDate;
                 rec.Fields["weekday"] = weekday;
-                rec.Fields["high"] = Math.Round(hi).ToString("0", CultureInfo.InvariantCulture);
-                rec.Fields["low"] = Math.Round(lo).ToString("0", CultureInfo.InvariantCulture);
-                rec.Fields["range"] = string.Create(CultureInfo.InvariantCulture, $"{Math.Round(lo):0}° ~ {Math.Round(hi):0}°");
+                rec.Fields["high"] = WeatherData.RoundedDegrees(hi).ToString("0", CultureInfo.InvariantCulture);
+                rec.Fields["low"] = WeatherData.RoundedDegrees(lo).ToString("0", CultureInfo.InvariantCulture);
+                rec.Fields["range"] = string.Create(CultureInfo.InvariantCulture, $"{WeatherData.RoundedDegrees(lo):0}° ~ {WeatherData.RoundedDegrees(hi):0}°");
                 rec.Fields["condition"] = FormatWmoCondition(code, isDay: true, culture);
                 rec.Fields["icon"] = ResolveWeatherEmoji(code, isDay: true);
                 rec.Fields["precip"] = string.Create(CultureInfo.InvariantCulture, $"{Math.Round(pop):0}%");
+                if (!double.IsFinite(lo)) rec.Fields["low"] = "—";
+                if (!double.IsFinite(hi)) rec.Fields["high"] = "—";
+                if (!double.IsFinite(lo) || !double.IsFinite(hi)) rec.Fields["range"] = "—";
+                if (!double.IsFinite(pop)) rec.Fields["precip"] = "—";
                 forecast.Add(rec);
             }
         }
@@ -278,8 +299,9 @@ public sealed class CustomWidgetWeatherSource
             IsDay = cur.IsDay != 0,
             Sunrise = sunrise,
             Sunset = sunset,
-            UpdatedAtText = DateTimeOffset.Now.ToString("HH:mm", CultureInfo.InvariantCulture),
-            Status = "ok",
+            UpdatedAtText = data.FetchedAtUtc == default ? "—" :
+                data.FetchedAtUtc.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture),
+            Status = data.IsStale ? "stale" : "ok",
             ForecastRecords = forecast
         };
     }
@@ -315,9 +337,9 @@ public sealed class CustomWidgetWeatherSource
                     ? SearchCityOverride(trimmed, lang, cancellationToken)
                     : _weatherService.SearchCityAsync(trimmed, lang, cancellationToken))
                 .ConfigureAwait(false);
-            if (matches.Count > 0)
+            var local = CitySearchService.LocalSuggestions(trimmed, lang);
+            if (CitySearchService.UniqueExact(CitySearchService.Merge(trimmed, lang, local, matches)) is { } top)
             {
-                WeatherGeocodingItem top = matches[0];
                 string resolvedName = string.IsNullOrWhiteSpace(top.Name) ? trimmed : top.Name;
                 RecordBoundedGeoCache(cacheKey, top.Latitude, top.Longitude, resolvedName);
                 return (true, top.Latitude, top.Longitude, resolvedName);
@@ -329,7 +351,7 @@ public sealed class CustomWidgetWeatherSource
         // Reuse DeskBox's user-configured Weather widget location when available
         try
         {
-            if (_settingsService?.Settings.Weather is { } weatherSettings &&
+            if (_settingsService?.Settings.Weather is { WeatherAutoLocation: false } weatherSettings &&
                 !string.IsNullOrWhiteSpace(weatherSettings.WeatherCityName) &&
                 double.IsFinite(weatherSettings.WeatherLatitude) &&
                 double.IsFinite(weatherSettings.WeatherLongitude) &&
@@ -342,7 +364,10 @@ public sealed class CustomWidgetWeatherSource
         {
         }
 
-        // Try system/IP geolocation, then persisted WeatherCacheStore location before falling back
+        if (_settingsService?.Settings.Weather is { WeatherAutoLocation: false } manual)
+            return (false, 0, 0, manual.WeatherCityName);
+
+        // Never initiate IP lookup or invent a default city on behalf of a custom widget.
         try
         {
             (double Lat, double Lon, string Name)? autoLocation = await WindowsLocationHelper
@@ -371,7 +396,7 @@ public sealed class CustomWidgetWeatherSource
         try
         {
             WeatherCacheState cachedState = await WeatherCacheStore.Current.LoadAsync().ConfigureAwait(false);
-            if (cachedState.LastLocation is { IsValid: true } lastLoc &&
+            if (cachedState.LastLocation is { IsValid: true, Source: not "IP" } lastLoc &&
                 (Math.Abs(lastLoc.Latitude) > 0.001 || Math.Abs(lastLoc.Longitude) > 0.001) &&
                 !string.IsNullOrWhiteSpace(lastLoc.Name))
             {
@@ -382,9 +407,7 @@ public sealed class CustomWidgetWeatherSource
         {
         }
 
-        return culture.StartsWith("zh", StringComparison.OrdinalIgnoreCase)
-            ? (true, 39.9042, 116.4074, LocalizationService.TranslateForCulture(culture, "CustomWidget.Weather.DefaultCity"))
-            : (true, 40.7128, -74.0060, LocalizationService.TranslateForCulture(culture, "CustomWidget.Weather.FallbackCity"));
+        return (false, 0, 0, string.Empty);
     }
 
     private void RecordBoundedGeoCache(string cacheKey, double lat, double lon, string resolvedName)
@@ -436,40 +459,24 @@ public sealed class CustomWidgetWeatherSource
         51 or 53 or 55 or 56 or 57 => "🌦️",
         61 or 63 or 65 or 66 or 67 or 80 or 81 or 82 => "🌧️",
         71 or 73 or 75 or 77 or 85 or 86 => "❄️",
-        95 or 96 or 99 => "⛈️",
-        _ => "⛅"
+        95 or 96 or 97 or 99 => "⛈️",
+        WeatherCodeMapper.RainSnow or WeatherCodeMapper.RainSnowShowers => "🌨️",
+        _ => "—"
     };
 
     public static string ResolveWeatherGlyph(int wmoCode, bool isDay) =>
         ResolveWeatherGlyph(wmoCode, isDay, WindowsCompatibilityService.IsWindows11OrLater);
 
-    public static string ResolveWeatherGlyph(int wmoCode, bool isDay, bool isWindows11OrLater) => wmoCode switch
-    {
-        0 => isDay ? "\uE706" : "\uE708",
-        1 or 2 or 3 => "\uE753",
-        _ => "\uE753"
-    };
-
-    private static readonly int[] KnownWmoCodes =
-    [
-        0, 1, 2, 3, 45, 48, 51, 53, 55, 56, 57, 61, 63, 65, 66, 67,
-        71, 73, 75, 77, 80, 81, 82, 85, 86, 95, 96, 99
-    ];
+    public static string ResolveWeatherGlyph(int wmoCode, bool isDay, bool isWindows11OrLater) =>
+        WeatherCodeMapper.GetGlyph(wmoCode, isDay);
 
     public static string FormatWmoCondition(int wmoCode, bool isDay, string? cultureName)
     {
-        // Reuses the Weather.Condition.{code} catalog shared with the glance
-        // weather widget (all 13 locales, pinned by WeatherCodeMapperLocalizationTests).
-        if (!KnownWmoCodes.Contains(wmoCode))
-        {
-            return LocalizationService.TranslateForCulture(cultureName, "Weather.Condition.2");
-        }
-
         if (wmoCode == 0 && !isDay)
         {
             return LocalizationService.TranslateForCulture(cultureName, "Weather.Condition.0.Night");
         }
 
-        return LocalizationService.TranslateForCulture(cultureName, $"Weather.Condition.{wmoCode}");
+        return LocalizationService.TranslateForCulture(cultureName, WeatherCodeMapper.GetDescriptionKey(wmoCode));
     }
 }

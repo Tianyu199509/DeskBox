@@ -1,0 +1,128 @@
+{
+  "zh-CN": {
+    "Settings.Backup.StoreUninstallDataNotice.Title": "商店版数据与备份",
+    "Settings.Backup.StoreUninstallDataNotice.Description": "默认数据和恢复快照保存在用户目录的 .deskbox 和 .deskbox-recovery。卸载或重置后可能仍会保留。旧版副本、自定义目录和 WebDAV 备份需单独管理。请先导出重要数据。",
+    "Store.Upgrade.Paused": "升级未完成，原数据已保留。请检查磁盘空间、文件占用和目录权限，确认存储设备可用后重新启动。请勿删除旧目录。",
+    "Store.Location.Privacy": "位置权限设置",
+    "Store.Mcp.Privacy": "连接后，外部 AI 客户端可申请读写待办、随记和附件。请逐次核对请求。若同意临时授权，同一连接对同一清单的同类待办操作可在 15 分钟内复用授权。断开连接即可撤销。",
+    "Settings.Search.Everything.Status.NotInstalled": "未检测到 Everything，请检查本机服务状态后重新检测。",
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "未检测到 Lertaro，请检查本机服务状态后重新检测。"
+  },
+  "zh-TW": {
+    "Settings.Backup.StoreUninstallDataNotice.Title": "商店版資料與備份",
+    "Settings.Backup.StoreUninstallDataNotice.Description": "預設資料及復原快照位於使用者目錄的 .deskbox 和 .deskbox-recovery。解除安裝或重設後仍可能保留。舊版副本、自訂目錄及 WebDAV 備份需另行管理。請先匯出重要資料。",
+    "Store.Upgrade.Paused": "升級未完成，原始資料已保留。請檢查磁碟空間、檔案占用及資料夾權限，確認儲存裝置可用後重新啟動。請勿刪除舊目錄。",
+    "Store.Location.Privacy": "位置權限設定",
+    "Store.Mcp.Privacy": "外部 AI 用戶端可申請存取待辦、隨記及附件。請核對每次要求。若同意暫時授權，同一連線對同一清單的同類待辦操作可在 15 分鐘內重複使用授權。中斷連線即可撤銷。",
+    "Settings.Search.Everything.Status.NotInstalled": "未偵測到 Everything，請檢查本機服務後重新偵測。",
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "未偵測到 Lertaro，請檢查本機服務後重新偵測。"
+  },
+  "en-US": {
+    "Settings.Backup.StoreUninstallDataNotice.Title": "Store data and backups",
+    "Settings.Backup.StoreUninstallDataNotice.Description": "By default, .deskbox and .deskbox-recovery in your user folder hold data and snapshots. They can remain after reset or uninstall. Manage previous copies, custom folders and WebDAV backups separately. Export important data first.",
+    "Store.Upgrade.Paused": "Upgrade paused. Your original data is safe. Check free space, locked files, folder permissions and access to the drive, then restart DeskBox. Keep your old folders.",
+    "Store.Location.Privacy": "Location permissions",
+    "Store.Mcp.Privacy": "External AI clients may request access to tasks, notes and attachments. Review each request. Optional temporary approval covers one task operation on one list for 15 minutes on this connection. Disconnect to revoke it.",
+    "Settings.Search.Everything.Status.NotInstalled": "Everything was not detected. Check the local service and try again.",
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "Lertaro was not detected. Check the local service and try again."
+  },
+  "ja-JP": {
+    "Settings.Backup.StoreUninstallDataNotice.Title": "ストア版のデータとバックアップ",
+    "Settings.Backup.StoreUninstallDataNotice.Description": "既定の保存先はユーザーフォルダー内の .deskbox と .deskbox-recovery です。リセットやアンインストール後も残る場合があります。旧版のコピー、指定フォルダー、WebDAV は別途管理し、重要なデータは先にエクスポートしてください。",
+    "Store.Upgrade.Paused": "移行を一時停止しました。元のデータは保持されています。空き容量、ファイルの使用状況、アクセス権、ドライブを確認し、古いフォルダーを削除せずに再起動してください。",
+    "Store.Location.Privacy": "位置情報の権限",
+    "Store.Mcp.Privacy": "外部 AI はタスク、メモ、添付ファイルへのアクセスを要求できます。内容を確認してください。一時許可は同じ接続、リスト、タスク操作に限り 15 分間有効です。切断すると解除されます。",
+    "Settings.Search.Everything.Status.NotInstalled": "Everything が見つかりません。ローカルサービスを確認して再試行してください。",
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "Lertaro が見つかりません。ローカルサービスを確認して再試行してください。"
+  },
+  "ko-KR": {
+    "Settings.Backup.StoreUninstallDataNotice.Title": "스토어 데이터 및 백업",
+    "Settings.Backup.StoreUninstallDataNotice.Description": "기본 데이터와 복구 스냅샷은 사용자 폴더의 .deskbox 및 .deskbox-recovery에 저장되며 재설정 또는 제거 후에도 남을 수 있습니다. 이전 복사본, 사용자 지정 폴더 및 WebDAV 백업은 별도로 관리하세요. 먼저 중요한 데이터를 내보내세요.",
+    "Store.Upgrade.Paused": "업그레이드가 중단되었습니다. 원본은 보존됩니다. 여유 공간, 파일 잠금, 폴더 권한 및 드라이브를 확인하고 이전 폴더를 삭제하지 말고 다시 시작하세요.",
+    "Store.Location.Privacy": "위치 권한",
+    "Store.Mcp.Privacy": "외부 AI가 할 일, 메모 및 첨부 파일에 대한 접근을 요청할 수 있습니다. 요청을 확인하세요. 임시 승인은 같은 연결과 목록의 동일한 할 일 작업에 15분간 유효하며 연결 해제 시 취소됩니다.",
+    "Settings.Search.Everything.Status.NotInstalled": "Everything을(를) 찾지 못했습니다. 로컬 서비스를 확인하고 다시 시도하세요.",
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "Lertaro을(를) 찾지 못했습니다. 로컬 서비스를 확인하고 다시 시도하세요."
+  },
+  "de-DE": {
+    "Settings.Backup.StoreUninstallDataNotice.Title": "Store-Daten und Sicherungen",
+    "Settings.Backup.StoreUninstallDataNotice.Description": "Daten und Sicherungen in .deskbox und .deskbox-recovery im Benutzerordner können nach dem Zurücksetzen oder Deinstallieren erhalten bleiben. Alte Kopien, eigene Ordner und WebDAV separat verwalten. Wichtige Daten zuerst exportieren.",
+    "Store.Upgrade.Paused": "Upgrade pausiert. Die Originaldaten bleiben erhalten. Prüfen Sie freien Speicher, Dateisperren, Ordnerrechte und Laufwerk. Alte Ordner behalten und DeskBox neu starten.",
+    "Store.Location.Privacy": "Standortzugriff",
+    "Store.Mcp.Privacy": "Externe KI kann Zugriff auf Aufgaben, Notizen und Anhänge anfordern. Prüfen Sie jede Anfrage. Eine befristete Freigabe gilt 15 Minuten für dieselbe Aufgabenaktion, Liste und Verbindung. Trennen beendet sie.",
+    "Settings.Search.Everything.Status.NotInstalled": "Everything nicht erkannt. Prüfen Sie den lokalen Dienst und versuchen Sie es erneut.",
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "Lertaro nicht erkannt. Prüfen Sie den lokalen Dienst und versuchen Sie es erneut."
+  },
+  "es-ES": {
+    "Settings.Backup.StoreUninstallDataNotice.Title": "Datos y copias de la versión de la tienda",
+    "Settings.Backup.StoreUninstallDataNotice.Description": "Los datos de .deskbox y .deskbox-recovery en la carpeta de usuario pueden permanecer tras restablecer o desinstalar. Gestione por separado las copias anteriores, las carpetas personalizadas y WebDAV. Exporte primero los datos importantes.",
+    "Store.Upgrade.Paused": "Actualización pausada. Los datos originales se conservan. Compruebe el espacio, los archivos bloqueados, los permisos y la unidad. No borre las carpetas anteriores. Reinicie DeskBox.",
+    "Store.Location.Privacy": "Permisos de ubicación",
+    "Store.Mcp.Privacy": "Los clientes de IA externos pueden solicitar acceso a tareas, notas y adjuntos. Revise cada solicitud. El permiso temporal opcional dura 15 minutos para la misma acción, lista y conexión. Se revoca al desconectar.",
+    "Settings.Search.Everything.Status.NotInstalled": "No se detectó Everything. Compruebe el servicio local y vuelva a intentarlo.",
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "No se detectó Lertaro. Compruebe el servicio local y vuelva a intentarlo."
+  },
+  "fr-FR": {
+    "Settings.Backup.StoreUninstallDataNotice.Title": "Données et sauvegardes du Store",
+    "Settings.Backup.StoreUninstallDataNotice.Description": "Les dossiers .deskbox et .deskbox-recovery du profil peuvent subsister après réinitialisation ou désinstallation. Gérez séparément les anciennes copies, dossiers personnalisés et sauvegardes WebDAV. Exportez vos données importantes au préalable.",
+    "Store.Upgrade.Paused": "Mise à niveau suspendue. Les données originales sont conservées. Vérifiez l’espace libre, les fichiers verrouillés, les droits et le lecteur, puis relancez DeskBox sans supprimer les anciens dossiers.",
+    "Store.Location.Privacy": "Accès à la localisation",
+    "Store.Mcp.Privacy": "Un client IA externe peut demander l’accès aux tâches, notes et pièces jointes. Vérifiez chaque demande. L’autorisation temporaire facultative vaut 15 minutes pour la même action, liste et connexion. Déconnectez-vous pour la révoquer.",
+    "Settings.Search.Everything.Status.NotInstalled": "Everything non détecté. Vérifiez le service local et réessayez.",
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "Lertaro non détecté. Vérifiez le service local et réessayez."
+  },
+  "pt-BR": {
+    "Settings.Backup.StoreUninstallDataNotice.Title": "Dados e backups da versão da loja",
+    "Settings.Backup.StoreUninstallDataNotice.Description": "Os dados de .deskbox e .deskbox-recovery na pasta do usuário podem permanecer após redefinir ou desinstalar. Gerencie cópias antigas, pastas personalizadas e WebDAV separadamente. Exporte dados importantes antes.",
+    "Store.Upgrade.Paused": "Atualização pausada. Os dados originais foram mantidos. Verifique espaço livre, arquivos bloqueados, permissões e a unidade. Reinicie o DeskBox sem excluir as pastas antigas.",
+    "Store.Location.Privacy": "Permissões de localização",
+    "Store.Mcp.Privacy": "Clientes de IA externos podem solicitar acesso a tarefas, notas e anexos. Confira cada solicitação. A aprovação temporária opcional vale 15 minutos para a mesma ação, lista e conexão. Desconecte para revogar.",
+    "Settings.Search.Everything.Status.NotInstalled": "Everything não detectado. Verifique o serviço local e tente novamente.",
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "Lertaro não detectado. Verifique o serviço local e tente novamente."
+  },
+  "ru-RU": {
+    "Settings.Backup.StoreUninstallDataNotice.Title": "Данные и копии версии из магазина",
+    "Settings.Backup.StoreUninstallDataNotice.Description": "Папки .deskbox и .deskbox-recovery в профиле могут сохраниться после сброса или удаления. Управляйте старыми копиями, выбранными папками и WebDAV отдельно. Заранее экспортируйте важные данные.",
+    "Store.Upgrade.Paused": "Обновление приостановлено. Исходные данные сохранены. Проверьте свободное место, блокировки файлов, права и доступ к диску. Не удаляйте старые папки. Перезапустите DeskBox.",
+    "Store.Location.Privacy": "Доступ к местоположению",
+    "Store.Mcp.Privacy": "Внешние ИИ-клиенты могут запрашивать доступ к задачам, заметкам и вложениям. Проверяйте запросы. Временное разрешение действует 15 минут для одного действия и списка в этом соединении. Отключение отзывает его.",
+    "Settings.Search.Everything.Status.NotInstalled": "Не удалось обнаружить Everything. Проверьте локальную службу и повторите попытку.",
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "Не удалось обнаружить Lertaro. Проверьте локальную службу и повторите попытку."
+  },
+  "tr-TR": {
+    "Settings.Backup.StoreUninstallDataNotice.Title": "Mağaza verileri ve yedekleri",
+    "Settings.Backup.StoreUninstallDataNotice.Description": "Kullanıcı klasöründeki .deskbox ve .deskbox-recovery, kaldırma veya sıfırlama sonrası kalabilir. Önce önemli verileri dışa aktarın. Eski kopyaları, özel klasörleri ve WebDAV yedeklerini ayrıca yönetin.",
+    "Store.Upgrade.Paused": "Yükseltme duraklatıldı. Asıl veriler korundu. Boş alanı, dosya kilitlerini, izinleri ve sürücüyü denetleyin. Eski klasörleri silmeden DeskBox’ı yeniden başlatın.",
+    "Store.Location.Privacy": "Konum izinleri",
+    "Store.Mcp.Privacy": "Harici yapay zekâ istemcileri görev, not ve eklere erişim isteyebilir. Her isteği inceleyin. İsteğe bağlı geçici izin aynı bağlantıda aynı liste ve işlem için 15 dakika geçerlidir. Bağlantı kesilince iptal edilir.",
+    "Settings.Search.Everything.Status.NotInstalled": "Everything algılanmadı. Yerel hizmeti denetleyip yeniden deneyin.",
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "Lertaro algılanmadı. Yerel hizmeti denetleyip yeniden deneyin."
+  },
+  "ar-SA": {
+    "Settings.Backup.StoreUninstallDataNotice.Title": "بيانات المتجر والنسخ الاحتياطية",
+    "Settings.Backup.StoreUninstallDataNotice.Description": "قد تبقى البيانات في ‎.deskbox و‎.deskbox-recovery داخل مجلد المستخدم بعد إعادة الضبط أو إلغاء التثبيت. أدِر النسخ القديمة والمجلدات المخصصة ونسخ WebDAV بشكل منفصل. صدّر بياناتك المهمة أولاً.",
+    "Store.Upgrade.Paused": "توقفت الترقية مؤقتًا مع حفظ البيانات الأصلية. تحقق من المساحة والملفات المقفلة والأذونات ومحرك الأقراص ثم أعد تشغيل DeskBox دون حذف المجلدات القديمة.",
+    "Store.Location.Privacy": "أذونات الموقع",
+    "Store.Mcp.Privacy": "قد تطلب أدوات ذكاء اصطناعي خارجية الوصول إلى المهام والملاحظات والمرفقات. راجع كل طلب. يسري الإذن المؤقت الاختياري لمدة 15 دقيقة لنفس الإجراء والقائمة والاتصال. ينتهي عند قطع الاتصال.",
+    "Settings.Search.Everything.Status.NotInstalled": "لم يتم اكتشاف Everything. تحقق من الخدمة المحلية وأعد المحاولة.",
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "لم يتم اكتشاف Lertaro. تحقق من الخدمة المحلية وأعد المحاولة."
+  },
+  "hi-IN": {
+    "Settings.Backup.StoreUninstallDataNotice.Title": "स्टोर डेटा और बैकअप",
+    "Settings.Backup.StoreUninstallDataNotice.Description": "उपयोगकर्ता फ़ोल्डर के .deskbox और .deskbox-recovery में डेटा रीसेट या अनइंस्टॉल के बाद भी रह सकता है। पुरानी प्रतियाँ, चुने गए फ़ोल्डर और WebDAV बैकअप अलग से संभालें। पहले ज़रूरी डेटा निर्यात करें।",
+    "Store.Upgrade.Paused": "अपग्रेड रोका गया। मूल डेटा सुरक्षित है। खाली जगह, लॉक फ़ाइलें, अनुमतियाँ और ड्राइव जाँचें। पुराने फ़ोल्डर न हटाएँ और DeskBox फिर शुरू करें।",
+    "Store.Location.Privacy": "स्थान की अनुमति",
+    "Store.Mcp.Privacy": "बाहरी AI क्लाइंट कार्यों, नोट और अटैचमेंट की पहुँच माँग सकते हैं। हर अनुरोध जाँचें। वैकल्पिक अस्थायी अनुमति इसी कनेक्शन पर एक सूची और एक कार्य क्रिया के लिए 15 मिनट मान्य है। डिस्कनेक्ट करने पर अनुमति हट जाती है।",
+    "Settings.Search.Everything.Status.NotInstalled": "Everything नहीं मिला। स्थानीय सेवा जाँचकर फिर कोशिश करें।",
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "Lertaro नहीं मिला। स्थानीय सेवा जाँचकर फिर कोशिश करें।"
+  },
+  "bn-BD": {
+    "Settings.Backup.StoreUninstallDataNotice.Title": "স্টোরের ডেটা ও ব্যাকআপ",
+    "Settings.Backup.StoreUninstallDataNotice.Description": "ব্যবহারকারীর ফোল্ডারের .deskbox ও .deskbox-recovery রিসেট বা আনইনস্টলের পরেও থাকতে পারে। পুরোনো কপি, কাস্টম ফোল্ডার ও WebDAV ব্যাকআপ আলাদা করে রাখুন। আগে জরুরি ডেটা রপ্তানি করুন।",
+    "Store.Upgrade.Paused": "আপগ্রেড থামানো হয়েছে। আসল ডেটা সুরক্ষিত। ফাঁকা জায়গা, লক করা ফাইল, অনুমতি ও ড্রাইভ পরীক্ষা করুন। পুরোনো ফোল্ডার না মুছে DeskBox আবার চালু করুন।",
+    "Store.Location.Privacy": "অবস্থানের অনুমতি",
+    "Store.Mcp.Privacy": "বাইরের AI ক্লায়েন্ট কাজ, নোট ও সংযুক্তি ব্যবহারের অনুমতি চাইতে পারে। প্রতিটি অনুরোধ যাচাই করুন। ঐচ্ছিক অস্থায়ী অনুমতি একই সংযোগ, তালিকা ও কাজের জন্য 15 মিনিট বৈধ। সংযোগ বিচ্ছিন্ন করলে অনুমতি বাতিল হয়।",
+    "Settings.Search.Everything.Status.NotInstalled": "Everything পাওয়া যায়নি। স্থানীয় পরিষেবা পরীক্ষা করে আবার চেষ্টা করুন।",
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "Lertaro পাওয়া যায়নি। স্থানীয় পরিষেবা পরীক্ষা করে আবার চেষ্টা করুন।"
+  }
+}

@@ -152,7 +152,8 @@ public partial class App
 
                     return await TryCaptureRemoteStudioPreviewAsync(capsuleMode, timeout);
                 },
-                request => ShowAgentCommitApprovalAsync(request));
+                request => ShowAgentCommitApprovalAsync(request),
+                openNote: (id, top) => OpenQuickCapturePopoutWindow(id, startAlwaysOnTop: top));
             _agentBridgeServer.Start();
             _ = SyncAgentWorkspaceDocsOnStartupAsync();
         }
@@ -219,7 +220,9 @@ public partial class App
                     try
                     {
                         EnsureXamlLoopLifelineIfNoOtherWindows();
-                        var window = new Views.AgentCommitApprovalWindow(LocalizationService, request, ThemeService);
+                        if (request.PersonalActions is { Count: > 0 } actions && WidgetManager is { } manager)
+                        request = request with { PersonalActions = actions.Select(manager.DescribePersonalTarget).ToArray() };
+                    var window = new Views.AgentCommitApprovalWindow(LocalizationService, request, ThemeService);
                         _activeAgentApprovalWindow = window;
                         window.Closed += (_, _) => Interlocked.CompareExchange(ref _activeAgentApprovalWindow, null, window);
                         window.Activate();

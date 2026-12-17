@@ -902,7 +902,7 @@ internal static class ShellLinkVtableInterop
         StorageMigrationNativeMethods.TryExpandShortPath(path, out string expanded)
             ? expanded : ShortcutShellPath.NormalizePrefix(path);
 
-    private static bool TryReadTargetEvidence(IntPtr link, out string? target)
+    private static bool TryReadTargetEvidence(IntPtr link, out string? target, bool requireFileSystemPidl = false)
     {
         target = null;
         Guid iid = s_iidIPropertyStore;
@@ -926,13 +926,13 @@ internal static class ShellLinkVtableInterop
         }
 
         if (ComVtable.Slot<ShellLinkGetIdListInvoker>(link, ShellLinkGetIdListSlot)(link, out var pidl) < 0 || pidl == IntPtr.Zero)
-            return true;
+            return !requireFileSystemPidl;
         try
         {
             char[] buffer = new char[32768];
-            if (!SHGetPathFromIDListEx(pidl, buffer, (uint)buffer.Length, 0)) return true;
+            if (!SHGetPathFromIDListEx(pidl, buffer, (uint)buffer.Length, 0)) return !requireFileSystemPidl;
             int length = Array.IndexOf(buffer, '\0');
-            if (length <= 0) return true;
+            if (length <= 0) return !requireFileSystemPidl;
             string path = NormalizeTargetEvidence(new string(buffer, 0, length));
             if (target is not null && !string.Equals(target, path, StringComparison.OrdinalIgnoreCase) &&
                 !(target.Length is 258 or 259 && path.StartsWith(target, StringComparison.OrdinalIgnoreCase)))
@@ -1115,8 +1115,41 @@ internal static class ShellLinkVtableInterop
 
     // Check the persisted length before asking Shell to interpret StringData. COM getters
     // can report success even when the original working directory exceeded their capacity.
-    private static bool HasSafeStoredFields(string path)
+    private static bool HasSafeStoredFields(string path) =>
+        TryReadStoredFields(path, forLaunch: false, out _, out _);
+
+    // Do not rely on cached path hints or MAX_PATH-sized COM string getters
+    // when executing a link. Check its filesystem PIDL and read StringData
+    // from the same, read-locked link, including the full working directory.
+    internal static bool TryReadLongExecutableLink(
+        string path, string expectedTarget, out string directory, out string arguments, out int showCommand)
     {
+        directory = arguments = string.Empty;
+        showCommand = 0;
+        using var scope = CoInitializeScope.Enter();
+        if (!TryLoadShellLink(path, out var link, out var persist))
+        {
+            return false;
+        }
+
+        try
+        {
+            return TryReadTargetEvidence(link, out var target, requireFileSystemPidl: true) &&
+                   string.Equals(target, expectedTarget, StringComparison.Ordinal) &&
+                   ComVtable.Slot<GetShowCommandInvoker>(link, 14)(link, out showCommand) >= 0 &&
+                   showCommand is 1 or 3 or 7 &&
+                   TryReadStoredFields(path, forLaunch: true, out directory, out arguments);
+        }
+        finally
+        {
+            Marshal.Release(persist);
+            Marshal.Release(link);
+        }
+    }
+
+    private static bool TryReadStoredFields(string path, bool forLaunch, out string directory, out string arguments)
+    {
+        directory = arguments = string.Empty;
         try
         {
             using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
@@ -1125,6 +1158,20 @@ internal static class ShellLinkVtableInterop
             if (stream.Length < 76 || reader.ReadUInt32() != 76 || stream.Read(clsid) != clsid.Length || new Guid(clsid) != s_clsidShellLink)
                 return false;
             uint flags = reader.ReadUInt32();
+            // ANSI strings are code-page dependent. Preserve Shell handling
+            // for environment targets, RunAs, installers and compatibility flags.
+            const uint hasExpandedTarget = 0x200;
+            const uint runInSeparateVm = 0x400;
+            const uint runAsUser = 0x2000;
+            const uint forceUncName = 0x10000;
+            const uint runWithShimLayer = 0x20000;
+            const uint preferEnvironmentPath = 0x2000000;
+            const uint shellOnly = SldfHasDarwinId | hasExpandedTarget | runInSeparateVm |
+                runAsUser | forceUncName | runWithShimLayer | preferEnvironmentPath;
+            if (forLaunch && ((flags & shellOnly) != 0 || (flags & 0x80) == 0))
+            {
+                return false;
+            }
             stream.Position = 76;
             if ((flags & 1) != 0) stream.Seek(reader.ReadUInt16(), SeekOrigin.Current); // LinkTargetIDList
             if ((flags & 2) != 0)
@@ -1140,9 +1187,21 @@ internal static class ShellLinkVtableInterop
             {
                 if ((flags & bit) == 0) continue;
                 int count = reader.ReadUInt16();
-                if ((bit == 0x10 && count >= 260) || count * unit > stream.Length - stream.Position)
+                if ((!forLaunch && bit == 0x10 && count >= 260) || count * unit > stream.Length - stream.Position)
                     return false;
-                stream.Seek(count * unit, SeekOrigin.Current);
+                if (forLaunch && bit is 0x10 or 0x20)
+                {
+                    byte[] bytes = reader.ReadBytes(count * unit);
+                    if (bytes.Length != count * unit) return false;
+                    string value = new(MemoryMarshal.Cast<byte, char>(bytes));
+                    if (value.Contains('\0')) return false;
+                    if (bit == 0x10) directory = value;
+                    else arguments = value;
+                }
+                else
+                {
+                    stream.Seek(count * unit, SeekOrigin.Current);
+                }
             }
             return stream.Position <= stream.Length;
         }
@@ -1663,6 +1722,11 @@ internal static class ShellLinkVtableInterop
         normalized = ShortcutShellPath.NormalizePrefix(normalized);
         if (normalized.Length < 260) return normalized;
 
+        return TryGetShortShellPath(normalized);
+    }
+
+    internal static string TryGetShortShellPath(string normalized)
+    {
         string extended = StorageMigrationNativeMethods.Extended(normalized);
         char[] buffer = new char[1024];
         uint written = GetShortPathNameW(extended, buffer, (uint)buffer.Length);

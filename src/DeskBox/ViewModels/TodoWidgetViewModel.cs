@@ -105,10 +105,7 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
     private DateTimeOffset? _draftDueDate;
     private bool _draftHasDueTime;
     private string _draftRecurrenceMode = TodoRecurrenceMode.None;
-    private bool _userManuallyOverrodeDraftDue;
-    private bool _userManuallyOverrodeDraftRecurrence;
-    private bool _autoAppliedDraftDue;
-    private bool _autoAppliedDraftRecurrence;
+    internal TodoScheduleDraft ScheduleDraft { get; private set; } = new();
     private bool _suppressDraftManualOverrideTracking;
     private string _searchQuery = string.Empty;
     private bool _isSearchOpen;
@@ -124,7 +121,10 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
     private const int MaxRetainedTombstones = 500;
     private bool _isInitialized;
     private bool _isDisposed;
+    internal IEnumerable<TodoItem> SyncItems => Items.Select(i => i.Item).Concat(_tombstones);
+    internal bool SyncReadOnly => _store.IsReadOnly;
     internal bool IsDisposed => _isDisposed;
+    internal LocalizationService Localization => _localizationService;
     internal SettingsService? SettingsService => _settingsService;
     internal string PreviewCacheScope => TodoAttachmentViewModel.GetTodoPreviewCacheScope(_config.Id);
     private readonly HashSet<string> _expandedRecurringHistoryGroupKeys = new(StringComparer.Ordinal);
@@ -218,7 +218,6 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
                 RefreshVisibleItems();
                 OnPropertyChanged(nameof(IsAllTasksCompletedEmptyState));
                 OnPropertyChanged(nameof(EmptyStateTitle));
-                OnPropertyChanged(nameof(EmptyStateText));
                 OnPropertyChanged(nameof(EmptyStateVisibility));
             }
         }
@@ -289,8 +288,8 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
     {
         if (!_suppressDraftManualOverrideTracking)
         {
-            _userManuallyOverrodeDraftDue = true;
-            _autoAppliedDraftDue = false;
+            ScheduleDraft.SetDue(dueDate, hasDueTime);
+            OnPropertyChanged(nameof(ScheduleDraft));
         }
 
         bool effectiveHasTime = dueDate is not null && hasDueTime;
@@ -317,8 +316,7 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
         {
             if (!_suppressDraftManualOverrideTracking)
             {
-                _userManuallyOverrodeDraftRecurrence = true;
-                _autoAppliedDraftRecurrence = false;
+                ScheduleDraft.SetRecurrence(TodoRecurrenceMode.None);
             }
 
             _draftRecurrenceMode = TodoRecurrenceMode.None;
@@ -335,7 +333,9 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
         !string.Equals(_draftRecurrenceMode, TodoRecurrenceMode.None, StringComparison.Ordinal);
 
     public string DraftRecurrenceText => DraftRecurrenceActive
-        ? _localizationService.T(TodoRecurrenceService.GetLocalizationKey(_draftRecurrenceMode))
+        ? ScheduleDraft.Current.Recurrence is { } rule
+            ? TodoRecurrenceService.Describe(rule, key => _localizationService.T(key))
+            : _localizationService.T(TodoRecurrenceService.GetLocalizationKey(_draftRecurrenceMode))
         : _localizationService.T("Todo.Menu.Recurrence");
 
     public string DraftRecurrenceTooltipText => DraftRecurrenceText;
@@ -344,8 +344,7 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
     {
         if (!_suppressDraftManualOverrideTracking)
         {
-            _userManuallyOverrodeDraftRecurrence = true;
-            _autoAppliedDraftRecurrence = false;
+            ScheduleDraft.SetRecurrence(mode);
         }
 
         string normalized = TodoRecurrenceMode.Normalize(mode);
@@ -362,6 +361,13 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
             {
                 _suppressDraftManualOverrideTracking = previousSuppress;
             }
+        }
+
+        if (!_suppressDraftManualOverrideTracking)
+        {
+            if (ScheduleDraft.Current.Due is null && _draftDueDate.HasValue)
+                ScheduleDraft.SetDue(_draftDueDate, _draftHasDueTime);
+            OnPropertyChanged(nameof(ScheduleDraft));
         }
 
         if (SetProperty(ref _draftRecurrenceMode, normalized, nameof(DraftRecurrenceMode)))
@@ -389,90 +395,31 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
             _suppressDraftManualOverrideTracking = false;
         }
 
-        _userManuallyOverrodeDraftDue = false;
-        _userManuallyOverrodeDraftRecurrence = false;
-        _autoAppliedDraftDue = false;
-        _autoAppliedDraftRecurrence = false;
+        ScheduleDraft = new();
+        OnPropertyChanged(nameof(ScheduleDraft));
     }
 
     private void ApplyNaturalDateRecognitionForCurrentDraft(string? text)
     {
-        if (_suppressDraftManualOverrideTracking)
-        {
-            return;
-        }
+        if (_suppressDraftManualOverrideTracking) return;
+        ScheduleDraft.Update(text, _clock(), _settingsService?.Settings.Todo);
+        RefreshScheduleDraft();
+    }
 
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            _suppressDraftManualOverrideTracking = true;
-            try
-            {
-                if (_autoAppliedDraftRecurrence)
-                {
-                    SetDraftRecurrenceMode(TodoRecurrenceMode.None);
-                    _autoAppliedDraftRecurrence = false;
-                }
-
-                if (_autoAppliedDraftDue)
-                {
-                    SetDraftDueDate(null, hasDueTime: false);
-                    _autoAppliedDraftDue = false;
-                }
-            }
-            finally
-            {
-                _suppressDraftManualOverrideTracking = false;
-            }
-
-            if (_draftDueDate is null)
-            {
-                _userManuallyOverrodeDraftDue = false;
-            }
-
-            if (!DraftRecurrenceActive)
-            {
-                _userManuallyOverrodeDraftRecurrence = false;
-            }
-
-            return;
-        }
-
-        bool parsed = TodoNaturalDateParser.TryParse(text, _clock(), out TodoNaturalDateMatch match);
+    internal void RefreshScheduleDraft()
+    {
+        var schedule = ScheduleDraft.Current;
         _suppressDraftManualOverrideTracking = true;
         try
         {
-            if (!_userManuallyOverrodeDraftDue)
-            {
-                if (parsed && match.HasDueDate)
-                {
-                    SetDraftDueDate(match.DueDate, match.HasDueTime);
-                    _autoAppliedDraftDue = true;
-                }
-                else if (_autoAppliedDraftDue)
-                {
-                    SetDraftDueDate(null, hasDueTime: false);
-                    _autoAppliedDraftDue = false;
-                }
-            }
-
-            if (!_userManuallyOverrodeDraftRecurrence)
-            {
-                if (parsed && match.HasRecurrence)
-                {
-                    SetDraftRecurrenceMode(match.RecurrenceMode);
-                    _autoAppliedDraftRecurrence = true;
-                }
-                else if (_autoAppliedDraftRecurrence)
-                {
-                    SetDraftRecurrenceMode(TodoRecurrenceMode.None);
-                    _autoAppliedDraftRecurrence = false;
-                }
-            }
+            SetDraftDueDate(schedule.Due, schedule.Timed);
+            SetDraftRecurrenceMode(schedule.Due.HasValue ? schedule.Mode : TodoRecurrenceMode.None);
         }
         finally
         {
             _suppressDraftManualOverrideTracking = false;
         }
+        OnPropertyChanged(nameof(ScheduleDraft));
     }
 
     public string DraftImportantGlyph => _draftImportant ? "\uE735" : "\uE734";
@@ -521,6 +468,7 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
         private set
         {
             TodoItemViewModel? previous = _selectedDetailItem;
+            SetTitleSession(value);
             if (SetProperty(ref _selectedDetailItem, value))
             {
                 if (previous is not null)
@@ -562,7 +510,6 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
                 RefreshVisibleItems();
                 OnPropertyChanged(nameof(IsAllTasksCompletedEmptyState));
                 OnPropertyChanged(nameof(EmptyStateTitle));
-                OnPropertyChanged(nameof(EmptyStateText));
                 OnPropertyChanged(nameof(IsAllFilterSelected));
                 OnPropertyChanged(nameof(IsActiveFilterSelected));
                 OnPropertyChanged(nameof(IsTodayFilterSelected));
@@ -591,7 +538,6 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
                 RefreshVisibleItems();
                 OnPropertyChanged(nameof(IsAllTasksCompletedEmptyState));
                 OnPropertyChanged(nameof(EmptyStateTitle));
-                OnPropertyChanged(nameof(EmptyStateText));
                 OnPropertyChanged(nameof(IsRedColorFilterSelected));
                 OnPropertyChanged(nameof(IsOrangeColorFilterSelected));
                 OnPropertyChanged(nameof(IsYellowColorFilterSelected));
@@ -696,7 +642,7 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
     public Visibility ListVisibility => HasVisibleItems ? Visibility.Visible : Visibility.Collapsed;
 
     public Visibility EmptyStateVisibility =>
-        HasVisibleItems || (!HasSearchQuery && SelectedFilter == TodoFilter.Today && TodayOverdueCount > 0)
+        !IsInitialized || HasVisibleItems || (!HasSearchQuery && SelectedFilter == TodoFilter.Today && TodayOverdueCount > 0)
             ? Visibility.Collapsed
             : Visibility.Visible;
 
@@ -839,8 +785,6 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
 
     public string WideDetailEmptyTitle => _localizationService.T("Todo.Detail.EmptyTitle");
 
-    public string WideDetailEmptyText => _localizationService.T("Todo.Detail.EmptyText");
-
     public MasterDetailLayoutPreference LayoutPreference =>
         SettingsService.NormalizeTodoLayoutMode(
             _settingsService?.Settings.TodoLayoutMode,
@@ -915,27 +859,20 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
         SelectedFilter == TodoFilter.All &&
         SelectedColorFilter == TodoColorFilter.All;
 
-    public string EmptyStateTitle => HasSearchQuery && !HasVisibleItems
-        ? _localizationService.T("Search.NoResults.Title")
-        : IsAllTasksCompletedEmptyState
-            ? _localizationService.T("Todo.Empty.AllCompleted")
-            : _localizationService.T("Todo.Empty.Title");
-
-    public string EmptyStateText => SelectedFilter switch
+    public string EmptyStateTitle => _localizationService.T(SelectedFilter switch
     {
-        _ when HasSearchQuery && !HasVisibleItems => _localizationService.T("Search.NoResults.Subtitle"),
-        _ when SelectedColorFilter != TodoColorFilter.All => _localizationService.T("Todo.Empty.Color"),
-        TodoFilter.Active => _localizationService.T("Todo.Empty.Active"),
-        TodoFilter.Today => _localizationService.T("Todo.Empty.Today"),
-        TodoFilter.Overdue => _localizationService.T("Todo.Empty.Overdue"),
-        TodoFilter.ThisWeek => _localizationService.T("Todo.Empty.ThisWeek"),
-        TodoFilter.ThisMonth => _localizationService.T("Todo.Empty.ThisMonth"),
-        TodoFilter.Important => _localizationService.T("Todo.Empty.Important"),
-        TodoFilter.Completed => _localizationService.T("Todo.Empty.Completed"),
-        _ when IsAllTasksCompletedEmptyState
-            => _localizationService.T("Todo.Empty.AllCompletedDesc"),
-        _ => _localizationService.T("Todo.Empty.All")
-    };
+        _ when HasSearchQuery => "Search.NoResults.Title",
+        _ when SelectedColorFilter != TodoColorFilter.All => "Todo.Empty.Color",
+        _ when IsAllTasksCompletedEmptyState => "Todo.Empty.AllCompleted",
+        TodoFilter.Active => "Todo.Empty.Active",
+        TodoFilter.Today => "Todo.Empty.Today",
+        TodoFilter.Overdue => "Todo.Empty.Overdue",
+        TodoFilter.ThisWeek => "Todo.Empty.ThisWeek",
+        TodoFilter.ThisMonth => "Todo.Empty.ThisMonth",
+        TodoFilter.Important => "Todo.Empty.Important",
+        TodoFilter.Completed => "Todo.Empty.Completed",
+        _ => "Todo.Empty.Title"
+    });
 
     public string ClearCompletedText => _localizationService.T("Todo.ClearCompleted");
 
@@ -1206,7 +1143,13 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
     public bool IsInitialized
     {
         get => _isInitialized;
-        private set => SetProperty(ref _isInitialized, value);
+        private set
+        {
+            if (SetProperty(ref _isInitialized, value))
+            {
+                OnPropertyChanged(nameof(EmptyStateVisibility));
+            }
+        }
     }
 
     internal void ReleaseAttachmentThumbnails(bool includeSelectedDetail = true)

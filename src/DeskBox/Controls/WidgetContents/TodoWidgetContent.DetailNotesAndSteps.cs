@@ -70,7 +70,8 @@ public sealed partial class TodoWidgetContent
             return null;
         }
 
-        if (!ViewModel.IsCreatingDetailItem)
+        if (NeedsDetailTimeChoice()) return null;
+        if (ViewModel.DetailSchedule is not { Creating: true })
         {
             return selected;
         }
@@ -453,6 +454,7 @@ public sealed partial class TodoWidgetContent
         if (ViewModel?.SelectedDetailItem is { } currentItem &&
             !string.Equals(currentItem.Id, nextItemId, StringComparison.Ordinal))
         {
+            if (NeedsDetailTimeChoice()) return false;
             await FlushDetailTitleAsync(
                 finalizeBlankDraft: true,
                 closeDetailOnFinalize: false);

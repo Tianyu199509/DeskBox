@@ -154,9 +154,8 @@ public sealed class GlanceWidgetInstanceManagementTests
                 "SettingsExpander",
                 StringComparison.Ordinal))
             .ToArray();
-        // Style gallery and alignment are flat cards; everything else lives in
-        // three groups: background, "what's today", advanced.
-        Assert.Equal(3, expanders.Length);
+        // Style and alignment stay flat. Each other option lives with its task.
+        Assert.Equal(4, expanders.Length);
 
         System.Xml.Linq.XElement background = Assert.Single(expanders.Where(element =>
             element.Attributes().Any(attribute =>
@@ -166,10 +165,10 @@ public sealed class GlanceWidgetInstanceManagementTests
             element.Attributes().Any(attribute =>
                 attribute.Name.LocalName == "Localized.HeaderKey" &&
                 attribute.Value == "Settings.Glance.Group.DayInfo")));
-        System.Xml.Linq.XElement advanced = Assert.Single(expanders.Where(element =>
+        System.Xml.Linq.XElement typography = Assert.Single(expanders.Where(element =>
             element.Attributes().Any(attribute =>
                 attribute.Name.LocalName == "Localized.HeaderKey" &&
-                attribute.Value == "Settings.Glance.Group.Advanced")));
+                attribute.Value == "Settings.Glance.Group.Typography")));
         System.Xml.Linq.XElement cacheCard = Assert.Single(document.Descendants().Where(element =>
             string.Equals(element.Name.LocalName, "SettingsCard", StringComparison.Ordinal) &&
             element.Attributes().Any(attribute =>
@@ -177,30 +176,33 @@ public sealed class GlanceWidgetInstanceManagementTests
                 attribute.Value == "Glance.Cache.Title")));
 
         Assert.True(ContainsNamedElement(background, "BackgroundSourceComboBox"));
-        Assert.True(ContainsNamedElement(background, "RotationComboBox"));
-        Assert.True(ContainsNamedElement(background, "RandomOrderToggle"));
+        var rotation = Assert.Single(document.Descendants().Where(element =>
+            element.Attributes().Any(attribute => attribute.Name.LocalName == "Localized.HeaderKey" &&
+                attribute.Value == "Settings.Glance.Group.Rotation")));
+        Assert.True(ContainsNamedElement(rotation, "RotationComboBox"));
+        Assert.True(ContainsNamedElement(rotation, "RandomOrderToggle"));
         Assert.True(ContainsNamedElement(dayInfo, "TraditionalCalendarComboBox"));
         Assert.True(ContainsNamedElement(dayInfo, "ShowChineseFestivalsToggle"));
         Assert.True(ContainsNamedElement(dayInfo, "ShowStatutoryHolidaysToggle"));
         Assert.True(ContainsNamedElement(dayInfo, "ShowTodoAgendaToggle"));
-        Assert.True(ContainsNamedElement(advanced, "DisplayContentCheckBoxesPanel"));
-        Assert.True(ContainsNamedElement(advanced, "CalendarMaterialComboBox"));
-        Assert.True(ContainsNamedElement(advanced, "FontComboBox"));
-        Assert.True(ContainsNamedElement(advanced, "TimeFormatComboBox"));
-        Assert.True(ContainsNamedElement(advanced, "TimeScaleSlider"));
-        Assert.True(ContainsNamedElement(advanced, "ReadabilityComboBox"));
-        Assert.True(ContainsNamedElement(advanced, "TransitionComboBox"));
-        Assert.True(ContainsNamedElement(advanced, "SpeedComboBox"));
+        Assert.True(ContainsNamedElement(typography, "DisplayContentCheckBoxesPanel"));
+        Assert.True(ContainsNamedElement(dayInfo, "CalendarMaterialComboBox"));
+        Assert.True(ContainsNamedElement(typography, "FontComboBox"));
+        Assert.True(ContainsNamedElement(typography, "TimeFormatComboBox"));
+        Assert.True(ContainsNamedElement(typography, "TimeScaleSlider"));
+        Assert.True(ContainsNamedElement(background, "ReadabilityComboBox"));
+        Assert.True(ContainsNamedElement(rotation, "TransitionComboBox"));
+        Assert.True(ContainsNamedElement(rotation, "SpeedComboBox"));
         Assert.True(ContainsNamedElement(cacheCard, "CacheSizeText"));
 
         string[] orderedControlNames =
         [
             "StyleGallery",
-            "BackgroundSourceComboBox",
-            "TraditionalCalendarComboBox",
             "DisplayContentCheckBoxesPanel",
             "FontComboBox",
+            "BackgroundSourceComboBox",
             "TransitionComboBox",
+            "TraditionalCalendarComboBox",
             "CacheSizeText",
         ];
         int previousControlIndex = -1;

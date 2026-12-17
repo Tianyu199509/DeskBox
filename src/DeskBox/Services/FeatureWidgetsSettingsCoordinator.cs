@@ -321,6 +321,12 @@ public sealed class FeatureWidgetsSettingsCoordinator : IFeatureWidgetsSettings
             settings => WeatherSettingsPolicy.SetAutoLocation(settings, enabled));
     }
 
+    public bool SelectWeatherPlace(WeatherCitySearchResult result)
+    {
+        ThrowIfStopped();
+        return new WeatherPlaceBook(_settings).Save(result, makeDefault: true) is not null;
+    }
+
     public bool TrySetWeatherManualLocation(
         string cityName,
         double latitude,
@@ -339,6 +345,7 @@ public sealed class FeatureWidgetsSettingsCoordinator : IFeatureWidgetsSettings
         {
             return false;
         }
+        WeatherPlaceBook.Normalize(weather);
 
         if (changed)
         {
@@ -403,7 +410,7 @@ public sealed class FeatureWidgetsSettingsCoordinator : IFeatureWidgetsSettings
                 StringComparison.Ordinal) ||
             !string.Equals(
                 weather.WeatherIconStyle,
-                SettingsService.WeatherIconStyleFluent,
+                WeatherOptionKinds.DefaultIconStyle,
                 StringComparison.Ordinal) ||
             weather.WeatherShowForecast != true ||
             weather.WeatherShowSunrise != true ||
@@ -413,6 +420,9 @@ public sealed class FeatureWidgetsSettingsCoordinator : IFeatureWidgetsSettings
             weather.WeatherShowWind != true ||
             weather.WeatherShowPressure != false ||
             weather.WeatherRefreshIntervalMinutes != 60;
+        changed |= weather.WeatherPlaces.Count > 0;
+        weather.WeatherPlaces = [];
+        weather.WeatherDefaultPlaceId = string.Empty;
         weather.WeatherAutoLocation = true;
         weather.WeatherCityName = string.Empty;
         weather.WeatherLatitude = 0;
@@ -421,7 +431,7 @@ public sealed class FeatureWidgetsSettingsCoordinator : IFeatureWidgetsSettings
         weather.WeatherWindSpeedUnit = SettingsService.WeatherWindSpeedUnitKmh;
         weather.WeatherDefaultView = SettingsService.WeatherDefaultViewToday;
         weather.WeatherSkin = SettingsService.WeatherSkinRich;
-        weather.WeatherIconStyle = SettingsService.WeatherIconStyleFluent;
+        weather.WeatherIconStyle = WeatherOptionKinds.DefaultIconStyle;
         weather.WeatherShowForecast = true;
         weather.WeatherShowSunrise = true;
         weather.WeatherShowUvIndex = true;

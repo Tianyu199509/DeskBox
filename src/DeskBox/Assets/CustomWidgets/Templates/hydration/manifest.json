@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "deskbox.hydration",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "name": "${$i18n.widgetName}",
   "description": "${$i18n.widgetDescription}",
   "author": "DeskBox",
@@ -742,7 +742,7 @@
     },
     "btn_confirm_custom_pour": {
       "type": "Button",
-      "variant": "standard",
+      "variant": "accent",
       "horizontalAlignment": "stretch",
       "icon": "add",
       "text": "${$i18n.popConfirm} (+${state.customMl} ml)",

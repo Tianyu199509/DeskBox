@@ -25,6 +25,34 @@ namespace DeskBox.Views;
 
 public sealed partial class SettingsWindow
 {
+    private void WeatherPlacesActions_Loaded(object sender, RoutedEventArgs e)
+    {
+#if DESKBOX_STORE
+        if (sender is not StackPanel actions || actions.Children.Count != 1) return;
+        var locate = new Button();
+        locate.SetBinding(UIElement.VisibilityProperty, new Microsoft.UI.Xaml.Data.Binding
+        {
+            Path = new PropertyPath("IsAutomaticLocationSelected"),
+            Converter = new Controls.SettingsBoolToVisibilityConverter(),
+            Mode = Microsoft.UI.Xaml.Data.BindingMode.OneWay
+        });
+        Localized.SetKey(locate, "Weather.Location.Relocate");
+        locate.Click += async (_, _) => await ViewModel.RefreshWeatherLocationStatusAsync();
+        var privacy = new Button();
+        Localized.SetKey(privacy, "Store.Location.Privacy");
+        privacy.Click += (_, _) => ShellLaunchService.FireAndForgetOpenPath("ms-settings:privacy-location");
+        actions.Children.Add(locate);
+        actions.Children.Add(privacy);
+#endif
+    }
+
+    private void WeatherPlaces_Click(object sender, RoutedEventArgs e)
+    {
+        ViewModel.CancelWeatherCitySearch();
+        Controls.WidgetContents.WeatherPlaceFlyout.Show((FrameworkElement)sender,
+            new WeatherPlaceBook(_settingsService), _localizationService);
+    }
+
     private void WeatherCitySearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
         // Suppress search when a city is being selected (SuggestionChosen → TextChanged → QuerySubmitted chain)
@@ -41,35 +69,16 @@ public sealed partial class SettingsWindow
 
     private void WeatherCitySearchBox_SuggestionChosen(AutoSuggestBox sender, AutoSuggestBoxSuggestionChosenEventArgs args)
     {
-        if (args.SelectedItem is WeatherCitySearchResult result)
-        {
-            _isSelectingCity = true;
-            _weatherSettingsViewModel.SelectCity(result);
-            // Reset on next dispatch cycle, after TextChanged and QuerySubmitted have fired
-            DispatcherQueue.TryEnqueue(() => _isSelectingCity = false);
-        }
+        // Arrow navigation previews a result. Freeze this set while the user chooses.
+        if (args.SelectedItem is WeatherCitySearchResult) ViewModel.CancelWeatherCitySearch(clear: false);
     }
 
     private void WeatherCitySearchBox_QuerySubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
     {
-        // If a suggestion was chosen, SuggestionChosen already handled it
-        if (args.ChosenSuggestion is not null)
-        {
-            return;
-        }
-
-        if (DeskBox.Helpers.ImeCompositionGuard.IsComposingOrWithinGrace())
-        {
-            return;
-        }
-
-        // User pressed Enter without selecting a suggestion — pick the first match
-        if (!string.IsNullOrWhiteSpace(args.QueryText) && _weatherSettingsViewModel.HasCitySuggestions)
-        {
-            _isSelectingCity = true;
-            _weatherSettingsViewModel.TrySelectFirstCitySuggestion();
-            DispatcherQueue.TryEnqueue(() => _isSelectingCity = false);
-        }
+        if (ImeCompositionGuard.IsComposingOrWithinGrace()) return;
+        _isSelectingCity = true;
+        try { ViewModel.SubmitWeatherCity(args.QueryText, args.ChosenSuggestion as WeatherCitySearchResult); }
+        finally { _isSelectingCity = false; }
     }
 
     private void WeatherCitySearchBox_LostFocus(object sender, RoutedEventArgs e)
@@ -91,7 +100,7 @@ public sealed partial class SettingsWindow
                 return;
             }
 
-            _weatherSettingsViewModel.ClearCitySuggestions();
+            ViewModel.CancelWeatherCitySearch();
             _weatherSettingsViewModel.RestoreCitySearchText();
         });
     }
@@ -621,59 +630,6 @@ public sealed partial class SettingsWindow
             primary?.DisplayName);
     }
 
-    private bool _isSyncingAiSettingsEntry;
-
-    private void RefreshAiSettingsEntrySummary()
-    {
-        if (AiSettingsEntryCard is not { } card)
-        {
-            return;
-        }
-
-        if (AiSettingsEntryComboBox is { IsDropDownOpen: false } comboBox)
-        {
-            _isSyncingAiSettingsEntry = true;
-            try
-            {
-                var form = new AiProviderConfigFormController(
-                    _localizationService.T,
-                    (key, args) => _localizationService.Format(key, args),
-                    () => _localizationService.CurrentCultureName);
-                string effectiveProviderId = CustomWidgetStudioPreferencesStore.Shared.PreferredAiProviderId;
-                if (string.IsNullOrWhiteSpace(effectiveProviderId))
-                {
-                    effectiveProviderId = DeskBoxAiService.Shared.ResolveActiveProviderId(null) ?? string.Empty;
-                }
-
-                form.PopulateProviderCombo(comboBox, effectiveProviderId);
-            }
-            finally
-            {
-                _isSyncingAiSettingsEntry = false;
-            }
-        }
-
-        card.Description = Views.SettingsSections.AiSettingsSection.BuildEntrySummary(_localizationService);
-    }
-
-    private void AiSettingsEntryComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_isSyncingAiSettingsEntry ||
-            sender is not ComboBox { SelectedItem: ComboBoxItem { Tag: string providerId } })
-        {
-            return;
-        }
-
-        CustomWidgetStudioPreferencesStore.Shared.SetPreferredAiProviderId(providerId);
-        if (AiSettingsEntryCard is { } card)
-        {
-            card.Description = Views.SettingsSections.AiSettingsSection.BuildEntrySummary(_localizationService);
-        }
-
-        if (_settingsSectionElements.TryGetValue("AiSettings", out FrameworkElement? aiEl) &&
-            aiEl is Views.SettingsSections.AiSettingsSection aiSection)
-        {
-            aiSection.RefreshState();
-        }
-    }
+    private void UndoMode_Click(object sender, RoutedEventArgs e) =>
+        _performanceSettingsViewModel.UndoMode();
 }

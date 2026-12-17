@@ -453,8 +453,8 @@ public static partial class CustomWidgetCapabilityRegistry
             Id: "lists-and-collections",
             TitleZh: "集合存储、列表与拖放",
             TitleEn: "Lists, Collections & DropZone",
-            SummaryZh: "collections CRUD/filter/reorder/inlineEdit/exportMarkdown、List、ItemsGrid、DropZone、FileChip",
-            SummaryEn: "collections CRUD/filter/reorder/inlineEdit/exportMarkdown, List, ItemsGrid, DropZone, FileChip",
+            SummaryZh: "collections CRUD/filter/reorder/inlineEdit/exportMarkdown、List、ItemsGrid、ItemsWrap、DropZone、FileChip",
+            SummaryEn: "collections CRUD/filter/reorder/inlineEdit/exportMarkdown, List, ItemsGrid, ItemsWrap, DropZone, FileChip",
             MemberCapabilityIds: ["collections-lists", "drop-zone"]),
         new(
             Id: "forms-and-inputs",
@@ -716,8 +716,8 @@ public static partial class CustomWidgetCapabilityRegistry
             "script" or "logic.js" or "logic-js" => "script-sandbox",
             "canvas" or "svg" => "vector-canvas",
             "popover" or "popovers" or "markdown" => "popover-and-markdown",
-            "chart" or "charts" or "donutchart" or "table" => "data-charts-and-tables",
-            "datepicker" or "timepicker" or "colorpicker" or "autosuggestinput" or "radiogroup" or "rating" or "styling" => "advanced-inputs-and-styling",
+            "chart" or "charts" or "donutchart" or "table" or "datagrid" or "datatable" => "data-charts-and-tables",
+            "rangeslider" or "xypad" or "datepicker" or "timepicker" or "colorpicker" or "autosuggestinput" or "radiogroup" or "rating" or "styling" => "advanced-inputs-and-styling",
             "immersive" or "zstack" or "itemsgrid" or "selectorbar" or "flipview" or "splitview" or "splitbutton" or "dropdownbutton" or "infobar" or "infobadge" or "teachingtip" or "richtext" or "codeblock" or "radialgauge" => "rich-controls-and-shells",
             "mediaplayer" or "audio" or "audio.play" or "audio.cue" or "sound" or "whitenoise" => "native-media-and-audio",
             "http.request" or "webhook" => "interactive-http",
@@ -891,19 +891,34 @@ public static partial class CustomWidgetCapabilityRegistry
         }
 
         string q = query.Trim().ToLowerInvariant();
+        var node = WidgetAuthoringRecipes.NodeName(q);
+        string? direct = WidgetAuthoringRecipes.ModuleForNode(node) ?? WidgetAuthoringRecipes.Intent(q);
         return source
             .Select(spec => (
                 Spec: spec,
-                Score: ScoreQueryMatch(spec, q)))
+                Score: (spec.Id == direct ? 100 : 0) +
+                    (node is not null && spec.TriggerNodeTypes.Contains(node, StringComparer.OrdinalIgnoreCase) ? 60 : 0) +
+                    ScoreQueryMatch(spec, q)))
             .Where(x => x.Score > 0)
             .OrderByDescending(x => x.Score)
             .Select(x => x.Spec)
             .ToList();
     }
 
+    // Use the same token boundaries for routing and catalog ranking. A fuzzy match in the
+    // description alone is not a request for a device, credential or external data source.
+    private static bool HasTrigger(CustomWidgetCapabilitySpec spec, string text) =>
+        spec.TriggerKeywords.Any(k => k.Length >= 2 && text.Contains(k, StringComparison.OrdinalIgnoreCase)
+            && (k.Any(c => c > 127) || k.Length >= 4 || text.Split(' ').Contains(k, StringComparer.OrdinalIgnoreCase)));
+
+    internal static bool RequiresFullDiscovery(string text) => All.Any(spec =>
+        spec.Category is CustomWidgetCapabilityCategory.DataSource or CustomWidgetCapabilityCategory.ConfigAndSecurity &&
+        HasTrigger(spec, text));
+
     private static int ScoreQueryMatch(CustomWidgetCapabilitySpec spec, string q)
     {
-        int score = 0;
+        // A request may contain a keyword, not just be a prefix of a catalog entry.
+        int score = HasTrigger(spec, q) ? 10 : 0;
         if (spec.Id.Contains(q, StringComparison.OrdinalIgnoreCase)) score += 10;
         if (spec.TitleZh.Contains(q, StringComparison.OrdinalIgnoreCase)) score += 9;
         if (spec.TitleEn.Contains(q, StringComparison.OrdinalIgnoreCase)) score += 9;
@@ -927,8 +942,10 @@ public static partial class CustomWidgetCapabilityRegistry
         if (isChinese)
         {
             sb.AppendLine("## DeskBox 原生能力与组件总目录 (Schema v1 扁平元素图)");
+            sb.AppendLine("- Grid 和横向 Stack 用 collapseBelow 在窄容器里转为单列。查询 design 获取 WinUI 设计规范。");
+            sb.AppendLine("- 操作列表优先用 DropDownButton + menuItems，选择用 Select。轻量表单可以用带标题的 popovers + 纵向 Stack，不必重复标题或外边距。带标题和 bind 的 Slider 支持精确输入。提交操作放在表单末尾，用 accent 标记主按钮，校验通过再调用 popover.close。");
             sb.AppendLine("- 根字段: `schemaVersion: 1`, `id` (`custom.<slug>`), `name`（多语言包可用 `${$i18n.widgetName}`）, `icon`（优先用表达主题的 Emoji，如 `🌤️`；节点 `icon` 统一用语义名如 `add`/`edit`/`delete`/`export`/`folder`/`play`/`pause`/`refresh`/`save`/`copy`/`search`/`check`/`close`/`settings`/`download`/`upload`/`volume`/`mute`/`pin`/`sparkles`，禁手写 PUA 码）, `defaultSize: { width, height }`（仅控制初始尺寸；最小尺寸由宿主统一接管，禁写 `minSize`）, `autoSize`（可选：`\"height\"` 或 `{ \"mode\": \"height\", \"minHeight\": 80, \"maxHeight\": 680 }`，用于一言/日签/短笺等动态高度卡片自动随内容伸缩窗口高度）, `\"settings\"`, `state`（原生支持布尔/数字/数组/对象）, `collections`, `sources`, `script`, `popovers`（`{ \"popId\": { \"title\", \"width\", \"root\": \"pop_body\" } }`）, `onDrop`, `capsule`, `root`（根元素 ID，如 `\"main\"`）, `elements`（扁平字典 `{ \"<elemId>\": { \"type\": \"...\", \"children\": [\"child_id\"] } }`，容器存子元素 ID 字符串数组，`itemTemplate`/`pane`/`actionButton` 存元素 ID 字符串）。");
-            sb.AppendLine("- 布局与导航容器: `Stack` (vertical|horizontal), `ZStack` (叠层), `ModuleStack` (`bind`: `\"settings.modules\"`，子模块声明 `id`，相邻窄卡片可设 `compactPair: true` 自动并排成双列), `Grid` (`columns` 如 `\"*,*\"`/`\"148,*\"`/`\"*,*,*\"`/`\"${...}\"`, `rows` 如 `\"Auto,*,Auto\"`, 子元素显式设 `column`, `row`, `columnSpan`, `rowSpan`；多列看板务必显式标注顶底栏 `columnSpan` 与各列 `column: 0..N-1`), `ItemsGrid` (`items`/`collection`, `minItemWidth` 或 `columns`, `itemTemplate`), `Tabs` (`bind`, `children`), `SelectorBar` (`bind`, `options`/`children`), `FlipView` (`items`/`children`, `bind`), `SplitView` (`bind`, `paneWidth`, `displayMode`, `pane`), `Wrap`, `Scroll`, `Card` (`tone`: default|subtle|accent|success|warning|danger，最多嵌套 2 层), `Expander`, `Popover` (配合顶层 `\"popovers\"` 与 `Button.popover`), `Divider`, `Spacer`。");
+            sb.AppendLine("- 布局与导航容器: `Stack` (vertical|horizontal), `AdaptiveRow` (collapseBelow), `ItemsWrap` (items + itemTemplate), `Caption`, `Icon`, `ZStack` (叠层), `ModuleStack` (`bind`: `\"settings.modules\"`，子模块声明 `id`，相邻窄卡片可设 `compactPair: true` 自动并排成双列), `Grid` (`columns` 如 `\"*,*\"`/`\"148,*\"`/`\"*,*,*\"`/`\"${...}\"`, `rows` 如 `\"Auto,*,Auto\"`, 子元素显式设 `column`, `row`, `columnSpan`, `rowSpan`；多列看板务必显式标注顶底栏 `columnSpan` 与各列 `column: 0..N-1`), `ItemsGrid` (`items`/`collection`, `minItemWidth` 或 `columns`, `itemTemplate`), `Tabs` (`bind`, `children`), `SelectorBar` (`bind`, `options`/`children`), `FlipView` (`items`/`children`, `bind`), `SplitView` (`bind`, `paneWidth`, `displayMode`, `pane`), `Wrap`, `Scroll`, `Card` (`tone`: default|subtle|accent|success|warning|danger，最多嵌套 2 层), `Expander`, `Popover` (配合顶层 `\"popovers\"` 与 `Button.popover`), `Divider`, `Spacer`。");
             sb.Append("- 富文本、媒体与反馈: `Text` (`style`: caption|body|bodyStrong|subtitle|title|hero|mono, `fontSize`: 连续数值 `6..96` 或 `${state.fontSize}`/`${$settings.fontSize}`, `lineHeight`: 倍数如 `1.6` 或像素值, `maxLines`, `animateChange`), `RichText` (`fontSize`, `lineHeight`, `spans`: `[{ text, fontSize, fontWeight, italic, color, mono, href, onClick }]`), `CodeBlock` (`text`/`bind`, `language`, `fontSize`, `copyable`, `wrapText`, `autoScrollTail`, `maxHeight`), `Markdown` (`text`, `bind`, `fontSize`), `Image` (`src`, `height`, `stretch`), `MediaPlayer` (`src`, `poster`, `autoPlay`, `loop`, `muted`, `volume`, `showTransport`), `Badge`, `InfoBadge` (`value`, `tone`), `InfoBar` (`severity`: informational|success|warning|error, `title`, `subtitle`, `isClosable`), `TeachingTip` (`id`, `target`, `title`, `subtitle`), `KeyValueRow`, `EmptyState`。");
             sb.AppendLine(includeHostStyleRules
                 ? "宿主接管毛玻璃底板、统一圆角与明暗主题可读性（严禁给布局容器写不透明 `background`/渐变或中性灰白黑 `textColor`）：支持 `Card.tone`、语义 `color`、`borderColor`/`borderWidth`、`margin`、`minWidth`/`maxWidth`/`maxHeight`、`fontSize`、`lineHeight`、`fontWeight`、`fontFamily`(`mono`)、`opacity`、`shadow`(`none|sm|md`)、`aspectRatio` 及右键 `contextMenu`(`menuItems`)。"
@@ -962,8 +979,10 @@ public static partial class CustomWidgetCapabilityRegistry
         }
 
         sb.AppendLine("## DeskBox Native Capability & Component Directory (Schema v1 Flat Element Graph)");
+        sb.AppendLine("- Grid and horizontal Stack reflow below collapseBelow (DIP). Query design for WinUI tokens.");
         sb.AppendLine("- Root Keys: `schemaVersion: 1`, `id` (`custom.<slug>`), `name` (supports `${$i18n.widgetName}`), `icon` (prefer expressive Emoji e.g. `🌤️`; on UI nodes use semantic icon names like `add`/`edit`/`delete`/`export`/`folder`/`play`/`pause`/`refresh`/`save`/`copy`/`search`/`check`/`close`/`settings`/`download`/`upload`/`volume`/`mute`/`pin`/`sparkles` — never guess PUA hex), `defaultSize: { width, height }` (initial size only; minimum resize bounds are host-unified — never emit `minSize`), `autoSize` (optional `\"height\"` or `{ \"mode\": \"height\", \"minHeight\": 80, \"maxHeight\": 680 }` for variable-length quote/calendar/note cards whose window height auto-fits content), `\"settings\"`, `state` (native booleans/numbers/arrays/objects), `collections`, `sources`, `script`, `popovers` (`{ \"popId\": { \"title\", \"width\", \"root\": \"pop_body\" } }`), `onDrop`, `capsule`, `root` (root element ID e.g. `\"main\"`), `elements` (flat dictionary `{ \"<elemId>\": { \"type\": \"...\", \"children\": [\"child_id\"] } }` where containers store string ID arrays and `itemTemplate`/`pane`/`actionButton` store element ID strings).");
-        sb.AppendLine("- Shell & Layout Containers: `Stack` (vertical|horizontal), `ZStack` (z-order overlay stack), `ModuleStack` (`bind`: `\"settings.modules\"`, drag-reorderable/toggleable child sections each with `id`; set `compactPair: true` on adjacent narrow children to pair them side-by-side in 2 columns), `Grid` (`columns` track list e.g. `\"*,*\"`/`\"148,*\"`/`\"*,*,*\"`/`\"${...}\"`, `rows` e.g. `\"Auto,*,Auto\"`, explicit child `column`, `row`, `columnSpan`, `rowSpan` — multi-column boards must set explicit `columnSpan` on header/footer and `column: 0..N-1` on each column), `ItemsGrid` (`items`/`collection`, `minItemWidth` (alias `minColumnWidth`) or `columnsCount` (alias `columns`), `itemTemplate`), `Tabs` (`bind`, `children`), `SelectorBar` (`bind`, `options` or `children`), `FlipView` (carousel: `items`/`children`, `bind`), `SplitView` (`bind`, `paneWidth`, `displayMode`, explicit `pane` element ID or `[paneId, contentId]` children), `Wrap`, `Scroll`, `Card` (`tone`: default|subtle|accent|success|warning|danger, max 2 nested levels), `Expander`, `Popover` (plus root `\"popovers\"` & `Button.popover`), `Divider`, `Spacer`.");
+        sb.AppendLine("- Prefer DropDownButton with menuItems for commands and Select for choices. For a form, consider a titled popover with a vertical Stack, no duplicate heading or outer padding. A titled bound Slider offers numeric entry. Put the primary action last (accent) and close only after validation succeeds.");
+        sb.AppendLine("- Shell & Layout Containers: `Stack` (vertical|horizontal), `AdaptiveRow` (collapseBelow), `ItemsWrap` (items + itemTemplate), `Caption`, `Icon`, `ZStack` (z-order overlay stack), `ModuleStack` (`bind`: `\"settings.modules\"`, drag-reorderable/toggleable child sections each with `id`; set `compactPair: true` on adjacent narrow children to pair them side-by-side in 2 columns), `Grid` (`columns` track list e.g. `\"*,*\"`/`\"148,*\"`/`\"*,*,*\"`/`\"${...}\"`, `rows` e.g. `\"Auto,*,Auto\"`, explicit child `column`, `row`, `columnSpan`, `rowSpan` — multi-column boards must set explicit `columnSpan` on header/footer and `column: 0..N-1` on each column), `ItemsGrid` (`items`/`collection`, `minItemWidth` (alias `minColumnWidth`) or `columnsCount` (alias `columns`), `itemTemplate`), `Tabs` (`bind`, `children`), `SelectorBar` (`bind`, `options` or `children`), `FlipView` (carousel: `items`/`children`, `bind`), `SplitView` (`bind`, `paneWidth`, `displayMode`, explicit `pane` element ID or `[paneId, contentId]` children), `Wrap`, `Scroll`, `Card` (`tone`: default|subtle|accent|success|warning|danger, max 2 nested levels), `Expander`, `Popover` (plus root `\"popovers\"` & `Button.popover`), `Divider`, `Spacer`.");
         sb.Append("- Rich Typography, Media, Feedback & Styling: `Text` (`style`: caption|body|bodyStrong|subtitle|title|hero|mono, `fontSize`: continuous `6..96` or `${state.fontSize}`/`${$settings.fontSize}`, `lineHeight`: multiplier e.g. `1.6` or px, `maxLines`; `hero` gets an automatic 150ms opacity change-highlight pulse, `animateChange: true` enables the same pulse on any other style), `RichText` (`fontSize`, `lineHeight`, `spans`: `[{ text, fontSize, fontWeight, italic, color, mono, href, onClick }]`, `href` dispatches `url.open`), `CodeBlock` (`text`/`bind`, `language`, `fontSize`, `copyable`, `wrapText`, `autoScrollTail`, `maxHeight`), `Markdown` (GFM + interactive `- [x]` toggles via `bind`, `fontSize`), `Image` (`src`, `height`, `stretch`), `MediaPlayer` (native WinRT video/audio: `src`, `poster`, `autoPlay`, `loop`, `muted`, `volume`, `showTransport`), `Badge`, `InfoBadge` (`value`, `tone`), `InfoBar` (`severity`: informational|success|warning|error, `title`, `subtitle`, `isClosable`), `TeachingTip` (`id`, `target`, `title`, `subtitle`), `KeyValueRow`, `EmptyState`. ");
         sb.AppendLine(includeHostStyleRules
             ? "Host-unified styling (containers inherit Mica/Acrylic glass, unified corner radius, and Light/Dark text legibility — avoid opaque container backgrounds/gradients or neutral hex inks): `Card.tone` (`default|subtle|accent|success|warning|danger`), semantic `color` & chromatic gauge/chart/`Canvas` accents, `borderColor`/`borderWidth`, `margin`, `minWidth`, `maxWidth`, `maxHeight`, `fontSize`, `lineHeight`, `fontWeight`, `fontFamily` (`mono`), `opacity`, `shadow` (`none|sm|md`), `aspectRatio` (width/height, honored only without an explicit `height`), plus universal right-click `contextMenu` (alias `menuItems` on non-button nodes)."
@@ -1084,11 +1103,12 @@ public static partial class CustomWidgetCapabilityRegistry
         string combined = $"{userPrompt ?? string.Empty}\n{briefMarkdown ?? string.Empty}".ToLowerInvariant();
         if (!string.IsNullOrWhiteSpace(combined))
         {
+            string? intent = WidgetAuthoringRecipes.Intent(combined);
             var scored = All
                 .Where(c => !excludedIds.Contains(c.Id))
                 .Select(c => (
                     Spec: c,
-                    Score: c.TriggerKeywords.Count(kw =>
+                    Score: (c.Id == intent ? 30 : 0) + c.TriggerKeywords.Count(kw =>
                         !(compactRecording && c.Id == "micro-charts" && (kw is "打卡" or "habit")) &&
                         combined.Contains(kw.ToLowerInvariant(), StringComparison.Ordinal)) * 3 +
                            c.TriggerSourceOrActionTypes.Count(a => combined.Contains(a.ToLowerInvariant(), StringComparison.Ordinal)) * 4))
@@ -1545,7 +1565,8 @@ public static partial class CustomWidgetCapabilityRegistry
                 TriggerTokenPrefixes: ReadStringList(item, "triggerTokenPrefixes"),
                 TriggerKeywords: ReadStringList(item, "triggerKeywords"),
                 Members: ReadMemberDocs(item, "members"),
-                CompactContractMarkdown: ReadReqString(item, "compactContractMarkdown"),
+                CompactContractMarkdown: ReadReqString(item, "compactContractMarkdown") +
+                    (ReadReqString(item, "id") == WidgetAuthoringRecipes.TableId ? "\n" + WidgetAuthoringRecipes.TableHelp : ""),
                 GoldenSnippetJson: ReadReqString(item, "goldenSnippetJson"))
             {
                 CompositionGroup = ReadReqString(item, "compositionGroup")
@@ -1680,7 +1701,7 @@ public static partial class CustomWidgetCapabilityRegistry
           ## 核心组件与动作速查索引 (Schema v1 扁平元素图)
           - 根字段: `schemaVersion: 1`, `id` (`custom.<slug>`), `name`, `icon` (Emoji；节点 `icon` 统一用语义名如 `add`/`edit`/`delete`/`export`/`folder`/`play`/`pause`), `defaultSize: { width, height }`（初始尺寸）, `autoSize`（可选 `"height"` 或 `{ "mode": "height", "minHeight", "maxHeight" }` 随内容自适应高度）, `settings`, `state` (原生支持结构化 JSON), `collections`, `sources`, `script`, `popovers` (`{ "id": { "title", "width", "root": "pop_body" } }`), `onDrop`, `capsule`, `root` (根元素 ID), `elements` (扁平字典 `{ "<id>": { "type", "children": ["..."] } }`)（{{(includeHostStyleRules ? "窗口标题栏、圆角、材质、拖拽与最小尺寸由宿主统一接管，禁止声明 `chrome`、`minSize` 或自定义拖拽条" : "严禁声明 `chrome` 或 `minSize`")}}）。
           - 通用属性与视觉: `when`, `Card.tone` (`default|subtle|accent|success|warning|danger`), `Text.style` (`caption|body|bodyStrong|subtitle|title|hero|mono`), `fontSize`（连续数值 `6..96` 或 `${state.fontSize}`/`${$settings.fontSize}`）, `lineHeight`（倍数如 `1.6` 或像素值）, `color`, `borderColor`, `borderWidth`, `margin`, `minWidth`, `maxWidth`, `maxHeight`, `fontWeight`, `fontFamily` (`mono`), `opacity`, `shadow` (`none|sm|md`), `aspectRatio`, `contextMenu` (`menuItems`){{(includeHostStyleRules ? "。容器底板与圆角由宿主统一接管，禁止给容器写死不透明 `background`/渐变或中性灰白黑 `textColor`" : string.Empty)}}。
-          - 布局与导航: `Stack`, `ZStack` (叠层), `Grid` (`columns`: 轨道如 `*,*`/列数 `"5"`/动态 `${...}`, `rows`, `column`, `row`, `columnSpan`, `rowSpan`), `ItemsGrid` (`items`, `minItemWidth`/`minColumnWidth` 或 `columnsCount`/`columns`, `itemTemplate`), `Wrap`, `Scroll`, `Card` (`tone`, 最多嵌套 2 层), `Tabs` (`bind`, `children`), `SelectorBar` (`bind`, `options`/`children`), `FlipView` (`items`/`children`, `bind`), `SplitView` (`bind`, `paneWidth`, 显式 `pane` 或 `children`: `[paneId, contentId]`), `Expander`, `Popover`, `ModuleStack` (`bind: "settings.modules"`, 子项支持 `compactPair: true` 双列配对), `Spacer`, `Divider`。
+          - 布局与导航: `Stack`, `AdaptiveRow`, `ItemsWrap`, `Caption`, `Icon`, `ZStack` (叠层), `Grid` (`columns`: 轨道如 `*,*`/列数 `"5"`/动态 `${...}`, `rows`, `column`, `row`, `columnSpan`, `rowSpan`), `ItemsGrid` (`items`, `minItemWidth`/`minColumnWidth` 或 `columnsCount`/`columns`, `itemTemplate`), `Wrap`, `Scroll`, `Card` (`tone`, 最多嵌套 2 层), `Tabs` (`bind`, `children`), `SelectorBar` (`bind`, `options`/`children`), `FlipView` (`items`/`children`, `bind`), `SplitView` (`bind`, `paneWidth`, 显式 `pane` 或 `children`: `[paneId, contentId]`), `Expander`, `Popover`, `ModuleStack` (`bind: "settings.modules"`, 子项支持 `compactPair: true` 双列配对), `Spacer`, `Divider`。
           - 富文本、反馈与音视频: `Text`, `RichText` (`spans`, `href` -> `url.open`), `CodeBlock` (`text`/`bind`, `language`, `copyable`, `autoScrollTail`), `Markdown` (`text`, `bind`), `Image`, `MediaPlayer` (`src`, `poster`, `autoPlay`, `loop`, `muted`, `volume`, `showTransport`), `Badge`, `InfoBadge`, `InfoBar` (`severity`, `title`, `subtitle`), `TeachingTip` (`id`, `target`, `title`, `subtitle`), `KeyValueRow`, `EmptyState`.
           - 交互控件: `Input`, `TextArea`, `AutoSuggestInput`, `Select`, `RadioGroup`, `CheckBox`, `Toggle`, `Slider`, `NumberBox`, `Rating`, `DatePicker`, `TimePicker`, `ColorPicker`, `Segmented`, `Button`, `SplitButton` (`menuItems`), `DropDownButton` (`menuItems`), `IconButton`, `ControlTile`, `DropZone`.
           - 图表与矢量画布 2.0: `Canvas` (`viewBox`, `elements`/`elementsSource`: `rect|circle|ellipse|arc|line|polyline|polygon|path|text`, `onItemClick`, `onPointerDown|Move|Up`), `Table`, `DonutChart`, `Chart` (`line|bar|area`), `List`, `RingGauge`, `RadialGauge` (`bind`/`progress`/`value`, `startAngle`, `sweepAngle`, `showTicks`+`tickStep`, `animateChange`, `isInteractive`+`onChange`), `BarList`, `Sparkline`, `HeatmapGrid`, `CalendarGrid`, `ProgressBar`, `ProgressRing`, `ProgressRow`, `FileChip`, `StatCard`.
@@ -1694,7 +1715,7 @@ public static partial class CustomWidgetCapabilityRegistry
           ## Component Quick Index (All Supported Schema v1 Flat Element Graph Nodes)
           - Root Keys: `schemaVersion: 1`, `id` (`custom.<slug>`), `name`, `icon` (Emoji; node `icon` uses semantic names like `add`/`edit`/`delete`/`export`/`folder`/`play`/`pause`), `defaultSize: { width, height }` (initial size), `autoSize` (optional `"height"` or `{ "mode": "height", "minHeight", "maxHeight" }` to auto-fit window height), `settings`, `state` (scalars + structured JSON arrays/objects), `collections`, `sources`, `script`, `popovers` (`{ "id": { "title", "width", "root": "pop_body" } }`), `onDrop`, `capsule`, `root` (root element ID), `elements` (flat dictionary `{ "<id>": { "type", "children": ["..."] } }`) ({{(includeHostStyleRules ? "window chrome, corner radius, material, dragging, and minimum window size are host-managed; never emit `chrome`, `minSize`, or custom drag bars" : "never emit `chrome` or `minSize`")}}).
           - Common Props & Visuals: `when`, `Card.tone` (`default|subtle|accent|success|warning|danger`), `Text.style` (`caption|body|bodyStrong|subtitle|title|hero|mono`), `fontSize` (continuous `6..96` or `${state.fontSize}`/`${$settings.fontSize}`), `lineHeight` (multiplier e.g. `1.6` or px), `color`, `borderColor`, `borderWidth`, `margin`, `minWidth`, `maxWidth`, `maxHeight`, `fontWeight`, `fontFamily` (`mono`), `opacity`, `shadow` (`none|sm|md`), `aspectRatio`, `contextMenu` (`menuItems`){{(includeHostStyleRules ? ". Layout containers inherit host glass and corner radius — do not set opaque `background`/gradients or neutral hardcoded `textColor`" : string.Empty)}}.
-          - Layout & Navigation: `Stack`, `ZStack` (overlay), `Grid` (`columns` track specs e.g. `*,*`/count `"5"`/dynamic `${...}`, `rows`, `column`, `row`, `columnSpan`, `rowSpan`), `ItemsGrid` (`items`, `minItemWidth`/`minColumnWidth` or `columnsCount`/`columns`, `itemTemplate`), `Wrap`, `Scroll`, `Card` (`tone`, max 2 nested levels!), `Tabs` (`bind`, `children`), `SelectorBar` (`bind`, `options`/`children`), `FlipView` (`items`/`children`, `bind`), `SplitView` (`bind`, `paneWidth`, explicit `pane` or `children`: `[paneId, contentId]`), `Expander`, `Popover`, `ModuleStack` (`bind: "settings.modules"`, child `compactPair: true` pairs narrow cards side-by-side), `Spacer`, `Divider`.
+          - Layout & Navigation: `Stack`, `AdaptiveRow`, `ItemsWrap`, `Caption`, `Icon`, `ZStack` (overlay), `Grid` (`columns` track specs e.g. `*,*`/count `"5"`/dynamic `${...}`, `rows`, `column`, `row`, `columnSpan`, `rowSpan`), `ItemsGrid` (`items`, `minItemWidth`/`minColumnWidth` or `columnsCount`/`columns`, `itemTemplate`), `Wrap`, `Scroll`, `Card` (`tone`, max 2 nested levels!), `Tabs` (`bind`, `children`), `SelectorBar` (`bind`, `options`/`children`), `FlipView` (`items`/`children`, `bind`), `SplitView` (`bind`, `paneWidth`, explicit `pane` or `children`: `[paneId, contentId]`), `Expander`, `Popover`, `ModuleStack` (`bind: "settings.modules"`, child `compactPair: true` pairs narrow cards side-by-side), `Spacer`, `Divider`.
           - Rich Text, Feedback & Media: `Text`, `RichText` (`spans`, `href` -> `url.open`), `CodeBlock` (`text`/`bind`, `language`, `copyable`, `autoScrollTail`), `Markdown` (`text`, `bind`), `Image`, `MediaPlayer` (`src`, `poster`, `autoPlay`, `loop`, `muted`, `volume`, `showTransport`), `Badge`, `InfoBadge`, `InfoBar` (`severity`, `title`, `subtitle`), `TeachingTip` (`id`, `target`, `title`, `subtitle`), `KeyValueRow`, `EmptyState`.
           - Inputs & Controls: `Input`, `TextArea`, `AutoSuggestInput`, `Select`, `RadioGroup`, `CheckBox`, `Toggle`, `Slider`, `NumberBox`, `Rating`, `DatePicker`, `TimePicker`, `ColorPicker`, `Segmented`, `Button`, `SplitButton` (`menuItems`), `DropDownButton` (`menuItems`), `IconButton`, `ControlTile`, `DropZone`.
           - Vector Canvas 2.0, Charts & Data: `Canvas` (`viewBox`, `elements`/`elementsSource`: `rect|circle|ellipse|arc|line|polyline|polygon|path|text`, `onItemClick`, `onPointerDown|Move|Up`), `Table`, `DonutChart`, `Chart` (`line|bar|area`), `List`, `RingGauge`, `RadialGauge` (`bind`/`progress`/`value`, `startAngle`, `sweepAngle`, `showTicks`+`tickStep`, `animateChange`, `isInteractive`+`onChange`), `BarList`, `Sparkline`, `HeatmapGrid`, `CalendarGrid`, `ProgressBar`, `ProgressRing`, `ProgressRow`, `FileChip`, `StatCard`.

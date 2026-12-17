@@ -165,6 +165,7 @@ public partial class App
                 paths.NestedDirectory,
                 ["nested"],
                 expectAtMappedRoot: false);
+        bool stableFolderTargets = await host.Surface.CheckFolderNavigationWhileLoadingAsync();
         bool navigatedUp = await host.ViewModel.NavigateUpAsync();
         await host.Surface.WaitForAotLocalFileSurfaceAsync(
             paths.WidgetRoot,
@@ -173,6 +174,7 @@ public partial class App
         RequireAotManagedUi(
             result,
             navigatedIntoFolder &&
+            stableFolderTargets &&
             navigatedUp &&
             nestedSurface.CanNavigateUp &&
             nestedSurface.NavigationBarVisible &&

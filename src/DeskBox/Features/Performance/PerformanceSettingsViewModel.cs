@@ -63,6 +63,7 @@ public sealed partial class PerformanceSettingsViewModel : ObservableObject
             // in Native AOT builds and would leave the ItemsSource empty.
             SettingsOption[] options =
             [
+                new(PerformanceOptionKinds.ModeResponsive, _localize("Settings.Performance.Mode.BestVisual")),
                 new(
                     PerformanceOptionKinds.ModeBalanced,
                     _localize("Settings.Performance.Mode.Balanced")),
@@ -161,6 +162,18 @@ public sealed partial class PerformanceSettingsViewModel : ObservableObject
                     "Settings.Performance.HiddenScope.Warm"))
         ]);
 
+    private Action? _undoMode;
+    public bool CanUndoMode => _undoMode is not null;
+
+    public void UndoMode()
+    {
+        var undo = _undoMode;
+        _undoMode = null;
+        undo?.Invoke();
+        OnPropertyChanged(nameof(CanUndoMode));
+        SyncPresentation();
+    }
+
     public string SelectedPerformanceMode
     {
         get => _selectedPerformanceMode;
@@ -182,7 +195,8 @@ public sealed partial class PerformanceSettingsViewModel : ObservableObject
             // The preset write re-resolves the detail fields onto the
             // settings; re-project the whole surface so the combos follow
             // (the legacy SynchronizePerformanceDetailSelection).
-            _settings.SetPerformanceMode(normalized);
+            _undoMode = _settings.SetPerformanceMode(normalized);
+            OnPropertyChanged(nameof(CanUndoMode));
             SyncPresentation();
         }
     }

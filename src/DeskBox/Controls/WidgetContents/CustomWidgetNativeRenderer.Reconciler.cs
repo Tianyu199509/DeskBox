@@ -24,6 +24,9 @@ public sealed partial class CustomWidgetNativeRenderer
     private int _cachedMetricSnapshotCount = -1;
     private Action<CustomWidgetEvaluationContext>[] _cachedMetricSnapshot = [];
     private readonly HashSet<FrameworkElement> _interactiveElements = [];
+    // During isolated replay a GC between layout and the visual-tree walk can recreate a
+    // WinRT wrapper. Keep only this frame's ID owners alive for reference-based inspection.
+    private Dictionary<string,FrameworkElement>? _trialElements;
     private readonly Dictionary<string, WeakReference<FrameworkElement>> _elementsById = new(StringComparer.OrdinalIgnoreCase);
     private bool _hasRetainedRoot;
     private int _buildingPairedSlotDepth;
@@ -101,7 +104,7 @@ public sealed partial class CustomWidgetNativeRenderer
         while (pending.Count > 0)
         {
             DependencyObject current = pending.Pop();
-            _inspectableNodes.Remove(current);
+            ForgetInspectionHost(current);
 
             if (current is TeachingTip currentTip)
             {
@@ -198,6 +201,7 @@ public sealed partial class CustomWidgetNativeRenderer
             foreach (string id in staleIds)
             {
                 _elementsById.Remove(id);
+                _trialElements?.Remove(id);
             }
         }
     }
@@ -234,6 +238,29 @@ public sealed partial class CustomWidgetNativeRenderer
         return null;
     }
 
+    private static void BindViewportMinimum(ScrollViewer viewer,FrameworkElement content,bool vertical)
+    {
+        bool queued=false;
+        void Schedule()
+        {
+            if (queued) return;
+            queued=viewer.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,() =>
+            {
+                queued=false;
+                if (!viewer.IsLoaded || !content.IsLoaded) return;
+                double slot=vertical ? viewer.ActualHeight : viewer.ActualWidth;
+                double viewport=vertical ? viewer.ViewportHeight : viewer.ViewportWidth;
+                if (!double.IsFinite(slot) || slot<=0) return;
+                double target=double.IsFinite(viewport) && viewport>0 ? Math.Min(slot,viewport) : slot;
+                if (Math.Abs((vertical ? content.MinHeight : content.MinWidth)-target)<0.5) return;
+                if (vertical) content.MinHeight=target;
+                else content.MinWidth=target;
+            });
+        }
+        viewer.SizeChanged+=(_,_)=>Schedule();
+        viewer.Loaded+=(_,_)=>Schedule();
+    }
+
     private static ScrollViewer WrapInHorizontalStripScrollViewer(
         FrameworkElement content,
         bool stretchToViewport)
@@ -252,16 +279,7 @@ public sealed partial class CustomWidgetNativeRenderer
         if (stretchToViewport)
         {
             content.HorizontalAlignment = HorizontalAlignment.Stretch;
-            scrollViewer.SizeChanged += (_, e) =>
-            {
-                double vw = scrollViewer.ViewportWidth > 0 && double.IsFinite(scrollViewer.ViewportWidth)
-                    ? scrollViewer.ViewportWidth
-                    : e.NewSize.Width;
-                if (double.IsFinite(vw) && vw > 0 && Math.Abs(content.MinWidth - vw) > 0.5)
-                {
-                    content.MinWidth = vw;
-                }
-            };
+            BindViewportMinimum(scrollViewer,content,vertical:false);
         }
 
         scrollViewer.PointerWheelChanged += (_, e) =>
@@ -303,6 +321,8 @@ public sealed partial class CustomWidgetNativeRenderer
         if (!string.IsNullOrWhiteSpace(rawId) && element is not null)
         {
             _elementsById[rawId.Trim()] = new WeakReference<FrameworkElement>(element);
+            if (_viewModel.PreviewRuntime is not null)
+                (_trialElements??=new(StringComparer.OrdinalIgnoreCase))[rawId.Trim()]=element;
         }
     }
 
@@ -348,6 +368,7 @@ public sealed partial class CustomWidgetNativeRenderer
         _cachedMetricSnapshot = [];
         _interactiveElements.Clear();
         _elementsById.Clear();
+        _trialElements?.Clear();
         _hasRetainedRoot = false;
     }
 
@@ -389,6 +410,7 @@ public sealed partial class CustomWidgetNativeRenderer
 
     public bool TryPatchRetainedTree()
     {
+        long patchStart = System.Diagnostics.Stopwatch.GetTimestamp();
         if (!_hasRetainedRoot)
         {
             return false;
@@ -433,6 +455,7 @@ public sealed partial class CustomWidgetNativeRenderer
             PatchOpenPopovers(ctx, rebuildEmptyBodies: false);
         }
 
+        _viewModel.Performance.Record(WidgetPerformanceMonitor.Work.Patch, patchStart);
         return true;
     }
 
@@ -506,14 +529,14 @@ public sealed partial class CustomWidgetNativeRenderer
             {
                 MaterializeInner(liveCtx);
                 slotHost.Visibility = Visibility.Visible;
-                DeskBox.Helpers.FluentMotionHelper.PlayEntranceSlideAndFade(slotHost, offsetY: 4f, durationMs: 140);
+                if (AllowMotion) DeskBox.Helpers.FluentMotionHelper.PlayEntranceSlideAndFade(slotHost, offsetY: 4f, durationMs: 140);
                 return;
             }
 
             if (wasCollapsed)
             {
                 slotHost.Visibility = Visibility.Visible;
-                DeskBox.Helpers.FluentMotionHelper.PlayEntranceSlideAndFade(slotHost, offsetY: 4f, durationMs: 140);
+                if (AllowMotion) DeskBox.Helpers.FluentMotionHelper.PlayEntranceSlideAndFade(slotHost, offsetY: 4f, durationMs: 140);
             }
 
             if (innerPatchers is { Count: > 0 })
@@ -1067,9 +1090,9 @@ public sealed partial class CustomWidgetNativeRenderer
             IsDark ? Color.FromArgb(26, 255, 255, 255) : Color.FromArgb(172, 255, 255, 255));
     }
 
-    private static TransitionCollection? CreateRepositionTransitions()
+    private TransitionCollection? CreateRepositionTransitions()
     {
-        if (!FluentMotionHelper.AreAnimationsEnabled)
+        if (!AllowMotion)
         {
             return null;
         }
@@ -1080,9 +1103,9 @@ public sealed partial class CustomWidgetNativeRenderer
         ];
     }
 
-    private static void AttachInteractiveSurfaceFeedback(Border surface, UIElement? hoverRevealTarget = null)
+    private void AttachInteractiveSurfaceFeedback(Border surface, UIElement? hoverRevealTarget = null)
     {
-        if (!FluentMotionHelper.AreAnimationsEnabled)
+        if (!AllowMotion)
         {
             return;
         }
@@ -1189,7 +1212,7 @@ public sealed partial class CustomWidgetNativeRenderer
         arcPath.Data = geom;
     }
 
-    private static void AnimateGaugeSweep(
+    private void AnimateGaugeSweep(
         Microsoft.UI.Xaml.Shapes.Path activePath,
         ref double currentSweep,
         double targetSweep,
@@ -1209,7 +1232,7 @@ public sealed partial class CustomWidgetNativeRenderer
         currentSweep = targetSweep;
         int myVersion = ++animVersionBox[0];
 
-        if (!FluentMotionHelper.AreAnimationsEnabled ||
+        if (!AllowMotion ||
             activePath.XamlRoot is null ||
             Math.Abs(targetSweep - startSweep) < 1.5)
         {
@@ -1273,11 +1296,11 @@ public sealed partial class CustomWidgetNativeRenderer
         }
     }
 
-    private static void TryAnimateTextChange(TextBlock tb)
+    private void TryAnimateTextChange(TextBlock tb)
     {
         try
         {
-            if (tb.XamlRoot is null || !FluentMotionHelper.AreAnimationsEnabled)
+            if (tb.XamlRoot is null || !AllowMotion)
             {
                 return;
             }
@@ -1291,14 +1314,14 @@ public sealed partial class CustomWidgetNativeRenderer
                 new System.Numerics.Vector2(0.2f, 1.0f));
 
             Vector3KeyFrameAnimation slideAnim = compositor.CreateVector3KeyFrameAnimation();
-            slideAnim.InsertKeyFrame(0f, new System.Numerics.Vector3(0f, -3f, 0f));
+            slideAnim.InsertKeyFrame(0f, new System.Numerics.Vector3(0f, Design.Motion=="expressive" ? -5f : -3f, 0f));
             slideAnim.InsertKeyFrame(1f, System.Numerics.Vector3.Zero, decelerate);
-            slideAnim.Duration = TimeSpan.FromMilliseconds(150);
+            slideAnim.Duration = TimeSpan.FromMilliseconds(Design.ChangeMilliseconds);
 
             ScalarKeyFrameAnimation opacityAnim = compositor.CreateScalarKeyFrameAnimation();
             opacityAnim.InsertKeyFrame(0f, 0.38f);
             opacityAnim.InsertKeyFrame(1f, 1f, decelerate);
-            opacityAnim.Duration = TimeSpan.FromMilliseconds(150);
+            opacityAnim.Duration = slideAnim.Duration;
 
             visual.StartAnimation("Translation", slideAnim);
             visual.StartAnimation("Opacity", opacityAnim);

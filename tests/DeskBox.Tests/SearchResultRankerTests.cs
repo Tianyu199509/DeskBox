@@ -76,6 +76,88 @@ public sealed class SearchResultRankerTests
     }
 
     [Fact]
+    public void MergeAndRank_IndexedShortcutBeatsExactEverythingStemsAndKeepsOneLaunchTarget()
+    {
+        const string path = @"C:\ProgramData\Start Menu\Tailscale.lnk";
+        SearchResultItem[] files = new[] { "tail.exe", "tail.cmd", "tail.m", "tail.cs" }
+            .Select(name => EverythingFile(name, "tail")).ToArray();
+        var indexed = new SearchResultItem
+        {
+            Kind = SearchResultKind.File, Title = "Tailscale.lnk", DetailPath = path,
+            IsIndexedAppNameMatch = true, RelevanceScore = 88
+        };
+        SearchResultItem[] results =
+        [
+            .. files,
+            EverythingFile("Tailscale.lnk", "tail", path.ToUpperInvariant()),
+            EverythingFile("Tailscale Uninstall.lnk", "tail"),
+            indexed
+        ];
+        var ranked = SearchResultRanker.MergeAndRank(results, "tail", 20, id => id.EndsWith(".exe") ? 32 : 0);
+        Assert.Same(indexed, ranked[0]);
+        Assert.Equal(results.Length - 1, ranked.Count);
+        Assert.All(files, file => Assert.Contains(file, ranked));
+    }
+
+    [Theory]
+    [InlineData("lnk")]
+    [InlineData("LNK")]
+    [InlineData("url")]
+    public void MergeAndRank_ExternalShortcutsPinByNameMatchButNeverByParentFolder(string extension)
+    {
+        var ranked = SearchResultRanker.MergeAndRank(
+        [
+            EverythingFile("tail.exe", "tail"),
+            EverythingFile($"A tail tool.{extension}", "tail"),
+            EverythingFile($"Tailscale.{extension}", "tail"),
+            EverythingFile($"Other.{extension}", "tail", $@"C:\tail\Other.{extension}"),
+            EverythingFile($"tail.{extension}", "tail")
+        ], "tail", 20);
+
+        Assert.Equal(new[] { $"tail.{extension}", $"Tailscale.{extension}", $"A tail tool.{extension}",
+            "tail.exe", $"Other.{extension}" }, ranked.Select(item => item.Title));
+    }
+
+    [Theory]
+    [InlineData("goo chr", "Google Chrome.lnk")]
+    [InlineData("jsq", "计算器.lnk")]
+    public void MergeAndRank_MultiWordAndPinyinShortcutsBeatFiles(string query, string shortcut)
+    {
+        var ranked = SearchResultRanker.MergeAndRank(
+            [EverythingFile(query + ".exe", query), EverythingFile(shortcut, query)], query, 20);
+        Assert.Equal(shortcut, ranked[0].Title);
+    }
+
+    [Fact]
+    public void MergeAndRank_PreservesExplicitActionsAndDoesNotPinUninstallers()
+    {
+        var action = new SearchResultItem
+        {
+            Kind = SearchResultKind.Action, ActionId = "copy-calc:42", Title = "42", RelevanceScore = 12000
+        };
+        var ranked = SearchResultRanker.MergeAndRank(
+        [
+            EverythingFile("42.m", "42"),
+            EverythingFile("42 Uninstall.lnk", "42"),
+            EverythingFile("卸载42.lnk", "42"),
+            EverythingFile("42.lnk", "42"),
+            action
+        ], "42", 20);
+        Assert.Same(action, ranked[0]);
+        Assert.Equal("42.lnk", ranked[1].Title);
+        Assert.Equal("42.m", ranked[2].Title);
+    }
+
+    private static SearchResultItem EverythingFile(string name, string query, string? path = null) =>
+        new()
+        {
+            Kind = SearchResultKind.File,
+            Title = name,
+            DetailPath = path ?? $@"C:\Tools\{name}",
+            RelevanceScore = EverythingSearchService.ComputeRelevance(name, query)
+        };
+
+    [Fact]
     public void History_StoresOnlyOneRecentResultPerIdentity()
     {
         string root = Path.Combine(Path.GetTempPath(), "DeskBox.Tests", Guid.NewGuid().ToString("N"));

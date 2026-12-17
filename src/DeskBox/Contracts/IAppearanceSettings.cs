@@ -1,5 +1,14 @@
 namespace DeskBox.Contracts;
 
+public static class MicaSourceKinds
+{
+    public const string Auto = "Auto";
+    public const string System = "System";
+    public const string BuiltIn = "BuiltIn";
+    public static string Normalize(string? source) => Stored(source) ?? Auto;
+    public static string? Stored(string? source) => source is System or BuiltIn ? source : null;
+}
+
 /// <summary>
 /// Canonical widget material kinds plus the material capability matrix the
 /// appearance editor derives its slider visibility gates from. Owned by the
@@ -13,6 +22,7 @@ public static class WidgetMaterialKinds
     public const string Mica = "Mica";
     public const string MicaAlt = "MicaAlt";
     public const string Solid = "Solid";
+    public const double DefaultOpacity = 0.80;
 
     public static bool SupportsOpacity(string? materialType) =>
         materialType is Acrylic or AcrylicBase or Solid;
@@ -156,6 +166,11 @@ public static class LayoutDensityKinds
     public const string Compact = "Compact";
     public const string Standard = "Standard";
     public const string Relaxed = "Relaxed";
+    public const string Follow = "Follow";
+    public const string DesktopSmall = "DesktopSmall";
+    public const string DesktopMedium = "DesktopMedium";
+    public const string DesktopLarge = "DesktopLarge";
+    public static bool IsDesktop(string? value) => value is DesktopSmall or DesktopMedium or DesktopLarge;
     public const string Custom = "Custom";
 
     public const int HiddenFileNameLineCount = 0;
@@ -172,6 +187,11 @@ public static class LayoutDensityKinds
     {
         values = preset switch
         {
+            // The desktop profiles are measured in DIPs. A neutral density keeps the
+            // icon footprint independent of legacy list-only density values.
+            DesktopSmall => new LayoutDensityPresetValues(32, 12, 0.56, 0, 0.52, 0.43),
+            DesktopMedium => new LayoutDensityPresetValues(48, 12, 0.56, 0, 0.58, 0.32),
+            DesktopLarge => new LayoutDensityPresetValues(96, 12, 0.56, 0, 0.58, 0.50),
             Compact => new LayoutDensityPresetValues(
                 IconSize: 26,
                 TextSize: 10.5,
@@ -196,7 +216,7 @@ public static class LayoutDensityKinds
             _ => default
         };
 
-        return preset is Compact or Standard or Relaxed;
+        return preset is Compact or Standard or Relaxed || IsDesktop(preset);
     }
 
     public static string ResolvePreset(
@@ -205,10 +225,13 @@ public static class LayoutDensityKinds
         double densityScale,
         double horizontalSpacingScale,
         double verticalSpacingScale,
-        double fileNameWidthScale)
+        double fileNameWidthScale,
+        int fileNameLineCount = DefaultFileNameLineCount, bool fileOnly = false)
     {
-        foreach (string preset in new[] { Compact, Standard, Relaxed })
+        foreach (string preset in new[] { Compact, Standard, Relaxed, DesktopSmall, DesktopMedium, DesktopLarge })
         {
+            if (fileOnly != IsDesktop(preset)) continue;
+            if (fileOnly && fileNameLineCount != DefaultFileNameLineCount) continue;
             TryGetPresetValues(preset, out LayoutDensityPresetValues values);
             if (NearlyEqual(iconSize, values.IconSize) &&
                 NearlyEqual(textSize, values.TextSize) &&
@@ -395,7 +418,8 @@ public readonly record struct AppearanceMaterialSettings(
     double MaterialIntensity,
     string CornerPreference,
     string BorderColorMode,
-    string BorderStyle);
+    string BorderStyle,
+    string MicaSource = MicaSourceKinds.Auto);
 
 public readonly record struct AppearanceDensitySettings(
     string LayoutDensity,
@@ -412,7 +436,8 @@ public readonly record struct AppearanceWindowChromeSettings(
     double DefaultWidgetHeight,
     string DisplayWidgetChromeMode,
     string InteractiveWidgetChromeMode,
-    string WidgetTitleIconMode);
+    string WidgetTitleIconMode,
+    TitleTextSettings TitleText);
 
 public readonly record struct AppearanceAnimationSettings(
     string Effect,
@@ -444,6 +469,8 @@ public interface IAppearanceSettings
 {
     AppearanceMaterialSettings ReadMaterial();
     AppearanceDensitySettings ReadDensity();
+    FileIconProfile? ReadFileProfile();
+    void SetFileProfile(FileIconProfile? profile);
     AppearanceWindowChromeSettings ReadWindowChrome();
     AppearanceAnimationSettings ReadAnimation();
     AppearanceForegroundSettings ReadForeground();
@@ -465,19 +492,21 @@ public interface IAppearanceSettings
     AppearanceValueUpdate UpdateFileNameWidthScale(double value);
 
     void SetWidgetMaterialType(string? materialType);
+    void SetWidgetMicaSource(string? source);
     void SetWidgetCornerPreference(string? preference);
     void SetWidgetBorderColorMode(string? mode);
     void SetWidgetBorderStyle(string? style);
 
     void SetFileNameLineCount(int lineCount);
     void MarkLayoutDensityCustom();
-    void ApplyLayoutDensityPreset(string preset);
+    Action ApplyLayoutDensityPreset(string preset);
 
     AppearanceValueUpdate UpdateDefaultWidgetWidth(double value);
     AppearanceValueUpdate UpdateDefaultWidgetHeight(double value);
     void SetDisplayWidgetChromeMode(string? mode);
     void SetInteractiveWidgetChromeMode(string? mode);
     void SetWidgetTitleIconMode(string? mode);
+    void SetTitleText(TitleTextSettings text);
 
     // Animation preset application writes all four fields before a single
     // save; individual edits pass the default and save immediately.

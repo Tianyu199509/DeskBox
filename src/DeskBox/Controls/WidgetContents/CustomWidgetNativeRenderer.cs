@@ -32,7 +32,7 @@ public sealed partial class CustomWidgetNativeRenderer
 {
     private enum RenderNodeKind : byte
     {
-        Stack, ZStack, Wrap, ItemsGrid, Spacer, ModuleStack, Grid, Scroll, SplitView, Card,
+        DualInput, Icon, Caption, ItemsWrap, Stack, ZStack, Wrap, ItemsGrid, Spacer, ModuleStack, Grid, Scroll, SplitView, Card,
         Popover, TeachingTip, Expander, Tabs, SelectorBar, FlipView, List, Table, BarList,
         Text, RichText, CodeBlock, Markdown, Image, MediaPlayer, Input, TextArea, AutoSuggestInput,
         Button, SplitButton, DropDownButton, IconButton, Toggle, CheckBox, Select, Segmented,
@@ -48,6 +48,11 @@ public sealed partial class CustomWidgetNativeRenderer
             ["stack"] = RenderNodeKind.Stack,
             ["zstack"] = RenderNodeKind.ZStack,
             ["wrap"] = RenderNodeKind.Wrap,
+            ["rangeslider"] = RenderNodeKind.DualInput,
+            ["xypad"] = RenderNodeKind.DualInput,
+            ["itemswrap"] = RenderNodeKind.ItemsWrap,
+            ["caption"] = RenderNodeKind.Caption,
+            ["icon"] = RenderNodeKind.Icon,
             ["itemsgrid"] = RenderNodeKind.ItemsGrid,
             ["spacer"] = RenderNodeKind.Spacer,
             ["modulestack"] = RenderNodeKind.ModuleStack,
@@ -380,6 +385,11 @@ public sealed partial class CustomWidgetNativeRenderer
     {
         btn.CornerRadius = CornerMedium;
         btn.FontWeight = FontWeights.SemiBold;
+        if (HasCustomAccent)
+        {
+            ApplyDesignAccent(btn);
+            return;
+        }
         if (Application.Current?.Resources is { } res &&
             res.TryGetValue("AccentButtonStyle", out object? accentObj) &&
             accentObj is Style accentStyle)
@@ -425,6 +435,7 @@ public sealed partial class CustomWidgetNativeRenderer
 
     public UIElement BuildRootElement()
     {
+        long buildStart = System.Diagnostics.Stopwatch.GetTimestamp();
         _activeOpenFlyouts.Clear();
         _activeInteractions.Clear();
         _liveMetricUpdaters.Clear();
@@ -444,13 +455,16 @@ public sealed partial class CustomWidgetNativeRenderer
                 : FlowDirection.LeftToRight
         };
         _lastRootElementRef = new WeakReference<FrameworkElement>(rootStack);
-        UIElement content = TryResolveActivePopoverSpec(out CustomWidgetNodeSpec? activePopoverSpec, out string? activePopoverId)
-            ? BuildInStagePopoverCanvas(activePopoverSpec!, activePopoverId!, ctx)
+        _inlineAiNotice = false;
+        _aiActionsOnly = false;
+        _aiFailure = AiFailure(_viewModel);
+        UIElement content = TryResolveActivePopoverSpec(out CustomWidgetNodeSpec? activePopoverSpec, out _)
+            ? BuildInStagePopoverCanvas(activePopoverSpec!, ctx)
             : BuildNode(_viewModel.Manifest.View, ctx, isRoot: true);
 
         IReadOnlyList<CustomWidgetSettingDefinition> missingSecrets = _viewModel.GetUnconfiguredSecretSettings();
-        bool missingGlobalAi = NeedsGlobalAiSetupBanner(_viewModel);
-        if (missingSecrets.Count > 0 || missingGlobalAi)
+        bool showAiHelp = !_inlineAiNotice && (_aiFailure is not null || NeedsGlobalAiSetupBanner(_viewModel));
+        if (missingSecrets.Count > 0 || showAiHelp)
         {
             var bodyGrid = new Grid { RowSpacing = 2 };
             bodyGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -467,7 +481,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 secretBanner.Margin = new Thickness(0);
                 bannersStack.Children.Add(secretBanner);
             }
-            if (missingGlobalAi)
+            if (showAiHelp)
             {
                 FrameworkElement aiBanner = BuildGlobalAiSetupBanner(ctx.CultureName);
                 aiBanner.Margin = new Thickness(0);
@@ -499,6 +513,7 @@ public sealed partial class CustomWidgetNativeRenderer
 
         AttachRootInspectionHandlers(rootStack);
         _hasRetainedRoot = true;
+        _viewModel.Performance.Record(WidgetPerformanceMonitor.Work.Build, buildStart);
         return rootStack;
     }
 
@@ -605,12 +620,26 @@ public sealed partial class CustomWidgetNativeRenderer
             }
 
             RenderNodeKind nodeKind = NodeKindsByType.GetValueOrDefault(spec.Type, RenderNodeKind.Stack);
+            // A test never dereferences a desktop asset or starts media playback.
+            if (_viewModel.PreviewRuntime is { } runtime &&
+                nodeKind is RenderNodeKind.MediaPlayer or RenderNodeKind.Image)
+            {
+                runtime.SkippedVisuals.Add(spec.Id ?? spec.Type);
+                var standIn = new Border { Height = spec.Height ?? 32 };
+                ApplyCommonLayoutProperties(standIn, spec, ctx);
+                RegisterElementById(spec.Id, standIn);
+                return standIn;
+            }
             FrameworkElement element = nodeKind switch
             {
                 RenderNodeKind.Stack => BuildStack(spec, ctx, isRoot),
                 RenderNodeKind.ZStack => BuildZStack(spec, ctx, isRoot),
                 RenderNodeKind.Wrap => BuildWrap(spec, ctx, isRoot),
                 RenderNodeKind.ItemsGrid => BuildItemsGrid(spec, ctx),
+                RenderNodeKind.DualInput => BuildDualInput(spec, ctx),
+                RenderNodeKind.ItemsWrap => BuildItemsWrap(spec, ctx),
+                RenderNodeKind.Caption => BuildCaption(spec, ctx),
+                RenderNodeKind.Icon => BuildStandaloneIcon(spec, ctx),
                 RenderNodeKind.Spacer => BuildSpacer(spec),
                 RenderNodeKind.ModuleStack => BuildModuleStack(spec, ctx, isRoot),
                 RenderNodeKind.Grid => BuildGrid(spec, ctx, isRoot),
@@ -690,6 +719,20 @@ public sealed partial class CustomWidgetNativeRenderer
             if (nodeKind is not (RenderNodeKind.Popover or RenderNodeKind.TeachingTip))
             {
                 ApplyCommonLayoutProperties(element, spec, ctx);
+                if (!_inlineAiNotice && _aiFailure is not null && element.Visibility == Visibility.Visible &&
+                    (spec.Text ?? spec.Subtitle)?.Contains("state.aiError", StringComparison.Ordinal) == true)
+                {
+                    if (element is InfoBar { IsOpen: true } bar && bar.Message.Contains(_aiFailure, StringComparison.Ordinal))
+                    {
+                        _inlineAiNotice = true;
+                        if (bar.Content is null && bar.ActionButton is null)
+                            bar.Content = BuildAiRecoveryActions(ctx.CultureName ?? _viewModel.ActiveCultureName);
+                    }
+                    else if (element is TextBlock text && text.Text.Contains(_aiFailure, StringComparison.Ordinal))
+                    {
+                        _aiActionsOnly = true;
+                    }
+                }
                 element = ApplyMaterialAndAspectRatio(element, spec, ctx);
                 AttachNodeContextMenu(element, spec, ctx);
             }
@@ -703,7 +746,7 @@ public sealed partial class CustomWidgetNativeRenderer
                     Padding = ResolveEffectiveRootSafePadding(spec.Padding),
                     Child = element
                 };
-                element = nodeKind is RenderNodeKind.List or RenderNodeKind.ItemsGrid
+                element = nodeKind is RenderNodeKind.List or RenderNodeKind.ItemsGrid or RenderNodeKind.Table
                     ? safeFrame
                     : new ScrollViewer
                     {
@@ -731,16 +774,9 @@ public sealed partial class CustomWidgetNativeRenderer
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Content = WrapInShadowHostGrid(rootElement)
         };
-        sv.SizeChanged += (_, e) =>
-        {
-            if (double.IsFinite(e.NewSize.Height) && e.NewSize.Height > 0)
-            {
-                double viewportHeight = sv.ViewportHeight > 0 && double.IsFinite(sv.ViewportHeight)
-                    ? sv.ViewportHeight
-                    : e.NewSize.Height;
-                rootElement.MinHeight = viewportHeight;
-            }
-        };
+        // Leave the child out of the current ScrollViewer layout pass. The viewport
+        // may still describe the previous measure, especially while bars are changing.
+        BindViewportMinimum(sv,rootElement,vertical:true);
         return sv;
     }
 
@@ -765,6 +801,7 @@ public sealed partial class CustomWidgetNativeRenderer
 
         static bool IsStretchCollectionSpec(CustomWidgetNodeSpec c) =>
             string.Equals(c.Type, "List", StringComparison.OrdinalIgnoreCase) ||
+            (string.Equals(c.Type, "Table", StringComparison.OrdinalIgnoreCase) && !c.Height.HasValue && !c.MaxHeight.HasValue) ||
             (string.Equals(c.Type, "ItemsGrid", StringComparison.OrdinalIgnoreCase) &&
              !c.Height.HasValue &&
              !c.MaxHeight.HasValue &&
@@ -948,6 +985,8 @@ public sealed partial class CustomWidgetNativeRenderer
 
             AttachStackInteractiveTap(flexGrid);
             FrameworkElement styledFlex = ApplyContainerVisualOverrides(flexGrid, spec, ctx);
+            if (isHorizontal && spec.CollapseBelow > 0)
+                styledFlex = ResponsiveFlexStack(styledFlex, flexGrid, spec.CollapseBelow, effectiveSpacing);
             return isRoot ? WrapRootContentInViewportScrollViewer(styledFlex, spec) : styledFlex;
         }
 
@@ -966,6 +1005,14 @@ public sealed partial class CustomWidgetNativeRenderer
         AttachStackInteractiveTap(panel);
 
         FrameworkElement styledPanel = ApplyContainerVisualOverrides(panel, spec, ctx);
+        if (isHorizontal && spec.CollapseBelow > 0)
+        {
+            styledPanel = new CustomWidgetBreakpointPanel(styledPanel, spec.CollapseBelow, compact =>
+            {
+                panel.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
+                panel.Spacing = ResolveEffectiveSpacing(spec, !compact);
+            }, spec.MeasureIntrinsicRow ? panel : null);
+        }
         if (isRoot)
         {
             return new ScrollViewer
@@ -986,8 +1033,8 @@ public sealed partial class CustomWidgetNativeRenderer
         CustomWidgetEvaluationContext ctx)
     {
         Thickness defaultCardPadding = _parentGridColCount >= 4
-            ? ScaleDefaultThickness(6, 4, 6, 4, EffectiveAppearance.DensityMultiplier)
-            : ScaleDefaultThickness(12, 10, 12, 10, EffectiveAppearance.DensityMultiplier);
+            ? ScaleDefaultThickness(6, 4, 6, 4, DesignSpacingScale)
+            : ScaleDefaultThickness(12, 10, 12, 10, DesignSpacingScale);
         var inner = new StackPanel
         {
             Spacing = ResolveEffectiveSpacing(spec, isHorizontal: false),
@@ -1421,7 +1468,7 @@ public sealed partial class CustomWidgetNativeRenderer
         {
             if (string.Equals(variant, "accent", StringComparison.OrdinalIgnoreCase))
             {
-                return GetBrush("TextOnAccentFillColorPrimaryBrush", IsDark ? Color.FromArgb(255, 16, 18, 22) : Colors.White);
+                return AccentTextBrush();
             }
             if (string.Equals(variant, "danger", StringComparison.OrdinalIgnoreCase))
             {
@@ -1467,7 +1514,7 @@ public sealed partial class CustomWidgetNativeRenderer
             contentGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             contentGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-            liveIconEl = CreateInlineIconElement(string.IsNullOrWhiteSpace(icon) ? "\uE710" : icon, 13, accentIconFg);
+            liveIconEl = CreateInlineIconElement(string.IsNullOrWhiteSpace(icon) ? "\uE710" : icon, Design.IconSize(13), accentIconFg);
             liveIconEl.Visibility = string.IsNullOrWhiteSpace(icon) ? Visibility.Collapsed : Visibility.Visible;
             Grid.SetColumn(liveIconEl, 0);
             contentGrid.Children.Add(liveIconEl);
@@ -1497,7 +1544,7 @@ public sealed partial class CustomWidgetNativeRenderer
         }
         else if (mayHaveIcon)
         {
-            liveIconEl = CreateInlineIconElement(string.IsNullOrWhiteSpace(icon) ? "\uE710" : icon, 13, accentIconFg);
+            liveIconEl = CreateInlineIconElement(string.IsNullOrWhiteSpace(icon) ? "\uE710" : icon, Design.IconSize(13), accentIconFg);
             liveIconEl.Visibility = string.IsNullOrWhiteSpace(icon) ? Visibility.Collapsed : Visibility.Visible;
             buttonContent = liveIconEl;
         }
@@ -1522,6 +1569,15 @@ public sealed partial class CustomWidgetNativeRenderer
             buttonContent = btnTb;
         }
 
+        if (liveLabelTb is { } buttonText && (spec.FontSize.HasValue || IsDynamicScalarExpression(spec.FontSizeExpression)))
+        {
+            void UpdateLabelSize(CustomWidgetEvaluationContext current)
+            {
+                if (TryResolveExplicitFontSize(spec,current,out var size)) buttonText.FontSize=size;
+            }
+            UpdateLabelSize(ctx);
+            if (IsDynamicScalarExpression(spec.FontSizeExpression)) RegisterRetainedPatcher(UpdateLabelSize);
+        }
         string lastResolvedIcon = icon ?? string.Empty;
         if (hasDynamicIcon || hasDynamicLabel)
         {
@@ -1543,7 +1599,7 @@ public sealed partial class CustomWidgetNativeRenderer
                     {
                         lastResolvedIcon = nextIcon;
                         UpdateInlineIconGlyph(liveIconEl, nextIcon);
-                        FluentMotionHelper.PlayGlyphMorphTransition(liveIconEl);
+                        if (AllowMotion) FluentMotionHelper.PlayGlyphMorphTransition(liveIconEl);
                     }
                     liveIconEl.Visibility = string.IsNullOrWhiteSpace(nextIcon) ? Visibility.Collapsed : Visibility.Visible;
                 }
@@ -1567,7 +1623,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 ? new Thickness(0)
                 : (!string.IsNullOrWhiteSpace(spec.Padding) ? ParseThickness(spec.Padding) : new Thickness(10, 5, 10, 5)),
             MinWidth = isIconOnly ? 26 : 0,
-            MinHeight = isIconOnly ? 26 : 28,
+            MinHeight = isIconOnly ? 26 : _popoverDepth > 0 && !spec.Height.HasValue ? 32 : 28,
             VerticalAlignment = VerticalAlignment.Center
         };
         MarkInteractiveElement(btn);
@@ -1594,6 +1650,11 @@ public sealed partial class CustomWidgetNativeRenderer
             if (!nextAccent)
             {
                 btn.ClearValue(FrameworkElement.StyleProperty);
+                if (HasCustomAccent)
+                {
+                    btn.Resources.Remove("ButtonForegroundPointerOver");
+                    btn.Resources.Remove("ButtonForegroundPressed");
+                }
                 btn.FontWeight = FontWeights.Normal;
             }
 
@@ -1725,7 +1786,7 @@ public sealed partial class CustomWidgetNativeRenderer
             {
                 btn.Click += (_, _) => FireAndForgetSafeUi(async () =>
                 {
-                    FluentMotionHelper.PlayGlyphMicroMotion(liveIconEl, lastResolvedIcon);
+                    if (AllowMotion) FluentMotionHelper.PlayGlyphMicroMotion(liveIconEl, lastResolvedIcon);
                     await ExecuteInteractiveClickWithPopoverAsync(spec, capturedCtx, btn);
                     if (hasDirectClipboardCopy)
                     {
@@ -1751,7 +1812,9 @@ public sealed partial class CustomWidgetNativeRenderer
             return null;
         }
 
-        return CustomWidgetManifestParser.NormalizeGlyph(interpolated);
+        string glyph = CustomWidgetManifestParser.NormalizeGlyph(interpolated);
+        // Never paint a missing semantic key as literal text in a glyph slot.
+        return CustomWidgetSemanticIcons.LooksLikeUnresolvedSemanticIconName(glyph) ? null : glyph;
     }
 
     internal static string NormalizeFluentGlyphForOs(string? normalizedGlyph, bool isWindows11OrLater) =>
@@ -1838,6 +1901,14 @@ public sealed partial class CustomWidgetNativeRenderer
         CustomWidgetNodeSpec spec,
         CustomWidgetEvaluationContext ctx)
     {
+        if (spec.Type is "Button" or "IconButton" && element is ButtonBase button &&
+            !string.IsNullOrWhiteSpace(spec.EnabledWhen))
+        {
+            void RefreshEnabled(CustomWidgetEvaluationContext active) =>
+                button.IsEnabled = CustomWidgetExpressionEvaluator.EvaluateCondition(spec.EnabledWhen,active);
+            RefreshEnabled(ctx);
+            if (!bool.TryParse(spec.EnabledWhen,out _)) RegisterRetainedPatcher(RefreshEnabled);
+        }
         if (spec.Width.HasValue) element.Width = spec.Width.Value;
         if (spec.Height.HasValue) element.Height = spec.Height.Value;
         if (spec.MinWidth.HasValue) element.MinWidth = spec.MinWidth.Value;

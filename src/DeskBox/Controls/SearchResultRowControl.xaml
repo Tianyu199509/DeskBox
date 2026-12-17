@@ -49,13 +49,17 @@
         <Grid Grid.Column="1" VerticalAlignment="Center">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
             <TextBlock x:Name="TitleText" Grid.Column="0" Text="{x:Bind Item.Title, Mode=OneTime}" FontSize="14"
                        Foreground="{ThemeResource TextFillColorPrimaryBrush}"
                        VerticalAlignment="Center"
                        TextTrimming="CharacterEllipsis" MaxLines="1"/>
-            <TextBlock x:Name="SubtitleText" Grid.Column="1" Text="{x:Bind Item.Subtitle, Mode=OneTime}" FontSize="12"
+            <TextBlock x:Name="UsedRecentlyText" Grid.Column="1" Visibility="Collapsed"
+                       FontSize="11" Margin="8,0,0,0" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                       VerticalAlignment="Center"/>
+            <TextBlock x:Name="SubtitleText" Grid.Column="2" Text="{x:Bind Item.Subtitle, Mode=OneTime}" FontSize="12"
                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                        Margin="8,0,0,0" VerticalAlignment="Center"
                        TextTrimming="CharacterEllipsis" MaxLines="1"

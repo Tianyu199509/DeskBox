@@ -4,6 +4,8 @@ public static class TodoReminderOptions
 {
     public const int ReminderOff = -1;
 
+    public const int MaximumLeadMinutes = 7 * 24 * 60;
+
     public static readonly int[] SupportedOffsetMinutes =
     [
         0,
@@ -23,7 +25,7 @@ public static class TodoReminderOptions
         }
 
         return minutes.Value == ReminderOff ||
-               SupportedOffsetMinutes.Contains(minutes.Value)
+               minutes.Value is >= 0 and <= MaximumLeadMinutes
             ? minutes.Value
             : null;
     }

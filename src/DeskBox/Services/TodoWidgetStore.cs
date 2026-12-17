@@ -121,6 +121,7 @@ public sealed class TodoWidgetStore
     }
 
     private bool _hasUnparseableFutureSchema;
+    internal bool IsReadOnly => _hasUnparseableFutureSchema;
 
     public async Task SaveAsync(TodoWidgetData data)
     {
@@ -254,7 +255,7 @@ public sealed class TodoWidgetStore
             item.Steps ??= [];
             item.Attachments ??= [];
             NormalizeSteps(item.Steps);
-            NormalizeAttachments(item.Attachments, currentDataDirectory);
+            AttachmentStorageService.NormalizeAttachments(item.Attachments, currentDataDirectory);
             item.ReminderOffsetMinutes = TodoReminderOptions.NormalizeOffsetMinutes(item.ReminderOffsetMinutes);
             item.GeneratedNextItemId = string.IsNullOrWhiteSpace(item.GeneratedNextItemId)
                 ? null
@@ -507,26 +508,6 @@ public sealed class TodoWidgetStore
         }
 
         return null;
-    }
-
-    private static void NormalizeAttachments(List<TodoAttachment> attachments, string? currentDataDirectory = null)
-    {
-        foreach (TodoAttachment attachment in attachments.Where(attachment => attachment is not null))
-        {
-            attachment.Id = string.IsNullOrWhiteSpace(attachment.Id)
-                ? Guid.NewGuid().ToString("N")
-                : attachment.Id.Trim();
-            attachment.FilePath = attachment.FilePath?.Trim() ?? string.Empty;
-            attachment.DisplayName = string.IsNullOrWhiteSpace(attachment.DisplayName)
-                ? Path.GetFileName(attachment.FilePath)
-                : attachment.DisplayName.Trim();
-            attachment.Type = string.IsNullOrWhiteSpace(attachment.Type) ? "file" : attachment.Type.Trim();
-            attachment.StorageMode = TodoAttachment.NormalizeStorageMode(attachment.StorageMode);
-            attachment.AddedAt = attachment.AddedAt == default ? DateTimeOffset.UtcNow : attachment.AddedAt;
-            AttachmentStorageService.HealManagedAttachment(attachment, currentDataDirectory);
-        }
-
-        attachments.RemoveAll(attachment => attachment is null || string.IsNullOrWhiteSpace(attachment.FilePath));
     }
 
     private static void BackfillGeneratedOccurrenceFlags(List<TodoItem> items)
@@ -807,6 +788,7 @@ public sealed class TodoWidgetStore
         item.IsGeneratedOccurrence = false;
         item.Steps = [];
         item.Notes = null;
+        item.LinkedNoteIds = null;
         item.Attachments = [];
         item.CompletedAt = null;
         item.ReminderOffsetMinutes = null;
@@ -830,6 +812,8 @@ public sealed class TodoWidgetStore
         return new TodoItem
         {
             Id = item.Id,
+            ExternalId = item.ExternalId,
+            ExternalSource = item.ExternalSource,
             Text = item.Text,
             IsCompleted = item.IsCompleted,
             IsImportant = item.IsImportant,
@@ -845,6 +829,7 @@ public sealed class TodoWidgetStore
                 SortOrder = step.SortOrder
             }).ToList(),
             Notes = item.Notes,
+            LinkedNoteIds = item.LinkedNoteIds?.ToList(),
             Attachments = (item.Attachments ?? []).Select(attachment => attachment.Clone()).ToList(),
             CompletedAt = item.CompletedAt,
             ReminderLastNotifiedAt = item.ReminderLastNotifiedAt,

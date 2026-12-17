@@ -12,7 +12,8 @@ public static partial class IconHelper
         BitmapImage? Icon,
         bool IsSharedTypeIcon,
         string ResolvedPath = "",
-        IconLoadStatus Status = IconLoadStatus.Ready)
+        IconLoadStatus Status = IconLoadStatus.Ready,
+        long RetryAt = 0)
     {
         internal bool Retryable => Status is IconLoadStatus.RetryLater or IconLoadStatus.ProxyUnavailable;
     }
@@ -33,8 +34,7 @@ public static partial class IconHelper
             return false;
         }
 
-        if (extension.Equals(".exe", StringComparison.OrdinalIgnoreCase) ||
-            extension.Equals(".ico", StringComparison.OrdinalIgnoreCase) ||
+        if (IsPerFileIconExtension(extension) ||
             ShortcutHelper.IsShortcutPath(path) ||
             ShortcutHelper.IsInternetShortcutPath(path))
         {
@@ -84,9 +84,7 @@ public static partial class IconHelper
             bool isMedia = IsMediaFile(path);
             if (knownStamp is { IsValid: true } stamp)
             {
-                int thumbDecodeWidth = decodePixelWidth <= 0
-                    ? 96
-                    : Math.Clamp(decodePixelWidth, 24, 256);
+                int thumbDecodeWidth = ThumbnailWidth(decodePixelWidth);
                 string prefix = isMedia ? "thumb" : "shell-thumb";
                 string thumbKey =
                     $"{prefix}:{normalizedCacheScope}|{path}:{stamp.FileSize:x}:{stamp.LastWriteTimeUtcTicks:x}:decode={thumbDecodeWidth}";

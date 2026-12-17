@@ -3,6 +3,7 @@ using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.Services;
 using DeskBox.ViewModels;
+using DeskBox.Views.SettingsSections;
 using CommunityToolkit.WinUI.Controls;
 using System.ComponentModel;
 using Microsoft.UI;
@@ -93,6 +94,7 @@ public sealed partial class SettingsWindow
         }
         Title = _localizationService.T("Settings.WindowTitle");
         Localized.RefreshAll(_localizationService);
+        RefreshBorderScope();
         UpdateTitleBarInsets();
         if (SaveFailedInfoBar.IsOpen)
         {
@@ -130,7 +132,6 @@ public sealed partial class SettingsWindow
         }
         SyncCapsuleModeEntryCard(reloadOptions: true);
         SyncMaintenanceEntryCards();
-        RefreshAiSettingsEntrySummary();
         RefreshDisplaysEntrySummary();
         RefreshManagedStoragePathWarning();
         RefreshManagedStorageDesktopShortcutState();
@@ -211,94 +212,39 @@ public sealed partial class SettingsWindow
     {
         var card = new SettingsCard
         {
-            Tag = entry.SettingsSectionTag,
             IsClickEnabled = entry.HasSettingsPage && !string.IsNullOrWhiteSpace(entry.SettingsSectionTag),
             HorizontalContentAlignment = HorizontalAlignment.Right
         };
-        if (card.IsClickEnabled)
-        {
-            card.Click += FeatureWidgetSettingsButton_Click;
-        }
-
-        // WidgetTitleIcon (colorful kind icon) is a UserControl and cannot
-        // fill the native HeaderIcon slot, so the header carries it inline
-        // next to the title instead — this row is built in code, so the
-        // header never goes through Localized.HeaderKey.
-        var titleIcon = new WidgetTitleIcon
+        card.Click += FeatureWidgetSettingsButton_Click;
+        var icon = new WidgetTitleIcon
         {
             IconKind = WidgetTitleIconKindNames.FromWidgetKind(entry.Kind),
             Mode = WidgetTitleIconModeNames.Color,
-            IconSize = 16,
-            Glyph = entry.Glyph,
-            LabelText = entry.Title,
-            IsHitTestVisible = false,
-            VerticalAlignment = VerticalAlignment.Center
+            IconSize = 16, IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center
         };
-        var titleText = new TextBlock
-        {
-            Text = entry.Title,
-            Style = (Style)SettingsRoot.Resources["SettingTitleTextStyle"]
-        };
-        // The description composes inside the header so it left-aligns with
-        // the title; the card's native Description slot starts under the icon.
-        var descriptionText = new TextBlock
-        {
-            Text = entry.DisplayDescription,
-            Style = (Style)SettingsRoot.Resources["SettingDescriptionTextStyle"]
-        };
+        var title = new TextBlock { Style = (Style)SettingsRoot.Resources["SettingTitleTextStyle"] };
+        var description = new TextBlock { Style = (Style)SettingsRoot.Resources["SettingDescriptionTextStyle"] };
         var textPanel = new StackPanel();
-        textPanel.Children.Add(titleText);
-        textPanel.Children.Add(descriptionText);
+        textPanel.Children.Add(title);
+        textPanel.Children.Add(description);
+        var header = new Grid { ColumnSpacing = 8 };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.Children.Add(icon);
+        Grid.SetColumn(textPanel, 1);
+        header.Children.Add(textPanel);
+        card.Header = header;
 
-        var headerPanel = new StackPanel
+        var toggle = entry.ShowToggle ? WidgetVisibilitySwitch.Create(entry.IsEnabled) : null;
+        var row = new FeatureWidgetRowElements(card, icon, title, description, toggle,
+            entry.HasSettingsPage, entry.ShowToggle);
+        UpdateFeatureWidgetRow(row, entry);
+        if (toggle is not null)
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8
-        };
-        headerPanel.Children.Add(titleIcon);
-        headerPanel.Children.Add(textPanel);
-        card.Header = headerPanel;
-        // The composed header is not a string, so the card's automation peer
-        // cannot derive a name from it; expose the title explicitly.
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(card, entry.Title);
-
-        var contentPanel = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8
-        };
-
-        ToggleSwitch? toggle = null;
-        if (entry.ShowToggle)
-        {
-            toggle = new ToggleSwitch
-            {
-                MinWidth = 0,
-                IsOn = entry.IsEnabled,
-                IsEnabled = entry.CanToggle,
-                Tag = entry.Kind
-            };
-            ClearToggleSwitchContent(toggle);
-            // Same accessible-name contract as the XAML toggles: the card
-            // name does not propagate to the content switch.
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, entry.Title);
+            card.Content = toggle;
             toggle.Toggled += FeatureWidgetToggle_Toggled;
-            contentPanel.Children.Add(toggle);
         }
-
-        if (contentPanel.Children.Count > 0)
-        {
-            card.Content = contentPanel;
-        }
-
-        return new FeatureWidgetRowElements(
-            card,
-            titleIcon,
-            titleText,
-            descriptionText,
-            toggle,
-            entry.HasSettingsPage,
-            entry.ShowToggle);
+        return row;
     }
 
     private void UpdateFeatureWidgetRow(FeatureWidgetRowElements row, FeatureWidgetEntry entry)
@@ -306,17 +252,16 @@ public sealed partial class SettingsWindow
         row.TitleText.Text = entry.Title;
         row.DescriptionText.Text = entry.DisplayDescription;
         row.Card.Tag = entry.SettingsSectionTag;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(row.Card, entry.Title);
         row.TitleIcon.Glyph = entry.Glyph;
-        row.TitleIcon.IconKind = WidgetTitleIconKindNames.FromWidgetKind(entry.Kind);
         row.TitleIcon.LabelText = entry.Title;
-
-        if (row.Toggle is not null)
+        if (row.Toggle is { } toggle)
         {
-            row.Toggle.Tag = entry.Kind;
-            row.Toggle.IsOn = entry.IsEnabled;
-            row.Toggle.IsEnabled = entry.CanToggle;
-            ClearToggleSwitchContent(row.Toggle);
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(row.Toggle, entry.Title);
+            toggle.Tag = entry.Kind;
+            toggle.IsOn = entry.IsEnabled;
+            toggle.IsEnabled = entry.CanToggle;
+            WidgetVisibilitySwitch.SetLabel(toggle, entry.Title,
+                _localizationService.T("CustomWidget.Studio.Card.ShowOnDesktop"));
         }
     }
 
@@ -338,7 +283,7 @@ public sealed partial class SettingsWindow
 
     private void FeatureWidgetSettingsButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is SettingsCard { Tag: string sectionTag })
+        if (sender is SettingsCard { Tag: string sectionTag } && !string.IsNullOrWhiteSpace(sectionTag))
         {
             NavigateToSettingsSection(sectionTag);
         }
@@ -358,9 +303,7 @@ public sealed partial class SettingsWindow
             _ => $"{kind}.Title"
         };
         string widgetName = _localizationService.T(titleKey);
-        string bodyKey = kind == WidgetKind.Custom
-            ? "Settings.FeatureWidgets.ResetCustomDialogBody"
-            : "Settings.FeatureWidgets.ResetDialogBody";
+        string bodyKey = SettingsViewModel.GetFeatureResetPlan(kind).DescriptionKey;
         return await ShowDialogWhenFreeAsync(() => SettingsRoot.XamlRoot is null
             ? null
             : new ContentDialog

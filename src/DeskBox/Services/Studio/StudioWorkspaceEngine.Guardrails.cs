@@ -546,7 +546,9 @@ public sealed partial class StudioWorkspaceEngine
         if (string.IsNullOrWhiteSpace(safeSummary))
         {
             string desc = manifestRoot["description"]?.GetValue<string?>()?.Trim() ?? string.Empty;
-            safeSummary = !string.IsNullOrWhiteSpace(desc) ? TruncateInline(desc, 24) : title;
+            safeSummary = string.IsNullOrWhiteSpace(desc) ? title :
+                !desc.Contains("${",StringComparison.Ordinal) ? TruncateInline(desc,24) :
+                desc.Length<=512 ? desc : title;
         }
 
         return new JsonObject
@@ -587,7 +589,8 @@ public sealed partial class StudioWorkspaceEngine
 
                 if (trimmed.Contains("${", StringComparison.Ordinal))
                 {
-                    return TruncateInline(trimmed, 48);
+                    // Truncate only the final rendered label, never the expression source.
+                    if (trimmed.Length<=512) return trimmed;
                 }
             }
         }
@@ -1462,6 +1465,15 @@ public sealed partial class StudioWorkspaceEngine
             if (!string.Equals(rawType, canonicalType, StringComparison.Ordinal))
             {
                 actObj["type"] = JsonValue.Create(canonicalType);
+                changed = true;
+            }
+
+            if (CustomWidgetManifestParser.IsRecordWrite(canonicalType) &&
+                !actObj.ContainsKey("item") && !actObj.ContainsKey("fields") &&
+                actObj["value"] is JsonObject payload)
+            {
+                actObj.Remove("value");
+                actObj["item"] = payload;
                 changed = true;
             }
 

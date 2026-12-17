@@ -491,7 +491,7 @@ public static class StudioContextCompactor
         foreach (StudioChatMessage msg in messages)
         {
             if (msg.IsSuperseded ||
-                (string.IsNullOrWhiteSpace(msg.Text) && msg.ReferenceImages.Count == 0) ||
+                (string.IsNullOrWhiteSpace(msg.Text) && msg.ReferenceImages.Count == 0 && !StudioDiscussionTurn.HasOptions(msg)) ||
                 IsRepairMessage(msg))
             {
                 continue;
@@ -748,6 +748,7 @@ public static class StudioContextCompactor
                      turn.Content.Length > 1_200 &&
                      (forceCompactLatestForOverflow ? i < turns.Count - 2 : i < lastWorkspaceMutationTurnIdx && i < turns.Count - 4) &&
                      turn.ToolName is StudioToolTransport.ToolInspectCapabilities
+                         or StudioToolTransport.ToolTestWidget
                          or StudioToolTransport.ToolReadWorkspace
                          or StudioToolTransport.ToolProbeHttp)
             {

@@ -10,6 +10,12 @@ public readonly record struct TodoReminderSettings(
     public bool ShouldRunReminders => Enabled && RemindersEnabled;
 }
 
+public readonly record struct TodoRecognitionSettings(
+    bool Enabled, int Morning, int Noon, int Afternoon, int Evening, int Bedtime)
+{
+    public static TodoRecognitionSettings Default => new(true, 540, 720, 900, 1200, 1320);
+}
+
 public readonly record struct TodoLayoutSettings(
     string LayoutMode,
     bool AutoSelectFirstInWideLayout);
@@ -49,6 +55,8 @@ public readonly record struct TodoDisplayOptions(
 public interface ITodoSettings
 {
     TodoReminderSettings Read();
+    TodoRecognitionSettings ReadRecognition() => TodoRecognitionSettings.Default;
+    void SetRecognition(TodoRecognitionSettings value) { }
     Task SetEnabledAsync(bool enabled, CancellationToken cancellationToken = default);
     void SetRemindersEnabled(bool enabled);
     void SetDefaultReminderOffset(int minutes);

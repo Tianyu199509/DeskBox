@@ -9,8 +9,12 @@ namespace DeskBox.Services;
 /// </summary>
 internal sealed class CustomWidgetCapabilityHost : IDisposable
 {
+    private readonly CustomWidgetViewModel _owner;
+    private WidgetPreviewFixtures? Fixtures => _owner.PreviewRuntime?.Fixtures;
+
     internal CustomWidgetCapabilityHost(CustomWidgetViewModel vm)
     {
+        _owner = vm;
         ArgumentNullException.ThrowIfNull(vm);
 
         SystemMetrics = new SystemMetricsCapabilityProvider(vm);
@@ -67,22 +71,22 @@ internal sealed class CustomWidgetCapabilityHost : IDisposable
     internal FileTextCapabilityProvider FileText { get; }
     internal CommandCapabilityProvider Command { get; }
 
-    internal CustomWidgetSystemMetricsSnapshot SystemMetricsSnapshot => SystemMetrics.Snapshot;
-    internal CustomWidgetAiMonitorSnapshot AiMonitorSnapshot => AiMonitor.Snapshot;
-    internal CustomWidgetWeatherSnapshot WeatherSnapshot => Weather.Snapshot;
+    internal CustomWidgetSystemMetricsSnapshot SystemMetricsSnapshot => Fixtures?.SystemMetrics ?? SystemMetrics.Snapshot;
+    internal CustomWidgetAiMonitorSnapshot AiMonitorSnapshot => Fixtures?.AiMonitor ?? AiMonitor.Snapshot;
+    internal CustomWidgetWeatherSnapshot WeatherSnapshot => Fixtures?.Weather ?? Weather.Snapshot;
     internal CustomWidgetDeviceStateSnapshot DeviceStateSnapshot
     {
-        get => DeviceState.Snapshot;
+        get => Fixtures?.DeviceState ?? DeviceState.Snapshot;
         set => DeviceState.Snapshot = value;
     }
     internal CustomWidgetClipboardSnapshot ClipboardSnapshot
     {
-        get => Clipboard.Snapshot;
+        get => Fixtures?.Clipboard ?? Clipboard.Snapshot;
         set => Clipboard.Snapshot = value;
     }
-    internal CustomWidgetStorageDrivesSnapshot StorageDrivesSnapshot => StorageDrives.Snapshot;
-    internal CustomWidgetMusicSnapshot MusicSnapshot => Music.Snapshot;
-    internal CustomWidgetTodoSnapshot TodoSnapshot => Todo.Snapshot;
+    internal CustomWidgetStorageDrivesSnapshot StorageDrivesSnapshot => Fixtures?.StorageDrives ?? StorageDrives.Snapshot;
+    internal CustomWidgetMusicSnapshot MusicSnapshot => Fixtures?.Music ?? Music.Snapshot;
+    internal CustomWidgetTodoSnapshot TodoSnapshot => Fixtures?.Todo ?? Todo.Snapshot;
 
     internal void UpdateAllSubscriptions()
     {

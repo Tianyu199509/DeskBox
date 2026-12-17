@@ -93,6 +93,9 @@ internal sealed partial class AgentCommitApprovalWindow : Window
             ? "CustomWidget.AgentBridge.Approval.ReasonOverwrite"
             : "CustomWidget.AgentBridge.Approval.ReasonCreate");
 
+        if (request.IncludesBodyTitle)
+            ScopeReasonText.Text += "\n" + localization.T("CustomWidget.Workshop.BodyTitleConsent");
+
         if (request.DeclaresPrivilegedCapabilities)
         {
             PrivilegedRow.Visibility = Visibility.Visible;
@@ -104,6 +107,23 @@ internal sealed partial class AgentCommitApprovalWindow : Window
             DataLossBanner.Visibility = Visibility.Visible;
             DataLossReasonText.Text = localization.T("CustomWidget.AgentBridge.Approval.ReasonDataLoss");
             HeaderGlyphIcon.Glyph = "\uE7BA";
+        }
+
+        if (request.TodoOperation is { } operation)
+        {
+            const string prefix = "CustomWidget.TodoBridge.";
+            Title = TitleText.Text = localization.T(prefix + "PersonalTitle");
+            SubtitleText.Text = localization.T(prefix + (request.TodoSessionGrant ? "Session" : "PersonalOnce"));
+            WidgetNameText.Text = operation.StartsWith("todo.", StringComparison.Ordinal)
+                ? displayName : localization.T(PersonalTools.ByOp(operation)!.Key);
+            WidgetIdBadge.Visibility = Visibility.Collapsed;
+            ScopeReasonText.Text = request.PersonalActions is { Count: > 0 } lines
+                ? string.Join("\n\n", lines.Select((line, i) =>
+                    (lines.Count > 1 ? $"{i + 1}. " : "") + localization.T(line.Key) +
+                    (line.Summary.Length > 0 ? "\n" + line.Summary : "")))
+                : localization.T(PersonalTools.ByOp(operation)!.Key);
+            if (operation.StartsWith("note.", StringComparison.Ordinal)) WidgetNameText.Text = localization.T("Settings.QuickCapture.Title");
+            ScopeGlyphIcon.Glyph = operation.EndsWith(".remove", StringComparison.Ordinal) ? "\uE74D" : "\uE73E";
         }
 
         UpdateTimeoutLabel();

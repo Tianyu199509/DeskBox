@@ -114,15 +114,18 @@ public sealed partial class FileService
                     try
                     {
                         IReadOnlyList<FileTransferResult>? mergedLeafResults = null;
+                        var movedIdentities = move ? new List<(FileTransferSourceIdentity, FileTransferSourceIdentity)>() : null;
                         if (move)
                         {
+                            operation.ValidateReplay();
                             mergedLeafResults = await MoveEntryWithProgressAsync(
                                 operation.SourcePath,
                                 operation.DestinationPath,
                                 estimate,
                                 reporter,
                                 cancellationToken,
-                                interactiveSameVolumeLockDelegate);
+                                interactiveSameVolumeLockDelegate,
+                                movedIdentities);
                         }
                         else
                         {
@@ -137,8 +140,10 @@ public sealed partial class FileService
                             operation.SourcePath,
                             operation.DestinationPath)
                         {
-                            MergedLeafResults = mergedLeafResults
+                            MergedLeafResults = mergedLeafResults,
+                            MovedIdentities = movedIdentities is { Count: > 0 } ? movedIdentities : null
                         };
+                        if (!move) transferResult = transferResult.WithCopyReceipt();
                         completedOperations.Add(operation);
                         completedResults.Add(transferResult);
                         itemCompleted?.Invoke(transferResult);
@@ -393,7 +398,8 @@ public sealed partial class FileService
         TransferWorkEstimate? estimate,
         TransferProgressReporter reporter,
         CancellationToken cancellationToken,
-        Func<string, string, CancellationToken, Task>? interactiveSameVolumeLockDelegate = null)
+        Func<string, string, CancellationToken, Task>? interactiveSameVolumeLockDelegate = null,
+        List<(FileTransferSourceIdentity, FileTransferSourceIdentity)>? movedIdentities = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (File.Exists(sourcePath))
@@ -402,7 +408,8 @@ public sealed partial class FileService
                 sourcePath,
                 destinationPath,
                 reporter,
-                cancellationToken);
+                cancellationToken,
+                movedIdentities: movedIdentities);
             return null;
         }
 
@@ -414,7 +421,8 @@ public sealed partial class FileService
                 estimate,
                 reporter,
                 cancellationToken,
-                interactiveSameVolumeLockDelegate);
+                interactiveSameVolumeLockDelegate,
+                movedIdentities);
         }
 
         return null;
@@ -642,7 +650,8 @@ public sealed partial class FileService
         string destinationFilePath,
         TransferProgressReporter reporter,
         CancellationToken cancellationToken,
-        bool forceChunkedForTesting = false)
+        bool forceChunkedForTesting = false,
+        List<(FileTransferSourceIdentity, FileTransferSourceIdentity)>? movedIdentities = null)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(destinationFilePath)!);
         var sourceInfo = new FileInfo(sourceFilePath);
@@ -720,6 +729,8 @@ public sealed partial class FileService
                 HResultFromWin32Error(openError));
         }
 
+        FileTransferSourceIdentity? from = null;
+        FileTransferSourceIdentity? to = null;
         FileStream? destination = null;
         try
         {
@@ -738,7 +749,8 @@ public sealed partial class FileService
                     "object identity could not be read on this file system.");
             }
 
-            (destination, _) = await CopyFileCoreAsync(
+            from = sourceIdentity;
+            (destination, to) = await CopyFileCoreAsync(
                 source,
                 sourceInfo,
                 destinationFilePath,
@@ -807,6 +819,8 @@ public sealed partial class FileService
             throw;
         }
 
+        if (from is { } prior && to is { } written)
+            movedIdentities?.Add((prior, written));
         Win32Helper.NotifyShellItemMoved(sourceFilePath, destinationFilePath);
     }
 
@@ -1128,7 +1142,8 @@ public sealed partial class FileService
         TransferWorkEstimate? estimate,
         TransferProgressReporter reporter,
         CancellationToken cancellationToken,
-        Func<string, string, CancellationToken, Task>? interactiveSameVolumeLockDelegate = null)
+        Func<string, string, CancellationToken, Task>? interactiveSameVolumeLockDelegate = null,
+        List<(FileTransferSourceIdentity, FileTransferSourceIdentity)>? movedIdentities = null)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(destinationDirectory)!);
         cancellationToken.ThrowIfCancellationRequested();
@@ -1221,6 +1236,8 @@ public sealed partial class FileService
         var copiedSourceFiles = new List<CopiedSourceFileRecord>();
         var copiedDestinationFiles = new List<CopiedDestinationFileRecord>();
         var createdDestinationDirectories = new List<string>();
+        var movedRoot = movedIdentities is not null && !destinationExistedBefore
+            ? TryCaptureSourceIdentity(sourceDirectory) : null;
         var copiedSubDirectories = new List<FileTransferResult>();
         try
         {
@@ -1298,6 +1315,19 @@ public sealed partial class FileService
                 ex);
         }
 
+        // Publish identity changes only after the copy and source cleanup both
+        // succeeded. A merge never grants ownership of a pre-existing directory.
+        if (movedIdentities is not null)
+        {
+            if (movedRoot is { } before && TryCaptureSourceIdentity(destinationDirectory) is { } after)
+                movedIdentities.Add((before, after));
+            for (int i = 0; i < Math.Min(copiedSourceFiles.Count, copiedDestinationFiles.Count); i++)
+            {
+                if (copiedSourceFiles[i].Identity is { } source && copiedDestinationFiles[i].Identity is { } dest &&
+                    copiedSourceFiles[i].DestinationFilePath == copiedDestinationFiles[i].DestinationFilePath)
+                    movedIdentities.Add((source, dest));
+            }
+        }
         Win32Helper.NotifyShellItemMoved(sourceDirectory, destinationDirectory);
         return destinationExistedBefore
             ? BuildManagedMergedLeafResults(copiedSubDirectories, copiedSourceFiles)

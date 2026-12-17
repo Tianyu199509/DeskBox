@@ -6,8 +6,7 @@ using DeskBox.Platform;
 namespace DeskBox.Services;
 
 /// <summary>
-/// Archive formats offered by the grid "Compress to" submenu. 7z has no
-/// BCL writer and would need the LZMA SDK (batch debt pending a go).
+/// Formats provided by the built-in archive fallback.
 /// </summary>
 public enum ArchiveCompressionFormat
 {
@@ -19,7 +18,7 @@ public enum ArchiveCompressionFormat
 /// Managed archive support for the grid context menu ("Compress to" /
 /// "Extract all"). Runs entirely inside the DeskBox file pipeline, so it
 /// works without any third-party archiver installed. Only .zip is
-/// extracted; other archive formats belong to the full system menu.
+/// extracted here. Installed tools handle additional formats.
 /// </summary>
 public static class ArchiveZipService
 {
@@ -439,7 +438,10 @@ public static class ArchiveZipService
                 {
                     try
                     {
-                        return Encoding.GetEncoding(0);
+                        // DeskBox opts into UTF-8 in app.manifest, so code page 0
+                        // here may differ from the legacy ACP used by the archiver.
+                        uint legacy = Kernel32NativeMethods.ResolveLegacyAnsiCodePage();
+                        return Encoding.GetEncoding((int)legacy);
                     }
                     catch (ArgumentException)
                     {
@@ -457,20 +459,43 @@ public static class ArchiveZipService
         return null;
     }
 
-    private static void ExtractEntry(
-        ZipArchiveEntry entry,
-        string destinationRoot,
-        long maxExtractedBytes,
-        ref long totalExtractedBytes,
-        CancellationToken cancellationToken)
+    // Validate the ZIP before handing it to another process. Keep the same
+    // path and expanded-size limits as the built-in extractor even for "here".
+    internal static void ValidateExternalExtraction(string archivePath, string destination, CancellationToken token)
     {
-        bool isDirectoryEntry =
-            entry.FullName.EndsWith('/') ||
-            entry.FullName.EndsWith('\\');
+        string root = Path.GetFullPath(destination);
+        using var stream = File.OpenRead(archivePath);
+        using var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: false, entryNameEncoding: ResolveEntryEncoding(archivePath));
+        long total = 0;
+        var checkedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in archive.Entries)
+        {
+            token.ThrowIfCancellationRequested();
+            string target = ValidateEntry(entry, root, DefaultMaxExtractedArchiveBytes, total);
+            total += entry.Length;
+            if (((entry.ExternalAttributes >> 16) & 0xf000) == 0xa000 ||
+                (entry.ExternalAttributes & (int)FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("A linked archive entry cannot be extracted here.");
+            for (string? part = Path.TrimEndingDirectorySeparator(target);
+                part is not null && checkedPaths.Add(part); part = Path.GetDirectoryName(part))
+            {
+                if ((Directory.Exists(part) || File.Exists(part)) && !StorageMigrationNativeMethods.IsSafeTraversablePath(part))
+                    throw new InvalidDataException("Unsafe archive destination.");
+                if (string.Equals(part, Path.TrimEndingDirectorySeparator(root), StringComparison.OrdinalIgnoreCase)) break;
+            }
+        }
+    }
+
+    private static string ValidateEntry(ZipArchiveEntry entry, string destinationRoot,
+        long maxExtractedBytes, long totalExtractedBytes)
+    {
         string entryPath = entry.FullName
             .Replace('/', Path.DirectorySeparatorChar)
             .Replace('\\', Path.DirectorySeparatorChar);
 
+        if (Path.IsPathRooted(entryPath) || entryPath.Contains(':') ||
+            entryPath.Split(Path.DirectorySeparatorChar).Contains(".."))
+            throw new InvalidDataException("Invalid archive entry path.");
         string fullPath;
         try
         {
@@ -498,17 +523,31 @@ public static class ArchiveZipService
                 "outside the destination folder.");
         }
 
-        if (isDirectoryEntry)
-        {
-            Directory.CreateDirectory(fullPath);
-            return;
-        }
-
         if (entry.Length > maxExtractedBytes ||
             totalExtractedBytes > maxExtractedBytes - entry.Length)
         {
             throw new InvalidDataException(
                 "The archive exceeds the maximum allowed extracted size.");
+        }
+
+        return fullPath;
+    }
+
+    private static void ExtractEntry(
+        ZipArchiveEntry entry,
+        string destinationRoot,
+        long maxExtractedBytes,
+        ref long totalExtractedBytes,
+        CancellationToken cancellationToken)
+    {
+        bool isDirectoryEntry =
+            entry.FullName.EndsWith('/') ||
+            entry.FullName.EndsWith('\\');
+        string fullPath = ValidateEntry(entry, destinationRoot, maxExtractedBytes, totalExtractedBytes);
+        if (isDirectoryEntry)
+        {
+            Directory.CreateDirectory(fullPath);
+            return;
         }
 
         string? parent = Path.GetDirectoryName(fullPath);

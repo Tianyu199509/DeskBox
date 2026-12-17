@@ -74,6 +74,7 @@ public sealed partial class WeatherSettingsViewModel : ObservableObject
     private string _selectedLocationMode = WeatherOptionKinds.LocationModeAuto;
     private string _locationStatusText = string.Empty;
     private string _citySearchText = string.Empty;
+    private readonly Func<string?>? _defaultPlaceName;
     private bool _hasNoCityResults;
     private string _selectedTemperatureUnit = WeatherOptionKinds.TemperatureUnitCelsius;
     private string _selectedWindSpeedUnit = WeatherOptionKinds.WindSpeedUnitKmh;
@@ -102,12 +103,13 @@ public sealed partial class WeatherSettingsViewModel : ObservableObject
         IFeatureWidgetsSettings settings,
         Func<string, string> localize,
         Func<string, object[], string> format,
-        Action<Exception> reportError)
+        Action<Exception> reportError, Func<string?>? defaultPlaceName = null)
     {
         _settings = settings;
         _localize = localize;
         _format = format;
         _reportError = reportError;
+        _defaultPlaceName = defaultPlaceName;
         Refresh();
     }
 
@@ -132,6 +134,7 @@ public sealed partial class WeatherSettingsViewModel : ObservableObject
             }
 
             OnPropertyChanged(nameof(IsManualLocationSelected));
+            OnPropertyChanged(nameof(IsAutomaticLocationSelected));
             OnPropertyChanged(nameof(ShowLocationStatus));
             if (_isSyncingPresentation)
             {
@@ -166,6 +169,7 @@ public sealed partial class WeatherSettingsViewModel : ObservableObject
         }
     }
 
+    public bool IsAutomaticLocationSelected => !IsManualLocationSelected;
     public bool IsManualLocationSelected =>
         _selectedLocationMode == WeatherOptionKinds.LocationModeManual;
 
@@ -439,7 +443,8 @@ public sealed partial class WeatherSettingsViewModel : ObservableObject
 
     public string CitySearchPlaceholder => _localize("Weather.CitySearch.Placeholder");
 
-    public string NoCityResultsText => _localize("Weather.CitySearch.NoResults");
+    private string _statusKey = "Weather.CitySearch.NoResults";
+    public string NoCityResultsText => _localize(_statusKey);
 
     public bool ShowNoCityResults
     {
@@ -453,8 +458,10 @@ public sealed partial class WeatherSettingsViewModel : ObservableObject
     /// </summary>
     public void SetCitySuggestions(
         IReadOnlyList<WeatherCitySearchResult> suggestions,
-        bool hasNoResults)
+        bool hasNoResults, bool offline = false)
     {
+        _statusKey = offline ? "Weather.Places.Offline" : "Weather.CitySearch.NoResults";
+        OnPropertyChanged(nameof(NoCityResultsText));
         _citySuggestions.Clear();
         if (suggestions.Count > 0)
         {
@@ -485,39 +492,22 @@ public sealed partial class WeatherSettingsViewModel : ObservableObject
             return;
         }
 
-        if (_selectedLocationMode == WeatherOptionKinds.LocationModeAuto)
-        {
-            // P2-2: a manual pick while auto-location is on switches to
-            // manual mode so the selection sticks (a user edit through the
-            // regular setter, event included).
-            SelectedLocationMode = WeatherOptionKinds.LocationModeManual;
-        }
-
+        bool wasAuto = !IsManualLocationSelected;
         bool accepted = false;
-        RunWrite(() =>
-            accepted = _settings.TrySetWeatherManualLocation(
-                result.DisplayName,
-                result.Latitude,
-                result.Longitude));
+        RunWrite(() => accepted = _settings.SelectWeatherPlace(result));
+        ClearCitySuggestions();
         if (!accepted)
         {
-            _reportError(new InvalidOperationException(
-                "Ignored city selection rejected by weather policy"));
+            _statusKey = "Weather.Places.Limit";
+            OnPropertyChanged(nameof(NoCityResultsText));
+            ShowNoCityResults = true;
         }
-
-        _citySuggestions.Clear();
-        OnPropertyChanged(nameof(CitySuggestionItems));
-        OnPropertyChanged(nameof(HasCitySuggestions));
-        ShowNoCityResults = false;
+        else if (wasAuto) AutoLocationUserChanged?.Invoke(false);
     }
 
-    /// <summary>
-    /// Picks the first suggestion when the query is submitted with Enter
-    /// without an explicit selection; returns whether a suggestion existed.
-    /// </summary>
     public bool TrySelectFirstCitySuggestion()
     {
-        if (_citySuggestions.Count == 0)
+        if (_citySuggestions.Count != 1)
         {
             return false;
         }
@@ -538,7 +528,7 @@ public sealed partial class WeatherSettingsViewModel : ObservableObject
     /// </summary>
     public void RestoreCitySearchText()
     {
-        _citySearchText = _settings.ReadWeatherPresentation().CityName;
+        _citySearchText = _defaultPlaceName?.Invoke() ?? _settings.ReadWeatherPresentation().CityName;
         OnPropertyChanged(nameof(CitySearchText));
     }
 
@@ -643,7 +633,7 @@ public sealed partial class WeatherSettingsViewModel : ObservableObject
             ShowHumidity = snapshot.ShowHumidity;
             ShowWind = snapshot.ShowWind;
             ShowPressure = snapshot.ShowPressure;
-            _citySearchText = snapshot.CityName;
+            _citySearchText = _defaultPlaceName?.Invoke() ?? snapshot.CityName;
         }
         finally
         {
@@ -652,6 +642,7 @@ public sealed partial class WeatherSettingsViewModel : ObservableObject
 
         OnPropertyChanged(nameof(CitySearchText));
         OnPropertyChanged(nameof(IsManualLocationSelected));
+        OnPropertyChanged(nameof(IsAutomaticLocationSelected));
         OnPropertyChanged(nameof(ShowLocationStatus));
         OnPropertyChanged(nameof(UnitsAndSourceSummaryText));
     }
@@ -663,6 +654,7 @@ public sealed partial class WeatherSettingsViewModel : ObservableObject
     /// </summary>
     public void RefreshLocalization()
     {
+        RestoreCitySearchText();
         _cachedLocationModeNames = null;
         _cachedTemperatureUnitNames = null;
         _cachedWindSpeedUnitNames = null;
@@ -722,6 +714,7 @@ public sealed partial class WeatherSettingsViewModel : ObservableObject
 
     private string GetIconStyleDisplayName(string style) => style switch
     {
+        WeatherOptionKinds.IconStyleCirrus => _localize("Weather.IconStyle.Cirrus"),
         WeatherOptionKinds.IconStyleDeskBox => _localize("Weather.IconStyle.DeskBox"),
         WeatherOptionKinds.IconStyleLine => _localize("Weather.IconStyle.Line"),
         WeatherOptionKinds.IconStyleFluent => _localize("Weather.IconStyle.Fluent"),

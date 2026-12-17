@@ -105,7 +105,8 @@ public sealed record InteractionPresentationSettings(
     bool DoubleClickToOpen,
     bool KeepWidgetsVisibleOnShowDesktop,
     bool FileItemContextMenuEnabled,
-    bool ShellContextMenuEnabled = true);
+    bool ShellContextMenuEnabled = true,
+    bool GridSnap = false);
 
 /// <summary>
 /// Immutable presentation snapshot of the global-hotkey card, computed by
@@ -140,8 +141,11 @@ public interface IInteractionSettings
 
     void SetDoubleClickToOpen(bool value);
     void SetFileItemSystemContextMenuEnabled(bool value);
+    Models.FileMenuPreferences ReadFileMenu();
+    void SetFileMenu(Models.FileMenuPreferences preferences);
 
     void SetResizeSnapEnabled(bool value);
+    void SetFileGridSnap(bool value);
     void SetWidgetSnapSpacing(double value);
 
     void SetKeepWidgetsVisibleOnShowDesktop(bool value);

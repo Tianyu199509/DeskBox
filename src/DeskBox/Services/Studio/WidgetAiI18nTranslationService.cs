@@ -95,7 +95,7 @@ internal sealed class WidgetAiI18nTranslationService
 
         if (resolved.Preset.RequiresApiKey && string.IsNullOrWhiteSpace(resolved.ApiKey))
         {
-            string missingKeyErr = Localized.T("CustomWidget.AiApi.Error.MissingConfiguredApiKey");
+            string missingKeyErr = AiServiceFeedback.Text("Missing");
             var missingFailed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (CustomWidgetLocaleTaskPlan lp in pendingPlans)
             {
@@ -264,7 +264,7 @@ internal sealed class WidgetAiI18nTranslationService
                 {
                     lock (catalogLock)
                     {
-                        failedDict[taskPlan.Culture] = ex.Message;
+                        failedDict[taskPlan.Culture] = AiServiceFeedback.FromException(ex);
                     }
 
                     onLocaleProgress?.Invoke(new LocaleTranslationProgressUpdate(
@@ -274,7 +274,7 @@ internal sealed class WidgetAiI18nTranslationService
                         TotalDeltaCount: taskPlan.DeltaKeys.Count,
                         ReadyTotalKeys: taskPlan.ReadyKeyCount,
                         RequiredTotalKeys: taskPlan.TotalRequiredKeys,
-                        ErrorMessage: ex.Message));
+                        ErrorMessage: AiServiceFeedback.FromException(ex)));
                 }
             }
         }

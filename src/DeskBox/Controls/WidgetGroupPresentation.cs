@@ -10,7 +10,10 @@ public sealed record WidgetGroupMemberPresentation(
     string IconKind,
     bool IsActive,
     string CustomTitleIconEmoji = "",
-    string? CustomTitleIconImagePath = null);
+    string? CustomTitleIconImagePath = null)
+{
+    internal Services.WidgetTitleStyle? TitleStyle { get; init; }
+}
 
 public sealed record WidgetGroupPresentation(
     string GroupId,

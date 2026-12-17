@@ -97,7 +97,7 @@ public sealed record CustomWidgetEffectivePromptPack(
 public sealed class CustomWidgetRemotePromptService
 {
     public const int CurrentPromptSchemaVersion = 1;
-    public const int BuiltInPromptVersion = 2;
+    public const int BuiltInPromptVersion = 3;
 
     public const string PrimaryPromptUrl = "https://deskbox.fun/widgets/prompts.v1.json";
     public const string MirrorPromptUrl = "https://raw.githubusercontent.com/Tianyu199509/DeskBox/main/catalog/prompts.v1.json";
@@ -197,18 +197,18 @@ public sealed class CustomWidgetRemotePromptService
     {
         if (remote is not null && IsValidCompatibleOverride(remote))
         {
-            string effectiveSkill = !string.IsNullOrWhiteSpace(remote.SkillMarkdown)
-                ? remote.SkillMarkdown.Trim()
-                : CustomWidgetTemplates.DefaultAiAgentSkillMarkdown;
+            // Tool names, the edit protocol and runtime guarantees ship with this client.
+            // Signed v1 documents can still supply additive design rules and capability notes.
+            string effectiveSkill = CustomWidgetTemplates.DefaultAiAgentSkillMarkdown;
             string extraRules = remote.ExtraDesignRules?.Trim() ?? string.Empty;
             IReadOnlyList<CustomWidgetCapabilityPatchDto> patches = NormalizeCapabilityPatches(remote.CapabilityPatches);
 
             return new CustomWidgetEffectivePromptPack(
                 PromptVersion: remote.PromptVersion,
                 IsRemoteOverride: true,
-                SystemPromptOverride: string.IsNullOrWhiteSpace(remote.SystemPrompt) ? null : remote.SystemPrompt.Trim(),
-                SystemPromptZh: string.IsNullOrWhiteSpace(remote.SystemPromptZh) ? null : remote.SystemPromptZh.Trim(),
-                SystemPromptEn: string.IsNullOrWhiteSpace(remote.SystemPromptEn) ? null : remote.SystemPromptEn.Trim(),
+                SystemPromptOverride: null,
+                SystemPromptZh: null,
+                SystemPromptEn: null,
                 ExtraDesignRules: extraRules,
                 SkillMarkdown: AppendExtraRulesToSkillIfNeeded(effectiveSkill, extraRules),
                 CapabilityPatches: patches);
@@ -284,7 +284,12 @@ public sealed class CustomWidgetRemotePromptService
             return false;
         }
 
-        if (!await _refreshGate.WaitAsync(0, cancellationToken))
+        if (force)
+        {
+            await _refreshGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            nowTicks = DateTimeOffset.UtcNow.UtcTicks;
+        }
+        else if (!await _refreshGate.WaitAsync(0, cancellationToken).ConfigureAwait(false))
         {
             return false;
         }
@@ -311,12 +316,23 @@ public sealed class CustomWidgetRemotePromptService
                     continue;
                 }
 
-                FetchOutcome outcome = await TryFetchEndpointAsync(endpoint, meta, cancellationToken);
+                FetchOutcome outcome = await TryFetchEndpointAsync(endpoint, meta, force, cancellationToken);
                 if (outcome.Kind == FetchOutcomeKind.NotModified)
                 {
                     WriteCacheMeta(new CustomWidgetRemotePromptCacheMeta
                     {
                         ETag = meta?.ETag,
+                        SourceUrl = endpoint,
+                        LastCheckedUtcTicks = DateTimeOffset.UtcNow.UtcTicks
+                    });
+                    return false;
+                }
+
+                if (outcome.Kind == FetchOutcomeKind.Incompatible)
+                {
+                    // Keep the last compatible snapshot. Do not pin a future ETag across a client upgrade.
+                    WriteCacheMeta(new CustomWidgetRemotePromptCacheMeta
+                    {
                         SourceUrl = endpoint,
                         LastCheckedUtcTicks = DateTimeOffset.UtcNow.UtcTicks
                     });
@@ -377,26 +393,7 @@ public sealed class CustomWidgetRemotePromptService
             return false;
         }
 
-        Version rawCurrent = _currentAppVersionOverride ?? CustomWidgetManifestParser.CurrentAppVersion;
-        Version currentNormalized = new(
-            Math.Max(0, rawCurrent.Major),
-            Math.Max(0, rawCurrent.Minor),
-            Math.Max(0, rawCurrent.Build),
-            Math.Max(0, rawCurrent.Revision));
-
-        if (!string.IsNullOrWhiteSpace(doc.MinAppVersion) &&
-            CustomWidgetManifestParser.TryParseLooseVersion(doc.MinAppVersion, out Version minVer) &&
-            currentNormalized < minVer)
-        {
-            return false;
-        }
-
-        if (!string.IsNullOrWhiteSpace(doc.MaxAppVersion) &&
-            CustomWidgetManifestParser.TryParseLooseVersion(doc.MaxAppVersion, out Version maxVer) &&
-            currentNormalized > maxVer)
-        {
-            return false;
-        }
+        if (VersionStatus(doc) != FetchOutcomeKind.Updated) return false;
 
         if (!ValidateSkillMarkdown(doc.SkillMarkdown) ||
             !ValidateCapabilityPatches(doc.CapabilityPatches))
@@ -474,6 +471,18 @@ public sealed class CustomWidgetRemotePromptService
         return result;
     }
 
+    private FetchOutcomeKind VersionStatus(CustomWidgetRemotePromptDocument doc)
+    {
+        Version current = _currentAppVersionOverride ?? CustomWidgetManifestParser.CurrentAppVersion;
+        current = new Version(current.Major, current.Minor, Math.Max(0, current.Build), Math.Max(0, current.Revision));
+        Version min = new(0, 0, 0, 0);
+        Version max = new(int.MaxValue, int.MaxValue, int.MaxValue, int.MaxValue);
+        if ((!string.IsNullOrWhiteSpace(doc.MinAppVersion) && !CustomWidgetManifestParser.TryParseLooseVersion(doc.MinAppVersion, out min)) ||
+            (!string.IsNullOrWhiteSpace(doc.MaxAppVersion) && !CustomWidgetManifestParser.TryParseLooseVersion(doc.MaxAppVersion, out max)) ||
+            max < min) return FetchOutcomeKind.Failed;
+        return current < min || current > max ? FetchOutcomeKind.Incompatible : FetchOutcomeKind.Updated;
+    }
+
     private static bool ValidateSkillMarkdown(string? markdown)
     {
         if (string.IsNullOrWhiteSpace(markdown))
@@ -482,7 +491,8 @@ public sealed class CustomWidgetRemotePromptService
         }
 
         return markdown.Contains("schemaVersion", StringComparison.Ordinal) &&
-               markdown.Contains("view", StringComparison.Ordinal);
+               ((markdown.Contains("root", StringComparison.Ordinal) && markdown.Contains("elements", StringComparison.Ordinal)) ||
+                System.Text.RegularExpressions.Regex.IsMatch(markdown, @"\bview\b", System.Text.RegularExpressions.RegexOptions.CultureInvariant));
     }
 
     private static string AppendExtraRulesToSkillIfNeeded(string skillMarkdown, string extraRules)
@@ -623,6 +633,7 @@ public sealed class CustomWidgetRemotePromptService
     {
         Failed,
         NotModified,
+        Incompatible,
         NoOverrideNeeded,
         Updated
     }
@@ -636,6 +647,7 @@ public sealed class CustomWidgetRemotePromptService
     private async Task<FetchOutcome> TryFetchEndpointAsync(
         string url,
         CustomWidgetRemotePromptCacheMeta? meta,
+        bool force,
         CancellationToken cancellationToken)
     {
         try
@@ -651,7 +663,11 @@ public sealed class CustomWidgetRemotePromptService
                 requireTrustedOfficialHost: true,
                 configureRequest: req =>
                 {
-                    if (meta is not null &&
+                    if (force)
+                    {
+                        req.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true };
+                    }
+                    else if (meta is not null &&
                         !string.IsNullOrWhiteSpace(meta.ETag) &&
                         string.Equals(meta.SourceUrl, url, StringComparison.OrdinalIgnoreCase))
                     {
@@ -710,6 +726,8 @@ public sealed class CustomWidgetRemotePromptService
                 return new FetchOutcome(FetchOutcomeKind.Failed);
             }
 
+            var status = VersionStatus(doc);
+            if (status != FetchOutcomeKind.Updated) return new FetchOutcome(status);
             if (doc.PromptVersion <= BuiltInPromptVersion)
             {
                 return ValidateSkillMarkdown(doc.SkillMarkdown) && ValidateCapabilityPatches(doc.CapabilityPatches)

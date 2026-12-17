@@ -82,6 +82,7 @@ public abstract partial class WidgetWindowBase
                 Config.WidgetKind,
                 compactWidth,
                 clampCustomWidth: !alignWidth,
+                compactHeight: WidgetCompactBoundsCalculator.EffectiveHeight(SettingsService.Settings.WidgetShell),
                 heightContentMode: SettingsService.Settings.WidgetShell.WidgetCompactContentMode),
             ResolveCompactWorkArea(expandedBounds));
     }
@@ -141,7 +142,7 @@ public abstract partial class WidgetWindowBase
     private double ResolveCapsuleLogicalHeight() =>
         WidgetCompactBoundsCalculator.ResolveLogicalHeight(
             SettingsService.Settings.WidgetShell.WidgetCompactContentMode,
-            Config.WidgetKind);
+            Config.WidgetKind, WidgetCompactBoundsCalculator.EffectiveHeight(SettingsService.Settings.WidgetShell));
 
     /// <summary>
     /// Restores a usable expanded height when the persisted one does not clear

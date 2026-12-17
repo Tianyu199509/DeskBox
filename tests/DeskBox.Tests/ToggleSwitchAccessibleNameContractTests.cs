@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Xml.Linq;
 
 namespace DeskBox.Tests;
@@ -14,14 +15,15 @@ namespace DeskBox.Tests;
 /// </summary>
 public sealed class ToggleSwitchAccessibleNameContractTests
 {
+    // Historical minimums catch accidental removals. Additional controls must also have translated names.
     public static TheoryData<string, int> ToggleSwitchHostFiles => new()
     {
-        { "src/DeskBox/Views/SettingsWindow.xaml", 38 },
-        { "src/DeskBox/Views/SettingsSections/SearchSettingsSection.xaml", 15 },
+        { "src/DeskBox/Views/SettingsWindow.xaml", 37 },
+        { "src/DeskBox/Views/SettingsSections/SearchSettingsSection.xaml", 13 },
         { "src/DeskBox/Views/SettingsSections/GlanceWidgetSettingsSection.xaml", 7 },
         { "src/DeskBox/Views/SettingsSections/AppearanceSettingsSection.xaml", 2 },
         { "src/DeskBox/Views/SettingsSections/ClipboardSettingsSection.xaml", 8 },
-        { "src/DeskBox/Views/SettingsSections/FileWidgetSettingsSection.xaml", 13 },
+        { "src/DeskBox/Views/SettingsSections/FileWidgetSettingsSection.xaml", 11 },
         { "src/DeskBox/Views/SettingsSections/DesktopOrganizationSettingsSection.xaml", 3 },
         { "src/DeskBox/Views/SettingsSections/CapsuleModeSettingsSection.xaml", 1 },
         { "src/DeskBox/Controls/WidgetContents/TodoWidgetContent.xaml", 1 },
@@ -30,7 +32,7 @@ public sealed class ToggleSwitchAccessibleNameContractTests
 
     [Theory]
     [MemberData(nameof(ToggleSwitchHostFiles))]
-    public void EveryToggleSwitch_HasAccessibleNameKey(string path, int expectedCount)
+    public void EveryToggleSwitch_HasAccessibleNameKey(string path, int minimumCount)
     {
         string xaml = ReadRepositoryFile(path);
         XDocument document = XDocument.Parse(xaml);
@@ -39,14 +41,20 @@ public sealed class ToggleSwitchAccessibleNameContractTests
             .Where(static element => string.Equals(element.Name.LocalName, "ToggleSwitch", StringComparison.Ordinal))
             .ToArray();
 
-        int total = switches.Length;
-        int named = switches.Count(static element =>
-            element.Attributes().Any(static attr =>
-                string.Equals(attr.Name.LocalName, "Localized.AutomationNameKey", StringComparison.Ordinal) &&
-                !string.IsNullOrWhiteSpace(attr.Value)));
-
-        Assert.Equal(expectedCount, total);
-        Assert.Equal(total, named);
+        Assert.True(switches.Length >= minimumCount, $"{path}: found {switches.Length}, expected at least {minimumCount}.");
+        var keys = switches.Select(e => (string?)e.Attribute(XNamespace.Get("using:DeskBox.Services") + "Localized.AutomationNameKey")).ToArray();
+        Assert.All(keys, key => Assert.False(string.IsNullOrWhiteSpace(key), $"Unnamed switch in {path}"));
+        if (path.EndsWith("/SettingsWindow.xaml", StringComparison.Ordinal))
+            Assert.Contains("Settings.GridSnap.Title", keys);
+        var files = Directory.GetFiles(TestPaths.FromRepository("src/DeskBox/Strings"), "*.json");
+        Assert.NotEmpty(files);
+        foreach (var file in files)
+        {
+            using var strings = JsonDocument.Parse(File.ReadAllText(file));
+            foreach (var key in keys.Distinct())
+                Assert.True(strings.RootElement.TryGetProperty(key!, out var value) &&
+                    !string.IsNullOrWhiteSpace(value.GetString()), $"{Path.GetFileName(file)}: missing {key} in {path}");
+        }
     }
 
     [Fact]

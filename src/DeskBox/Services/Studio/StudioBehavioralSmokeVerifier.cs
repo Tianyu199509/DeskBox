@@ -68,12 +68,14 @@ public static partial class StudioBehavioralSmokeVerifier
             CultureName = cultureName
         };
 
+        baseCtx = localizedManifest.FormulaPlan.Apply(baseCtx);
         var collectionNodes = new List<CustomWidgetNodeSpec>();
         var inputNodes = new List<CustomWidgetNodeSpec>();
 
         foreach (CustomWidgetNodeSpec node in localizedManifest.EnumerateAllNodes())
         {
             if (string.Equals(node.Type, "List", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(node.Type, "ItemsWrap", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(node.Type, "ItemsGrid", StringComparison.OrdinalIgnoreCase))
             {
                 collectionNodes.Add(node);
@@ -655,6 +657,10 @@ public static partial class StudioBehavioralSmokeVerifier
                     }
                 }
 
+                bool typed = manifest.Script?.TypedEvents == true;
+                string? example = inv.IsOnChange
+                    ? inv.OwnerNode.Type switch { "Toggle" or "CheckBox" => "false", "Slider" or "NumberBox" or "Rating" => "1", _ => "probe" }
+                    : ReferenceEquals(inv.OwnerActionList, inv.OwnerNode.OnSubmit) ? "probe" : null;
                 var execInput = new CustomWidgetScriptExecutionInput
                 {
                     State = new Dictionary<string, string>(workingState, StringComparer.Ordinal),
@@ -666,9 +672,13 @@ public static partial class StudioBehavioralSmokeVerifier
                     Args = resolvedArgs,
                     Event = new CustomWidgetScriptEventPayload(
                         Arg: resolvedArg ?? string.Empty,
-                        Value: inv.IsOnChange ? "probe" : string.Empty,
+                        Value: (typed ? example : CustomWidgetScriptEngine.ResolveActionValue(inv.Action,resolvedArg,inv.IsOnChange ? "probe" : null)) ?? string.Empty,
                         Item: inv.SampleItem,
-                        Args: resolvedArgs),
+                        Args: resolvedArgs)
+                    {
+                        ValueKind = !typed ? null : example is null ? JsonValueKind.Undefined :
+                            CustomWidgetEvaluationContext.ControlValueKind(inv.OwnerNode.Type, example)
+                    },
                     CallKind = CustomWidgetScriptCallKind.UiEvent,
                     IsPreview = true,
                     AllowCopy = false,
@@ -1101,6 +1111,7 @@ public static partial class StudioBehavioralSmokeVerifier
             return true;
         }
 
+        if (manifest.FormulaPlan.Formulas.Any(formula => ContainsStateToken(formula,stateKey))) return true;
         foreach (CustomWidgetSourceSpec src in manifest.Sources)
         {
             if (ContainsStateToken(src.Url, stateKey) || ContainsStateToken(src.Path, stateKey))

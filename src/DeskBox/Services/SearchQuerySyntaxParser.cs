@@ -110,6 +110,50 @@ internal static class SearchQuerySyntaxParser
     private static readonly string[] s_quickNotePrefixes =
         ["note", "notes", "jot", "n", "随记", "速记", "记"];
 
+    // The live editor must see the delimiter even when the body is still empty.
+    // Colon prefixes stay in search scope. Never trim the end of a pasted draft.
+    internal static WidgetKind? SplitQuickCreateInput(string input, out string body)
+    {
+        body = input;
+        ReadOnlySpan<char> text = input.AsSpan().TrimStart();
+        int separator = text.IndexOfAny(' ', '\u3000', '\t');
+        if (separator <= 0)
+        {
+            return null;
+        }
+
+        ReadOnlySpan<char> prefix = text[..separator];
+        WidgetKind kind;
+        if (prefix is "+" or "＋" || MatchesPrefix(prefix, s_quickTodoPrefixes))
+        {
+            if (prefix is "+" or "＋" && SearchCalculatorEvaluator.TryEvaluate(input, out _))
+            {
+                return null;
+            }
+            kind = WidgetKind.Todo;
+        }
+        else if (prefix is ";" or "；" or "~" or "～" || MatchesPrefix(prefix, s_quickNotePrefixes))
+        {
+            kind = WidgetKind.QuickCapture;
+        }
+        else
+        {
+            return null;
+        }
+
+        body = text[(separator + 1)..].TrimStart().ToString();
+        return kind;
+
+        static bool MatchesPrefix(ReadOnlySpan<char> prefix, string[] aliases)
+        {
+            foreach (string alias in aliases)
+            {
+                if (prefix.Equals(alias, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
+        }
+    }
+
     public static ParsedSearchQuery Parse(string? rawQuery)
     {
         if (string.IsNullOrWhiteSpace(rawQuery))
@@ -240,9 +284,7 @@ internal static class SearchQuerySyntaxParser
     public static bool MatchesScope(SearchResultItem item, SearchInlineScope scope) => scope switch
     {
         SearchInlineScope.None => true,
-        SearchInlineScope.Apps =>
-            item.Kind == SearchResultKind.File &&
-            FileCategoryHelper.Categorize(item.Title) == FileCategory.App,
+        SearchInlineScope.Apps => item.IsApplication,
         SearchInlineScope.Files =>
             item.Kind is SearchResultKind.File or SearchResultKind.Folder,
         SearchInlineScope.Folders =>

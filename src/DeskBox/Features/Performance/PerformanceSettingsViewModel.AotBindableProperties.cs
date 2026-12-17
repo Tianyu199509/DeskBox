@@ -24,6 +24,7 @@ namespace DeskBox.Features.Performance;
     nameof(SelectedIdleWorkingSetTrimDelaySeconds),
     nameof(SelectedPerformanceCacheBudget),
     nameof(SelectedPerformanceMode),
+    nameof(CanUndoMode),
     nameof(SelectedVisibleIdleCacheCleanupDelaySeconds)
 ], [])]
 public sealed partial class PerformanceSettingsViewModel

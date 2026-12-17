@@ -13,7 +13,9 @@ public partial class WidgetViewModel
 
     public string? CurrentFolderPath => _currentFolderPath ?? MappedFolderPath;
 
-    public bool IsEmbeddedFolderNavigationEnabled =>
+    private bool _browseOnce;
+
+    public bool IsEmbeddedFolderNavigationEnabled => _browseOnce ||
         string.Equals(
             FileWidgetFolderOpenBehaviorNames.Resolve(
                 _settingsService.Settings,
@@ -26,8 +28,33 @@ public partial class WidgetViewModel
             CurrentFolderPath,
             _mappedFolderTraversalPath ?? MappedFolderPath);
 
-    public bool CanNavigateUp =>
-        IsEmbeddedFolderNavigationEnabled && !IsAtMappedRoot;
+    // The configured open mode controls new activations. An existing child must
+    // keep its way out until a root snapshot has actually replaced its contents.
+    public bool CanNavigateUp => !IsAtMappedRoot &&
+        !string.IsNullOrWhiteSpace(CurrentFolderPath) && !string.IsNullOrWhiteSpace(MappedFolderPath);
+
+    internal bool IsFolderReturnPending => CanNavigateUp && !IsEmbeddedFolderNavigationEnabled;
+
+    internal async Task<bool> BrowseFolderOnceAsync(WidgetItem item, Action beforeItemsReplaced)
+    {
+        if (_isDisposed || !item.IsFolder || !Items.Contains(item)) return false;
+        bool previous = _browseOnce;
+        _browseOnce = true;
+        try
+        {
+            bool loaded = await NavigateIntoFolderAsync(item, beforeItemsReplaced);
+            if (!loaded || IsAtMappedRoot) _browseOnce = previous;
+            return loaded;
+        }
+        catch
+        {
+            _browseOnce = previous;
+            throw;
+        }
+    }
+
+    internal void EndTemporaryBrowse() => _browseOnce = false;
+    private Task<bool>? _modeReset;
 
     public bool TryGetParentNavigationFolderTarget(
         out string folderPath,
@@ -95,7 +122,7 @@ public partial class WidgetViewModel
     }
 
     public Visibility FolderNavigationVisibility =>
-        IsEmbeddedFolderNavigationEnabled && !IsAtMappedRoot
+        CanNavigateUp
             ? Visibility.Visible
             : Visibility.Collapsed;
 
@@ -103,38 +130,86 @@ public partial class WidgetViewModel
         ? GetFolderDisplayName(MappedFolderPath)
         : GetFolderDisplayName(CurrentFolderPath);
 
-    public string CurrentFolderRelativePath
+    internal FolderNavigationSession FolderSession { get; } = new();
+    private long _navigationRequest;
+    private bool _recoveringLocation;
+
+    internal IReadOnlyList<FolderLocation> FolderTrail =>
+        CanNavigateUp && CurrentFolderPath is { } current && MappedFolderPath is { } root
+            ? FolderNavigationSession.Trail(_mappedFolderTraversalPath ?? root, Name, current)
+            : [];
+
+    public string CurrentFolderRelativePath => FolderTrail is { Count: > 0 } trail
+        ? string.Join(" › ", trail.Select(node => node.Name))
+        : CurrentFolderDisplayName;
+
+    internal Task<bool> NavigateToAncestorAsync(string path, Action prepare) =>
+        FolderTrail.SkipLast(1).Any(node => PathsEqual(node.Path, path))
+            ? NavigateToFolderAsync(path, allowWhenEmbeddedNavigationDisabled: IsFolderReturnPending,
+                beforeItemsReplaced: prepare)
+            : Task.FromResult(false);
+
+    internal async Task<bool> NavigateHistoryAsync(bool forward, Action prepare)
     {
-        get
+        while (!_isDisposed && IsEmbeddedFolderNavigationEnabled &&
+               FolderSession.Peek(forward) is { } path)
         {
-            if (string.IsNullOrWhiteSpace(MappedFolderPath) ||
-                string.IsNullOrWhiteSpace(CurrentFolderPath))
+            long request = _navigationRequest;
+            bool exists = await Task.Run(() => Directory.Exists(path));
+            if (_isDisposed || request != _navigationRequest ||
+                !PathsEqual(path, FolderSession.Peek(forward)))
             {
-                return CurrentFolderDisplayName;
+                return false;
+            }
+            if (!exists || PathsEqual(path, CurrentFolderPath))
+            {
+                FolderSession.DiscardMissing(forward, path);
+                continue;
             }
 
-            try
+            return await NavigateToFolderAsync(path, beforeItemsReplaced: prepare,
+                visit: forward ? FolderVisit.Forward : FolderVisit.Back);
+        }
+        return false;
+    }
+
+    // Watcher notifications can arrive during a switch or after a newer user action.
+    // Only recover the still-active child and never treat it as a moved mapped root.
+    private async Task RecoverFolderLocationAsync(string path)
+    {
+        if (_isDisposed || _recoveringLocation || !CanNavigateUp ||
+            _folderNavigationCancellation is not null || !PathsEqual(path, CurrentFolderPath))
+        {
+            return;
+        }
+
+        _recoveringLocation = true;
+        try
+        {
+            var trail = FolderTrail;
+            long request = _navigationRequest;
+            for (int i = trail.Count - 2; i >= 0; --i)
             {
-                string rootPath = _mappedFolderTraversalPath ?? MappedFolderPath;
-                string relative = Path.GetRelativePath(
-                    rootPath,
-                    CurrentFolderPath);
-                if (relative == ".")
+                if (_isDisposed || !CanNavigateUp || !PathsEqual(path, CurrentFolderPath) ||
+                    request != _navigationRequest)
                 {
-                    return GetFolderDisplayName(MappedFolderPath);
+                    return;
                 }
-
-                return string.Join(
-                    " › ",
-                    new[] { GetFolderDisplayName(MappedFolderPath) }
-                        .Concat(relative.Split(
-                            [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
-                            StringSplitOptions.RemoveEmptyEntries)));
+                if (await NavigateToFolderAsync(trail[i].Path,
+                    allowWhenEmbeddedNavigationDisabled: IsFolderReturnPending, visit: FolderVisit.Recovery))
+                {
+                    return;
+                }
+                request++;
             }
-            catch
-            {
-                return CurrentFolderPath;
-            }
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[FolderNavigation] Recovery failed: {ex.Message}");
+        }
+        finally
+        {
+            _recoveringLocation = false;
         }
     }
 
@@ -212,18 +287,33 @@ public partial class WidgetViewModel
 
         return NavigateToFolderAsync(
             parent.FullName,
+            allowWhenEmbeddedNavigationDisabled: IsFolderReturnPending,
             beforeItemsReplaced: beforeItemsReplaced);
     }
 
-    public async Task RefreshFolderOpenBehaviorAsync(
+    public async Task<bool> RefreshFolderOpenBehaviorAsync(
         Action? beforeItemsReplaced = null)
     {
-        if (!IsEmbeddedFolderNavigationEnabled && !IsAtMappedRoot)
+        if (IsFolderReturnPending)
         {
-            await ResetFolderNavigationToMappedRootAsync(beforeItemsReplaced);
+            // A widget override and a global settings notification can arrive
+            // together. They must await the same operation, not cancel each other.
+            var reset = _modeReset ??= ResetFolderNavigationToMappedRootAsync(beforeItemsReplaced);
+            try
+            {
+                await reset;
+            }
+            finally
+            {
+                if (ReferenceEquals(_modeReset, reset))
+                {
+                    _modeReset = null;
+                }
+            }
         }
 
         UpdateFolderNavigationPresentation();
+        return !IsFolderReturnPending;
     }
 
     public Task<bool> ResetFolderNavigationToMappedRootAsync(
@@ -240,7 +330,8 @@ public partial class WidgetViewModel
     private async Task<bool> NavigateToFolderAsync(
         string folderPath,
         bool allowWhenEmbeddedNavigationDisabled = false,
-        Action? beforeItemsReplaced = null)
+        Action? beforeItemsReplaced = null,
+        FolderVisit visit = FolderVisit.New)
     {
         if (_isDisposed ||
             (!allowWhenEmbeddedNavigationDisabled &&
@@ -251,6 +342,7 @@ public partial class WidgetViewModel
             return false;
         }
 
+        long request = ++_navigationRequest;
         string mappedFolderPath = MappedFolderPath;
         string? mappedFolderTraversalPath = _mappedFolderTraversalPath;
         FolderNavigationPathResolution? resolution = await Task.Run(() =>
@@ -262,6 +354,7 @@ public partial class WidgetViewModel
                 ? resolved
                 : null);
         if (_isDisposed ||
+            request != _navigationRequest ||
             resolution is null ||
             !PathsEqual(MappedFolderPath, mappedFolderPath) ||
             !string.Equals(
@@ -343,6 +436,11 @@ public partial class WidgetViewModel
                 return false;
             }
 
+            if (PathsEqual(CurrentFolderPath, targetPath))
+            {
+                FolderSession.Commit(previousPath, targetPath,
+                    IsEmbeddedFolderNavigationEnabled || IsFolderReturnPending ? visit : FolderVisit.Reset);
+            }
             UpdateDependentProperties();
             return true;
         }
@@ -453,10 +551,12 @@ public partial class WidgetViewModel
     }
 
     private bool TryResolveMappedFolderTraversalPath(
-        out string traversalPath)
+        out string traversalPath) => TryResolveTraversalPath(MappedFolderPath, out traversalPath);
+
+    private static bool TryResolveTraversalPath(string? mappedPath, out string traversalPath)
     {
         traversalPath = string.Empty;
-        if (string.IsNullOrWhiteSpace(MappedFolderPath))
+        if (string.IsNullOrWhiteSpace(mappedPath))
         {
             return false;
         }
@@ -464,7 +564,7 @@ public partial class WidgetViewModel
         try
         {
             return FileService.TryResolveExistingPathForTraversal(
-                Path.GetFullPath(MappedFolderPath),
+                Path.GetFullPath(mappedPath),
                 out traversalPath);
         }
         catch
@@ -492,7 +592,14 @@ public partial class WidgetViewModel
             return CurrentFolderPath;
         }
 
-        if (!TryResolveMappedFolderTraversalPath(out string refreshedRoot))
+        string previousTraversalPath = CurrentFolderPath;
+        string? mapping = MappedFolderPath;
+        string? refreshedRoot = await Task.Run(
+            () => TryResolveTraversalPath(mapping, out string path) ? path : null, cancellationToken)
+            .WaitAsync(cancellationToken);
+        if (_isDisposed || previousTraversalPath != CurrentFolderPath || mapping != MappedFolderPath)
+            return null;
+        if (refreshedRoot is null)
         {
             // A transient ACL/offline failure must not replace a still usable
             // physical target with the logical junction path and reintroduce
@@ -502,7 +609,6 @@ public partial class WidgetViewModel
             return CurrentFolderPath;
         }
 
-        string previousTraversalPath = CurrentFolderPath;
         _mappedFolderTraversalPath = refreshedRoot;
         if (!PathsEqual(previousTraversalPath, refreshedRoot))
         {
@@ -526,7 +632,7 @@ public partial class WidgetViewModel
             UpdateFolderNavigationPresentation();
         }
 
-        return CurrentFolderPath;
+        return !_isDisposed && PathsEqual(CurrentFolderPath, refreshedRoot) ? CurrentFolderPath : null;
     }
 
     private void SetCurrentFolderPath(string? folderPath)
@@ -543,16 +649,21 @@ public partial class WidgetViewModel
         }
 
         _currentFolderPath = normalized;
+        if (IsAtMappedRoot) _browseOnce = false;
         ResetRenderWindow();
         UpdateFolderNavigationPresentation();
     }
 
     private void UpdateFolderNavigationPresentation()
     {
+        FolderSession.Bind(IsEmbeddedFolderNavigationEnabled || IsFolderReturnPending
+            ? _mappedFolderTraversalPath ?? MappedFolderPath
+            : null);
         OnPropertyChanged(nameof(CurrentFolderPath));
         OnPropertyChanged(nameof(IsEmbeddedFolderNavigationEnabled));
         OnPropertyChanged(nameof(IsAtMappedRoot));
         OnPropertyChanged(nameof(CanNavigateUp));
+        OnPropertyChanged(nameof(IsFolderReturnPending));
         OnPropertyChanged(nameof(FolderNavigationVisibility));
         OnPropertyChanged(nameof(CurrentFolderDisplayName));
         OnPropertyChanged(nameof(CurrentFolderRelativePath));

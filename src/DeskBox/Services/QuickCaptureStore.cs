@@ -57,6 +57,7 @@ public sealed class QuickCaptureStore
     internal string AttachmentDirectory => Path.Combine(Path.GetDirectoryName(_storePath)!, "attachments");
 
     private bool _hasUnparseableFutureSchema;
+    internal bool IsReadOnly => _hasUnparseableFutureSchema;
 
     public async Task<QuickCaptureStoreData> LoadAsync()
     {
@@ -203,7 +204,7 @@ public sealed class QuickCaptureStore
                     AddedAt = item.CreatedAt == default ? DateTimeOffset.UtcNow : item.CreatedAt
                 });
             }
-            NormalizeAttachments(item.Attachments, currentDataDirectory);
+            AttachmentStorageService.NormalizeAttachments(item.Attachments, currentDataDirectory);
             item.ImagePath ??= item.Attachments
                 .FirstOrDefault(attachment => string.Equals(attachment.Type, "image", StringComparison.OrdinalIgnoreCase))
                 ?.FilePath;
@@ -295,26 +296,6 @@ public sealed class QuickCaptureStore
         }
 
         return null;
-    }
-
-    private static void NormalizeAttachments(List<TodoAttachment> attachments, string? currentDataDirectory = null)
-    {
-        foreach (TodoAttachment attachment in attachments.Where(attachment => attachment is not null))
-        {
-            attachment.Id = string.IsNullOrWhiteSpace(attachment.Id)
-                ? Guid.NewGuid().ToString("N")
-                : attachment.Id.Trim();
-            attachment.FilePath = attachment.FilePath?.Trim() ?? string.Empty;
-            attachment.DisplayName = string.IsNullOrWhiteSpace(attachment.DisplayName)
-                ? Path.GetFileName(attachment.FilePath)
-                : attachment.DisplayName.Trim();
-            attachment.Type = string.IsNullOrWhiteSpace(attachment.Type) ? "file" : attachment.Type.Trim();
-            attachment.StorageMode = TodoAttachment.NormalizeStorageMode(attachment.StorageMode);
-            attachment.AddedAt = attachment.AddedAt == default ? DateTimeOffset.UtcNow : attachment.AddedAt;
-            AttachmentStorageService.HealManagedAttachment(attachment, currentDataDirectory);
-        }
-
-        attachments.RemoveAll(attachment => attachment is null || string.IsNullOrWhiteSpace(attachment.FilePath));
     }
 
     private static string GetDeduplicationKey(QuickCaptureItem item)

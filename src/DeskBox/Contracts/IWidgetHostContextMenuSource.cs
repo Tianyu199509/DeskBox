@@ -7,9 +7,10 @@ public sealed class WidgetHostContextMenuOpeningEventArgs(
 {
     public MenuFlyout Menu { get; } = menu;
 
-    public MenuFlyoutSubItem? TitleStyleItem { get; set; }
-
-    public MenuFlyoutItem? CloseWidgetItem { get; set; }
+    public Action? OpenFileOptions { get; set; }
+    public Action<Microsoft.UI.Xaml.Controls.Primitives.FlyoutBase>? OpenStackOptions { get; set; }
+    public Action? OpenFileSettings { get; set; }
+    public Action? OpenWidgetActions { get; set; }
 }
 
 /// <summary>

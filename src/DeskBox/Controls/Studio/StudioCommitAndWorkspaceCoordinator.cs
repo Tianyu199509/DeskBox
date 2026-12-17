@@ -305,6 +305,27 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
         }
     }
 
+    private async Task<bool> ConfirmPreviewExportCopyAsync()
+    {
+        if (_shell.IsDialogOpen || _shell.IsClosed || _shell.ShellRootGrid.XamlRoot is null) return false;
+        _shell.IsDialogOpen = true;
+        try
+        {
+            var dialog = new ContentDialog
+            {
+                XamlRoot = _shell.ShellRootGrid.XamlRoot,
+                RequestedTheme = StudioUiPrimitives.GetStudioExplicitTheme(_shell),
+                Title = _loc.T("CustomWidget.Workshop.PreviewCopy.Title"),
+                Content = _loc.T("CustomWidget.Workshop.PreviewCopy.Body"),
+                PrimaryButtonText = _loc.T("CustomWidget.Workshop.PreviewCopy.Open"),
+                CloseButtonText = _loc.T("Common.Cancel"),
+                DefaultButton = ContentDialogButton.Close
+            };
+            return await dialog.ShowAsync() == ContentDialogResult.Primary && !_shell.IsClosed;
+        }
+        finally { _shell.IsDialogOpen = false; }
+    }
+
     private async Task ImportPackageFilePathInStudioAsync(string packagePath, bool alreadyConfirmedDiscard = false)
     {
         if (!alreadyConfirmedDiscard && _session.Page != StudioPage.Start && _session.HasUnsavedWork && !await _shell.ConfirmDiscardCleanlyAsync())
@@ -314,7 +335,8 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
 
         try
         {
-            CustomWidgetImportedBundle imported = await CustomWidgetPackageService.ReadPackageBundleAsync(packagePath);
+            CustomWidgetImportedBundle imported = await CustomWidgetPackageService.ReadWorkshopImportAsync(packagePath, ConfirmPreviewExportCopyAsync);
+            if (_shell.IsClosed) return;
             string displayLabel = Path.GetFileNameWithoutExtension(packagePath);
             _shell.OpenExternalManifestPreviewCore(
                 imported.RawJson,
@@ -323,6 +345,7 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
                 imported.Locales,
                 CustomWidgetOriginKinds.Community);
         }
+        catch (OperationCanceledException) { }
         catch (CustomWidgetIncompatibleVersionException verEx)
         {
             _shell.ShowPageMessage(InfoBarSeverity.Error, string.Empty, verEx.Message, null);
@@ -1797,7 +1820,8 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
 
         var bodySb = new StringBuilder();
         var missingNames = new List<string>();
-        bool canAutoMigrateAll = safety.DroppedCollections.Count > 0 &&
+        bool canAutoMigrateAll = safety.IncompatibleFields.Count == 0 &&
+                                 safety.DroppedCollections.Count > 0 &&
                                  safety.DroppedNonEmptyStateKeys.Count == 0 &&
                                  safety.DroppedCollections.All(static c => !string.IsNullOrWhiteSpace(c.SuggestedNewCollectionKey));
 
@@ -1810,6 +1834,13 @@ internal sealed class StudioCommitAndWorkspaceCoordinator : IDisposable
                 bodySb.Append(_loc.Format("CustomWidget.Workshop.CoCreate.DataSafetyRenameHint", col.SuggestedNewCollectionKey));
             }
             bodySb.AppendLine();
+        }
+
+        if (safety.IncompatibleFields.Count > 0)
+        {
+            missingNames.AddRange(safety.IncompatibleFields);
+            bodySb.AppendLine(_loc.Format("CustomWidget.Workshop.CoCreate.DataSafetyChangedFields",
+                string.Join(", ", safety.IncompatibleFields)));
         }
 
         if (safety.DroppedNonEmptyStateKeys.Count > 0)

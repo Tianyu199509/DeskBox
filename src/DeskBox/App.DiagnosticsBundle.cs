@@ -127,6 +127,7 @@ public partial class App
             MouseInput: mouseInput,
             CodeIntegrity: codeIntegrity)
         {
+            LastStartup = StartupHealth.Last,
             MusicPlayback = MusicPlaybackDiagnostics.Snapshot(),
             TextShadow = TextShadowDiagnostics.Snapshot(),
             BackgroundWork = BackgroundWorkDiagnostics.Snapshot()

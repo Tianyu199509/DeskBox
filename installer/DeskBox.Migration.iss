@@ -342,6 +342,20 @@ var
   StoppedAnyProcess: Boolean;
 begin
   Result := '';
+  // Check the final Inno directory before stopping any process. This also
+  // catches an overridden directory or a concurrent update after discovery.
+  if AutomaticUpdate and (not SameInstallPath(WizardDirValue, ExistingInstallPath)) then
+  begin
+    Result := FmtMessage(ExpandConstant('{cm:UpgradeDirectoryMismatch}'), [ExistingInstallPath, WizardDirValue]);
+    Exit;
+  end;
+  if AutomaticUpdate and (not CanUpgradeDeskBoxInPlace(WizardDirValue)) then
+  begin
+    Log('DeskBox installation changed during automatic update.');
+    Result := SetupMessage(msgSetupAborted);
+    Exit;
+  end;
+
   if (PendingPerUserMigrationSourcePath <> '') and
      IsAdminInstallMode and
      IsPerUserProfileInstallPath(WizardDirValue) then
@@ -396,6 +410,14 @@ begin
     begin
       Result := MigrationError;
       Exit;
+    end;
+    // The old uninstaller may remove StartupApproved along with Run. Carry
+    // the opt-out across that gap without modifying Windows approval bytes.
+    if PendingPerUserMigrationOptOut then
+    begin
+      RegDeleteValue(HKEY_CURRENT_USER, DeskBoxInstallStateKey, 'PendingStartupRepairDir');
+      if not RegWriteStringValue(HKEY_CURRENT_USER, DeskBoxInstallStateKey, 'StartupOptOutDir', NormalizeDirPath(WizardDirValue)) then
+        Log('Unable to persist the previous startup opt-out.');
     end;
     if PendingPerUserMigrationAutoStart and not IsOtherUserProfileInstallPath(PendingPerUserMigrationSourcePath) then
       if not RegWriteStringValue(HKEY_CURRENT_USER, DeskBoxInstallStateKey, 'PendingStartupRepairDir', NormalizeDirPath(WizardDirValue)) then

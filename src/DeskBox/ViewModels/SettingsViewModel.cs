@@ -24,22 +24,8 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
     private const string TrayIconStyleColorful = "Colorful";
     private const string TrayIconStyleBlack = "Black";
     private const string TrayIconStyleWhite = "White";
-    private const string CornerSquare = SettingsService.WidgetCornerPreferenceSquare;
     private const string CornerSmall = SettingsService.WidgetCornerPreferenceSmall;
-    private const string CornerRound = SettingsService.WidgetCornerPreferenceRound;
     private const string CornerLarge = SettingsService.WidgetCornerPreferenceLarge;
-    private const string MaterialMica = SettingsService.WidgetMaterialTypeMica;
-    private const string MaterialMicaAlt = SettingsService.WidgetMaterialTypeMicaAlt;
-    private const string MaterialAcrylic = SettingsService.WidgetMaterialTypeAcrylic;
-    private const string MaterialAcrylicBase = SettingsService.WidgetMaterialTypeAcrylicBase;
-    private const string MaterialSolid = SettingsService.WidgetMaterialTypeSolid;
-    private const string BorderColorNeutral = SettingsService.WidgetBorderColorModeNeutral;
-    private const string BorderColorAccent = SettingsService.WidgetBorderColorModeAccent;
-    private const string BorderColorNone = SettingsService.WidgetBorderColorModeNone;
-    private const string BorderNone = SettingsService.WidgetBorderStyleNone;
-    private const string BorderThin = SettingsService.WidgetBorderStyleThin;
-    private const string BorderMedium = SettingsService.WidgetBorderStyleMedium;
-    private const string BorderThick = SettingsService.WidgetBorderStyleThick;
     private const string RepositoryUrl = "https://github.com/Tianyu199509/DeskBox";
     private const string OfficialWebsiteUrl = "https://deskbox.fun";
     private const string MicrosoftStoreProductId = "9PBZSNB4D69H";
@@ -122,14 +108,34 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
     // arrives so "persisted preference was ON, but the OS registration is gone"
     // surfaces ExternallyRemoved without misfiring when the user turns it OFF.
     private bool? _autoStartPreferenceAtLoad;
-    public string AutoStartStatusText =>
-        ResolveAutoStartStatusKey(
-            _autoStartState,
-            _autoStartUsedFallback,
-            _autoStartOperationFailed,
-            _autoStartPreferenceAtLoad) is { } key
-            ? _localizationService.T(key)
-            : string.Empty;
+    private StartupOperationResult? _startupDetails;
+    internal string? StartupSwitchTarget => _startupDetails is { CanSwitchInstallation: true }
+        ? _startupDetails.ConflictingExecutable : null;
+    public Visibility AutoStartSwitchVisibility => StartupSwitchTarget is not null
+        ? Visibility.Visible : Visibility.Collapsed;
+
+    public string AutoStartStatusText
+    {
+        get
+        {
+            string? key = ResolveAutoStartStatusKey(_autoStartState, _autoStartUsedFallback,
+                _autoStartOperationFailed, _autoStartPreferenceAtLoad);
+            if (_startupDetails?.ConflictingExecutable is { Length: > 0 } target)
+            {
+                string failure = _autoStartOperationFailed
+                    ? _localizationService.T("Settings.AutoStart.ChangeFailed") + "\n" : "";
+                return failure + _localizationService.T("Settings.AutoStart.Conflict") + "\n" + target;
+            }
+            string status = key is null ? "" : _localizationService.T(key);
+            if (_autoStartState != StartupRegistrationState.Enabled) return status;
+
+            string? hidden = _interactionSettings.LayerMode == WidgetLayerModes.QuickReveal
+                ? "Settings.WidgetLayerMode.QuickReveal" : SilentStartup ? "Settings.SilentStartup.Title" : null;
+            if (hidden is null) return status;
+            return (status.Length > 0 ? status + "\n" : "") + _localizationService.T(hidden) + " · " +
+                _localizationService.T("Settings.SilentStartup.Description");
+        }
+    }
 
     internal static string? ResolveAutoStartStatusKey(
         StartupRegistrationState state,
@@ -143,7 +149,7 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
             StartupRegistrationState.Pending => "Settings.AutoStart.Pending",
             StartupRegistrationState.Enabled when usedFallback => "Settings.AutoStart.Fallback",
             _ when operationFailed => "Settings.AutoStart.ChangeFailed",
-            StartupRegistrationState.PathMismatch or
+            StartupRegistrationState.PathMismatch => "Settings.AutoStart.Conflict",
             StartupRegistrationState.BlockedOrFailed => "Settings.AutoStart.Failed",
             StartupRegistrationState.NotRegistered when preferenceAtLoad == true =>
                 "Settings.AutoStart.ExternallyRemoved",

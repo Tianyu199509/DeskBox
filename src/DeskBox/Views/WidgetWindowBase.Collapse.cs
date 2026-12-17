@@ -207,7 +207,6 @@ public abstract partial class WidgetWindowBase
     private bool _isCompactExpansionWarmupUrgent;
     private bool _isCompactExpansionWarmed;
     private bool _isCompactExpansionVisualTreePrimed;
-    private long _compactExpansionWarmupEpoch = -1;
     private long _compactExpansionWorkingSetEpoch = -1;
     private long _hostedContentSwapTimestamp;
     private Queue<DependencyObject>? _compactExpansionPrimeQueue;
@@ -233,11 +232,7 @@ public abstract partial class WidgetWindowBase
         long RequestedAtTimestamp);
 
     private bool IsCompactExpansionReady =>
-        !IsCollapsedContentHibernated &&
-        WidgetCompactWarmupPolicy.IsExpansionReady(
-            _isCompactExpansionWarmed,
-            _compactExpansionWarmupEpoch,
-            App.MemoryCleanupEpoch);
+        WidgetCompactWarmupPolicy.IsExpansionReady(_isCompactExpansionWarmed, IsCollapsedContentHibernated);
 
     private bool IsWarmLiveContentExpansionReady =>
         IsCompactExpansionReady &&
@@ -789,7 +784,7 @@ public abstract partial class WidgetWindowBase
         WidgetShellControl.CompactPlayPauseRequested += WidgetShellControl_CompactPlayPauseRequested;
         WidgetShellControl.CompactNextRequested += WidgetShellControl_CompactNextRequested;
         SettingsService.SettingsChanged += CollapseSettingsChanged;
-        App.MemoryCleanupEpochAdvanced += App_MemoryCleanupEpochAdvanced;
+        WindowsCompatibilityService.TextScaleFactorChanged += OnCapsuleTextScaleChanged;
         App.Current.LocalizationService.LanguageChanged += CollapseLanguageChanged;
 
         RefreshCompactPresentation();
@@ -860,23 +855,8 @@ public abstract partial class WidgetWindowBase
         WidgetShellControl.CompactPlayPauseRequested -= WidgetShellControl_CompactPlayPauseRequested;
         WidgetShellControl.CompactNextRequested -= WidgetShellControl_CompactNextRequested;
         SettingsService.SettingsChanged -= CollapseSettingsChanged;
-        App.MemoryCleanupEpochAdvanced -= App_MemoryCleanupEpochAdvanced;
+        WindowsCompatibilityService.TextScaleFactorChanged -= OnCapsuleTextScaleChanged;
         App.Current.LocalizationService.LanguageChanged -= CollapseLanguageChanged;
-    }
-
-    private void App_MemoryCleanupEpochAdvanced()
-    {
-        if (!DispatcherQueue.HasThreadAccess)
-        {
-            DispatcherQueue.TryEnqueue(App_MemoryCleanupEpochAdvanced);
-            return;
-        }
-
-        // A working-set trim made the primed expansion layout cold again
-        // (IsCompactExpansionReady now fails the epoch check). Re-arm the
-        // background warm-up so the next hover expand does not hit the
-        // readiness deadline; the slice still defers to application idle.
-        QueueCompactExpansionWarmup();
     }
 
     internal bool IsTargetCollapsed => _targetCollapsed;
@@ -1570,7 +1550,6 @@ public abstract partial class WidgetWindowBase
         }
 
         _isCompactExpansionWarmed = true;
-        _compactExpansionWarmupEpoch = App.MemoryCleanupEpoch;
         _compactExpansionWorkingSetEpoch = App.WorkingSetTrimEpoch;
         double elapsedMs = _compactWarmupRenderBeginElapsedMs +
             Stopwatch.GetElapsedTime(endStarted).TotalMilliseconds;
@@ -1654,7 +1633,6 @@ public abstract partial class WidgetWindowBase
     {
         _isCompactExpansionWarmed = false;
         _isCompactExpansionVisualTreePrimed = false;
-        _compactExpansionWarmupEpoch = -1;
         _compactExpansionPrimeQueue = null;
     }
 
@@ -2500,6 +2478,18 @@ public abstract partial class WidgetWindowBase
             _compactExpandHintText,
             localization.T("Widget.Compact.Reorder"),
             localization.T("Widget.Compact.Expand"));
+    }
+
+    private void OnCapsuleTextScaleChanged()
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (IsClosing || !_collapseInitialized) return;
+            WidgetShellControl.RefreshCompactTypography(
+                WidgetCompactBoundsCalculator.EffectiveHeight(SettingsService.Settings.WidgetShell));
+            ApplyCollapseSettingsChanged(appearanceOnly: false);
+            App.Current?.WidgetManager?.RefreshCapsuleBarLayout();
+        });
     }
 
     private void CollapseSettingsChanged()
@@ -3669,7 +3659,6 @@ public abstract partial class WidgetWindowBase
                 !WidgetShellControl.IsCompactDeferredContentPresentationActive)
             {
                 _isCompactExpansionWarmed = true;
-                _compactExpansionWarmupEpoch = App.MemoryCleanupEpoch;
                 _compactExpansionWorkingSetEpoch = App.WorkingSetTrimEpoch;
             }
 
@@ -4487,7 +4476,6 @@ public abstract partial class WidgetWindowBase
             }
 
             _isCompactExpansionWarmed = true;
-            _compactExpansionWarmupEpoch = App.MemoryCleanupEpoch;
             _compactExpansionWorkingSetEpoch = App.WorkingSetTrimEpoch;
         }
 
@@ -4585,7 +4573,6 @@ public abstract partial class WidgetWindowBase
         if (WidgetShellControl.ShellContent is not null)
         {
             _isCompactExpansionWarmed = true;
-            _compactExpansionWarmupEpoch = App.MemoryCleanupEpoch;
             _compactExpansionWorkingSetEpoch = App.WorkingSetTrimEpoch;
         }
 
@@ -4744,13 +4731,14 @@ public abstract partial class WidgetWindowBase
         // Resize keeps its specialized anchor capture above; this commit only
         // updates the surface home / entry authority (usually a no-op for
         // home since a resize rarely crosses displays).
-        App.Current?.WidgetManager?.CommitUserPlacement(
+        var manager = App.Current?.WidgetManager;
+        manager?.CommitUserPlacement(
             Config,
             CollapseHostBoundsToContent(bounds),
             bounds,
             WidgetPlacementSource.Resize,
             captureIntent: false);
-        App.Current?.WidgetManager?.RefreshCapsuleBarLayout();
+        manager?.RefreshCapsuleBarLayout();
     }
 
     protected RectInt32 AnchorExpandedResizeBounds(RectInt32 proposedBounds)
@@ -4825,6 +4813,7 @@ public abstract partial class WidgetWindowBase
             Config.WidgetKind,
             compactWidth,
             clampCustomWidth: !aligned,
+            compactHeight: WidgetCompactBoundsCalculator.EffectiveHeight(SettingsService.Settings.WidgetShell),
             heightContentMode: SettingsService.Settings.WidgetCompactContentMode);
         CaptureCompactPlacement(compactBounds, persist: false);
         _compactExpansionAnchor = anchor;
@@ -5091,6 +5080,7 @@ public abstract partial class WidgetWindowBase
             scale,
             contentMode,
             alignToExpandedWidth: UsesAlignedCompactWidth(),
+            compactHeight: WidgetCompactBoundsCalculator.EffectiveHeight(SettingsService.Settings.WidgetShell),
             heightContentMode: SettingsService.Settings.WidgetCompactContentMode,
             expansionDirection: EffectiveCompactExpansionDirection);
         if (_compactArrangementSizeOverride is { } arrangedSize)
