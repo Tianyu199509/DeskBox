@@ -39,8 +39,20 @@ jobs:
 
       - name: Setup pinned .NET SDK
         uses: actions/setup-dotnet@v4
+        env:
+          # Keep newer preinstalled SDK patches out of locked restores.
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/deskbox-dotnet
         with:
           dotnet-version: 10.0.404
+
+      - name: Verify selected SDK against global.json
+        shell: pwsh
+        run: |
+          $expected = (Get-Content -Raw global.json | ConvertFrom-Json).sdk.version
+          $actual = dotnet --version
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $expected) {
+            throw "Expected SDK $expected, got $actual"
+          }
 
       - name: Verify native runner, Rust, Inno Setup, and Windows SDK
         shell: pwsh
