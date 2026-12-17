@@ -183,6 +183,9 @@ public partial class WidgetViewModel
             // A refresh may reuse a WidgetItem after the path was replaced.
             Interlocked.Increment(ref _tagVersion);
             foreach (var item in Items) item.TagIdentity = null;
+            // Same-path replacements and date/size changes can leave the count
+            // and order unchanged. An active filter still needs a new projection.
+            _filterSourceChanged = GroupBy != FileGrouping.None;
             afterSyncMs = loadStopwatch.ElapsedMilliseconds;
             SortItems();
             afterSortMs = loadStopwatch.ElapsedMilliseconds;

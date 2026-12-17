@@ -311,4 +311,20 @@ public sealed partial class ExplorerMenuTests
         var buckets = ExplorerGrouping.Partition(input, FileGrouping.Type, false, DateTime.Today, key => key);
         Assert.Equal(["Widget.Stack.Category.Folders", "Widget.Stack.Category.Archives"], buckets.Select(g => g.Title));
     }
+
+    [Fact]
+    public async Task RefreshReevaluatesSizeMembershipEvenIfNamesAndCountDoNotChange()
+    {
+        using var vm = await CreateAsync();
+        vm.SetGrouping(FileGrouping.Size);
+        var selected = vm.Items.Single(item => Path.GetFileName(item.Path) == "test.txt");
+        vm.SelectFilter(vm.Sections.Single(group => group.Members.Contains(selected)).Key);
+        Assert.Contains(selected, vm.RenderedItems);
+        int count = vm.Items.Count;
+        File.WriteAllBytes(selected.Path, new byte[1024 * 1024]);
+        await vm.RefreshFolderContentsAsync();
+        Assert.Equal(count, vm.Items.Count);
+        Assert.DoesNotContain(vm.RenderedItems, item => item.Path == selected.Path);
+        Assert.Contains(vm.Items, item => item.Path == selected.Path);
+    }
 }

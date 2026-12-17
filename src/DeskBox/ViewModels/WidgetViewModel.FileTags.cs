@@ -42,7 +42,6 @@ public sealed partial class WidgetViewModel
 
     private async Task ResolveTagIdentitiesAsync()
     {
-        bool completed = false;
         try
         {
             await Task.Yield();
@@ -70,11 +69,11 @@ public sealed partial class WidgetViewModel
                     if (item.Path == path) item.TagIdentity ??= identities[i];
                 }
             }
-            completed = true;
+            if (!_isDisposed && GroupBy == FileGrouping.Tags) RefreshFilterResults();
         }
         catch (Exception ex) { App.Log($"[FileTags] Identity lookup failed: {ex.GetType().Name}"); }
         finally { _tagScanRunning = false; }
-        if (completed && !_isDisposed && GroupBy == FileGrouping.Tags) RefreshFilterResults();
+        if (!_isDisposed && GroupBy == FileGrouping.Tags) OnPropertyChanged(nameof(Sections));
     }
 
     private bool TargetsPresent(IEnumerable<WidgetItem> selected)

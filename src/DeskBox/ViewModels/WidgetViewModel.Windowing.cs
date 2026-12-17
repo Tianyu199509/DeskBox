@@ -65,7 +65,7 @@ public partial class WidgetViewModel
             RebuildStackDisplayItems();
         }
 
-        if (_renderWindowReconcileQueued ||
+        if (_renderWindowReconcileQueued || _filterSourceChanged ||
             RenderedItems.Count != EffectiveRenderTarget)
         {
             _renderWindowReconcileQueued = false;
@@ -582,8 +582,11 @@ public partial class WidgetViewModel
             Math.Max(currentCount + 1, aligned));
     }
 
+    private bool _filterSourceChanged;
+
     private void ReconcileRenderWindow()
     {
+        _filterSourceChanged = false;
         var source = ProjectSections();
         ReconcileRenderWindowPrefix(
             source,
