@@ -1,66 +1,37 @@
+using DeskBox.Controls;
 using DeskBox.Models;
-using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Controls;
 
 namespace DeskBox.Services;
 
 internal static class WidgetChromeMenuBuilder
 {
-    public static MenuFlyoutSubItem Create(
-        WidgetConfig config,
-        WidgetContentDescriptor descriptor,
-        LocalizationService localizationService,
-        WidgetManager? widgetManager,
-        Action<WidgetChromeMode> applyMode)
+    public static void Create(WidgetQuickSettings panel, WidgetConfig config,
+        WidgetContentDescriptor descriptor, LocalizationService localization,
+        WidgetManager? manager, Action<WidgetChromeMode> applyMode)
     {
-        bool grouped = widgetManager?.IsWidgetGrouped(config.Id) == true;
-        WidgetChromeMode selectedMode = grouped
-            ? widgetManager!.GetWidgetGroupChromeMode(config.Id) ??
-              WidgetChromeMode.Standard
-            : WidgetChromeModeNames.GetOverrideMode(config);
-        var subItem = new MenuFlyoutSubItem
+        bool grouped = manager?.IsWidgetGrouped(config.Id) == true;
+        var options = SupportedModes(grouped, descriptor.CanHideChrome, descriptor.CanUseOverlayChrome)
+            .Select(mode => (mode, localization.T(GetTextKey(mode)))).ToArray();
+        panel.AddChoice(localization.T(grouped ? "Settings.WidgetGroups.GroupChrome.Title" : "QuickSettings.Chrome"),
+            options,
+            () => grouped ? manager!.GetWidgetGroupChromeMode(config.Id) ?? WidgetChromeMode.Standard :
+                WidgetChromeModeNames.GetOverrideMode(config),
+            mode =>
+            {
+                applyMode(mode);
+                return Task.CompletedTask;
+            });
+    }
+
+    internal static IEnumerable<WidgetChromeMode> SupportedModes(bool grouped, bool canHide, bool canOverlay)
+    {
+        foreach (var mode in new[] { WidgetChromeMode.System, WidgetChromeMode.Standard,
+                     WidgetChromeMode.Compact, WidgetChromeMode.Overlay, WidgetChromeMode.Hidden })
         {
-            Text = localizationService.T(grouped ? "Settings.WidgetGroups.GroupChrome.Title" : "ExplorerMenu.Bar"),
-            Icon = new FontIcon { Glyph = "\uE771" }
-        };
-
-        foreach (var mode in new[]
-                 {
-                     WidgetChromeMode.System,
-                     WidgetChromeMode.Standard,
-                     WidgetChromeMode.Compact,
-                     WidgetChromeMode.Overlay,
-                     WidgetChromeMode.Hidden
-                 })
-        {
-            if (!grouped &&
-                mode == WidgetChromeMode.Hidden &&
-                !descriptor.CanHideChrome)
-            {
-                continue;
-            }
-
-            if (!grouped &&
-                mode == WidgetChromeMode.Overlay &&
-                !descriptor.CanUseOverlayChrome)
-            {
-                continue;
-            }
-
-            if (grouped && !WidgetGroupChromePolicy.IsSupportedGroupMode(mode))
-            {
-                continue;
-            }
-
-            var item = new RadioMenuFlyoutItem
-            {
-                Text = localizationService.T(GetTextKey(mode)),
-                IsChecked = selectedMode == mode
-            };
-            item.Click += (_, _) => applyMode(mode);
-            subItem.Items.Add(item);
+            if (grouped ? WidgetGroupChromePolicy.IsSupportedGroupMode(mode) :
+                (canHide || mode != WidgetChromeMode.Hidden) && (canOverlay || mode != WidgetChromeMode.Overlay))
+                yield return mode;
         }
-        return subItem;
     }
 
     private static string GetTextKey(WidgetChromeMode mode)

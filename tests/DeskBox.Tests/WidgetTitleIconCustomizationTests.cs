@@ -259,7 +259,7 @@ public sealed class WidgetTitleIconCustomizationTests : IDisposable
     public void TheWidgetMenu_ExposesTheIconCustomizer()
     {
         Assert.Contains(
-            "Widget.CustomIcon.MenuLabel",
+            "QuickSettings.TitleIcon",
             File.ReadAllText(TestPaths.FromRepository(
                 "src/DeskBox/Views/ContentWidgetWindow.AppearancePanel.cs")),
             StringComparison.Ordinal);

@@ -3,14 +3,13 @@ namespace DeskBox.Tests;
 public sealed class WidgetForegroundColorPickerHandoffContractTests
 {
     [Fact]
-    public void ForegroundColorPicker_ContentChainHoldsInteractionAcrossMenuTransition()
+    public void AppearancePicker_ContentChainHoldsInteractionAcrossMenuTransition()
     {
         string source = File.ReadAllText(TestPaths.FromRepository(
             "src/DeskBox/Views/ContentWidgetWindow.Commands.cs"));
 
-        // The picker item acquires the same handoff the close confirmation
-        // chain uses, so a grouped Smart capsule cannot collapse during the
-        // dispatcher turn between the menu closing and the picker opening.
+        // Color editing stays in the same flyout. System image selection
+        // still transfers the interaction across dismissal and re-entry.
         Assert.Contains(
             "pickerHandoff ??= AcquireCloseWidgetFlyoutHandoff();",
             source,
@@ -20,12 +19,15 @@ public sealed class WidgetForegroundColorPickerHandoffContractTests
             "src/DeskBox/Views/ContentWidgetWindow.AppearancePanel.cs"));
         Assert.Contains("lease ??= AcquireCloseWidgetFlyoutHandoff();", closedHandler);
         Assert.Contains("flyout.Closed +=", closedHandler);
+        Assert.Contains("PickImage(RunTitleIconImagePickAsync", closedHandler);
+        Assert.Contains("PickImage(RunWidgetBackgroundImagePickAsync", closedHandler);
+        Assert.Contains("IsCurrentWindowInteraction(generation)", closedHandler);
         Assert.Contains(
             "QueueInteractionGuardedFlyout(",
             closedHandler,
             StringComparison.Ordinal);
         Assert.Contains(
-            "BuildWidgetForegroundColorPickerFlyout(),",
+            "BuildWidgetForegroundColorPicker(panel)",
             closedHandler,
             StringComparison.Ordinal);
         Assert.Contains(

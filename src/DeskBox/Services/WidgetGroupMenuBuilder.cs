@@ -57,158 +57,12 @@ internal static class WidgetGroupMenuBuilder
 
         var groupControlMenu = new MenuFlyoutSubItem
         {
-            Text = localizationService.T("Widget.Group.Control"),
+            Text = localizationService.T("ExplorerMenu.Group"),
             Icon = new FontIcon { Glyph = "\uE713" }
         };
-
-        var navigationMenu = new MenuFlyoutSubItem
-        {
-            Text = localizationService.T("Widget.Group.NavigationStyle"),
-            Icon = new FontIcon { Glyph = "\uE8A1" }
-        };
-        AddNavigationItem(
-            WidgetGroupNavigationStyles.FollowDefault,
-            FormatFollowDefault(GetNavigationName(
-                widgetManager.GetWidgetGroupDefaultNavigationStyle())));
-        AddNavigationItem(
-            WidgetGroupNavigationStyles.Tabs,
-            GetNavigationName(WidgetGroupNavigationStyles.Tabs));
-        AddNavigationItem(
-            WidgetGroupNavigationStyles.EqualTabs,
-            GetNavigationName(WidgetGroupNavigationStyles.EqualTabs));
-        AddNavigationItem(
-            WidgetGroupNavigationStyles.Stack,
-            GetNavigationName(WidgetGroupNavigationStyles.Stack));
-        groupControlMenu.Items.Add(navigationMenu);
-
-        void AddNavigationItem(string style, string text)
-        {
-            string configured = WidgetGroupNavigationStyles.Normalize(
-                widgetManager.GetWidgetGroupNavigationStyle(config.Id),
-                allowFollowDefault: true);
-            var item = new ToggleMenuFlyoutItem
-            {
-                Text = text,
-                IsChecked = string.Equals(
-                    configured,
-                    style,
-                    StringComparison.Ordinal)
-            };
-            item.Click += async (_, _) => await TryExecuteAsync(
-                () => widgetManager.SetWidgetGroupNavigationStyleAsync(
-                    config.Id,
-                    style),
-                $"navigation-style member={config.Id} style={style}");
-            navigationMenu.Items.Add(item);
-        }
-
-        var titleStyleMenu = new MenuFlyoutSubItem
-        {
-            Text = localizationService.T("Widget.Group.TitleDisplayMode"),
-            Icon = new FontIcon { Glyph = "\uE8AB" }
-        };
-        AddTitleStyleItem(
-            WidgetGroupTitleDisplayModes.FollowDefault,
-            FormatFollowDefault(GetTitleName(
-                widgetManager.GetWidgetGroupDefaultTitleDisplayMode())));
-        AddTitleStyleItem(
-            WidgetGroupTitleDisplayModes.IconAndText,
-            GetTitleName(WidgetGroupTitleDisplayModes.IconAndText));
-        AddTitleStyleItem(
-            WidgetGroupTitleDisplayModes.IconOnly,
-            GetTitleName(WidgetGroupTitleDisplayModes.IconOnly));
-        AddTitleStyleItem(
-            WidgetGroupTitleDisplayModes.TextOnly,
-            GetTitleName(WidgetGroupTitleDisplayModes.TextOnly));
-        groupControlMenu.Items.Add(titleStyleMenu);
-
-        void AddTitleStyleItem(string style, string text)
-        {
-            string configured = WidgetGroupTitleDisplayModes.Normalize(
-                widgetManager.GetWidgetGroupTitleDisplayMode(config.Id),
-                allowFollowDefault: true);
-            var item = new ToggleMenuFlyoutItem
-            {
-                Text = text,
-                IsChecked = string.Equals(
-                    configured,
-                    style,
-                    StringComparison.Ordinal)
-            };
-            item.Click += async (_, _) => await TryExecuteAsync(
-                () => widgetManager.SetWidgetGroupTitleDisplayModeAsync(
-                    config.Id,
-                    style),
-                $"title-style member={config.Id} style={style}");
-            titleStyleMenu.Items.Add(item);
-        }
-
-        var wheelMenu = new MenuFlyoutSubItem
-        {
-            Text = localizationService.T("Widget.Group.WheelSwitch"),
-            Icon = new FontIcon { Glyph = WindowsCompatibilityService.IsWindows11OrLater ? "\uE7C2" : "\uE8AB" }
-        };
-        AddWheelItem(
-            value: null,
-            FormatFollowDefault(GetBooleanName(
-                widgetManager.GetWidgetGroupDefaultWheelSwitchEnabled())));
-        AddWheelItem(value: true, GetBooleanName(true));
-        AddWheelItem(value: false, GetBooleanName(false));
-        groupControlMenu.Items.Add(wheelMenu);
-
-        void AddWheelItem(bool? value, string text)
-        {
-            bool? configured =
-                widgetManager.GetWidgetGroupWheelSwitchEnabled(config.Id);
-            var item = new ToggleMenuFlyoutItem
-            {
-                Text = text,
-                IsChecked = configured == value
-            };
-            item.Click += async (_, _) => await TryExecuteAsync(
-                () => widgetManager.SetWidgetGroupWheelSwitchEnabledAsync(
-                    config.Id,
-                    value),
-                $"wheel-switch member={config.Id} value={value}");
-            wheelMenu.Items.Add(item);
-        }
-
-        var hoverMenu = new MenuFlyoutSubItem
-        {
-            Text = localizationService.T("Widget.Group.HoverSwitch"),
-            Icon = new FontIcon { Glyph = "\uE7C9" }
-        };
-        AddHoverItem(
-            value: null,
-            FormatFollowDefault(GetBooleanName(
-                widgetManager.GetWidgetGroupDefaultHoverSwitchEnabled())));
-        AddHoverItem(value: true, GetBooleanName(true));
-        AddHoverItem(value: false, GetBooleanName(false));
-        groupControlMenu.Items.Add(hoverMenu);
-
-        void AddHoverItem(bool? value, string text)
-        {
-            bool? configured =
-                widgetManager.GetWidgetGroupHoverSwitchEnabled(config.Id);
-            var item = new ToggleMenuFlyoutItem
-            {
-                Text = text,
-                IsChecked = configured == value
-            };
-            item.Click += async (_, _) => await TryExecuteAsync(
-                () => widgetManager.SetWidgetGroupHoverSwitchEnabledAsync(
-                    config.Id,
-                    value),
-                $"hover-switch member={config.Id} value={value}");
-            hoverMenu.Items.Add(item);
-        }
-
-        var choices = groupControlMenu.Items.OfType<MenuFlyoutSubItem>().ToArray();
-        groupControlMenu.Items.Clear();
-        groupControlMenu.Text = localizationService.T("ExplorerMenu.Group");
         if (targets.Count > 0) groupControlMenu.Items.Add(join);
         groupControlMenu.Items.Add(WidgetMenuPanels.Link(localizationService.T("Widget.Group.Control"),
-            "\uE713", () => openNext(WidgetMenuPanels.Choices(choices))));
+            "\uE713", () => openNext(CreateSettings(config.Id, group.GroupId, widgetManager, localizationService))));
 
         var dissolveItem = new MenuFlyoutItem
         {
@@ -219,7 +73,6 @@ internal static class WidgetGroupMenuBuilder
             () => widgetManager.DissolveWidgetGroupContainingAsync(config.Id),
             $"dissolve member={config.Id}");
         groupControlMenu.Items.Add(new MenuFlyoutSeparator());
-
 
         var removeItem = new MenuFlyoutItem
         {
@@ -234,14 +87,63 @@ internal static class WidgetGroupMenuBuilder
         groupControlMenu.Items.Add(removeItem);
         groupControlMenu.Items.Add(dissolveItem);
         flyout.Items.Add(groupControlMenu);
+    }
+
+    internal static Flyout CreateSettings(string id, string groupId, WidgetManager manager, LocalizationService localizationService)
+    {
+        string T(string key) => localizationService.T(key);
+        var panel = new WidgetQuickSettings(T("Widget.Group.Control"), T("Widget.FolderNavigation.Up"));
+
+        Task Change(Func<Task<bool>> apply, string setting)
+        {
+            if (manager.GetWidgetGroupPresentation(id)?.GroupId == groupId)
+                return TryExecuteAsync(apply, $"{setting} member={id}");
+
+            panel.Flyout.Hide();
+            return Task.CompletedTask;
+        }
+
+        panel.AddChoice<string>(T("Widget.Group.NavigationStyle"),
+        [
+            (WidgetGroupNavigationStyles.FollowDefault, FormatFollowDefault(GetNavigationName(manager.GetWidgetGroupDefaultNavigationStyle()))),
+            (WidgetGroupNavigationStyles.Tabs, GetNavigationName(WidgetGroupNavigationStyles.Tabs)),
+            (WidgetGroupNavigationStyles.EqualTabs, GetNavigationName(WidgetGroupNavigationStyles.EqualTabs)),
+            (WidgetGroupNavigationStyles.Stack, GetNavigationName(WidgetGroupNavigationStyles.Stack))
+        ], () => WidgetGroupNavigationStyles.Normalize(manager.GetWidgetGroupNavigationStyle(id), allowFollowDefault: true),
+            value => Change(() => manager.SetWidgetGroupNavigationStyleAsync(id, value), "navigation-style"));
+
+        panel.AddChoice<string>(T("Widget.Group.TitleDisplayMode"),
+        [
+            (WidgetGroupTitleDisplayModes.FollowDefault, FormatFollowDefault(GetTitleName(manager.GetWidgetGroupDefaultTitleDisplayMode()))),
+            (WidgetGroupTitleDisplayModes.IconAndText, GetTitleName(WidgetGroupTitleDisplayModes.IconAndText)),
+            (WidgetGroupTitleDisplayModes.IconOnly, GetTitleName(WidgetGroupTitleDisplayModes.IconOnly)),
+            (WidgetGroupTitleDisplayModes.TextOnly, GetTitleName(WidgetGroupTitleDisplayModes.TextOnly))
+        ], () => WidgetGroupTitleDisplayModes.Normalize(manager.GetWidgetGroupTitleDisplayMode(id), allowFollowDefault: true),
+            value => Change(() => manager.SetWidgetGroupTitleDisplayModeAsync(id, value), "title-style"));
+
+        panel.AddSeparator();
+        panel.AddChoice<bool?>(T("Widget.Group.WheelSwitch"), SwitchOptions(manager.GetWidgetGroupDefaultWheelSwitchEnabled()),
+            () => manager.GetWidgetGroupWheelSwitchEnabled(id),
+            value => Change(() => manager.SetWidgetGroupWheelSwitchEnabledAsync(id, value), "wheel-switch"));
+        panel.AddChoice<bool?>(T("Widget.Group.HoverSwitch"), SwitchOptions(manager.GetWidgetGroupDefaultHoverSwitchEnabled()),
+            () => manager.GetWidgetGroupHoverSwitchEnabled(id),
+            value => Change(() => manager.SetWidgetGroupHoverSwitchEnabledAsync(id, value), "hover-switch"));
+        return panel.Flyout;
+
+        (bool?, string)[] SwitchOptions(bool fallback) =>
+        [
+            (null, FormatFollowDefault(GetBooleanName(fallback))),
+            (true, GetBooleanName(true)),
+            (false, GetBooleanName(false))
+        ];
 
         string FormatFollowDefault(string value) =>
             localizationService.Format(
-                "Settings.WidgetGroups.FollowDefaultWithValue",
+                "QuickSettings.DefaultValue",
                 value);
 
         string GetBooleanName(bool value) =>
-            localizationService.T(value ? "Common.On" : "Common.Off");
+            localizationService.T(value ? "QuickSettings.On" : "QuickSettings.Off");
 
         string GetNavigationName(string style) =>
             WidgetGroupNavigationStyles.Normalize(

@@ -247,8 +247,8 @@ public sealed class WidgetBackgroundCustomizationTests : IDisposable
         string panel = File.ReadAllText(TestPaths.FromRepository(
             "src/DeskBox/Views/ContentWidgetWindow.AppearancePanel.cs"));
         Assert.Contains("BuildAppearancePanel(", commands, StringComparison.Ordinal);
-        Assert.Contains("Widget.CustomBackground.MenuLabel", panel, StringComparison.Ordinal);
-        Assert.Contains("Transfer(ShowWidgetBackgroundCustomizer)", panel, StringComparison.Ordinal);
+        Assert.Contains("QuickSettings.Background", panel, StringComparison.Ordinal);
+        Assert.Contains("BuildWidgetBackgroundCustomizer(flyout,", panel, StringComparison.Ordinal);
     }
 
     [Fact]

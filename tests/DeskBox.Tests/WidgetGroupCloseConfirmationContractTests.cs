@@ -16,7 +16,7 @@ public sealed class WidgetGroupCloseConfirmationContractTests
         Assert.Contains("QueueInteractionGuardedFlyout(pickerHandoff", source);
         Assert.Contains("lease ??= AcquireCloseWidgetFlyoutHandoff();", appearance);
         Assert.Contains("QueueInteractionGuardedFlyout(lease", appearance);
-        Assert.Contains("ShowFlyoutWithInteraction(BuildTitleStyleFlyout(menuLocalization), ContentWidgetShell)", appearance);
+        Assert.Contains("BuildTitleStylePage(menuLocalization, panel)", appearance);
         Assert.Contains("e.OpenWidgetActions", source);
         Assert.Contains("QueueInteractionGuardedFlyout(handoff", source);
         // The recycle-bin confirmation is a third flyout hop after the

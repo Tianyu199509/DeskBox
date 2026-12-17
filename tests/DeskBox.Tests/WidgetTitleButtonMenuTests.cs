@@ -11,7 +11,7 @@ public sealed class WidgetTitleButtonMenuTests
         Assert.DoesNotContain("App.Current", builder);
         Assert.Contains("WidgetGroupChromePolicy.IsSupportedGroupMode", builder);
         Assert.DoesNotContain("Widget.Group.ChromeLocked", builder);
-        Assert.Contains("new RadioMenuFlyoutItem", builder);
+        Assert.Contains("panel.AddChoice", builder);
         string settings = File.ReadAllText(Path.Combine(root, "src/DeskBox/Views/SettingsWindow.xaml"));
         Assert.Contains("TitleAlignments", settings);
         Assert.Contains("TitleAlignment, Mode=TwoWay", settings);

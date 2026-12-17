@@ -1,4 +1,5 @@
 using DeskBox.Contracts;
+using DeskBox.Controls;
 using DeskBox.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -8,20 +9,17 @@ namespace DeskBox.Views;
 
 public sealed partial class ContentWidgetWindow
 {
-    private Flyout BuildTitleStyleFlyout(LocalizationService localization)
+    private StackPanel BuildTitleStylePage(LocalizationService localization, WidgetQuickSettings owner)
     {
         string T(string key) => localization.T(key);
         string follow = T("Widget.ChromeMode.System");
-        var panel = new StackPanel { Spacing = 10, Width = 254 };
-        var flyout = new Flyout
+        var panel = new StackPanel { Spacing = 10, Width = 312 };
+        panel.Children.Add(new TextBlock
         {
-            ShouldConstrainToRootBounds = false,
-            Content = new ScrollViewer
-            {
-                Content = panel, MaxHeight = 420,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
-            }
-        };
+            Text = T("Settings.Caption.Title"), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+        });
+
+        bool CanEdit() => owner.IsActive && panel.IsLoaded;
 
         void Commit()
         {
@@ -41,7 +39,7 @@ public sealed partial class ContentWidgetWindow
                 AutomationProperties.SetName(radio, T(key));
                 radio.SelectionChanged += (_, _) =>
                 {
-                    if (radio.SelectedIndex < 0 || radio.SelectedIndex == selection) return;
+                    if (!CanEdit() || radio.SelectedIndex < 0 || radio.SelectedIndex == selection) return;
                     selection = radio.SelectedIndex;
                     change(selection);
                     Commit();
@@ -57,7 +55,7 @@ public sealed partial class ContentWidgetWindow
             AutomationProperties.SetName(combo, T(key));
             combo.SelectionChanged += (_, _) =>
             {
-                if (combo.SelectedIndex < 0 || combo.SelectedIndex == selection) return;
+                if (!CanEdit() || combo.SelectedIndex < 0 || combo.SelectedIndex == selection) return;
                 selection = combo.SelectedIndex;
                 change(selection);
                 Commit();
@@ -95,12 +93,13 @@ public sealed partial class ContentWidgetWindow
         alpha.ValueChanged += (_, _) =>
         {
             ShowOpacity();
-            if (inherit.IsChecked == true) return;
+            if (!CanEdit() || inherit.IsChecked == true) return;
             Config.TitleOpacityOverride = alpha.Value / 100;
             Commit();
         };
         inherit.Click += (_, _) =>
         {
+            if (!CanEdit()) return;
             alpha.IsEnabled = inherit.IsChecked != true;
             Config.TitleOpacityOverride = alpha.IsEnabled ? alpha.Value / 100 : null;
             if (!alpha.IsEnabled) alpha.Value = Math.Round(SettingsService.Settings.WidgetShell.WidgetTitleOpacity * 100);
@@ -112,14 +111,15 @@ public sealed partial class ContentWidgetWindow
         var reset = new Button { Content = T("Widget.Caption.Reset"), HorizontalAlignment = HorizontalAlignment.Stretch };
         reset.Click += (_, _) =>
         {
+            if (!CanEdit()) return;
             Config.TitleIconVisibleOverride = null;
             Config.TitleAlignmentOverride = null;
             Config.TitleFontSizeOverride = null;
             Config.TitleOpacityOverride = null;
             Commit();
-            flyout.Hide();
+            owner.GoBack();
         };
         panel.Children.Add(reset);
-        return flyout;
+        return panel;
     }
 }

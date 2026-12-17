@@ -132,7 +132,7 @@ public sealed partial class FileSurfaceContent
             deskBox.Items.Add(WidgetMenuPanels.Link(T("Widget.FolderNavigation.MenuTitle"), "\uE838", host.OpenFileOptions));
         if (host.OpenStackOptions is not null)
             deskBox.Items.Add(WidgetMenuPanels.Link(T("Widget.Stack.Menu"), "\uE8B7",
-                () => host.OpenStackOptions(WidgetMenuPanels.Detach(CreateStackSettingsMenu()))));
+                () => { if (Current()) host.OpenStackOptions(CreateStackSettingsPanel()); }));
         if (host.OpenFileSettings is not null)
             deskBox.Items.Add(WidgetMenuPanels.Link(T("ExplorerMenu.GlobalFiles"), "\uE713", host.OpenFileSettings));
         if (host.OpenWidgetActions is not null)

@@ -1,3 +1,4 @@
+using DeskBox.Controls;
 using DeskBox.Helpers;
 using DeskBox.Services;
 using Microsoft.UI.Text;
@@ -46,67 +47,43 @@ public abstract partial class WidgetWindowBase
         OnWidgetForegroundChanged();
     }
 
-    /// <summary>
-    /// Builds the custom-foreground-color picker as an anchored flyout. The
-    /// window decides where to show it; a ContentDialog inside a small widget
-    /// window gets clipped by the window bounds, while a flyout follows the
-    /// same escape-the-window placement the widget context menus use.
-    /// </summary>
-    protected Flyout BuildWidgetForegroundColorPickerFlyout()
+    private protected StackPanel BuildWidgetForegroundColorPicker(WidgetQuickSettings owner)
     {
         var picker = new ColorPicker
         {
-            Color = WidgetForegroundSettings.ResolveCustomColor(
-                Config,
-                SettingsService.Settings),
-            IsAlphaEnabled = false,
-            MinWidth = 256
+            Color = WidgetForegroundSettings.ResolveCustomColor(Config, SettingsService.Settings),
+            IsAlphaEnabled = false, MinWidth = 256
         };
         var localization = App.Current.LocalizationService;
-        var saveButton = new Button
+        var saveButton = new Button { Content = localization.T("Common.Save"), MinWidth = 96 };
+        var cancelButton = new Button { Content = localization.T("Common.Cancel"), MinWidth = 96 };
+        var page = new StackPanel
         {
-            Content = localization.T("Common.Save"),
-            MinWidth = 96
-        };
-        var cancelButton = new Button
-        {
-            Content = localization.T("Common.Cancel"),
-            MinWidth = 96
-        };
-        var flyout = new Flyout
-        {
-            ShouldConstrainToRootBounds = false,
-            Content = new StackPanel
+            Width = 336, Spacing = 12,
+            Children =
             {
-                Spacing = 12,
-                Children =
+                new TextBlock
                 {
-                    new TextBlock
-                    {
-                        Text = localization.T("Widget.Foreground.CustomColor"),
-                        FontWeight = FontWeights.SemiBold
-                    },
-                    new TextBlock
-                    {
-                        Text = localization.T("Widget.Foreground.ContrastHint"),
-                        FontSize = 11,
-                        Opacity = 0.7,
-                        TextWrapping = TextWrapping.Wrap
-                    },
-                    picker,
-                    new StackPanel
-                    {
-                        Orientation = Orientation.Horizontal,
-                        HorizontalAlignment = HorizontalAlignment.Right,
-                        Spacing = 8,
-                        Children = { cancelButton, saveButton }
-                    }
+                    Text = localization.T("Widget.Foreground.CustomColor").TrimEnd('…', '.'),
+                    FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap
+                },
+                new TextBlock
+                {
+                    Text = localization.T("Widget.Foreground.ContrastHint"),
+                    FontSize = 12, Opacity = 0.8, TextWrapping = TextWrapping.Wrap
+                },
+                picker,
+                new StackPanel
+                {
+                    Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+                    Spacing = 8, Children = { cancelButton, saveButton }
                 }
             }
         };
-        cancelButton.Click += (_, _) => flyout.Hide();
+        cancelButton.Click += (_, _) => { if (page.IsLoaded) owner.GoBack(); };
         saveButton.Click += (_, _) =>
         {
+            if (!owner.IsActive || !page.IsLoaded) return;
             try
             {
                 WidgetForegroundSettings.SetCustomColorOverride(Config, picker.Color);
@@ -116,38 +93,16 @@ public abstract partial class WidgetWindowBase
                 SettingsService.UpdateWidget(Config);
                 ApplyWidgetForegroundAppearance();
                 OnWidgetForegroundChanged();
+                owner.GoBack();
             }
             catch (Exception ex)
             {
                 App.Log($"[WidgetForeground] Color picker failed: {ex.Message}");
             }
-            finally
-            {
-                flyout.Hide();
-            }
         };
-        if (flyout.Content is StackPanel rootPanel &&
-            rootPanel.Children.Count > 0 &&
-            rootPanel.Children[0] is TextBlock titleText)
-        {
-            rootPanel.Children.RemoveAt(0);
-            titleText.VerticalAlignment = VerticalAlignment.Center;
-            var headerGrid = new Grid { ColumnSpacing = 8 };
-            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            headerGrid.Children.Add(titleText);
-            Button closeButton = WidgetEditorPopoverWindow.CreateHeaderCloseButton(
-                localization.T("Common.Close"),
-                () => flyout.Hide(),
-                RootElement);
-            Grid.SetColumn(closeButton, 1);
-            headerGrid.Children.Add(closeButton);
-            rootPanel.Children.Insert(0, headerGrid);
-            rootPanel.GotFocus += (_, e) =>
-                FlyoutTextInputActivation.ActivateVisibleBridges("WidgetForegroundColorPicker", e.OriginalSource);
-        }
-
-        return flyout;
+        page.GotFocus += (_, e) =>
+            FlyoutTextInputActivation.ActivateVisibleBridges("WidgetForegroundColorPicker", e.OriginalSource);
+        return page;
     }
 
     private void EnsureForegroundAccessibilityWatcher()

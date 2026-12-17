@@ -135,8 +135,8 @@ public sealed class WidgetBorderCustomizationTests
         Assert.Contains("BuildAppearancePanel(menuLocalization", source);
         string panel = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Views/ContentWidgetWindow.AppearancePanel.cs"));
         Assert.Contains("WidgetBorderMenuBuilder.Create", panel);
-        Assert.Contains("ShowTitleIconCustomizer", panel);
-        Assert.Contains("ShowWidgetBackgroundCustomizer", panel);
+        Assert.Contains("BuildTitleIconCustomizer(flyout,", panel);
+        Assert.Contains("BuildWidgetBackgroundCustomizer(flyout,", panel);
         Assert.Contains("WidgetForegroundMenuBuilder.Create", panel);
     }
 

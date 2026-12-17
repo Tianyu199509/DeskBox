@@ -755,7 +755,12 @@ public sealed partial class ContentWidgetWindow
             nextPanel = next;
             pickerHandoff ??= AcquireCloseWidgetFlyoutHandoff();
         }
-        void OpenNext(FlyoutBase next) => QueueNext(() => ShowFlyoutWithInteraction(next, ContentWidgetShell));
+        long menuGeneration = WindowInteractionGeneration;
+        void OpenNext(FlyoutBase next) => QueueNext(() =>
+        {
+            if (IsCurrentWindowInteraction(menuGeneration))
+                ShowFlyoutWithInteraction(next, ContentWidgetShell);
+        });
         bool showTodoExportWhenClosed = false;
         TodoWidgetContentAdapter? pendingTodoExportAdapter = null;
 
@@ -975,7 +980,12 @@ public sealed partial class ContentWidgetWindow
                 _config, localization, SetFileWidgetFolderOpenBehaviorOverride);
             ShowFlyoutWithInteraction(WidgetMenuPanels.Detach(choices), ContentWidgetShell);
         });
-        e.OpenStackOptions = menu => Open(() => ShowFlyoutWithInteraction(menu, ContentWidgetShell));
+        long menuGeneration = WindowInteractionGeneration;
+        e.OpenStackOptions = menu => Open(() =>
+        {
+            if (IsCurrentWindowInteraction(menuGeneration))
+                ShowFlyoutWithInteraction(menu, ContentWidgetShell);
+        });
         e.OpenFileSettings = () => Open(() => OpenHostSettings("AppearanceDetail"));
         if (ContentWidgetShell.IsOverlayChromeMode || !SettingsService.Settings.WidgetShell.ShowHoverButtons)
         {
@@ -1701,26 +1711,15 @@ public sealed partial class ContentWidgetWindow
         RestoreDesktopLayerFromManager();
     }
 
-    private void ShowTitleIconCustomizer()
-    {
-        ShowFlyoutWithInteraction(
-            BuildTitleIconCustomizerFlyout(ShowTitleIconCustomizer),
-            ContentWidgetShell);
-    }
-
-    private void ShowWidgetBackgroundCustomizer()
-    {
-        ShowFlyoutWithInteraction(
-            BuildWidgetBackgroundCustomizerFlyout(ShowWidgetBackgroundCustomizer),
-            ContentWidgetShell);
-    }
-
     private void ShowFlyoutWithInteraction(FlyoutBase flyout, FrameworkElement target, Windows.Foundation.Point? position = null, FlyoutPlacementMode? placement = null)
     {
         BeginCompactInteraction();
         App.Current.WidgetManager?.BeginWidgetInteraction("content-flyout-opened");
+        if (flyout is Flyout settings && WidgetQuickSettings.IsPanel(settings))
+            ActiveQuickSettings = settings;
         flyout.Closed += (_, _) =>
         {
+            if (ReferenceEquals(ActiveQuickSettings, flyout)) ActiveQuickSettings = null;
             EndCompactInteraction();
             App.Current.WidgetManager?.EndWidgetInteraction("content-flyout-closed");
             if (App.Current.WidgetManager is { WidgetsRaisedFromTray: true })
@@ -1762,6 +1761,7 @@ public sealed partial class ContentWidgetWindow
             // (e.g. a torn-down XamlRoot during window closing). Without this
             // rollback the compact lease leaks and a Smart capsule stays
             // expanded forever; a failed show never raises Closed.
+            if (ReferenceEquals(ActiveQuickSettings, flyout)) ActiveQuickSettings = null;
             EndCompactInteraction();
             App.Current.WidgetManager?.EndWidgetInteraction("content-flyout-show-failed");
             App.Log($"[ContentWidget] Flyout show failed: {ex}");

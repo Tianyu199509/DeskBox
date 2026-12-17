@@ -26,6 +26,7 @@ public abstract partial class WidgetWindowBase
     // A hidden widget keeps its HWND. Handle liveness alone cannot distinguish
     // work queued for the previous presentation, even after a rapid hide/show.
     protected long WindowInteractionGeneration { get; private set; }
+    protected Flyout? ActiveQuickSettings { get; set; }
 
     protected bool CanProcessWindowInput =>
         IsWidgetVisible && !IsClosing && !IsHideAnimationRunning && !IsTrayHideInputSuppressed;
@@ -36,6 +37,14 @@ public abstract partial class WidgetWindowBase
     protected void InvalidateWindowInteractions()
     {
         WindowInteractionGeneration++;
+        // A group switch can reuse this HWND for a different member. Retire
+        // the old editor before the host replaces its Config and content.
+        if (ActiveQuickSettings is { } settings)
+        {
+            ActiveQuickSettings = null;
+            try { settings.Hide(); }
+            catch (Exception ex) { App.Log($"[WidgetQuickSettings] Dismiss failed: {ex}"); }
+        }
         _desktopPinnedActivationSequence++;
         _desktopPinnedActivationQueued = false;
         _desktopPinnedQueuedIsKeyboard = false;
