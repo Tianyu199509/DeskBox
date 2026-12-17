@@ -37,15 +37,19 @@ public sealed class ImportSourceProbeTests
     public async Task StalledFirstWave_DoesNotDiscardUnprobedHealthyTail()
     {
         using var release = new ManualResetEventSlim();
-        using var blocked = new CountdownEvent(4);
-        using var finished = new CountdownEvent(4);
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int entered = 0;
+        int exited = 0;
+        int poolReaders = 0;
         var checks = new ImportSourceProbe(path =>
         {
             if (Path.GetFileName(path).StartsWith("slow", StringComparison.Ordinal))
             {
-                blocked.Signal();
+                if (Thread.CurrentThread.IsThreadPoolThread) Interlocked.Increment(ref poolReaders);
+                if (Interlocked.Increment(ref entered) == 4) blocked.TrySetResult();
                 release.Wait(TimeSpan.FromSeconds(15));
-                finished.Signal();
+                if (Interlocked.Increment(ref exited) == 4) finished.TrySetResult();
             }
             return ImportSourceStatus.Available;
         }, timeoutMs: 800);
@@ -53,7 +57,8 @@ public sealed class ImportSourceProbeTests
         try
         {
             var pending = checks.SelectAsync(["slow1", "slow2", "slow3", "slow4", "ready"], default);
-            Assert.True(blocked.Wait(TimeSpan.FromSeconds(6)));
+            await blocked.Task.WaitAsync(TimeSpan.FromSeconds(6));
+            Assert.Equal(0, Volatile.Read(ref poolReaders));
             var selection = await pending.WaitAsync(TimeSpan.FromSeconds(6));
             Assert.Equal("ready", Assert.Single(selection.Files).DisplayName);
             Assert.Equal(4, selection.SkippedCount);
@@ -61,7 +66,8 @@ public sealed class ImportSourceProbeTests
         finally
         {
             release.Set();
-            finished.Wait(TimeSpan.FromSeconds(5));
+            await finished.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(4, Volatile.Read(ref entered));
         }
     }
 

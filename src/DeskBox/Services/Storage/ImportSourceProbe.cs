@@ -77,22 +77,32 @@ internal sealed class ImportSourceProbe(Func<string, ImportSourceStatus> read, i
             await _slots.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                while (!token.IsCancellationRequested)
-                {
-                    int i = Interlocked.Increment(ref next);
-                    if (i >= paths.Count) return;
-                    var result = read(paths[i]);
-                    if (token.IsCancellationRequested) return;
-                    states[i] = result;
-                    Interlocked.Increment(ref completed);
-                }
+                // File.GetAttributes can block synchronously on an offline source.
+                // Take a bounded slot first. The timeout and the next wave must
+                // still be able to run when all readers are waiting on Windows.
+                await Task.Factory.StartNew(ReadBatch, token,
+                    TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach,
+                    TaskScheduler.Default).ConfigureAwait(false);
             }
             finally { _slots.Release(); }
         }
 
+        void ReadBatch()
+        {
+            while (!token.IsCancellationRequested)
+            {
+                int i = Interlocked.Increment(ref next);
+                if (i >= paths.Count) return;
+                var result = read(paths[i]);
+                if (token.IsCancellationRequested) return;
+                states[i] = result;
+                Interlocked.Increment(ref completed);
+            }
+        }
+
         var workers = new Task[Math.Min(WorkersPerPass, paths.Count - start)];
         for (int i = 0; i < workers.Length; i++)
-            workers[i] = Task.Run(Worker, token);
+            workers[i] = Worker();
         var pending = Task.WhenAll(workers);
         int last = 0;
         while (true)

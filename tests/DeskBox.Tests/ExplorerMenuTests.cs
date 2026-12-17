@@ -249,9 +249,18 @@ public sealed class ExplorerMenuTests : IDisposable
         var tree = FolderCopyReceipt.Capture(source)!;
         Directory.Move(source, restored);
         string file = Path.Combine(restored, "a.txt");
+        // Two immediate attribute changes can fall on the same Windows clock
+        // tick. Require a real metadata transition before comparing receipts.
         var originalAttributes = File.GetAttributes(file);
-        File.SetAttributes(file, originalAttributes ^ FileAttributes.Hidden);
-        File.SetAttributes(file, originalAttributes);
+        var initial = FileService.ReadHistoryStamp(file)!.Value;
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            File.SetAttributes(file, originalAttributes ^ FileAttributes.Hidden);
+            File.SetAttributes(file, originalAttributes);
+            return FileService.ReadHistoryStamp(file) is { } stamp &&
+                stamp.ChangeTime != initial.ChangeTime;
+        }, TimeSpan.FromSeconds(2)));
+        Assert.Equal(initial.Identity, FileService.ReadHistoryStamp(file)!.Value.Identity);
         var returnedTree = FolderCopyReceipt.Capture(restored)!;
         Assert.False(tree.MatchesSnapshot(returnedTree));
         Assert.True(FileService.MatchesRestoredEntry(identity, tree,
