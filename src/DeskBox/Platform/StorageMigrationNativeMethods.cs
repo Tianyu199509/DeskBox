@@ -552,57 +552,58 @@ internal static partial class StorageMigrationNativeMethods
             return false;
         }
 
-        try
+        try { return TryReadFileUsn(handle, out usn); }
+        finally { CloseHandle(handle); }
+    }
+
+    // The caller owns the handle and keeps it alive for this synchronous call.
+    internal static unsafe bool TryReadFileUsn(IntPtr handle, out long usn)
+    {
+        usn = 0;
+        byte* buffer = stackalloc byte[512];
+        var input = new ReadFileUsnDataInput { MinMajorVersion = 2, MaxMajorVersion = 3 };
+        if (!DeviceIoControl(
+                handle,
+                FsctlReadFileUsnData,
+                ref input,
+                (uint)sizeof(ReadFileUsnDataInput),
+                buffer,
+                512,
+                out uint bytesReturned,
+                IntPtr.Zero) &&
+            !DeviceIoControl(
+                handle,
+                FsctlReadFileUsnData,
+                IntPtr.Zero,
+                0,
+                buffer,
+                512,
+                out bytesReturned,
+                IntPtr.Zero))
         {
-            byte* buffer = stackalloc byte[512];
-            var input = new ReadFileUsnDataInput { MinMajorVersion = 2, MaxMajorVersion = 3 };
-            if (!DeviceIoControl(
-                    handle,
-                    FsctlReadFileUsnData,
-                    ref input,
-                    (uint)sizeof(ReadFileUsnDataInput),
-                    buffer,
-                    512,
-                    out uint bytesReturned,
-                    IntPtr.Zero) &&
-                !DeviceIoControl(
-                    handle,
-                    FsctlReadFileUsnData,
-                    IntPtr.Zero,
-                    0,
-                    buffer,
-                    512,
-                    out bytesReturned,
-                    IntPtr.Zero))
-            {
-                return false;
-            }
-
-            if (bytesReturned < 32)
-            {
-                return false;
-            }
-
-            ReadOnlySpan<byte> span = new(buffer, (int)bytesReturned);
-            ushort major = MemoryMarshal.Read<ushort>(span.Slice(4, 2));
-            if (major == 2)
-            {
-                usn = MemoryMarshal.Read<long>(span.Slice(24, 8));
-                return true;
-            }
-
-            if (major == 3 && bytesReturned >= 48)
-            {
-                usn = MemoryMarshal.Read<long>(span.Slice(40, 8));
-                return true;
-            }
-
             return false;
         }
-        finally
+
+        if (bytesReturned < 32)
         {
-            CloseHandle(handle);
+            return false;
         }
+
+        ReadOnlySpan<byte> span = new(buffer, (int)bytesReturned);
+        ushort major = MemoryMarshal.Read<ushort>(span.Slice(4, 2));
+        if (major == 2)
+        {
+            usn = MemoryMarshal.Read<long>(span.Slice(24, 8));
+            return true;
+        }
+
+        if (major == 3 && bytesReturned >= 48)
+        {
+            usn = MemoryMarshal.Read<long>(span.Slice(40, 8));
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>

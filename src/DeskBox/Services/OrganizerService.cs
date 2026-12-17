@@ -711,7 +711,9 @@ public sealed class OrganizerService
                     return false;
                 string? proof = item.DestinationIdentity?.ReplayProof;
                 return proof is null || proof == FolderCopyReceipt.MoveProof(
-                    item.DestinationPath, item.SourcePath, proof.StartsWith("p1:", StringComparison.Ordinal));
+                    item.DestinationPath, item.SourcePath,
+                    includeParent: proof.StartsWith("p1:", StringComparison.Ordinal) || proof.StartsWith("p2:", StringComparison.Ordinal),
+                    legacy: proof.StartsWith("p1:", StringComparison.Ordinal) || proof.StartsWith("m1:", StringComparison.Ordinal));
             }
             if (!await Task.Run(StillOwned))
             {

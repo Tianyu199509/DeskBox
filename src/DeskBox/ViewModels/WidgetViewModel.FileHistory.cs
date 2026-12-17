@@ -294,6 +294,7 @@ public sealed partial class WidgetViewModel
             {
                 if (item.OtherParent is not { } parent ||
                     !FileService.DirectoryFileIdMatches(result.LiveParent, parent) ||
+                    (item.Stamp.ContentDigest is not null && item.Stamp.ContentDigest != result.Stamp.ContentDigest) ||
                     !FileService.MatchesRestoredEntry(item.Identity, item.Tree, result.Stamp, result.Tree))
                     return null;
                 if (previous?.Stamp == result.Stamp &&

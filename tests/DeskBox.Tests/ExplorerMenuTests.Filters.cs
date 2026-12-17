@@ -327,4 +327,42 @@ public sealed partial class ExplorerMenuTests
         Assert.DoesNotContain(vm.RenderedItems, item => item.Path == selected.Path);
         Assert.Contains(vm.Items, item => item.Path == selected.Path);
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ReplayProofRequiresMoreThanAnIdenticalTimeAndLength(bool journal)
+    {
+        Directory.CreateDirectory(_temp);
+        var path = Path.Combine(_temp, "tick.txt");
+        File.WriteAllText(path, "111");
+        var time = File.GetLastWriteTimeUtc(path);
+        var before = FileService.ReadHistoryStamp(path, journal)!.Value;
+        Assert.True(before.Usn > 0 || before.ContentDigest is not null);
+        Assert.Equal(before, FileService.ReadHistoryStamp(path, journal)!.Value);
+        if (!journal) Assert.NotNull(before.ContentDigest);
+        File.WriteAllText(path, "222");
+        File.SetLastWriteTimeUtc(path, time);
+        var after = FileService.ReadHistoryStamp(path, journal)!.Value;
+        Assert.Equal(before.Identity, after.Identity);
+        // Force a clock collision irrespective of the machine's clock granularity.
+        Assert.NotEqual(before, after with { ChangeTime = before.ChangeTime });
+    }
+
+    [Fact]
+    public void PersistedMoveProofAlsoProtectsEditedFolderMembers()
+    {
+        var root = Directory.CreateDirectory(Path.Combine(_temp, "folder")).FullName;
+        var path = Path.Combine(root, "doc.txt");
+        string prior = Path.Combine(_temp, "prior");
+        File.WriteAllText(path, "old");
+        var time = File.GetLastWriteTimeUtc(path);
+        string proof = FolderCopyReceipt.MoveProof(root, prior)!;
+        Assert.StartsWith("p2:", proof);
+        Assert.StartsWith("p1:", FolderCopyReceipt.MoveProof(root, prior, legacy: true));
+        Assert.Equal(proof, FolderCopyReceipt.MoveProof(root, prior));
+        File.WriteAllText(path, "new");
+        File.SetLastWriteTimeUtc(path, time);
+        Assert.NotEqual(proof, FolderCopyReceipt.MoveProof(root, prior));
+    }
 }

@@ -7,9 +7,10 @@ public sealed partial class FileService
 {
     // Keep the change stamp separate from transfer identity. A Shell rename or
     // recycle legitimately changes it; undo must use the stamp of the new object.
-    internal readonly record struct HistoryStamp(FileTransferSourceIdentity Identity, long ChangeTime);
+    internal readonly record struct HistoryStamp(
+        FileTransferSourceIdentity Identity, long ChangeTime, long Usn, string? ContentDigest);
 
-    internal static unsafe HistoryStamp? ReadHistoryStamp(string path)
+    internal static unsafe HistoryStamp? ReadHistoryStamp(string path, bool useChangeJournal = true)
     {
         try
         {
@@ -23,10 +24,32 @@ public sealed partial class FileService
                 (basic.FileAttributes & (uint)FileAttributes.ReparsePoint) != 0 ||
                 IdentityFromHandle(handle) is not { FileId: not null, VolumeSerialNumber: not 0 } identity)
                 return null;
-            return new HistoryStamp(identity, basic.ChangeTime);
+            // Length, write time and ChangeTime can all collide inside one clock tick.
+            // Read the change sequence on the same object as the identity, not by path.
+            if (useChangeJournal &&
+                StorageMigrationNativeMethods.TryReadFileUsn(handle.DangerousGetHandle(), out long usn) && usn > 0)
+                return new HistoryStamp(identity, basic.ChangeTime, usn, null);
+
+            if ((basic.FileAttributes & (uint)FileAttributes.Directory) != 0)
+                return new HistoryStamp(identity, basic.ChangeTime, 0, null);
+
+            // On a volume without USNs, only trust a readable, stable file. Do not
+            // follow a reparse point, recall cloud placeholders or race a writer.
+            if ((basic.FileAttributes & (uint)FileAttributes.Offline) != 0) return null;
+            using var reader = FileTransferNativeMethods.CreateFileW(
+                StorageMigrationNativeMethods.Extended(Path.GetFullPath(path)),
+                GenericReadAccess, ShareRead, IntPtr.Zero, OpenExisting,
+                FileFlagOpenReparsePoint | FileFlagSequentialScan, IntPtr.Zero);
+            if (reader.IsInvalid || IdentityFromHandle(reader) != identity) return null;
+            using var stream = new FileStream(reader, FileAccess.Read);
+            string digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream));
+            if (!FileTransferNativeMethods.GetHistoryBasicInfo(reader, 0, out var after,
+                    sizeof(FileTransferNativeMethods.FileBasicInfo)) || after.ChangeTime != basic.ChangeTime)
+                return null;
+            return new HistoryStamp(identity, basic.ChangeTime, 0, digest);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException
-            or NotSupportedException)
+            or NotSupportedException or System.Security.Cryptography.CryptographicException)
         {
             return null;
         }

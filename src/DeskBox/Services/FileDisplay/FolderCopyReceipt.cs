@@ -45,13 +45,14 @@ internal sealed class FolderCopyReceipt
         _entries.Count == other._entries.Count &&
         _entries.All(pair => other._entries.TryGetValue(pair.Key, out var current) &&
             (acrossShellRestore
-                ? FileService.SourceIdentityMatches(current.Identity, pair.Value.Identity)
+                ? FileService.SourceIdentityMatches(current.Identity, pair.Value.Identity) &&
+                  (pair.Value.ContentDigest is null || current.ContentDigest == pair.Value.ContentDigest)
                 : current == pair.Value));
 
-    // Persist a fixed-size digest of the metadata and object identities, not file
-    // contents. Opening the parent instead of hashing its timestamp allows other
-    // files to be added beside the item without invalidating this operation.
-    internal static string? MoveProof(string destination, string source, bool? includeParent = null)
+    // Version 2 includes the change sequence or a content fingerprint. Verify
+    // old move receipts with their original wire format. Sibling files may
+    // change: only the parent's identity is part of the receipt.
+    internal static string? MoveProof(string destination, string source, bool? includeParent = null, bool legacy = false)
     {
         if (FileService.ReadHistoryStamp(destination) is not { } root) return null;
         string? parent = Path.GetDirectoryName(source);
@@ -78,7 +79,7 @@ internal sealed class FolderCopyReceipt
             }
         }
         writer.Flush();
-        return (parentRequired ? "p1:" : "m1:") +
+        return (parentRequired ? "p" : "m") + (legacy ? "1:" : "2:") +
             Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(buffer.GetBuffer().AsSpan(0, (int)buffer.Length)));
 
         void WriteStamp(FileService.HistoryStamp stamp)
@@ -89,6 +90,11 @@ internal sealed class FolderCopyReceipt
             writer.Write(stamp.Identity.Length);
             writer.Write(stamp.Identity.LastWriteTimeUtc.Ticks);
             writer.Write(stamp.ChangeTime);
+            if (!legacy)
+            {
+                writer.Write(stamp.Usn);
+                writer.Write(stamp.ContentDigest ?? string.Empty);
+            }
         }
     }
 }
