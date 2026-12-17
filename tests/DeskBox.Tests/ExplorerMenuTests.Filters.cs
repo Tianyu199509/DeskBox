@@ -1,0 +1,267 @@
+using DeskBox.Models;
+using DeskBox.Services;
+using DeskBox.ViewModels;
+
+namespace DeskBox.Tests;
+
+public sealed partial class ExplorerMenuTests
+{
+    [Fact]
+    public void SmartCategoriesUseFileFamiliesAndDoNotSplitEachChineseInitial()
+    {
+        string[] names = ["截图.png", "素材.JPG", "01.txt", "02.pdf", "实验.mp4", "数据.csv", "app.lnk", "tmp.7z"];
+        var files = names.Select(x => new WidgetItem { Name = x, Path = x }).ToArray();
+        var byType = ExplorerGrouping.Partition(files, FileGrouping.Type, false, DateTime.Today, s => s);
+        Assert.Equal(2, byType.Single(x => x.Title == "Widget.Stack.Category.Images").Members.Length);
+        Assert.Equal(3, byType.Single(x => x.Title == "Widget.Stack.Category.Documents").Members.Length);
+        Assert.Single(byType.Single(x => x.Title == "FileFilter.Shortcuts").Members);
+        Assert.Single(byType.Single(x => x.Title == "Widget.Stack.Category.Archives").Members);
+        var byName = ExplorerGrouping.Partition(files, FileGrouping.Name, false, DateTime.Today, s => s);
+        Assert.Equal(4, byName.Single(x => x.Title == "FileFilter.Han").Members.Length);
+        Assert.Equal(2, byName.Single(x => x.Title == "0–9").Members.Length);
+    }
+
+    [Fact]
+    public async Task FlatFilterSurvivesViewChangesAndDoesNotMutateSourceOrOrder()
+    {
+        using var vm = await CreateAsync();
+        var items = vm.Items.ToArray();
+        vm.SetGrouping(FileGrouping.Type);
+        var documents = vm.Sections.Single(s => s.Members.Any(x => !x.IsFolder));
+        vm.SelectFilter(documents.Key);
+        foreach (var mode in Enum.GetValues<ExplorerView>())
+        {
+            vm.SetExplorerView(mode);
+            Assert.Equal(documents.Members, vm.RenderedItems.ToArray());
+            Assert.DoesNotContain(vm.RenderedItems, item => item.IsFolder);
+            Assert.Equal(items, vm.Items.ToArray());
+        }
+        vm.SelectFilter(null);
+        Assert.Equal(items, vm.Items.ToArray());
+        Assert.Equal(items.Length, vm.RenderedItems.Count);
+    }
+
+    [Fact]
+    public async Task AssignMultipleLabelsAndKeepUntouchedMixedMembership()
+    {
+        using var vm = await CreateAsync();
+        var members = vm.Items.Where(i => !i.IsFolder).ToArray();
+        var first = await vm.CaptureTagTargetsAsync([members[0]]);
+        Assert.NotNull(first);
+        Assert.True(await vm.AssignTagsAsync(first, new Dictionary<string, bool>(), "待审"));
+        var second = await vm.CaptureTagTargetsAsync(members);
+        Assert.NotNull(second);
+        Assert.True(await vm.AssignTagsAsync(second, new Dictionary<string, bool>(), "常用", 2));
+        var a = vm.Tags.Tags[0];
+        var b = vm.Tags.Tags[1];
+        Assert.Single(a.Members);
+        Assert.Equal(2, b.Members.Count);
+        Assert.False(vm.EditTags(t => t.Save(null, "  常用 ", 1, false)));
+        Assert.True(vm.EditTags(t => t.Save(a.Id, "复核", 3, true)));
+        Assert.True(vm.EditTags(t => t.Reorder(b.Id, -1)));
+        Assert.Equal("常用", vm.Tags.Tags[0].Name);
+        var restored = FileTagCatalog.Decode(vm.Config.Metadata[FileTagCatalog.MetadataKey]);
+        Assert.NotNull(restored);
+        Assert.Equal(3, restored.Find(a.Id)!.Color);
+        Assert.Single(restored.Find(a.Id)!.Members);
+        Assert.True(await vm.AssignTagsAsync(second, new Dictionary<string, bool> { [a.Id] = false }));
+        Assert.Empty(vm.Tags.Find(a.Id)!.Members);
+        Assert.Equal(2, vm.Tags.Find(b.Id)!.Members.Count);
+    }
+
+    [Fact]
+    public async Task LabelDeletionAndUndoRedoNeverDeleteFilesOrReplayThePreviousFileOperation()
+    {
+        using var vm = await CreateAsync();
+        var file = vm.Items.Single(i => Path.GetFileName(i.Path) == "test.txt");
+        await vm.RenameItemAsync(file, "kept.txt");
+        var path = file.Path;
+        string text = File.ReadAllText(path);
+        var target = await vm.CaptureTagTargetsAsync([file]);
+        Assert.NotNull(target);
+        Assert.True(await vm.AssignTagsAsync(target, new Dictionary<string, bool>(), "Flag"));
+        var tag = Assert.Single(vm.Tags.Tags);
+        Assert.True(vm.EditTags(t => t.Tags.RemoveAll(x => x.Id == tag.Id) == 1));
+        foreach (var redo in new[] { false, true, false, false, true })
+        {
+            var token = vm.NextFolderEdit(redo)!;
+            Assert.Equal(FolderEditKind.Tags, token.Kind);
+            Assert.True(await vm.ReplayFolderEditAsync(token, redo, IntPtr.Zero));
+            Assert.Equal(text, File.ReadAllText(path));
+        }
+        Assert.Contains(target.Files[0].Key, vm.Tags.Find(tag.Id)!.Members);
+    }
+
+    [Fact]
+    public async Task RenameMaintainsIdentityOnUndoAndRedoButAReplacementDoesNotInherit()
+    {
+        using var vm = await CreateAsync();
+        var file = vm.Items.Single(x => Path.GetFileName(x.Path) == "test.txt");
+        var target = await vm.CaptureTagTargetsAsync([file]);
+        Assert.NotNull(target);
+        Assert.True(await vm.AssignTagsAsync(target, new Dictionary<string, bool>(), "Flag"));
+        var original = file.Path;
+        var key = target.Files.Single().Key;
+        await vm.RenameItemAsync(file, "renamed.txt");
+        var dest = file.Path;
+        Assert.NotEqual(original, dest);
+        Assert.Equal(FolderEditKind.Rename, vm.NextFolderEdit(false)!.Kind);
+        Assert.Equal(key, FileTagCatalog.Identify(dest));
+        Assert.True(await vm.ReplayFolderEditAsync(vm.NextFolderEdit(false)!, false, IntPtr.Zero));
+        Assert.Equal(key, FileTagCatalog.Identify(original));
+        Assert.True(await vm.ReplayFolderEditAsync(vm.NextFolderEdit(true)!, true, IntPtr.Zero));
+        Assert.Equal(key, FileTagCatalog.Identify(dest));
+        File.Move(dest, Path.Combine(_temp, "stored.txt"));
+        File.WriteAllText(dest, "replacement");
+        Assert.DoesNotContain(FileTagCatalog.Identify(dest)!, Assert.Single(vm.Tags.Tags).Members);
+        Assert.False(await vm.ReplayFolderEditAsync(vm.NextFolderEdit(false)!, false, IntPtr.Zero));
+        Assert.Equal("replacement", File.ReadAllText(dest));
+    }
+
+    [Fact]
+    public async Task ReplacementMidEditAbortsTheWholeSelection()
+    {
+        using var vm = await CreateAsync();
+        var selected = vm.Items.Where(x => !x.IsFolder).ToArray();
+        var snapshot = await vm.CaptureTagTargetsAsync(selected);
+        Assert.NotNull(snapshot);
+        var path = selected[1].Path;
+        File.Move(path, Path.Combine(_temp, "prior.txt"));
+        File.WriteAllText(path, "other");
+        Assert.False(await vm.AssignTagsAsync(snapshot, new Dictionary<string, bool>(), "Do not apply"));
+        Assert.Empty(vm.Tags.Tags);
+        Assert.Equal("other", File.ReadAllText(path));
+        Assert.True(File.Exists(selected[0].Path));
+    }
+
+    [Fact]
+    public async Task DelayedPanelAndCorruptMetadataCannotOverwriteExistingLabels()
+    {
+        using var vm = await CreateAsync();
+        var selected = vm.Items.Where(x => !x.IsFolder).ToArray();
+        var target = (await vm.CaptureTagTargetsAsync(selected))!;
+        Assert.False(await vm.AssignTagsAsync(target, new Dictionary<string, bool>(), "Late", stillActive: () => false));
+        Assert.True(await vm.NavigateIntoFolderAsync(vm.Items.Single(x => x.IsFolder)));
+        Assert.False(await vm.AssignTagsAsync(target, new Dictionary<string, bool>(), "Wrong folder"));
+        vm.Config.Metadata[FileTagCatalog.MetadataKey] = "{invalid";
+        Assert.False(vm.EditTags(book => book.Save(null, "Do not overwrite", 0, true)));
+        Assert.Equal("{invalid", vm.Config.Metadata[FileTagCatalog.MetadataKey]);
+    }
+
+    [Fact]
+    public async Task FilteringLargeFoldersProjectsBeforeTheRenderWindowAndKeepsAnEmptyFilter()
+    {
+        using var vm = await CreateAsync();
+        string root = vm.CurrentFolderPath!;
+        for (int i = 0; i < 360; i++) File.WriteAllText(Path.Combine(root, $"a{i:000}.txt"), "text");
+        string last = Path.Combine(root, "z-last.jpg");
+        File.WriteAllText(last, "test");
+        await vm.RefreshFolderContentsAsync();
+        vm.SetGrouping(FileGrouping.Type);
+        var image = vm.Sections.Single(g => g.Members.Any(i => i.Path == last));
+        vm.SelectFilter(image.Key);
+        Assert.Equal(last, Assert.Single(vm.RenderedItems).Path);
+        File.Move(last, Path.Combine(_temp, "relocated.jpg"));
+        await vm.RefreshFolderContentsAsync();
+        Assert.True(vm.IsFiltered);
+        Assert.Empty(vm.RenderedItems);
+        Assert.True(vm.Items.Count >= 360);
+        vm.SelectFilter(null);
+        Assert.NotEmpty(vm.RenderedItems);
+    }
+
+    [Fact]
+    public async Task VerifiedVolumeChangesRetainTagsAcrossMoveUndoAndRedoWithoutTaggingCopies()
+    {
+        using var vm = await CreateAsync();
+        var item = vm.Items.Single(x => Path.GetFileName(x.Path) == "test.txt");
+        var original = FileService.TryCaptureSourceIdentity(item.Path)!.Value;
+        var key = FileTagCatalog.KeyOf(original)!;
+        var target = (await vm.CaptureTagTargetsAsync([item]))!;
+        Assert.True(await vm.AssignTagsAsync(target, new Dictionary<string, bool>(), "Archive"));
+        string source = item.Path;
+        string destination = Path.Combine(_temp, "copy.txt");
+        File.Copy(source, destination);
+        var copied = FileService.TryCaptureSourceIdentity(destination)!.Value;
+        var receipt = new FileService.FileTransferResult(source, destination);
+        Assert.False(FileTagCatalog.CarryMoves([vm.Config], [receipt]));
+        Assert.DoesNotContain(FileTagCatalog.Identify(destination)!, vm.Tags.Tags[0].Members);
+        var moved = copied with { VolumeSerialNumber = copied.VolumeSerialNumber ^ 3UL };
+        var move = receipt with { MovedIdentities = [(original, moved)] };
+        Assert.False(FileTagCatalog.CarryMoves([vm.Config], [move with { HadOverwrite = true }]));
+        Assert.True(FileTagCatalog.CarryMoves([vm.Config], [move]));
+        Assert.Equal(key, FileTagCatalog.Resolve(vm.Config, FileTagCatalog.KeyOf(moved)));
+        var returned = original with { CreationTimeUtc = original.CreationTimeUtc!.Value.AddMinutes(1) };
+        Assert.True(FileTagCatalog.CarryMoves([vm.Config], [move with { MovedIdentities = [(moved, returned)] }]));
+        Assert.Equal(key, FileTagCatalog.Resolve(vm.Config, FileTagCatalog.KeyOf(returned)));
+        Assert.True(await vm.ReplayFolderEditAsync(vm.NextFolderEdit(false)!, false, IntPtr.Zero));
+        Assert.Empty(vm.Tags.Tags);
+        Assert.True(await vm.ReplayFolderEditAsync(vm.NextFolderEdit(true)!, true, IntPtr.Zero));
+        Assert.Contains(FileTagCatalog.Resolve(vm.Config, FileTagCatalog.KeyOf(returned))!, vm.Tags.Tags[0].Members);
+        Assert.Equal("test", File.ReadAllText(destination));
+    }
+
+    [Fact]
+    public async Task TaggedFilesAndEmptyTagSelectionAreIsolatedByDirectory()
+    {
+        using var vm = await CreateAsync();
+        var file = vm.Items.Single(x => Path.GetFileName(x.Path) == "test.txt");
+        var folder = vm.Items.Single(x => x.IsFolder);
+        var targets = (await vm.CaptureTagTargetsAsync([file]))!;
+        Assert.True(await vm.AssignTagsAsync(targets, new Dictionary<string, bool>(), "Pinned"));
+        vm.SetGrouping(FileGrouping.Tags);
+        var key = vm.Tags.Tags[0].Id;
+        vm.SelectFilter(key);
+        await WaitForTags(vm);
+        Assert.Equal(file.Path, Assert.Single(vm.RenderedItems).Path);
+        Assert.True(await vm.NavigateIntoFolderAsync(folder));
+        Assert.Equal(FileGrouping.None, vm.GroupBy);
+        vm.SetGrouping(FileGrouping.Tags);
+        vm.SelectFilter(key);
+        Assert.Empty(vm.RenderedItems);
+        Assert.True(await vm.NavigateUpAsync());
+        await WaitForTags(vm);
+        Assert.Equal(file.Path, Assert.Single(vm.RenderedItems).Path);
+        vm.SelectFilter(FileTagCatalog.Untagged);
+        Assert.DoesNotContain(vm.RenderedItems, i => i.Path == file.Path);
+        Assert.Equal(2, vm.RenderedItems.Count);
+        vm.SelectFilter(null);
+        Assert.Equal(3, vm.RenderedItems.Count);
+    }
+
+    [Fact]
+    public async Task TagAssignmentHasNoAuthorityOverChangedDirectoryOrOtherFileHistory()
+    {
+        using var vm = await CreateAsync();
+        var selection = vm.Items.Take(2).ToArray();
+        var target = (await vm.CaptureTagTargetsAsync(selection))!;
+        Assert.True(await vm.AssignTagsAsync(target, new Dictionary<string, bool>(), "Current"));
+        var action = vm.NextFolderEdit(false)!;
+        Assert.Equal(FolderEditKind.Tags, action.Kind);
+        var other = FileTagCatalog.Decode(vm.Config.Metadata[FileTagCatalog.MetadataKey])!;
+        Assert.True(other.Save(null, "External", 2, true));
+        FileTagCatalog.Store(vm.Config, other.Encode());
+        Assert.False(await vm.ReplayFolderEditAsync(action, false, IntPtr.Zero));
+        Assert.Equal(2, vm.Tags.Tags.Count);
+        Assert.All(selection, i => Assert.True(Path.Exists(i.Path)));
+    }
+
+    [Fact]
+    public void BothSurfacesUseTheSameFlatRenderWindowInNativeAot()
+    {
+        var folder = "src/DeskBox/Controls/WidgetContents/FileSurfaceContent.";
+        string view = File.ReadAllText(TestPaths.FromRepository(folder + "xaml"));
+        string code = File.ReadAllText(TestPaths.FromRepository(folder + "xaml.cs"));
+        string render = File.ReadAllText(TestPaths.FromRepository(folder + "ExplorerView.cs"));
+        Assert.DoesNotContain("GroupStyle", view);
+        Assert.DoesNotContain("CollectionViewSource", render);
+        Assert.Contains("activeView.ItemsSource = ViewModel.RenderedItems", code);
+        Assert.Contains("FileFilterBar", view);
+    }
+
+    private static async Task WaitForTags(WidgetViewModel vm)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        while (vm.IndexingTags) await Task.Delay(15, deadline.Token);
+    }
+}

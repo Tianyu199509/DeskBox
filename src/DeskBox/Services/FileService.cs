@@ -151,6 +151,9 @@ public sealed partial class FileService
         internal IReadOnlyList<FileTransferResult>? MergedLeafResults { get; init; }
         internal bool HadOverwrite { get; init; }
         internal bool FreshFolderCopy { get; init; }
+        // Display metadata may follow a completed move. Never use these
+        // observations as permission to overwrite, delete, or replay a file.
+        internal IReadOnlyList<(FileTransferSourceIdentity Source, FileTransferSourceIdentity Destination)>? MovedIdentities { get; init; }
         internal HistoryStamp? WrittenStamp { get; init; }
         internal FolderCopyReceipt? CopiedTree { get; init; }
 

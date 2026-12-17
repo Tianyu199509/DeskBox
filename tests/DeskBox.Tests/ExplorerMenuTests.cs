@@ -4,7 +4,7 @@ using DeskBox.ViewModels;
 
 namespace DeskBox.Tests;
 
-public sealed class ExplorerMenuTests : IDisposable
+public sealed partial class ExplorerMenuTests : IDisposable
 {
     private readonly string _temp = Path.Combine(Path.GetTempPath(), "DeskBox.Tests", Guid.NewGuid().ToString("N"));
 
@@ -35,8 +35,8 @@ public sealed class ExplorerMenuTests : IDisposable
             new() { Name = "C", Path = "C.csv", FileSize = 1024 * 1024, LastModified = now.AddDays(-1) },
             new() { Name = "A", Path = "A.TXT", FileSize = 0, LastModified = now.AddYears(-1) }];
         var groups = ExplorerGrouping.Partition(items, FileGrouping.Type, true, now, k => k);
-        Assert.Equal(["TXT", "CSV"], groups.Select(g => g.Title));
-        Assert.Equal(["B", "A"], groups[0].Members.Select(item => item.Name));
+        Assert.Equal("Widget.Stack.Category.Documents", Assert.Single(groups).Title);
+        Assert.Equal(["B", "C", "A"], groups[0].Members.Select(item => item.Name));
         Assert.Equal(["A", "B", "C"], ExplorerGrouping.Partition(items, FileGrouping.Name, false,
             now, k => k).Select(g => g.Title));
         Assert.Equal(3, ExplorerGrouping.Partition(items, FileGrouping.Size, false, now, k => k).Count);
@@ -54,9 +54,10 @@ public sealed class ExplorerMenuTests : IDisposable
         vm.SetGrouping(FileGrouping.Type, true);
         Assert.False(vm.AutoStacking);
         Assert.NotEmpty(vm.Sections);
-        vm.FoldSections(null, true);
-        Assert.Empty(vm.RenderedItems);
-        vm.FoldSections(null, false);
+        var folders = vm.Sections.Single(part => part.Members.All(item => item.IsFolder));
+        vm.SelectFilter(folders.Key);
+        Assert.True(Assert.Single(vm.RenderedItems).IsFolder);
+        vm.SelectFilter(null);
         Assert.Equal(vm.VisibleItems.Count(), vm.RenderedItems.Count);
         Assert.True(await vm.NavigateIntoFolderAsync(vm.Items.Single(i => i.IsFolder)));
         Assert.Equal(FileGrouping.None, vm.GroupBy);

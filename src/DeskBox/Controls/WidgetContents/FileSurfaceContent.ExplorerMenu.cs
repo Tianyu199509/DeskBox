@@ -90,24 +90,27 @@ public sealed partial class FileSurfaceContent
                 mode != WidgetSortMode.Manual);
         menu.Items.Add(sort);
 
-        var groups = Sub(T("ExplorerMenu.GroupBy"), "\uE8FD");
+        var groups = Sub(T("ExplorerMenu.GroupBy"), "\uE71C");
         var grouping = ViewModel.GroupBy;
-        foreach (var key in Enum.GetValues<FileGrouping>())
+        foreach (var key in new[] { FileGrouping.None }.Concat(FilterModes))
         {
-            Radio(groups, key == FileGrouping.None ? "ExplorerMenu.None" : "Widget.Sort." + key,
-                "group", grouping == key, () => ApplyStackProjectionChange(() =>
-                    ViewModel.SetGrouping(key, ViewModel.GroupDescending)));
+            Radio(groups, ModeLabel(key), "group", grouping == key, () => ChangeFilterMode(key));
         }
-        groups.Items.Add(new MenuFlyoutSeparator());
-        foreach (bool descending in new[] { false, true })
-            Radio(groups, descending ? "ExplorerMenu.Desc" : "ExplorerMenu.Asc", "groupOrder",
-                ViewModel.GroupDescending == descending, () => ViewModel.SetGrouping(grouping, descending),
-                grouping != FileGrouping.None);
-        if (grouping != FileGrouping.None)
+        if (grouping is not (FileGrouping.None or FileGrouping.Tags))
         {
             groups.Items.Add(new MenuFlyoutSeparator());
-            groups.Items.Add(Command("ExplorerMenu.ExpandAll", "\uE70D", () => ViewModel.FoldSections(null, false)));
-            groups.Items.Add(Command("ExplorerMenu.FoldAll", "\uE70E", () => ViewModel.FoldSections(null, true)));
+            foreach (bool descending in new[] { false, true })
+                Radio(groups, descending ? "ExplorerMenu.Desc" : "ExplorerMenu.Asc", "groupOrder",
+                    ViewModel.GroupDescending == descending,
+                    () => ApplyStackProjectionChange(() => ViewModel.SetGrouping(grouping, descending)));
+        }
+        if (host.OpenStackOptions is not null)
+        {
+            groups.Items.Add(new MenuFlyoutSeparator());
+            groups.Items.Add(WidgetMenuPanels.Link(T("FileFilter.Manage"), "\uE8EC", () =>
+            {
+                if (Current()) host.OpenStackOptions(CreateTagPanel([]));
+            }));
         }
         menu.Items.Add(groups);
 

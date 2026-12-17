@@ -1,91 +1,25 @@
-using System.Collections.ObjectModel;
 using DeskBox.Models;
 using DeskBox.Services;
 using DeskBox.ViewModels;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Data;
 
 namespace DeskBox.Controls.WidgetContents;
 
 public sealed partial class FileSurfaceContent
 {
-    private sealed class Section(FileSectionData data, bool folded, IEnumerable<WidgetItem> children)
-        : ObservableCollection<WidgetItem>(children)
-    {
-        internal string Key => data.Key;
-        internal bool Folded => folded;
-        internal string Caption => $"{(folded ? "›" : "⌄")}   {data.Title}  ({data.Members.Length})";
-    }
-
-    private CollectionViewSource? _groupView;
     private bool _sectionUpdateQueued;
     private double _explorerWidth = -1;
     private bool _tilesPanel;
 
-    private void QueueSectionUpdate()
+    private void QueueFilterUpdate()
     {
         if (_sectionUpdateQueued || _isDisposed) return;
         _sectionUpdateQueued = DispatcherQueue.TryEnqueue(() =>
         {
             _sectionUpdateQueued = false;
-            if (!_isDisposed && IsLoaded) SyncActiveItemsViewSource();
+            if (!_isDisposed && IsLoaded) UpdateFileFilterBar();
         });
-    }
-
-    private void ApplySectionSource(ListViewBase view)
-    {
-        var rendered = ViewModel.RenderedItems.ToHashSet();
-        var groups = new ObservableCollection<Section>();
-        foreach (var section in ViewModel.Sections)
-        {
-            bool folded = ViewModel.SectionFolded(section.Key);
-            var children = section.Members.Where(rendered.Contains).ToArray();
-            if (folded || children.Length != 0)
-                groups.Add(new Section(section, folded, children));
-        }
-
-        if (ReferenceEquals(_groupView?.View, view.ItemsSource) &&
-            _groupView?.Source is ObservableCollection<Section> prior &&
-            prior.Count == groups.Count && prior.Zip(groups).All(pair =>
-                pair.First.Caption == pair.Second.Caption && pair.First.SequenceEqual(pair.Second))) return;
-
-        var selected = view.SelectedItems.OfType<WidgetItem>().Select(x => x.Path).ToArray();
-        var scroll = GetRenderWindowScrollViewer(view);
-        double offset = scroll?.VerticalOffset ?? 0;
-        var source = new CollectionViewSource { IsSourceGrouped = true, Source = groups };
-        _groupView = source;
-        view.ItemsSource = source.View;
-        if (selected.Length != 0) RestoreSelection(view, selected);
-        if (offset > 0 && scroll is not null)
-        {
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                if (!_isDisposed && ReferenceEquals(view.ItemsSource, source.View))
-                    scroll.ChangeView(null, Math.Min(offset, scroll.ScrollableHeight), null, true);
-            });
-        }
-    }
-
-    private static Section? SectionFor(Button button) =>
-        button.DataContext as Section ?? (button.DataContext as ICollectionViewGroup)?.Group as Section;
-
-    private void SectionHeader_ContextChanged(FrameworkElement sender, DataContextChangedEventArgs args)
-    {
-        if (sender is Button b && SectionFor(b) is { } section) b.Content = section.Caption;
-    }
-
-    private void SectionHeader_Loaded(object sender, RoutedEventArgs args)
-    {
-        if (sender is Button b && SectionFor(b) is { } section) b.Content = section.Caption;
-    }
-
-    private void SectionHeader_Click(object sender, RoutedEventArgs args)
-    {
-        if (sender is Button b && SectionFor(b) is { } section)
-        {
-            ViewModel.FoldSections(section.Key, !section.Folded);
-        }
     }
 
     private void ExplorerSizeChanged(object sender, SizeChangedEventArgs args)

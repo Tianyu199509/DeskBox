@@ -180,6 +180,12 @@ public partial class WidgetViewModel
         using (DeferStackDisplayRebuild())
         {
             SyncFolderItems(items);
+            // A refresh may reuse a WidgetItem after the path was replaced.
+            if (TagJson is not null)
+            {
+                Interlocked.Increment(ref _tagVersion);
+                foreach (var item in Items) item.TagIdentity = null;
+            }
             afterSyncMs = loadStopwatch.ElapsedMilliseconds;
             SortItems();
             afterSortMs = loadStopwatch.ElapsedMilliseconds;

@@ -594,16 +594,36 @@ public sealed partial class FileSurfaceContent
 
     private MenuFlyout CreateItemFlyout(WidgetItem item)
     {
-        var actions = CreateFileItemMenuActions();
-        if (item.IsFolder && !IsItemInStackPopover(item))
-            actions = actions with { AdditionalCommands = FolderCommands(item) };
-        return FileItemMenuBuilder.CreateItemFlyout(item, actions);
+        return BuildTaggableMenu([item], multi: false);
     }
 
-    private MenuFlyout CreateMultiSelectionFlyout()
+    private MenuFlyout CreateMultiSelectionFlyout() => BuildTaggableMenu(GetSelectedItems().ToArray(), multi: true);
+
+    private MenuFlyout BuildTaggableMenu(WidgetItem[] items, bool multi)
     {
-        return FileItemMenuBuilder.CreateMultiSelectionFlyout(
-            CreateFileItemMenuActions());
+        var actions = CreateFileItemMenuActions();
+        var commands = new List<MenuFlyoutItemBase>();
+        if (!multi && items[0].IsFolder && !IsItemInStackPopover(items[0]))
+            commands.AddRange(FolderCommands(items[0]));
+        WidgetHostContextMenuOpeningEventArgs? host = null;
+        string? directory = ViewModel.CurrentFolderPath;
+        if (items.Length > 0 && !string.IsNullOrEmpty(directory) &&
+            items.All(x => x is not WidgetStackItem && !string.IsNullOrEmpty(x.Path)))
+        {
+            commands.Add(WidgetMenuPanels.Link(T("Tags.Title"), "\uE8EC", () =>
+            {
+                if (host?.OpenStackOptions is not null && CanFilter &&
+                    FolderNavigationPathPolicy.ArePathsEqual(directory, ViewModel.CurrentFolderPath) &&
+                    !TryBlockTransferMutation(items))
+                    host.OpenStackOptions(CreateTagPanel(items));
+            }));
+        }
+        actions = actions with { AdditionalCommands = commands };
+        var menu = multi ? FileItemMenuBuilder.CreateMultiSelectionFlyout(actions)
+            : FileItemMenuBuilder.CreateItemFlyout(items[0], actions);
+        host = new WidgetHostContextMenuOpeningEventArgs(menu);
+        HostContextMenuOpening?.Invoke(this, host);
+        return menu;
     }
 
     private FileItemMenuActions CreateFileItemMenuActions()
@@ -1567,9 +1587,16 @@ public sealed partial class FileSurfaceContent
             return popoverItem;
         }
 
-        return ViewModel.Items.FirstOrDefault(item =>
+        var created = ViewModel.Items.FirstOrDefault(item =>
             item is not WidgetStackItem &&
             string.Equals(item.Path, createdPath, StringComparison.OrdinalIgnoreCase));
+        if (created is not null && ViewModel.IsFiltered && !ViewModel.DisplayedItems.Contains(created))
+        {
+            // Keep New → inline rename usable even if the current filter excludes the new file.
+            ResetSelectionForStackProjectionChange();
+            ViewModel.SelectFilter(null);
+        }
+        return created;
     }
 
     private MenuFlyout CreateStackFlyout(WidgetStackItem stack)

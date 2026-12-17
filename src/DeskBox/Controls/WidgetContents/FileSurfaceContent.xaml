@@ -21,12 +21,6 @@
         <ItemsPanelTemplate x:Key="ExplorerRowsPanel">
             <ItemsStackPanel Orientation="Vertical" />
         </ItemsPanelTemplate>
-        <DataTemplate x:Key="ExplorerSectionHeader">
-            <Button Style="{StaticResource SubtleButtonStyle}" MinHeight="32" Padding="4,2"
-                HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
-                DataContextChanged="SectionHeader_ContextChanged" Loaded="SectionHeader_Loaded"
-                Click="SectionHeader_Click" />
-        </DataTemplate>
         <!-- The button owns the 32/40 DIP hit target. Only the centered ink
              receives a background, including in the shell's title slot. -->
         <Style x:Key="FolderPathButtonStyle" TargetType="Button" BasedOn="{StaticResource WidgetTitleActionButtonStyle}">
@@ -644,6 +638,7 @@
         <Grid Grid.Row="0">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
@@ -657,7 +652,20 @@
                 Background="Transparent"
                 Visibility="Collapsed" />
 
-            <Grid x:Name="ExplorerHeader" Grid.Row="1" VerticalAlignment="Top" Height="32"
+            <Grid x:Name="FileFilterBar" Grid.Row="1" Visibility="Collapsed"
+                Margin="4,0,4,3" ColumnSpacing="2" SizeChanged="FileFilterBar_SizeChanged">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel x:Name="FileFilterChoices" Orientation="Horizontal" Spacing="2" />
+                <Button x:Name="FileFilterMore" Grid.Column="1" MinWidth="30" Height="30" Padding="6,0"
+                    Style="{StaticResource SubtleButtonStyle}" Click="FileFilterMore_Click">
+                    <FontIcon Glyph="&#xE70D;" FontSize="12" />
+                </Button>
+            </Grid>
+
+            <Grid x:Name="ExplorerHeader" Grid.Row="2" VerticalAlignment="Top" Height="32"
                 Visibility="Collapsed" ColumnSpacing="10">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
@@ -666,7 +674,7 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
             </Grid>
-            <Grid x:Name="FileItemsViewport" Grid.Row="1">
+            <Grid x:Name="FileItemsViewport" Grid.Row="2">
 
             <ProgressRing
                 Width="24"
@@ -698,9 +706,6 @@
                 ItemTemplateSelector="{StaticResource SurfaceIconTemplateSelector}"
                 SelectionMode="Extended"
                 Visibility="{Binding IconViewVisibility}">
-                <GridView.GroupStyle>
-                    <GroupStyle HeaderTemplate="{StaticResource ExplorerSectionHeader}" HidesIfEmpty="False" />
-                </GridView.GroupStyle>
                 <GridView.ItemsPanel>
                     <ItemsPanelTemplate>
                         <ItemsWrapGrid
@@ -735,9 +740,6 @@
                 ItemTemplateSelector="{StaticResource SurfaceListTemplateSelector}"
                 SelectionMode="Extended"
                 Visibility="{Binding ListViewVisibility}">
-                <ListView.GroupStyle>
-                    <GroupStyle HeaderTemplate="{StaticResource ExplorerSectionHeader}" HidesIfEmpty="False" />
-                </ListView.GroupStyle>
                 <ListView.ItemContainerTransitions>
                     <TransitionCollection>
                         <RepositionThemeTransition IsStaggeringEnabled="False" />
@@ -848,6 +850,9 @@
                 KeyDown="ItemRenameTextBox_KeyDown"
                 LostFocus="ItemRenameTextBox_LostFocus" />
 
+            <TextBlock x:Name="FilteredEmpty" Visibility="Collapsed" IsHitTestVisible="False"
+                Margin="12" HorizontalAlignment="Center" VerticalAlignment="Center"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" TextAlignment="Center" />
             <TextBlock
                 x:Name="EmptyState"
                 x:Load="False"

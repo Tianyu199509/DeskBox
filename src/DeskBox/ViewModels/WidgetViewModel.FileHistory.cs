@@ -12,7 +12,7 @@ public sealed partial class WidgetViewModel
     {
         internal FileService.FileTransferSourceIdentity Identity => Stamp.Identity;
     }
-    private sealed record Edit(FolderEditToken Token, EntryPath[] Files, LayoutUndoState? Layout = null);
+    private sealed record Edit(FolderEditToken Token, EntryPath[] Files, LayoutUndoState? Layout = null, TagEdit? Tags = null);
     private readonly List<Edit> _fileUndo = [];
     private readonly List<Edit> _fileRedo = [];
     private bool _historyRunning;
@@ -180,6 +180,7 @@ public sealed partial class WidgetViewModel
                 return await UndoHistoryEntryAsync(token.Id) > 0;
             var edit = stack.LastOrDefault(x => x.Token == token);
             if (edit is null) return false;
+            if (edit.Tags is { } tags) return ReplayTags(edit, tags, stack, opposite);
             if (edit.Layout is { } layout)
             {
                 PushLayoutUndoSnapshot(CaptureLayoutUndoState());

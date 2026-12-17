@@ -218,7 +218,7 @@ public sealed class OrganizerService
                         results);
                 }
 
-                await RebaseMovedShortcutsOffThreadAsync(results);
+                await UpdateMovedFileMetadataAsync(results);
             }
 
             (IReadOnlyList<FileService.FileTransferResult> undoableResults, bool allMergesUndoable) = move
@@ -300,7 +300,7 @@ public sealed class OrganizerService
                             completedResults);
                     }
 
-                    await RebaseMovedShortcutsOffThreadAsync(completedResults);
+                    await UpdateMovedFileMetadataAsync(completedResults);
                 }
 
                 (IReadOnlyList<FileService.FileTransferResult> undoablePartialResults, bool allPartialMergesUndoable) =
@@ -487,7 +487,7 @@ public sealed class OrganizerService
                     await _desktopIconPositions.RestoreAfterMoveToDesktopAsync(results);
                 }
 
-                await RebaseMovedShortcutsOffThreadAsync(results);
+                await UpdateMovedFileMetadataAsync(results);
             }
 
             bool canUndoDesktopMove = !results.Any(static r => r.HadOverwrite);
@@ -542,7 +542,7 @@ public sealed class OrganizerService
                     await _desktopIconPositions.RestoreAfterMoveToDesktopAsync(completed);
                 }
 
-                await RebaseMovedShortcutsOffThreadAsync(completed);
+                await UpdateMovedFileMetadataAsync(completed);
                 bool canUndoPartialDesktopMove = !completed.Any(static r => r.HadOverwrite);
                 var partialReceipts = canUndoPartialDesktopMove
                     ? await CaptureUndoReceiptsAsync(completed)
@@ -594,12 +594,24 @@ public sealed class OrganizerService
         }
     }
 
-    private static Task RebaseMovedShortcutsOffThreadAsync(
+    private Task UpdateMovedFileMetadataAsync(
         IReadOnlyList<FileService.FileTransferResult> results)
     {
         if (results.Count == 0)
         {
             return Task.CompletedTask;
+        }
+
+        // Only completed moves reach this point. Tag bookkeeping must never
+        // turn a successful file operation into a rollback or a duplicate retry.
+        try
+        {
+            if (FileTagCatalog.CarryMoves(_settingsService.Settings.WidgetLayout.Widgets, results))
+                _settingsService.SaveDebounced(notifySubscribers: false);
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[FileTags] Could not update moved identities: {ex.GetType().Name}");
         }
 
         (string SourcePath, string DestinationPath)[] movedPairs = results
@@ -738,7 +750,7 @@ public sealed class OrganizerService
                     await _desktopIconPositions.RestoreAfterMoveToDesktopAsync(results);
                 }
 
-                await RebaseMovedShortcutsOffThreadAsync(results);
+                await UpdateMovedFileMetadataAsync(results);
             }
         }
         catch (Exception ex)
@@ -757,7 +769,7 @@ public sealed class OrganizerService
                         await _desktopIconPositions.RestoreAfterMoveToDesktopAsync(partial.CompletedResults);
                     }
 
-                    await RebaseMovedShortcutsOffThreadAsync(partial.CompletedResults);
+                    await UpdateMovedFileMetadataAsync(partial.CompletedResults);
                 }
                 foreach (FileService.FileTransferResult result in partial.CompletedResults)
                 {
@@ -822,7 +834,7 @@ public sealed class OrganizerService
             return null;
         }
 
-        await RebaseMovedShortcutsOffThreadAsync(movedResults);
+        await UpdateMovedFileMetadataAsync(movedResults);
         if (_desktopIconPositions is not null)
         {
             await _desktopIconPositions.RelocateMovesAsync(movedResults);

@@ -7,7 +7,7 @@ namespace DeskBox.ViewModels;
 public sealed partial class WidgetViewModel
 {
     private const string FileViewKey = "ExplorerView";
-    private readonly Dictionary<string, HashSet<string>> _foldedSections = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (string Key, string Title)> _filterSelections = new(StringComparer.OrdinalIgnoreCase);
     private string GroupScope => "FileGroup:" + (GetCurrentFolderScopeKey() ?? ".");
     private string SectionScope => GroupScope + "|" + GroupBy;
     internal ExplorerView DisplayMode => ViewMode == ViewMode.Icon ? ExplorerView.Icons :
@@ -54,7 +54,9 @@ public sealed partial class WidgetViewModel
         using var history = BeginInlineLayoutUndoScope();
         if (mode != FileGrouping.None && EffectiveSortMode == WidgetSortMode.Manual)
             SetSortMode(WidgetSortMode.Name, false);
+        bool changed = GroupBy != mode;
         StoreGrouping(mode, descending, GetCurrentFolderScopeKey());
+        if (changed) _filterSelections.Remove(SectionScope);
         RefreshGrouping();
     }
 
@@ -83,38 +85,69 @@ public sealed partial class WidgetViewModel
     }
 
     internal IReadOnlyList<FileSectionData> Sections { get; private set; } = [];
-    internal bool SectionFolded(string key) =>
-        _foldedSections.TryGetValue(SectionScope, out var rows) && rows.Contains(key);
+    internal string? ActiveFilter => GroupBy == FileGrouping.None ? null : _filterSelections.GetValueOrDefault(SectionScope).Key;
+    internal bool IsFiltered => ActiveFilter is not null;
+    internal IEnumerable<WidgetItem> DisplayedItems => _filteredItems ?? VisibleItems;
+    private WidgetItem[]? _filteredItems;
 
-    internal void FoldSections(string? key, bool fold)
+    internal void SelectFilter(string? key)
     {
-        if (!_foldedSections.TryGetValue(SectionScope, out var rows))
-            _foldedSections[SectionScope] = rows = new(StringComparer.Ordinal);
-        foreach (var section in Sections)
-        {
-            if (key is not null && section.Key != key) continue;
-            if (fold) rows.Add(section.Key); else rows.Remove(section.Key);
-        }
+        if (GroupBy == FileGrouping.None || key == ActiveFilter) return;
+        if (key is null) _filterSelections.Remove(SectionScope);
+        else if (Sections.FirstOrDefault(section => section.Key == key) is { } selected)
+            _filterSelections[SectionScope] = (key, selected.Title);
+        else return;
+        RefreshFilterResults();
+    }
+
+    private void RefreshFilterResults()
+    {
         ReconcileRenderWindow();
         RenderWindowSourceChanged?.Invoke();
         StartItemHydration();
     }
 
-    private int? _groupedVisibleCount;
+    // Only the projection changes. The file collection, stack definitions and
+    // manual order stay intact. A filter can find files inside a manual stack.
     private IEnumerable<WidgetItem> ProjectSections()
     {
-        var grouping = GroupBy;
-        if (grouping == FileGrouping.None)
+        var mode = GroupBy;
+        bool wasEnabled = Sections.Count != 0 || _filteredItems is not null;
+        _filteredItems = null;
+        if (mode == FileGrouping.None)
         {
             Sections = [];
-            _groupedVisibleCount = null;
+            if (wasEnabled) OnPropertyChanged(nameof(Sections));
             return VisibleItems;
         }
-        Sections = ExplorerGrouping.Partition(VisibleItems, grouping, GroupDescending,
-            DateTime.Today, key => _localizationService.T(key));
-        var visible = Sections.Where(group => !SectionFolded(group.Key)).ToArray();
-        _groupedVisibleCount = visible.Sum(group => group.Members.Length);
-        return visible.SelectMany(group => group.Members);
+
+        if (mode == FileGrouping.Tags)
+        {
+            var catalog = Tags;
+            EnsureTagIndex(catalog);
+            Sections = catalog.Classify(Items, item => FileTagCatalog.Resolve(Config, item.TagIdentity),
+                _localizationService.T("FileFilter.Untagged"));
+        }
+        else
+        {
+            Sections = ExplorerGrouping.Partition(Items, mode, GroupDescending,
+                DateTime.Today, _localizationService.T);
+        }
+
+        if (ActiveFilter is { } key)
+        {
+            var section = Sections.FirstOrDefault(group => group.Key == key);
+            if (section is not null) _filteredItems = section.Members;
+            else if (mode == FileGrouping.Tags) _filterSelections.Remove(SectionScope);
+            else
+            {
+                // Keep the empty filter visible after the last result leaves.
+                // A second delete must never act on a newly exposed category.
+                _filteredItems = [];
+                Sections = [.. Sections, new(key, _filterSelections[SectionScope].Title, [])];
+            }
+        }
+        return DisplayedItems;
     }
 
     private double _detailViewport;

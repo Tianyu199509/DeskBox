@@ -319,7 +319,7 @@ public sealed partial class FileSurfaceContent
         ListViewBase activeView = GetActiveItemsView();
         if (!activeView.Items.Contains(folder))
         {
-            int index = ViewModel.VisibleItems.TakeWhile(item => !ReferenceEquals(item, folder)).Count();
+            int index = ViewModel.DisplayedItems.TakeWhile(item => !ReferenceEquals(item, folder)).Count();
             ViewModel.EnsureRenderWindowCoversViewport(index + 1);
         }
         if (activeView.Items.Contains(folder))

@@ -4,9 +4,9 @@ using DeskBox.Models;
 namespace DeskBox.Services;
 
 internal enum ExplorerView { Icons, List, Details, Tiles, Content }
-internal enum FileGrouping { None, Name, DateModified, Type, Size }
+internal enum FileGrouping { None, Name, DateModified, Type, Size, Tags }
 
-internal sealed record FileSectionData(string Key, string Title, WidgetItem[] Members);
+internal sealed record FileSectionData(string Key, string Title, WidgetItem[] Members, int? Color = null, bool Pinned = true);
 
 internal static class ExplorerGrouping
 {
@@ -43,10 +43,12 @@ internal static class ExplorerGrouping
             string first = string.IsNullOrEmpty(item.Name) ? "#" :
                 StringInfo.GetNextTextElement(item.Name).ToUpper(CultureInfo.CurrentCulture);
             if (char.IsDigit(first[0])) return ("10", "0–9");
+            if (first[0] is >= '\u3400' and <= '\u9FFF' or >= '\uF900' and <= '\uFAFF')
+                return ("12", t("FileFilter.Han"));
             if (!char.IsLetter(first[0])) return ("11", "#");
             return ("20" + first, first);
         }
-        if (item.IsFolder) return ("01", t("Common.NewFolder"));
+        if (item.IsFolder) return ("01", t("Widget.Stack.Category.Folders"));
         if (by == FileGrouping.Size)
         {
             return item.FileSize switch
@@ -58,7 +60,12 @@ internal static class ExplorerGrouping
                 _ => ("14", "≥ 1 GB")
             };
         }
-        string ext = Path.GetExtension(item.Path).TrimStart('.').ToUpperInvariant();
-        return ("20" + ext, ext.Length == 0 ? t("ExplorerMenu.NoExtension") : ext);
+        if (item.IsShortcut || Path.GetExtension(item.Path).ToLowerInvariant() is ".url" or ".lnk")
+            return ("02", t("FileFilter.Shortcuts"));
+
+        // Explorer can report ZIP archives as virtual folders. Use physical
+        // file type and extension so delayed Shell hydration never reclassifies a row.
+        var category = WidgetStackGroupingService.ClassifyExtension(item.Path);
+        return ($"20{(int)category:D2}", t($"Widget.Stack.Category.{category}"));
     }
 }

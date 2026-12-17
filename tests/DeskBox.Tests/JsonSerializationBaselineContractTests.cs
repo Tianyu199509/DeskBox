@@ -13,7 +13,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
         Guid.NewGuid().ToString("N"));
 
     [Fact]
-    public void ProductionInventory_IsFrozenAtFortyEightFilesAndOneHundredFiftyThreeCalls()
+    public void ProductionInventory_IsFrozenAtFortyNineFilesAndOneHundredFiftyFiveCalls()
     {
         var expected = new Dictionary<string, int>(StringComparer.Ordinal)
         {
@@ -36,6 +36,8 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             ["src/DeskBox/Services/DesktopOrganizationHistoryStore.cs"] = 2,
             ["src/DeskBox/Services/DesktopOrganizationRecoveryStore.cs"] = 2,
             ["src/DeskBox/Services/FeedbackService.cs"] = 6,
+            // Per-widget file tags use the generated FileTagJson context for both operations.
+            ["src/DeskBox/Services/FileDisplay/FileTagCatalog.cs"] = 2,
             ["src/DeskBox/Services/GlanceImageService.cs"] = 2,
             ["src/DeskBox/Services/GlanceWidgetStore.cs"] = 7,
             ["src/DeskBox/Services/LocalizationService.cs"] = 1,
@@ -102,8 +104,8 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             Assert.Equal(expectedCount, actual[path]);
         }
 
-        Assert.Equal(48, actual.Count);
-        Assert.Equal(153, actual.Values.Sum());
+        Assert.Equal(49, actual.Count);
+        Assert.Equal(155, actual.Values.Sum());
 
         string[] expectedContextOwners =
         [
@@ -120,6 +122,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             "src/DeskBox/Services/DesktopOrganizationHistoryStore.cs",
             "src/DeskBox/Services/DesktopOrganizationRecoveryStore.cs",
             "src/DeskBox/Services/FeedbackService.cs",
+            "src/DeskBox/Services/FileDisplay/FileTagCatalog.cs",
             "src/DeskBox/Services/GlanceImageService.cs",
             "src/DeskBox/Services/GlanceWidgetStore.cs",
             "src/DeskBox/Services/LocalizationService.cs",
@@ -155,8 +158,11 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             .Order()
             .ToArray();
 
-        Assert.Equal(39, actualContextOwners.Length);
+        Assert.Equal(40, actualContextOwners.Length);
         Assert.Equal(expectedContextOwners, actualContextOwners);
+        string tagSource = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Services/FileDisplay/FileTagCatalog.cs"));
+        Assert.Equal(2, Regex.Matches(tagSource, Regex.Escape("FileTagJson.Default.FileTagCatalog")).Count);
+        Assert.DoesNotContain("JsonSerializerOptions", tagSource, StringComparison.Ordinal);
 
         // External AOT smoke sources must also stay reflection-free and source-generated.
         foreach (string smokePath in Directory.EnumerateFiles(

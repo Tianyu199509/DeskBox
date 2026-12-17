@@ -73,8 +73,7 @@ public sealed partial class FileSurfaceContent
 
             // The old visible row may be beyond the first render window. Resolve
             // against the sorted projection, not the first 30 realized items.
-            var projection = ViewModel.GroupBy == FileGrouping.None ? ViewModel.VisibleItems :
-                ViewModel.Sections.Where(group => !ViewModel.SectionFolded(group.Key)).SelectMany(group => group.Members);
+            var projection = ViewModel.DisplayedItems;
             int index = 0;
             WidgetItem? anchor = null;
             foreach (var item in projection)

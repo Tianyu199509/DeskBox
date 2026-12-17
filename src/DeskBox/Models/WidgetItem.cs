@@ -24,6 +24,9 @@ public partial class WidgetItem : ObservableObject
 
     public string FullPath => Path;
 
+    // A lazy, in-memory lookup for tag filtering. Never authorizes a file operation.
+    internal string? TagIdentity { get; set; }
+
     /// <summary>Resolved target path when the item is a .lnk shortcut.</summary>
     [ObservableProperty]
     public partial string TargetPath { get; set; } = string.Empty;

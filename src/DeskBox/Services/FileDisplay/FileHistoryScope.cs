@@ -23,6 +23,6 @@ internal static class FileHistoryScope
         FolderNavigationPathPolicy.ArePathsEqual(Path.GetDirectoryName(path), directory);
 }
 
-internal enum FolderEditKind { Layout, Move, Rename, Copy, Delete }
+internal enum FolderEditKind { Layout, Move, Rename, Copy, Delete, Tags }
 
 internal sealed record FolderEditToken(string Id, FolderEditKind Kind, DateTimeOffset Created, string Directory);

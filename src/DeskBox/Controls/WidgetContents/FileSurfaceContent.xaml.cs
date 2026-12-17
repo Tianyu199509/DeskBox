@@ -514,12 +514,6 @@ public sealed partial class FileSurfaceContent :
             inactiveView.ItemsSource = null;
         }
 
-        if (ViewModel.GroupBy != FileGrouping.None)
-        {
-            ApplySectionSource(activeView);
-            return;
-        }
-        _groupView = null;
         if (!ReferenceEquals(activeView.ItemsSource, ViewModel.RenderedItems))
         {
             activeView.ItemsSource = ViewModel.RenderedItems;
@@ -536,7 +530,7 @@ public sealed partial class FileSurfaceContent :
         }
 
         if (e.PropertyName is nameof(WidgetViewModel.Sections) or nameof(WidgetViewModel.GroupBy) or
-            nameof(WidgetViewModel.CurrentFolderPath)) QueueSectionUpdate();
+            nameof(WidgetViewModel.CurrentFolderPath)) QueueFilterUpdate();
         if (e.PropertyName is nameof(WidgetViewModel.DisplayMode) or nameof(WidgetViewModel.EffectiveSortMode))
             UpdateExplorerHeader();
         if (e.PropertyName is nameof(WidgetViewModel.CurrentFolderPath) or
@@ -1011,7 +1005,7 @@ public sealed partial class FileSurfaceContent :
         ObserveIconRoot(XamlRoot);
         AttachFolderPath();
         UpdateExplorerHeader();
-        QueueSectionUpdate();
+        QueueFilterUpdate();
         HideInactiveScrollBars();
         ApplySelectionRectangleAppearance();
         UpdateEmptyState();
@@ -1182,7 +1176,10 @@ public sealed partial class FileSurfaceContent :
             return;
         }
 
-        if (ViewModel.IsInitialized && ShouldShowEmptyState(ViewModel.IsLoading, ViewModel.Items.Count))
+        bool noMatches = ViewModel.IsFiltered && !ViewModel.HasFilterResults && !ViewModel.IsLoading;
+        FilteredEmpty.Text = T(ViewModel.IndexingTags ? "FileFilter.Loading" : "FileFilter.Empty");
+        FilteredEmpty.Visibility = noMatches ? Visibility.Visible : Visibility.Collapsed;
+        if (!noMatches && ViewModel.IsInitialized && ShouldShowEmptyState(ViewModel.IsLoading, ViewModel.Items.Count))
         {
             EnsureEmptyStateLoaded();
             if (EmptyState is not null)
@@ -4178,13 +4175,13 @@ public sealed partial class FileSurfaceContent :
         e.AcceptedOperation = DataPackageOperation.None;
         DragPayloadSnapshot payload = GetDragPayload(e.DataView);
         TraceTargetDropEntered("surface", payload, e);
-        int? preferredManualIndex = suppressInsertionIndex || payload.IsInternalReorder
+        int? preferredManualIndex = ViewModel.IsFiltered || suppressInsertionIndex || payload.IsInternalReorder
             ? null
             : CaptureExternalDropInsertionIndex(
                 payload.Paths,
                 e.GetPosition(GetActiveItemsView()));
         WidgetVisibleInsertionAnchor? preferredStackAnchor =
-            suppressInsertionIndex || payload.IsInternalReorder || !ViewModel.UsesStackProjection
+            ViewModel.IsFiltered || suppressInsertionIndex || payload.IsInternalReorder || !ViewModel.UsesStackProjection
                 ? null
                 : _externalDropInsertionAnchor;
         int? preferredRawIndex = ViewModel.UsesStackProjection
@@ -5826,7 +5823,7 @@ public sealed partial class FileSurfaceContent :
 
         NoteImportStartedForProtocol("native");
         bool isExplicitStackTarget = targetItem is WidgetStackItem;
-        int? preferredManualIndex = isExplicitStackTarget
+        int? preferredManualIndex = ViewModel.IsFiltered || isExplicitStackTarget
             ? null
             : _pendingNativeDropInsertionIndex ??
                 (screenX.HasValue &&
@@ -5836,7 +5833,7 @@ public sealed partial class FileSurfaceContent :
                     screenX.Value,
                     screenY.Value)
                 : null);
-        WidgetVisibleInsertionAnchor? preferredStackAnchor = isExplicitStackTarget
+        WidgetVisibleInsertionAnchor? preferredStackAnchor = ViewModel.IsFiltered || isExplicitStackTarget
             ? null
             : _pendingNativeDropInsertionAnchor ??
                 (screenX.HasValue &&
@@ -6532,6 +6529,7 @@ public sealed partial class FileSurfaceContent :
     private void ApplySurfaceReorder(
         Windows.Foundation.Point position)
     {
+        if (ViewModel.IsFiltered) return;
         ListViewBase activeView = GetActiveItemsView();
         int targetIndex = ReorderDropIndexCalculator.Compute(
             activeView,
@@ -7184,9 +7182,13 @@ public sealed partial class FileSurfaceContent :
 
     private IReadOnlyList<WidgetItem> GetSelectedItems()
     {
-        return GetActiveItemsView().SelectedItems
+        var view = GetActiveItemsView();
+        if (view.SelectedItems.Count == 0 || (ViewModel.IsFiltered && !ReferenceEquals(view, GetMainItemsView()))) return [];
+        var visible = ViewModel.IsFiltered && view.SelectedItems.Count > 1 ? ViewModel.RenderedItems.ToHashSet() : null;
+        return view.SelectedItems
             .OfType<WidgetItem>()
-            .Where(item => item is not WidgetStackItem)
+            .Where(item => item is not WidgetStackItem && (!ViewModel.IsFiltered ||
+                (visible?.Contains(item) ?? view.Items.Contains(item))))
             .Distinct()
             .ToList();
     }
