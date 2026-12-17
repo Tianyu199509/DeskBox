@@ -264,4 +264,51 @@ public sealed partial class ExplorerMenuTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
         while (vm.IndexingTags) await Task.Delay(15, deadline.Token);
     }
+
+    [Fact]
+    public async Task HiddenSelectionCannotBeDeletedOrRenamedByALateCommand()
+    {
+        using var vm = await CreateAsync();
+        var files = vm.Items.Where(x => !x.IsFolder).ToArray();
+        var folder = vm.Items.Single(i => i.IsFolder);
+        vm.SetGrouping(FileGrouping.Type);
+        vm.SelectFilter(vm.Sections.Single(s => s.Members.Contains(folder)).Key);
+        var result = await vm.DeleteItemsAsync([files[0], folder], recycle: false);
+        Assert.Equal(0, result.DeletedCount);
+        Assert.Equal(2, result.Failures.Count);
+        await Assert.ThrowsAsync<IOException>(() => vm.RenameItemAsync(files[0], "blocked.txt"));
+        Assert.True(File.Exists(files[0].Path));
+        Assert.True(Directory.Exists(folder.Path));
+        Assert.Null(await vm.CaptureTagTargetsAsync(files));
+    }
+
+    [Fact]
+    public async Task StaleTagCannotAuthorizeDeletionOfTheNewObjectAtTheSamePath()
+    {
+        using var vm = await CreateAsync();
+        var files = vm.Items.Where(i => !i.IsFolder).ToArray();
+        var targets = (await vm.CaptureTagTargetsAsync(files))!;
+        Assert.True(await vm.AssignTagsAsync(targets, new Dictionary<string, bool>(), "Safe"));
+        vm.SetGrouping(FileGrouping.Tags);
+        vm.SelectFilter(vm.Tags.Tags[0].Id);
+        await WaitForTags(vm);
+        var path = files[1].Path;
+        File.Move(path, Path.Combine(_temp, "relocated.txt"));
+        File.WriteAllText(path, "Do not delete");
+        var result = await vm.DeleteItemsAsync(files, recycle: false);
+        Assert.Equal(0, result.DeletedCount);
+        Assert.True(File.Exists(files[0].Path));
+        Assert.Equal("Do not delete", File.ReadAllText(path));
+        await vm.RefreshFolderContentsAsync();
+        await WaitForTags(vm);
+        Assert.DoesNotContain(vm.RenderedItems, i => i.Path == path);
+    }
+
+    [Fact]
+    public void ZipClassifiedByTheShellAsAFolderRemainsAnArchive()
+    {
+        WidgetItem[] input = [new() { Path = "a.zip", ShellKind = "folder" }, new() { Path = "folder", IsFolder = true }];
+        var buckets = ExplorerGrouping.Partition(input, FileGrouping.Type, false, DateTime.Today, key => key);
+        Assert.Equal(["Widget.Stack.Category.Folders", "Widget.Stack.Category.Archives"], buckets.Select(g => g.Title));
+    }
 }

@@ -628,6 +628,7 @@ public partial class WidgetViewModel
             return 0;
         }
 
+        if (!await CanUseFilterTargetsAsync([item])) return 0;
         var operation = await _organizerService.MoveItemBackToDesktopAsync(
             Config,
             Name,
@@ -663,6 +664,7 @@ public partial class WidgetViewModel
             return 0;
         }
 
+        if (!await CanUseFilterTargetsAsync(targets)) return 0;
         OrganizerOperationResult operation;
         try
         {
@@ -944,6 +946,8 @@ public partial class WidgetViewModel
     {
         ArgumentNullException.ThrowIfNull(item);
 
+        if (!await CanUseFilterTargetsAsync([item]))
+            throw new IOException(_localizationService.T("FileFilter.Changed"));
         string sanitizedName = FileService.SanitizeFileSystemName(newName);
         if (string.IsNullOrWhiteSpace(sanitizedName))
         {
@@ -1072,6 +1076,10 @@ public partial class WidgetViewModel
             return new FileDeleteBatchResult(0, []);
         }
 
+        if (!await CanUseFilterTargetsAsync(targets))
+            return new FileDeleteBatchResult(0, targets.Select(item => new FileDeleteFailure(
+                item.Path, item.Name, _localizationService.T("FileFilter.Changed"))).ToArray());
+        var verifyTag = TagDeleteGuard(targets);
         int deletedCount = 0;
         var failures = new List<FileDeleteFailure>();
         var successfulPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1087,7 +1095,9 @@ public partial class WidgetViewModel
                         targets.Select(item => item.Path),
                         recycle,
                         ownerHandle,
-                        outcome => shellOutcome = outcome);
+                        outcome => shellOutcome = outcome,
+                        requireAllSources: verifyTag is not null,
+                        verifyBeforeRecycle: verifyTag);
 
                 var failedByPath = shellOutcome?.Failures
                     .ToDictionary(f => f.Path, f => f.HResult, StringComparer.OrdinalIgnoreCase);
@@ -1169,6 +1179,8 @@ public partial class WidgetViewModel
 
             try
             {
+                if (verifyTag is not null && !await Task.Run(() => verifyTag(item.Path)))
+                    throw new IOException(_localizationService.T("FileFilter.Changed"));
                 bool deleted = await _fileService.DeleteEntryAsync(
                     item.Path,
                     recycle,

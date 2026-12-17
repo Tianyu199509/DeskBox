@@ -83,12 +83,38 @@ public sealed partial class WidgetViewModel
         return selected.All(item => item is not WidgetStackItem && current.Contains(item));
     }
 
+    // A command can outlive the selection that opened it. Resolve the visible
+    // set again, then verify the physical keys used to produce a tag result.
+    internal async Task<bool> CanUseFilterTargetsAsync(IReadOnlyList<WidgetItem> targets)
+    {
+        if (!IsFiltered) return true;
+        string scope = SectionScope;
+        string? key = ActiveFilter;
+        var current = Items.ToHashSet();
+        if (targets.Any(item => !current.Contains(item)) || !TargetsPresent(targets)) return false;
+        if (GroupBy != FileGrouping.Tags || !Tags.Tags.Any(t => t.Members.Count > 0)) return true;
+        var snapshot = targets.Select(item => (Item: item, Path: item.Path, Identity: item.TagIdentity)).ToArray();
+        bool match = await Task.Run(() => snapshot.All(item => !string.IsNullOrEmpty(item.Identity) &&
+            item.Identity == FileTagCatalog.Identify(item.Path)));
+        return match && !_isDisposed && SectionScope == scope && key == ActiveFilter &&
+            snapshot.All(x => x.Item.Path == x.Path && x.Item.TagIdentity == x.Identity) && TargetsPresent(targets);
+    }
+
+    private Func<string, bool>? TagDeleteGuard(IReadOnlyList<WidgetItem> selection)
+    {
+        if (!IsFiltered || GroupBy != FileGrouping.Tags || !Tags.Tags.Any(t => t.Members.Count > 0)) return null;
+        var keys = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in selection) keys[Path.GetFullPath(item.Path)] = item.TagIdentity;
+        return path => keys.TryGetValue(path, out var key) && !string.IsNullOrEmpty(key) &&
+            FileTagCatalog.Identify(path) == key;
+    }
+
     internal async Task<TagTargets?> CaptureTagTargetsAsync(IReadOnlyList<WidgetItem> selection)
     {
         if (selection.Count == 0 || _isDisposed || _historyRunning || CurrentFolderPath is not { } folder)
             return null;
         var paths = selection.Select(item => (Item: item, Path: item.Path)).ToArray();
-        if (!TargetsPresent(selection)) return null;
+        if (!TargetsPresent(selection) || !await CanUseFilterTargetsAsync(selection)) return null;
         var files = await Task.Run(() => paths.Select(pair =>
             (pair.Item, pair.Path, Key: FileTagCatalog.Identify(pair.Path) ?? "")).ToArray());
         if (_isDisposed || !SameScope(folder, CurrentFolderPath) ||

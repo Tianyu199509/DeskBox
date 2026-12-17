@@ -226,6 +226,13 @@ public sealed partial class FileSurfaceContent
             choose.Items.Add(item);
         }
         menu.Items.Add(choose);
+        var selection = GetSelectedItems().ToArray();
+        if (host.OpenStackOptions is not null && selection.Length > 0)
+            menu.Items.Add(WidgetMenuPanels.Link(T("Tags.Title"), "\uE8EC", () =>
+            {
+                if (FilterContextCurrent(path, mode) && !TryBlockTransferMutation(selection))
+                    host.OpenStackOptions(CreateTagPanel(selection));
+            }));
         if (host.OpenStackOptions is not null)
             menu.Items.Add(WidgetMenuPanels.Link(T("FileFilter.Manage"), "\uE8EC", () =>
             {

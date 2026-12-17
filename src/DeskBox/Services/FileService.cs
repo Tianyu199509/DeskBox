@@ -1849,10 +1849,11 @@ public sealed partial class FileService
         bool recycle,
         IntPtr ownerHandle,
         Action<ShellDeleteOutcome>? onOutcome,
-        bool requireAllSources = false)
+        bool requireAllSources = false,
+        Func<string, bool>? verifyBeforeRecycle = null)
     {
         return await DeleteEntriesWithShellCoreAsync(
-            paths, recycle, ownerHandle, onOutcome, requireAllSources);
+            paths, recycle, ownerHandle, onOutcome, requireAllSources, verifyBeforeRecycle);
     }
 
     private async Task<IReadOnlySet<string>> DeleteEntriesWithShellCoreAsync(
@@ -1860,7 +1861,8 @@ public sealed partial class FileService
         bool recycle,
         IntPtr ownerHandle,
         Action<ShellDeleteOutcome>? onOutcome,
-        bool requireAllSources = false)
+        bool requireAllSources = false,
+        Func<string, bool>? verifyBeforeRecycle = null)
     {
         ArgumentNullException.ThrowIfNull(paths);
         if (ownerHandle == IntPtr.Zero)
@@ -1885,7 +1887,7 @@ public sealed partial class FileService
                 normalizedPaths,
                 ownerHandle,
                 allowUndo: recycle,
-                onOutcome, requireAllSources));
+                onOutcome, requireAllSources, verifyBeforeRecycle: verifyBeforeRecycle));
     }
 
     private static bool DeleteEntryWithShell(

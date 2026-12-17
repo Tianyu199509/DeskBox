@@ -6737,9 +6737,10 @@ public sealed partial class FileSurfaceContent :
 
     private async void Root_KeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Handled || IsPathInput(e.OriginalSource))
+        if (e.Handled || IsPathInput(e.OriginalSource) ||
+            e.OriginalSource is DependencyObject filterSource && DeskBox.Helpers.TransientInputFocusGuard.IsVisualDescendantOf(filterSource, FileFilterBar))
         {
-            // Never apply file commands to a prior selection while a path node has focus.
+            // Never apply file commands to a prior selection while a path or filter control has focus.
             return;
         }
         if (await TryHandleClipboardShortcutAsync(e))
@@ -7448,12 +7449,11 @@ public sealed partial class FileSurfaceContent :
 
     private async Task CopySelectionToClipboardAsync(bool cut)
     {
-        if (TryBlockTransferClipboard(GetSelectedItems(), cut))
-        {
+        var selection = GetSelectedItems();
+        if (TryBlockTransferClipboard(selection, cut) || !await ViewModel.CanUseFilterTargetsAsync(selection))
             return;
-        }
 
-        string[] paths = GetSelectedItems()
+        string[] paths = selection
             .Select(item => item.Path)
             .Where(path =>
                 !string.IsNullOrWhiteSpace(path) &&
