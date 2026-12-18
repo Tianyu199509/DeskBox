@@ -77,7 +77,7 @@ public sealed class PackagedShortcutIdentityTests : IDisposable
         var distinct = await IconHelper.ResolvePackagedShortcutIconAsync(
             link, 96, page, IconHelper.IconLoadStatus.Ready, GenericShellIconMatcherTests.Page(96, 48, 48));
         Assert.Same(page, distinct.Bytes);
-        Assert.Equal(IconHelper.IconLoadStatus.Ready, distinct.Status);
+        Assert.Equal(IconHelper.IconLoadStatus.RetryLater, distinct.Status);
     }
 
     [Fact]

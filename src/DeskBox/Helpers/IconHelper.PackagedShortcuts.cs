@@ -49,10 +49,11 @@ public static partial class IconHelper
         string path, int size, byte[]? shellBytes, IconLoadStatus status, byte[]? genericReference)
     {
         var original = (shellBytes, status);
+        bool distinctArtwork = false;
         if (shellBytes is { Length: > 0 } && genericReference is not null)
         {
-            if (!GenericShellIconMatcher.Matches(shellBytes, genericReference)) return original;
-            shellBytes = null;
+            distinctArtwork = !GenericShellIconMatcher.Matches(shellBytes, genericReference);
+            if (!distinctArtwork) shellBytes = null;
         }
 
         // Never replace a working icon with an empty slot when the comparison
@@ -69,6 +70,21 @@ public static partial class IconHelper
             return deferred;
         }
         if (appId is null) return original;
+
+        // A stale AppsFolder link can still produce a distinct Shell bitmap.
+        // Confirm registration before caching either the first or larger frame.
+        Windows.ApplicationModel.AppDisplayInfo? displayInfo;
+        try
+        {
+            displayInfo = await Task.Run(() => TryGetPackagedDisplayInfo(appId))
+                .WaitAsync(IconBytesLoadTimeout).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            return deferred;
+        }
+        if (displayInfo is null) return deferred;
+        if (distinctArtwork) return original;
 
         // Some packages lack a usable small Shell frame. Do not keep probing
         // other sizes when the proxy itself is unavailable or in cooldown.
@@ -88,7 +104,7 @@ public static partial class IconHelper
         // An unavailable logo must never turn the generic document into a cache hit.
         try
         {
-            byte[]? logo = await Task.Run(() => LoadPackagedAppLogoAsync(appId, fitSearchIcon: true))
+            byte[]? logo = await Task.Run(() => ReadPackagedAppLogoAsync(displayInfo, fitSearchIcon: true))
                 .WaitAsync(IconBytesLoadTimeout).ConfigureAwait(false);
             if (logo is { Length: > 0 })
             {
