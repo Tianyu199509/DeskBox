@@ -297,6 +297,7 @@ public partial class WidgetViewModel
 
         bool hideShortcutArrowOverlay = _settingsService.Settings.HideShortcutArrowOverlay;
         bool showImageFilesAsIcons = _settingsService.Settings.ShowImageFilesAsIcons;
+        bool hideExistingPreviews = !_showImageFilesAsIcons && showImageFilesAsIcons;
         bool shouldRefreshAllIcons =
             _showImageFilesAsIcons != showImageFilesAsIcons ||
             previousIconDecodePixelWidth != _iconDecodePixelWidth;
@@ -312,7 +313,7 @@ public partial class WidgetViewModel
 
         if (shouldRefreshAllIcons)
         {
-            RefreshAllIcons();
+            RefreshAllIcons(hideExistingPreviews);
             return;
         }
 

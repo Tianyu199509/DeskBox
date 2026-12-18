@@ -34,6 +34,41 @@ public sealed class SearchResultCollectionReconcilerTests
         Assert.Equal("128 KB", result.SizeDisplay);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SamePathReplacement_DoesNotInheritPreviousThumbnailOrCooldown(bool sizeChanged)
+    {
+        var original = CreateFile("preview.jpg");
+        original.IconResolved = true;
+        original.StatsResolved = true;
+        original.IconRetryAt = long.MaxValue;
+        original.FileSize = 120;
+        original.ModifiedAt = DateTimeOffset.UnixEpoch;
+        var replacement = CreateFile("preview.jpg");
+        replacement.FileSize = sizeChanged ? 145 : 120;
+        replacement.ModifiedAt = original.ModifiedAt.Value.AddSeconds(sizeChanged ? 0 : 1);
+
+        Assert.False(SearchResultCollectionReconciler.HasSameIdentitySequence([original], [replacement]));
+        var result = Assert.Single(SearchResultCollectionReconciler.ReuseExistingInstances([original], [replacement]));
+        Assert.Same(replacement, result);
+        Assert.True(result.NeedsIcon);
+        Assert.False(result.StatsResolved);
+    }
+
+    [Fact]
+    public void IconCooldown_DoesNotBlockStatsOrMarkIconResolved()
+    {
+        var item = CreateFile("preview.png");
+        item.IconRetryAt = long.MaxValue;
+        Assert.False(item.NeedsIcon);
+        Assert.True(item.NeedsMetadata);
+        item.StatsResolved = true;
+        Assert.False(item.NeedsMetadata);
+        item.IconRetryAt = 0;
+        Assert.True(item.NeedsIcon);
+    }
+
     [Fact]
     public void Reconcile_UsesGranularChangesAndKeepsMatchingInstances()
     {

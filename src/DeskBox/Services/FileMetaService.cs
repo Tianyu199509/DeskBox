@@ -5,19 +5,15 @@ using System.Runtime.InteropServices;
 using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.Platform;
-using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
+using IconResult = DeskBox.Helpers.IconHelper.ResolvedWidgetIconResult;
 
 namespace DeskBox.Services;
 
 /// <summary>
-/// Lazily enriches file/folder search results with shell metadata:
-/// the real system icon (cached per extension — no per-file disk access),
-/// file size, and creation time.
-///
-/// Icons use ShellIconNativeMethods.SHGetFileInfo with ShellIconNativeMethods.SHGFI_USEFILEATTRIBUTES, which resolves the icon
-/// purely from the file name/attributes, so stale index entries (deleted files)
-/// still render a correct icon without touching the disk.
+/// Lazily enriches search results with icons and file statistics independently.
+/// Ordinary file types share an extension icon without per-file disk access;
+/// shortcuts, executables and image previews use the individual file instead.
 /// </summary>
 public sealed class FileMetaService : IDisposable
 {
@@ -31,12 +27,25 @@ public sealed class FileMetaService : IDisposable
 
     // Extension → icon task. A single icon instance is shared by every result with
     // the same extension, so a list of 200 .pdf files costs exactly one extraction.
-    private readonly ConcurrentDictionary<string, Task<ImageSource?>> _iconCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, Task<BitmapImage?>> _iconCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _iconCacheLock = new();
     private readonly LinkedList<string> _iconCacheLru = new();
     private readonly Dictionary<string, LinkedListNode<string>> _iconCacheLruNodes =
         new(StringComparer.OrdinalIgnoreCase);
-    private bool _isDisposed;
+    private const int IconRetryDelayMs = 1_000;
+    private readonly Func<string, bool, bool, Task<IconResult>> _loadInstanceIcon;
+    private volatile bool _isDisposed;
+
+    public FileMetaService() : this(static (path, hideArrow, asIcon) =>
+        IconHelper.GetIconDetailedAsync(path, hideArrow, showImageFilesAsIcons: asIcon,
+            decodePixelWidth: 48, cacheScope: SearchIconCacheScope))
+    {
+    }
+
+    internal FileMetaService(Func<string, bool, bool, Task<IconResult>> loadInstanceIcon)
+    {
+        _loadInstanceIcon = loadInstanceIcon;
+    }
 
     public int CachedIconCount => _iconCache.Count;
 
@@ -46,262 +55,166 @@ public sealed class FileMetaService : IDisposable
             : item.Kind is SearchResultKind.File or SearchResultKind.Folder &&
               !string.IsNullOrWhiteSpace(item.DetailPath);
 
-
-    /// <summary>
-    /// Enriches file/folder results with icon, size, and creation time.
-    /// Non-file items and entries without a path are skipped. Safe to call from any
-    /// thread; the BitmapImage creation is marshaled to the UI thread internally.
-    /// </summary>
     public async Task EnrichAsync(
         IReadOnlyList<SearchResultItem> items,
         CancellationToken token = default,
         bool hideShortcutArrowOverlay = false)
     {
         ObjectDisposedException.ThrowIf(_isDisposed, this);
+        if (token.IsCancellationRequested) return;
 
-        var targets = items
-            .Where(CanEnrich)
-            .ToList();
+        var targets = items.Where(CanEnrich).Distinct().ToList();
+        if (targets.Count == 0) return;
 
-        if (targets.Count == 0)
+        // One disk reader per batch; a slow stat must not hold up any icons.
+        async Task ReadStatsAsync()
         {
-            return;
-        }
-
-        // File stats involve disk I/O — keep them off the UI thread.
-        try
-        {
-            await Task.Run(() =>
+            foreach (var item in targets)
             {
-                foreach (var item in targets)
-                {
-                    if (token.IsCancellationRequested)
-                    {
-                        return;
-                    }
-
-                    if (item.Kind != SearchResultKind.PackagedApp)
-                    {
-                        FillStats(item);
-                    }
-                }
-            }, token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            return;
+                if (token.IsCancellationRequested || _isDisposed) break;
+                await EnrichStatsAsync(item, token).ConfigureAwait(false);
+            }
         }
 
-        // Icons: one cached extraction per extension/folder, shared across rows.
-        var iconTasks = new List<Task>(targets.Count);
-        foreach (var item in targets)
-        {
-            iconTasks.Add(ResolveIconAsync(item, token, hideShortcutArrowOverlay));
-        }
-
-        try
-        {
-            await Task.WhenAll(iconTasks).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            // Partial enrichment is fine; rows keep their glyph fallback.
-        }
+        await Task.WhenAll(targets.Select(item => EnrichIconAsync(item, token, hideShortcutArrowOverlay))
+            .Prepend(ReadStatsAsync())).ConfigureAwait(false);
     }
 
+    public async Task EnrichStatsAsync(SearchResultItem item, CancellationToken token)
+    {
+        if (token.IsCancellationRequested || _isDisposed || item.StatsResolved || !CanEnrich(item)) return;
+
+        if (item.Kind != SearchResultKind.PackagedApp)
+        {
+            if (item.ModifiedAt.HasValue && (item.Kind == SearchResultKind.Folder || item.FileSize.HasValue))
+            {
+                // Formatting indexed values requires no disk access.
+                FillStats(item);
+            }
+            else
+            {
+                await Task.Run(() => FillStatsCore(item, token)).ConfigureAwait(false);
+            }
+        }
+
+        if (!token.IsCancellationRequested && !_isDisposed) item.StatsResolved = true;
+    }
+
+    public Task EnrichIconAsync(
+        SearchResultItem item, CancellationToken token, bool hideShortcutArrowOverlay = false) =>
+        ResolveIconAsync(item, token, hideShortcutArrowOverlay, recommendation: false, onProgress: null);
+
+    private static bool NeedsIcon(SearchResultItem item) => item.NeedsIcon && CanEnrich(item);
+
     /// <summary>
-    /// Enriches application recommendation icons progressively in viewport-first waves
-    /// without performing synchronous file-size/timestamp disk stats, invoking
-    /// <paramref name="onProgress"/> as icons become ready so fast/cached icons paint
-    /// immediately instead of blocking behind slow shortcuts.
+    /// The caller orders visible tiles first. Each worker takes the next item as
+    /// soon as its previous icon finishes; progress can arrive on any thread.
     /// </summary>
     public async Task EnrichRecommendationIconsAsync(
         IReadOnlyList<SearchResultItem> items,
-        Action? onProgress,
+        Action<SearchResultItem>? onProgress,
         CancellationToken token = default,
         bool hideShortcutArrowOverlay = true)
     {
         ObjectDisposedException.ThrowIf(_isDisposed, this);
+        if (token.IsCancellationRequested) return;
 
-        var targets = new List<SearchResultItem>(items.Count);
-        var seen = new HashSet<SearchResultItem>(ReferenceEqualityComparer.Instance);
-        foreach (SearchResultItem item in items)
+        const int ViewportSize = 12;
+        var targets = items.Where(NeedsIcon).Distinct().ToList();
+        int next = -1;
+        async Task WorkerAsync()
         {
-            if (CanEnrich(item) &&
-                !item.IconResolved &&
-                seen.Add(item))
+            while (!token.IsCancellationRequested && !_isDisposed)
             {
-                targets.Add(item);
+                int index = Interlocked.Increment(ref next);
+                if (index >= targets.Count) return;
+
+                Task Resolve() => ResolveIconAsync(targets[index], token, hideShortcutArrowOverlay,
+                    recommendation: true, onProgress);
+                await (index < ViewportSize ? Resolve() : ShellThumbnailProxy.StartPrefetch(Resolve))
+                    .ConfigureAwait(false);
             }
         }
 
-        if (targets.Count == 0)
-        {
-            return;
-        }
-
-        const int FirstWaveSize = 12;
-        const int SubsequentWaveSize = 16;
-        const long CoalesceIntervalMs = 24;
-        long lastProgressTickMs = 0;
-        int dirtyIconCount = 0;
-
-        void FlushProgress(bool force)
-        {
-            if (onProgress is null || Volatile.Read(ref dirtyIconCount) == 0)
-            {
-                return;
-            }
-
-            long nowMs = Environment.TickCount64;
-            long prevMs = Interlocked.Read(ref lastProgressTickMs);
-            if (!force && nowMs - prevMs < CoalesceIntervalMs)
-            {
-                return;
-            }
-
-            if (!force && Interlocked.CompareExchange(ref lastProgressTickMs, nowMs, prevMs) != prevMs)
-            {
-                return;
-            }
-
-            if (force)
-            {
-                Interlocked.Exchange(ref lastProgressTickMs, nowMs);
-            }
-
-            if (Interlocked.Exchange(ref dirtyIconCount, 0) > 0)
-            {
-                onProgress();
-            }
-        }
-
-        int offset = 0;
-        int waveIndex = 0;
-        while (offset < targets.Count && !token.IsCancellationRequested)
-        {
-            int batchSize = Math.Min(
-                waveIndex == 0 ? FirstWaveSize : SubsequentWaveSize,
-                targets.Count - offset);
-            var waveTasks = new List<Task>(batchSize);
-            for (int i = 0; i < batchSize; i++)
-            {
-                SearchResultItem target = targets[offset + i];
-                Task Resolve() => ResolveRecommendationIconAsync(
-                    target,
-                    token,
-                    hideShortcutArrowOverlay,
-                    () =>
-                    {
-                        Interlocked.Increment(ref dirtyIconCount);
-                        FlushProgress(force: false);
-                    });
-                waveTasks.Add(waveIndex == 0 ? Resolve() : ShellThumbnailProxy.StartPrefetch(Resolve));
-            }
-
-            try
-            {
-                await Task.WhenAll(waveTasks).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                FlushProgress(force: true);
-                return;
-            }
-
-            FlushProgress(force: true);
-            offset += batchSize;
-            waveIndex++;
-        }
-    }
-
-    private async Task ResolveRecommendationIconAsync(
-        SearchResultItem item,
-        CancellationToken token,
-        bool hideShortcutArrowOverlay,
-        Action onIconAssigned)
-    {
-        if (token.IsCancellationRequested || _isDisposed)
-        {
-            return;
-        }
-
-        try
-        {
-            if (item.DetailPath is { } path && (ShortcutHelper.IsShortcutPath(path) ||
-                path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)))
-            {
-                item.Icon = await IconHelper.GetIconAsync(
-                    path,
-                    hideShortcutArrowOverlay,
-                    showImageFilesAsIcons: true,
-                    decodePixelWidth: 48,
-                    cacheScope: SearchIconCacheScope).ConfigureAwait(false);
-            }
-            else
-            {
-                item.Icon = await GetIconAsync(item, hideShortcutArrowOverlay).ConfigureAwait(false);
-            }
-        }
-        finally
-        {
-            item.IconResolved = true;
-            if (item.Icon is not null && !token.IsCancellationRequested)
-            {
-                onIconAssigned();
-            }
-        }
+        var workers = new Task[Math.Min(ViewportSize, targets.Count)];
+        for (int i = 0; i < workers.Length; i++) workers[i] = WorkerAsync();
+        await Task.WhenAll(workers).ConfigureAwait(false);
     }
 
     private async Task ResolveIconAsync(
         SearchResultItem item,
         CancellationToken token,
-        bool hideShortcutArrowOverlay)
+        bool hideShortcutArrowOverlay,
+        bool recommendation,
+        Action<SearchResultItem>? onProgress)
     {
-        if (token.IsCancellationRequested)
+        if (token.IsCancellationRequested || _isDisposed || !NeedsIcon(item)) return;
+
+        IconResult result;
+        try
+        {
+            // Cancel only this waiter, never an extraction shared with other rows.
+            result = await TryGetIconAsync(item, hideShortcutArrowOverlay).WaitAsync(token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             return;
         }
 
-        try
+        // A default result (e.g. no UI dispatcher) is not an explicit NoImage.
+        bool provisional = result.Retryable ||
+            (result.Icon is null && result.Status != IconHelper.IconLoadStatus.NoImage);
+        lock (_iconCacheLock)
         {
-            item.Icon = await GetIconAsync(item, hideShortcutArrowOverlay).ConfigureAwait(false);
+            if (token.IsCancellationRequested || _isDisposed || item.IconResolved) return;
+
+            // Keep an existing fallback if another attempt produced no image.
+            if (result.Icon is not null) item.Icon = result.Icon;
+            item.IconRetryAt = provisional
+                ? Math.Max(result.RetryAt, Environment.TickCount64 + IconRetryDelayMs)
+                : 0;
+            item.IconResolved = !provisional;
         }
-        finally
+
+        IconDeliveryDiagnostics.RecordSearch(recommendation, result.Icon is not null, provisional);
+        if (result.Icon is not null && onProgress is not null && !token.IsCancellationRequested && !_isDisposed)
         {
-            item.IconResolved = true;
+            try { onProgress(item); }
+            catch (Exception ex) { App.Log($"[FileMeta] Icon progress callback failed: {ex.Message}"); }
         }
     }
 
-    private async Task<ImageSource?> GetIconAsync(
-        SearchResultItem item,
-        bool hideShortcutArrowOverlay)
+    private async Task<IconResult> TryGetIconAsync(SearchResultItem item, bool hideShortcutArrowOverlay)
     {
-        // Shortcuts keep their resolved shell icon. Image files request a thumbnail
-        // instead of the icon of the user's default image viewer.
-        string extension = Path.GetExtension(
-            item.DetailPath ?? item.Title ?? string.Empty).ToLowerInvariant();
-        if (ShortcutHelper.IsShortcutPath(item.DetailPath))
+        // Observe the extraction even if the requesting row stops waiting.
+        try
         {
-            return await IconHelper.GetIconAsync(
-                item.DetailPath!,
-                hideShortcutArrowOverlay,
-                showImageFilesAsIcons: true,
-                decodePixelWidth: 48,
-                cacheScope: SearchIconCacheScope);
-        }
+            if (item.Kind == SearchResultKind.File && item.DetailPath is { } path)
+            {
+                if (ShortcutHelper.IsShortcutPath(item.DetailPath) || IconHelper.RequiresInstanceIcon(path))
+                {
+                    return await _loadInstanceIcon(path, hideShortcutArrowOverlay, true).ConfigureAwait(false);
+                }
 
-        if (item.DetailPath is not null && IconHelper.IsImageFile(item.DetailPath))
+                if (IconHelper.IsImageFile(path))
+                {
+                    // The thumbnail cache probes the file version synchronously.
+                    return await Task.Run(() => _loadInstanceIcon(path, hideShortcutArrowOverlay, false))
+                        .ConfigureAwait(false);
+                }
+            }
+
+            return await GetCachedIconAsync(item).ConfigureAwait(false);
+        }
+        catch (Exception ex)
         {
-            return await IconHelper.GetIconAsync(
-                item.DetailPath!,
-                hideShortcutArrowOverlay,
-                showImageFilesAsIcons: false,
-                decodePixelWidth: 48,
-                cacheScope: SearchIconCacheScope);
+            App.Log($"[FileMeta] Icon load failed: {ex.Message}");
+            return default;
         }
+    }
 
-        // Fallback: use extension-cached ShellIconNativeMethods.SHGetFileInfo path.
+    private async Task<IconResult> GetCachedIconAsync(SearchResultItem item)
+    {
         string key;
         if (item.Kind == SearchResultKind.PackagedApp)
         {
@@ -313,21 +226,22 @@ public sealed class FileMetaService : IDisposable
         }
         else
         {
+            string? extension = Path.GetExtension(item.DetailPath);
             key = string.IsNullOrEmpty(extension) ? NoExtensionCacheKey : extension;
         }
 
-        Task<ImageSource?> iconTask =
+        Task<BitmapImage?> iconTask =
             _iconCache.GetOrAdd(key, k => LoadIconAsync(k, item.AppUserModelId));
         TouchIconCacheEntry(key);
         try
         {
-            ImageSource? resolved = await iconTask;
+            BitmapImage? resolved = await iconTask.ConfigureAwait(false);
             if (resolved is null)
             {
                 EvictIconCacheEntryIfMatch(key, iconTask);
             }
 
-            return resolved;
+            return new IconResult(resolved, IsSharedTypeIcon: item.Kind != SearchResultKind.PackagedApp);
         }
         catch
         {
@@ -340,11 +254,11 @@ public sealed class FileMetaService : IDisposable
         }
     }
 
-    private void EvictIconCacheEntryIfMatch(string cacheKey, Task<ImageSource?> expectedTask)
+    private void EvictIconCacheEntryIfMatch(string cacheKey, Task<BitmapImage?> expectedTask)
     {
         lock (_iconCacheLock)
         {
-            if (_iconCache.TryGetValue(cacheKey, out Task<ImageSource?>? current) &&
+            if (_iconCache.TryGetValue(cacheKey, out Task<BitmapImage?>? current) &&
                 ReferenceEquals(current, expectedTask))
             {
                 _iconCache.TryRemove(cacheKey, out _);
@@ -401,7 +315,7 @@ public sealed class FileMetaService : IDisposable
             {
                 if (!_iconCache.TryGetValue(
                         node.Value,
-                        out Task<ImageSource?>? task) ||
+                        out Task<BitmapImage?>? task) ||
                     task.IsCompleted)
                 {
                     oldestCompleted = node;
@@ -421,7 +335,7 @@ public sealed class FileMetaService : IDisposable
         }
     }
 
-    private async Task<ImageSource?> LoadIconAsync(string cacheKey, string? appUserModelId)
+    private async Task<BitmapImage?> LoadIconAsync(string cacheKey, string? appUserModelId)
     {
         byte[]? bytes = !string.IsNullOrWhiteSpace(appUserModelId)
             ? await Task.Run(() => IconHelper.LoadPackagedAppLogoAsync(appUserModelId, fitSearchIcon: true)).ConfigureAwait(false)
@@ -443,7 +357,7 @@ public sealed class FileMetaService : IDisposable
             return await CreateBitmapImageAsync(bytes, decodeWidth).ConfigureAwait(false);
         }
 
-        var tcs = new TaskCompletionSource<ImageSource?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tcs = new TaskCompletionSource<BitmapImage?>(TaskCreationOptions.RunContinuationsAsynchronously);
         if (!dispatcher.TryEnqueue(async () =>
         {
             try
@@ -463,7 +377,7 @@ public sealed class FileMetaService : IDisposable
         return await tcs.Task.ConfigureAwait(false);
     }
 
-    private static async Task<ImageSource?> CreateBitmapImageAsync(byte[] bytes, int decodeWidth)
+    private static async Task<BitmapImage?> CreateBitmapImageAsync(byte[] bytes, int decodeWidth)
     {
         var bmp = new BitmapImage
         {
@@ -523,48 +437,37 @@ public sealed class FileMetaService : IDisposable
         }
     }
 
-    private static void FillStats(SearchResultItem item)
+    internal static void FillStats(SearchResultItem item) => FillStatsCore(item, default);
+
+    private static void FillStatsCore(SearchResultItem item, CancellationToken token)
     {
+        if (token.IsCancellationRequested) return;
         try
         {
-            if (item.Kind == SearchResultKind.Folder)
+            bool folder = item.Kind == SearchResultKind.Folder;
+            if (item.ModifiedAt is { } existingModified && (folder || item.FileSize.HasValue))
             {
-                if (item.ModifiedAt is { } existingFolderModified)
-                {
-                    item.DateDisplay ??= FormatDate(existingFolderModified.LocalDateTime);
-                    return;
-                }
-
-                var dirInfo = new DirectoryInfo(item.DetailPath!);
-                if (!dirInfo.Exists)
-                {
-                    return;
-                }
-
-                item.ModifiedAt = dirInfo.LastWriteTime;
-                item.CreatedAt = dirInfo.CreationTime;
-                item.DateDisplay = FormatDate(dirInfo.LastWriteTime);
+                if (!folder && item.FileSize is { } existingSize) item.SizeDisplay ??= FormatSize(existingSize);
+                item.DateDisplay ??= FormatDate(existingModified.LocalDateTime);
                 return;
             }
 
-            if (item.FileSize is { } existingSize && item.ModifiedAt is { } existingFileModified)
-            {
-                item.SizeDisplay ??= FormatSize(existingSize);
-                item.DateDisplay ??= FormatDate(existingFileModified.LocalDateTime);
-                return;
-            }
+            FileSystemInfo info = folder ? new DirectoryInfo(item.DetailPath!) : new FileInfo(item.DetailPath!);
+            if (!info.Exists) return;
 
-            var fileInfo = new FileInfo(item.DetailPath!);
-            if (!fileInfo.Exists)
-            {
-                return;
-            }
+            long? size = (info as FileInfo)?.Length;
+            DateTime modified = info.LastWriteTime;
+            DateTime created = info.CreationTime;
+            if (token.IsCancellationRequested) return;
 
-            item.FileSize = fileInfo.Length;
-            item.SizeDisplay = FormatSize(fileInfo.Length);
-            item.ModifiedAt = fileInfo.LastWriteTime;
-            item.CreatedAt = fileInfo.CreationTime;
-            item.DateDisplay = FormatDate(fileInfo.LastWriteTime);
+            if (size is { } bytes)
+            {
+                item.FileSize = bytes;
+                item.SizeDisplay = FormatSize(bytes);
+            }
+            item.ModifiedAt = modified;
+            item.CreatedAt = created;
+            item.DateDisplay = FormatDate(modified);
         }
         catch (Exception ex)
         {

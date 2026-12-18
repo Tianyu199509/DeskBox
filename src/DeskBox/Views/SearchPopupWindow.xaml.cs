@@ -65,6 +65,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
     private int _lastMorphWindowX = int.MinValue;
     private bool _suppressPanelEntranceAnimation;
     private bool _hasPlayedOpenRecommendationsEntrance;
+    private int _openingGeneration;
 
     private bool IsMorphSpringRunning => _morphAnimationRegistration is not null;
 
@@ -357,6 +358,15 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         {
             _viewModel.Query = effectiveInitialQuery;
         }
+        // Reserve the launcher and footer before showing the HWND. Only the
+        // placeholder artwork is delayed, not the window's first-frame bounds.
+        int opening = ++_openingGeneration;
+        _suppressPanelEntranceAnimation = false;
+        if (string.IsNullOrWhiteSpace(initialQuery) && !HasActiveSearchOrScope &&
+            _settingsService.Settings.SearchShowRecommendations && !_viewModel.HasRecommendationCache)
+        {
+            RecommendedAppsGrid.StartSkeletonDelay();
+        }
         UpdatePanelVisibility(forceBoundsWhenOpening: true);
 
         RootGrid.Opacity = AreSystemAnimationsEnabled() ? 0 : 1;
@@ -409,7 +419,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         // Yield before recommendations, icons, or an idle-unloaded index do any work.
         // The native window can paint and accept input while those tasks continue.
         await Task.Yield();
-        if (!IsPopupVisible || _isWindowClosed)
+        if (!IsPopupVisible || _isWindowClosed || opening != _openingGeneration)
         {
             return;
         }
@@ -433,6 +443,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         // not let empty-state loading clear the query the user just restored.
         if (IsQuickCreating || (string.IsNullOrWhiteSpace(initialQuery) && HasActiveSearchOrScope))
         {
+            RecommendedAppsGrid.CancelSkeletonDelayAndHide();
             return;
         }
 
@@ -448,17 +459,6 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         }
         else
         {
-            // Any complete cached set is good enough for the first frame. An expired
-            // set refreshes atomically in the background instead of flashing empty.
-            bool hadRecommendationCache = _viewModel.HasRecommendationCache;
-            bool showSkeleton = _settingsService.Settings.SearchShowRecommendations
-                && !hadRecommendationCache;
-            if (showSkeleton)
-            {
-                StopHeightMorphTimer();
-                RecommendedAppsGrid.StartSkeletonDelay();
-            }
-
             // Recommendation identities may be published before their shell icons
             // finish resolving. Suppress property-change driven entrance playback
             // during this open transaction and play exactly once below.
@@ -469,18 +469,19 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
             }
             finally
             {
-                _suppressPanelEntranceAnimation = false;
+                if (opening == _openingGeneration)
+                {
+                    _suppressPanelEntranceAnimation = false;
+                    if (RecommendedAppsGrid.IsWaitingForRecommendations)
+                    {
+                        RecommendedAppsGrid.CancelSkeletonDelayAndHide();
+                    }
+                }
             }
 
-            if (!IsPopupVisible)
+            if (!IsPopupVisible || _isWindowClosed || opening != _openingGeneration)
             {
-                RecommendedAppsGrid.CancelSkeletonDelayAndHide();
                 return;
-            }
-
-            if (showSkeleton)
-            {
-                RecommendedAppsGrid.CancelSkeletonDelayAndHide();
             }
 
             UpdatePanelVisibility();
@@ -2030,18 +2031,22 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         where T : DependencyObject =>
         SearchRecommendationLayoutEngine.FindVisualAncestor<T>(element);
 
-    /// <summary>
-    /// Handles newly realized item containers in the recommended-apps repeater.
-    /// Refreshes the icon image source because SearchResultItem.Icon is populated
-    /// lazily by FileMetaService and is not observable, so XAML binding alone
-    /// cannot track it.
-    /// </summary>
-
-    private void OnRecommendationIconsResolved()
+    private void OnRecommendationIconsResolved(IReadOnlyList<SearchResultItem> changedItems)
     {
+        if (_isWindowClosed || changedItems.Count == 0)
+        {
+            return;
+        }
+
+        if (!DispatcherQueue.HasThreadAccess)
+        {
+            DispatcherQueue.TryEnqueue(() => OnRecommendationIconsResolved(changedItems));
+            return;
+        }
+
         if (IsPopupVisible)
         {
-            RecommendedAppsGrid.RefreshIcons();
+            RecommendedAppsGrid.RefreshIcons(changedItems);
         }
     }
 
@@ -2147,6 +2152,10 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         bool tabHasItems = _viewModel.HasCurrentResults;
         bool tabSelected = _viewModel.SelectedTab is not null;
         bool recommendationsEnabled = _settingsService.Settings.Search.SearchShowRecommendations;
+        if (RecommendedAppsGrid.IsWaitingForRecommendations && (hasQuery || !recommendationsEnabled))
+        {
+            RecommendedAppsGrid.CancelSkeletonDelayAndHide();
+        }
 
         UpdateEverythingPromptBanner();
         UpdateScopePrefixBadge(SearchTextBox.Text);
@@ -2202,7 +2211,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
             (tabHasItems ||
              _viewModel.HasRecommendedEntries ||
              _viewModel.HasHiddenRecommendations ||
-             RecommendedAppsGrid.IsSkeletonVisible);
+             RecommendedAppsGrid.IsWaitingForRecommendations);
         if (showRecommendedApps)
         {
             bool wasHidden = !RecommendedAppsGrid.IsAppsPanelVisible;
@@ -2210,7 +2219,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
             UpdateRecommendationHeaderState();
             RecommendedAppsGrid.RefreshIcons();
 
-            if (wasHidden &&
+            if (wasHidden && !RecommendedAppsGrid.IsWaitingForRecommendations &&
                 !_suppressPanelEntranceAnimation &&
                 !_hasPlayedOpenRecommendationsEntrance)
             {
@@ -2264,8 +2273,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
             : Visibility.Collapsed;
 
         BodyContentRow.Visibility =
-            (showResults || showNoResults || showRecommendedApps || showEmptySelectedTab ||
-             RecommendedAppsGrid.IsSkeletonVisible)
+            (showResults || showNoResults || showRecommendedApps || showEmptySelectedTab)
                 ? Visibility.Visible
                 : Visibility.Collapsed;
 
@@ -2345,10 +2353,9 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
             return;
         }
 
-        bool showRecommendations = RecommendedAppsGrid.IsAppsPanelVisible ||
-                                   RecommendedAppsGrid.IsSkeletonVisible;
-        int recCount = RecommendedAppsGrid.IsSkeletonVisible
-            ? Math.Max(6, _viewModel.RecommendedEntries.Count)
+        bool showRecommendations = RecommendedAppsGrid.IsAppsPanelVisible;
+        int recCount = RecommendedAppsGrid.IsWaitingForRecommendations
+            ? SearchPopupSurfacePolicy.LoadingRecommendationCount(desiredLogicalWidth)
             : _viewModel.RecommendedEntries.Count;
 
         var layoutState = new SearchPopupLayoutState(
@@ -3362,8 +3369,8 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         RecommendationOverlays.CloseOverlays(immediate);
     void ISearchRecommendationGridHost.CancelOverlayDrag() =>
         RecommendationOverlays.CancelDrag();
-    void ISearchRecommendationGridHost.RefreshOverlayIcons() =>
-        RecommendationOverlays.RefreshIcons();
+    void ISearchRecommendationGridHost.RefreshOverlayIcons(IReadOnlySet<SearchResultItem>? changedItems) =>
+        RecommendationOverlays.RefreshIcons(changedItems);
     void ISearchRecommendationGridHost.UpdateRecommendationHeaderState() =>
         UpdateRecommendationHeaderState();
     void ISearchRecommendationGridHost.SyncEditModeChrome(bool isEditMode, int multiSelectedCount)

@@ -109,6 +109,20 @@ internal sealed class ShellNoThumbnailLedger
         }
 
         PathDigest digest = ComputePathDigest(normalizedPath);
+        if (!allowDiskProbe)
+        {
+            // A warm lookup must neither open the ledger nor wait for a cold
+            // load. Leave stale snapshots for the cold path to reconcile.
+            if (knownStamp is not { IsValid: true } warmStamp || !Monitor.TryEnter(_gate)) return false;
+            try
+            {
+                return _loadedBackingFilePath is not null &&
+                       string.Equals(_loadedBackingFilePath, ResolveConfiguredBackingPath(), StringComparison.OrdinalIgnoreCase) &&
+                       _entries.TryGetValue(digest, out var warmEntry) && warmEntry.Stamp == warmStamp;
+            }
+            finally { Monitor.Exit(_gate); }
+        }
+
         lock (_gate)
         {
             EnsureLoadedLocked();
@@ -127,11 +141,6 @@ internal sealed class ShellNoThumbnailLedger
 
                 RemoveEntryLocked(entry);
                 MarkDirtyAndScheduleFlushLocked();
-                return false;
-            }
-
-            if (!allowDiskProbe)
-            {
                 return false;
             }
         }

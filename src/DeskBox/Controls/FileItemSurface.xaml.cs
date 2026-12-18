@@ -429,6 +429,20 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
         }
     }
 
+    private void FileIcon_ImageFailed(object sender, ExceptionRoutedEventArgs args)
+    {
+        if (sender is not Image { DataContext: WidgetItem item, Source: { } failed } image ||
+            !ReferenceEquals(item.Icon, failed) || LayoutContext is not { } viewModel) return;
+
+        // Do not change a binding while WinUI is applying its source. The row may
+        // already have been recycled by the time the dispatcher reaches us.
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (ReferenceEquals(image.DataContext, item) && ReferenceEquals(item.Icon, failed) &&
+                ReferenceEquals(LayoutContext, viewModel)) viewModel.OnFileIconFailed(item);
+        });
+    }
+
     private void DetachLayoutSubtree(FrameworkElement layout)
     {
         Microsoft.UI.Xaml.Markup.XamlBindingHelper.GetDataTemplateComponent(layout)?.Recycle();

@@ -333,6 +333,8 @@ begin
   Result := DirectInstallUpgrade and (PageID = wpSelectDir);
 end;
 
+#include "DeskBox.ImageGuard.iss"
+
 function PrepareToInstall(var NeedsRestart: Boolean): string;
 var
   DependencyError: string;
@@ -376,7 +378,7 @@ begin
   // per-user source install being migrated to Program Files, and any unregistered
   // DeskBox.exe holding the single-instance mutex.
   if not StopDeskBoxProcessesAtPath(WizardDirValue) then
-    Log('DeskBox path-scoped process shutdown failed; Setup will continue with Restart Manager handling file locks.');
+    Log('DeskBox path-scoped shutdown incomplete; checking image availability.');
 
   if (PendingPerUserMigrationSourcePath <> '') and
      (not SameInstallPath(PendingPerUserMigrationSourcePath, WizardDirValue)) then
@@ -399,7 +401,21 @@ begin
   // Give the process time to fully exit before Restart Manager / migration uninstall runs.
   if StoppedAnyProcess then
     Sleep(2000);
-  Log('DeskBox process termination completed.');
+  if not ReserveDeskBoxImage(WizardDirValue) then
+  begin
+    Result := ExpandConstant('{cm:UpdateImageBusy}');
+    Exit;
+  end;
+  ReleaseDeskBoxImage;
+  if PendingPerUserMigrationSourcePath <> '' then
+  begin
+    if not ReserveDeskBoxImage(PendingPerUserMigrationSourcePath) then
+    begin
+      Result := ExpandConstant('{cm:UpdateImageBusy}');
+      Exit;
+    end;
+    ReleaseDeskBoxImage;
+  end;
 
   if PendingPerUserMigrationSourcePath <> '' then
   begin

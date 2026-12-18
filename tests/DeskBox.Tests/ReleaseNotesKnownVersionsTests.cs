@@ -28,6 +28,7 @@ public sealed class ReleaseNotesKnownVersionsTests
     [Fact]
     public void KnownReleaseVersions_CoverCurrentAndPreviousRelease()
     {
+        Assert.Contains("1.6.4", ReleaseNotesService.KnownReleaseVersions);
         Assert.Contains("1.6.3", ReleaseNotesService.KnownReleaseVersions);
         Assert.Contains("1.6.2", ReleaseNotesService.KnownReleaseVersions);
         Assert.Contains("1.6.0", ReleaseNotesService.KnownReleaseVersions);

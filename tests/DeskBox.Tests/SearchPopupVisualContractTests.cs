@@ -36,6 +36,19 @@ public sealed class SearchPopupVisualContractTests
     }
 
     [Fact]
+    public void ColdLauncher_ReservesBoundsBeforeShowingWithoutWaitingForRecommendations()
+    {
+        string popup = File.ReadAllText(Path.Combine(
+            FindRepositoryRoot(), "src/DeskBox/Views/SearchPopupWindow.xaml.cs"));
+        int reserve = popup.IndexOf("RecommendedAppsGrid.StartSkeletonDelay();", StringComparison.Ordinal);
+        int bounds = popup.IndexOf("UpdatePanelVisibility(forceBoundsWhenOpening: true);", StringComparison.Ordinal);
+        int show = popup.IndexOf("_appWindow?.Show();", StringComparison.Ordinal);
+        int load = popup.IndexOf("await _viewModel.OnPopupOpenedAsync();", StringComparison.Ordinal);
+        Assert.True(reserve >= 0 && reserve < bounds && bounds < show && show < load);
+        Assert.Contains("SearchPopupSurfacePolicy.LoadingRecommendationCount(desiredLogicalWidth)", popup, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void InstantSearch_UsesShortDebounceWithoutBlockingLoaderAndPagesOnDemand()
     {
         string root = FindRepositoryRoot();

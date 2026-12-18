@@ -191,16 +191,10 @@ public partial class App
             if (ReferenceEquals(_searchPopupWindow, popup))
             {
                 _searchPopupWindow = null;
-                _searchEngineService?.Dispose();
-                _searchEngineService = null;
-                _everythingSearchService = null;
-                _searchActionService = null;
-                _searchSettings?.OnRuntimeChanged();
-                Log("[Search] Popup shell and search engine discarded; next open will recreate them");
+                _popupReleasePending = true;
+                ReleaseClosedPopupServicesIfIdle();
             }
 
-            _fileMetaService?.Dispose();
-            _fileMetaService = null;
             PerformanceLogger.SampleMemory("search-popup-closed");
             // Closing a transient popup already detaches its visual tree. Do not
             // promote that normal release into a compacting GC while visible
@@ -403,19 +397,58 @@ public partial class App
         }
     }
 
-    private Task<Models.SearchResponse> SearchInsideWidgetAsync(string query, CancellationToken token)
+    // Both widget callbacks and popup teardown run on the UI thread. Idle popup
+    // disposal must not invalidate a widget's in-flight query or icon extraction.
+    private int _inlineSearchOperations;
+    private bool _popupReleasePending;
+
+    private void ReleaseClosedPopupServicesIfIdle()
+    {
+        if (!_popupReleasePending || _inlineSearchOperations != 0) return;
+        _popupReleasePending = false;
+        if (_searchPopupWindow is not null) return;
+
+        _fileMetaService?.Dispose();
+        _fileMetaService = null;
+        _searchEngineService?.Dispose();
+        _searchEngineService = null;
+        _everythingSearchService = null;
+        _searchActionService = null;
+        _searchSettings?.OnRuntimeChanged();
+        Log("[Search] Popup shell and search engine discarded; next open will recreate them");
+    }
+
+    private async Task<Models.SearchResponse> SearchInsideWidgetAsync(string query, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var engine = EnsureSearchServicesForUserAction()
             ?? throw new InvalidOperationException("Search is unavailable.");
-        return engine.SearchPageAsync(query, 0, ViewModels.SearchWidgetViewModel.MaxInlineResults, token);
+        _inlineSearchOperations++;
+        try
+        {
+            return await engine.SearchPageAsync(query, 0, ViewModels.SearchWidgetViewModel.MaxInlineResults, token);
+        }
+        finally
+        {
+            _inlineSearchOperations--;
+            ReleaseClosedPopupServicesIfIdle();
+        }
     }
 
-    private Task LoadWidgetSearchIconsAsync(IReadOnlyList<Models.SearchResultItem> items, CancellationToken token)
+    private async Task LoadWidgetSearchIconsAsync(IReadOnlyList<Models.SearchResultItem> items, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         _fileMetaService ??= new FileMetaService();
-        return _fileMetaService.EnrichRecommendationIconsAsync(items, null, token);
+        _inlineSearchOperations++;
+        try
+        {
+            await _fileMetaService.EnrichRecommendationIconsAsync(items, null, token);
+        }
+        finally
+        {
+            _inlineSearchOperations--;
+            ReleaseClosedPopupServicesIfIdle();
+        }
     }
 
     internal SearchWidgetHostCallbacks CreateSearchWidgetHostCallbacks(SettingsService settingsService)
@@ -553,6 +586,7 @@ public partial class App
 
     private void DisposeSearchServices()
     {
+        _popupReleasePending = false;
         CancelGlobalSearchClipboardOcr();
         _searchSettings?.OnRuntimeStopping();
         var popup = _searchPopupWindow;

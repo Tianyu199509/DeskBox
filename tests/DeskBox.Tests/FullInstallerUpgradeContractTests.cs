@@ -311,6 +311,8 @@ public sealed partial class FullInstallerUpgradeContractTests : IDisposable
         string installationScript = TestPaths.FromRepository("installer/DeskBox.Installation.iss");
         string migrationScript = TestPaths.FromRepository("installer/DeskBox.Migration.iss");
         string probeIssPath = Path.Combine(probeRoot, "CleanupProbe.iss");
+        string payload = Directory.CreateDirectory(Path.Combine(probeRoot, "payload")).FullName;
+        File.WriteAllText(Path.Combine(payload, "DeskBox.exe"), "MZ");
 
         File.WriteAllText(
             probeIssPath,
@@ -318,6 +320,7 @@ public sealed partial class FullInstallerUpgradeContractTests : IDisposable
             #define MyAppExeName "DeskBox.exe"
             #define DeskBoxInstallerPeMachineHex "$8664"
             #define DeskBoxBundledRuntime 1
+            #define MyAppReleaseDir "{{payload}}"
 
             [Setup]
             AppName=DeskBoxCleanupProbe

@@ -29,7 +29,7 @@ public sealed class StudioWorkflowRegressionTests
     """;
 
     [Fact]
-    public async Task PreviewExports_RequireConsentAndKeepTheOriginalBytes()
+    public async Task PreviewExports_OpenNativelyAndKeepTheOriginalBytes()
     {
         const string manifest = """
         {"id":"user.fork-test","name":"Test","origin":"local","version":"1.0.0","schemaVersion":1,
@@ -42,12 +42,18 @@ public sealed class StudioWorkflowRegressionTests
             string path = Path.Combine(temp.FullName,"test.dbxwidget");
             await CustomWidgetPackageService.ExportSharePackageFromBundleAsync(manifest,null,null,path);
             byte[] original = await File.ReadAllBytesAsync(path);
-            await Assert.ThrowsAsync<CustomWidgetIncompatibleVersionException>(() => CustomWidgetPackageService.ReadPackageBundleAsync(path));
-            await Assert.ThrowsAsync<OperationCanceledException>(() => CustomWidgetPackageService.ReadWorkshopImportAsync(path,()=>Task.FromResult(false)));
-            var copy = await CustomWidgetPackageService.ReadWorkshopImportAsync(path,()=>Task.FromResult(true));
-            Assert.Equal("1.6.3", copy.Manifest.MinAppVersion);
-            Assert.Equal("community",copy.Manifest.Origin);
-            Assert.Equal(original,await File.ReadAllBytesAsync(path));
+            var bundle = await CustomWidgetPackageService.ReadPackageBundleAsync(path);
+            Assert.Equal("1.6.4", bundle.Manifest.MinAppVersion);
+            var imported = await CustomWidgetPackageService.ReadWorkshopImportAsync(path,
+                () => throw new InvalidOperationException("Same-version imports must not offer a downgraded copy."));
+            Assert.Equal("1.6.4", imported.Manifest.MinAppVersion);
+            Assert.Equal("community", imported.Manifest.Origin);
+            Assert.Equal(original, await File.ReadAllBytesAsync(path));
+
+            string future = Path.Combine(temp.FullName, "future.dbxwidget");
+            await CustomWidgetPackageService.ExportSharePackageFromBundleAsync(manifest.Replace("1.6.4", "9.9.9"), null, null, future);
+            await Assert.ThrowsAsync<CustomWidgetIncompatibleVersionException>(() => CustomWidgetPackageService.ReadPackageBundleAsync(future));
+            await Assert.ThrowsAsync<CustomWidgetIncompatibleVersionException>(() => CustomWidgetPackageService.ReadWorkshopImportAsync(future, () => Task.FromResult(true)));
             Assert.Null(WidgetFeatureRequirements.PreviewExportCopy(manifest.Replace("1.6.4","9.9.9")));
             Assert.Null(WidgetFeatureRequirements.PreviewExportCopy(manifest.Replace("[\"design\"]","[\"unknown\"]")));
         }
@@ -296,9 +302,13 @@ public sealed class StudioWorkflowRegressionTests
         Assert.False(CustomWidgetManifestParser.IsIncompatibleClientVersion(CustomWidgetManifestParser.Parse(old.ToJsonString()).Diagnostics));
         Assert.Equal("1.6.3",JsonNode.Parse(WidgetFeatureRequirements.Stamp(old.ToJsonString()))!["minAppVersion"]!.ToString());
         old["isCustomized"]=true;
-        Assert.True(CustomWidgetManifestParser.IsIncompatibleClientVersion(CustomWidgetManifestParser.Parse(old.ToJsonString()).Diagnostics));
+        Assert.Equal(old.ToJsonString(), WidgetFeatureRequirements.NormalizePreviewMinimum(old.ToJsonString()));
+        Assert.False(CustomWidgetManifestParser.IsIncompatibleClientVersion(CustomWidgetManifestParser.Parse(old.ToJsonString()).Diagnostics));
         old["isCustomized"]=false;
         old["name"]="Different";
+        Assert.Equal(old.ToJsonString(), WidgetFeatureRequirements.NormalizePreviewMinimum(old.ToJsonString()));
+        Assert.False(CustomWidgetManifestParser.IsIncompatibleClientVersion(CustomWidgetManifestParser.Parse(old.ToJsonString()).Diagnostics));
+        old["minAppVersion"]="9.9.9";
         Assert.True(CustomWidgetManifestParser.IsIncompatibleClientVersion(CustomWidgetManifestParser.Parse(old.ToJsonString()).Diagnostics));
     }
 
