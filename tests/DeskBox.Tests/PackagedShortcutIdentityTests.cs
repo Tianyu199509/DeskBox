@@ -25,6 +25,21 @@ public sealed class PackagedShortcutIdentityTests : IDisposable
     }
 
     [Fact]
+    public async Task GenericIconProbe_AllowsExclusiveOpenAndCleansUpAfterFailure()
+    {
+        string? probe = null;
+        await Assert.ThrowsAsync<InvalidDataException>(() => ShellIntegrationFileOps.WithGenericIconProbeAsync(path =>
+        {
+            probe = path;
+            using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
+            Assert.Equal(0, stream.Length);
+            throw new InvalidDataException("Simulated proxy failure");
+        }));
+        Assert.NotNull(probe);
+        Assert.False(File.Exists(probe));
+    }
+
+    [Fact]
     public async Task GenericDocumentForUninstalledPackageCannotBecomeACachedSuccess()
     {
         string link = WriteLink("Uninstalled.lnk", AppsFolderPidl());

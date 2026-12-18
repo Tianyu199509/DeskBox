@@ -24,21 +24,9 @@ public static partial class IconHelper
     {
         try
         {
-            // The isolated proxy requires a real item. A random unregistered
-            // extension yields the user's generic icon. No user data is written.
-            string path = Path.Combine(Path.GetTempPath(), $"DeskBox.{Guid.NewGuid():N}");
-            // Shell handlers can reopen the item without FILE_SHARE_DELETE.
-            // Close our handle before asking the out-of-process proxy to read it.
-            File.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.None).Dispose();
-            try
-            {
-                var result = await ShellThumbnailProxy.TryLoadIconAsync(path, size).ConfigureAwait(false);
-                return GenericShellIconMatcher.IsUsableReference(result.Bytes) ? result.Bytes : null;
-            }
-            finally
-            {
-                File.Delete(path);
-            }
+            var bytes = await ShellIntegrationFileOps.WithGenericIconProbeAsync(async path =>
+                (await ShellThumbnailProxy.TryLoadIconAsync(path, size).ConfigureAwait(false)).Bytes).ConfigureAwait(false);
+            return GenericShellIconMatcher.IsUsableReference(bytes) ? bytes : null;
         }
         catch (Exception ex)
         {
