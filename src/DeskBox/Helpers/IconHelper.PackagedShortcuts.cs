@@ -27,9 +27,18 @@ public static partial class IconHelper
             // The isolated proxy requires a real item. A random unregistered
             // extension yields the user's generic icon. No user data is written.
             string path = Path.Combine(Path.GetTempPath(), $"DeskBox.{Guid.NewGuid():N}");
-            using var file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite,
-                FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.DeleteOnClose);
-            return (await ShellThumbnailProxy.TryLoadIconAsync(path, size).ConfigureAwait(false)).Bytes;
+            // Shell handlers can reopen the item without FILE_SHARE_DELETE.
+            // Close our handle before asking the out-of-process proxy to read it.
+            File.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.None).Dispose();
+            try
+            {
+                var result = await ShellThumbnailProxy.TryLoadIconAsync(path, size).ConfigureAwait(false);
+                return GenericShellIconMatcher.IsUsableReference(result.Bytes) ? result.Bytes : null;
+            }
+            finally
+            {
+                File.Delete(path);
+            }
         }
         catch (Exception ex)
         {
@@ -43,15 +52,19 @@ public static partial class IconHelper
     internal static async Task<(byte[]? Bytes, IconLoadStatus Status)> RecoverPackagedShortcutIconAsync(
         string path, int size, byte[]? shellBytes, IconLoadStatus status)
     {
+        var reference = shellBytes is { Length: > 0 }
+            ? await GetGenericShellIconAsync(size).ConfigureAwait(false) : null;
+        return await ResolvePackagedShortcutIconAsync(path, size, shellBytes, status, reference).ConfigureAwait(false);
+    }
+
+    internal static async Task<(byte[]? Bytes, IconLoadStatus Status)> ResolvePackagedShortcutIconAsync(
+        string path, int size, byte[]? shellBytes, IconLoadStatus status, byte[]? genericReference)
+    {
         var original = (shellBytes, status);
-        if (shellBytes is { Length: > 0 })
+        if (shellBytes is { Length: > 0 } && genericReference is not null)
         {
-            var reference = await GetGenericShellIconAsync(size).ConfigureAwait(false);
-            if (reference is not null)
-            {
-                if (!GenericShellIconMatcher.Matches(shellBytes, reference)) return original;
-                shellBytes = null;
-            }
+            if (!GenericShellIconMatcher.Matches(shellBytes, genericReference)) return original;
+            shellBytes = null;
         }
 
         // Never replace a working icon with an empty slot when the comparison

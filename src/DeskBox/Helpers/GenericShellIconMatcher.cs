@@ -7,6 +7,9 @@ internal static class GenericShellIconMatcher
 {
     private const int PixelOffset = 14 + 124;
 
+    public static bool IsUsableReference(byte[]? bitmap) =>
+        bitmap is not null && TryReadPixels(bitmap, out _, out var pixels) && HasDetail(pixels);
+
     /// <summary>Compares proxy artwork against a same-request-size Shell reference.</summary>
     public static bool Matches(byte[] candidate, byte[] reference)
     {

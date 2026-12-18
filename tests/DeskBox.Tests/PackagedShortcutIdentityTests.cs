@@ -35,13 +35,34 @@ public sealed class PackagedShortcutIdentityTests : IDisposable
 
         var result = await IconHelper.RecoverPackagedShortcutIconAsync(
             link, 96, generic.Bytes, IconHelper.IconLoadStatus.Ready);
-        Assert.Null(result.Bytes);
         Assert.Equal(IconHelper.IconLoadStatus.RetryLater, result.Status);
+        if (result.Bytes is not null) Assert.Same(generic.Bytes, result.Bytes);
 
         var unavailable = await IconHelper.RecoverPackagedShortcutIconAsync(
             link, 48, null, IconHelper.IconLoadStatus.ProxyUnavailable);
         Assert.Null(unavailable.Bytes);
         Assert.Equal(IconHelper.IconLoadStatus.ProxyUnavailable, unavailable.Status);
+    }
+
+    [Fact]
+    public async Task OnlyConfirmedGenericArtworkIsDiscardedWhenThePackageIsMissing()
+    {
+        string link = WriteLink("Uninstalled.lnk", AppsFolderPidl());
+        var page = GenericShellIconMatcherTests.Page(96, 64, 84);
+        var confirmed = await IconHelper.ResolvePackagedShortcutIconAsync(
+            link, 96, page, IconHelper.IconLoadStatus.Ready, page.ToArray());
+        Assert.Null(confirmed.Bytes);
+        Assert.Equal(IconHelper.IconLoadStatus.RetryLater, confirmed.Status);
+
+        var uncertain = await IconHelper.ResolvePackagedShortcutIconAsync(
+            link, 96, page, IconHelper.IconLoadStatus.Ready, null);
+        Assert.Same(page, uncertain.Bytes);
+        Assert.Equal(IconHelper.IconLoadStatus.RetryLater, uncertain.Status);
+
+        var distinct = await IconHelper.ResolvePackagedShortcutIconAsync(
+            link, 96, page, IconHelper.IconLoadStatus.Ready, GenericShellIconMatcherTests.Page(96, 48, 48));
+        Assert.Same(page, distinct.Bytes);
+        Assert.Equal(IconHelper.IconLoadStatus.Ready, distinct.Status);
     }
 
     [Fact]

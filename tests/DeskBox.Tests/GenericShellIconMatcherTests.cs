@@ -45,6 +45,9 @@ public sealed class GenericShellIconMatcherTests
     public void Matches_RejectsIdenticalBlankOrInvisibleReferences()
     {
         var bmp = Bitmap(48);
+        Assert.False(GenericShellIconMatcher.IsUsableReference(null));
+        Assert.False(GenericShellIconMatcher.IsUsableReference(bmp));
+        Assert.True(GenericShellIconMatcher.IsUsableReference(Page(48, 34, 44)));
         Assert.False(GenericShellIconMatcher.Matches(bmp, bmp));
         Pixels(bmp)[0] = 0x00FFFFFF;
         Assert.False(GenericShellIconMatcher.Matches(bmp, bmp));
@@ -84,7 +87,7 @@ public sealed class GenericShellIconMatcherTests
         Assert.False(GenericShellIconMatcher.Matches(reference, reference[..^1]));
     }
 
-    private static byte[] Page(int size, int width, int height)
+    internal static byte[] Page(int size, int width, int height)
     {
         var bmp = Bitmap(size);
         var pixels = Pixels(bmp);
