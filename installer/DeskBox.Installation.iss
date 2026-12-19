@@ -1765,6 +1765,28 @@ begin
   Result := True;
 end;
 
+function OpenDeskBoxImage(Path: string; Access, Share: Cardinal; Security: THandle;
+  Disposition, Flags: Cardinal; Template: THandle): THandle;
+  external 'CreateFileW@kernel32.dll stdcall';
+
+// OPEN_EXISTING never creates or truncates the file. A running image denies
+// write access even when the process cannot be enumerated or queried.
+function TryReserveDeskBoxImage(Path: string; var Image: THandle): Boolean;
+var
+  ErrorCode: Integer;
+begin
+  // GENERIC_WRITE | DELETE, share read/write/delete, OPEN_EXISTING.
+  Image := OpenDeskBoxImage(Path, $40010000, 7, 0, 3, 0, 0);
+  Result := Image <> THandle(-1);
+  if Result then
+    Exit;
+  ErrorCode := DLLGetLastError;
+  Image := 0;
+  Result := (ErrorCode = 2) or (ErrorCode = 3);
+  if not Result then
+    Log(Format('DeskBox image unavailable: Win32=%d Path=%s', [ErrorCode, Path]));
+end;
+
 function StopDeskBoxProcessesAtPath(InstallPath: string): Boolean;
 var
   Pids: TDeskBoxPidBuffer;

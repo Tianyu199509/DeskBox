@@ -378,7 +378,7 @@ public sealed class InstallerUninstallContractTests
         const string nativeSource =
             "Source: \"{#MyAppReleaseDir}\\deskbox_native.dll\"; DestDir: \"{app}\"; Flags: ignoreversion";
         const string nativeExclusions =
-            "Excludes: \"DeskBox.Updater.*,DeskBox.ThumbnailProxy.exe,deskbox_native.dll,*.pdb,.mimosa\\*,*\\.mimosa\\*\"";
+            "Excludes: \"DeskBox.exe,DeskBox.Updater.*,DeskBox.ThumbnailProxy.exe,deskbox_native.dll,*.pdb,.mimosa\\*,*\\.mimosa\\*\"";
 
         Assert.Contains("-p:DeskBoxRustNative=true", retailPublish, StringComparison.Ordinal);
         Assert.Contains(nativeExclusions, x64, StringComparison.Ordinal);
@@ -754,6 +754,8 @@ public sealed class InstallerUninstallContractTests
         foreach (string lang in InstallerLanguages)
         {
             Assert.Contains(lang + ".UpdateManualRepair=", messages, StringComparison.Ordinal);
+            Assert.Contains("MCP", Assert.Single(messages.Split('\n').Where(value =>
+                value.StartsWith(lang + ".UpdateImageBusy=", StringComparison.Ordinal))));
             string line = Assert.Single(messages.Split('\n').Where(value =>
                 value.StartsWith(lang + ".UpdateArm64Required=", StringComparison.Ordinal)));
             Assert.Contains("ARM64", line);
@@ -769,6 +771,77 @@ public sealed class InstallerUninstallContractTests
         Assert.Contains("not IsX64Compatible", install);
         Assert.True(install.IndexOf("not IsX64Compatible", StringComparison.Ordinal) <
                     install.IndexOf("if IsDeskBoxUpdateRun then", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void DirectInstaller_ImageGuard_BlocksReconnectionAndSkippedExeBeforePayload()
+    {
+        string? compiler = TryFindInnoSetupCompiler();
+        if (compiler is null)
+            return;
+
+        string root = Directory.CreateTempSubdirectory("DeskBox-ImageGuard-").FullName;
+        try
+        {
+            string installer = Path.Combine(FindRepositoryRoot(), "installer");
+            string payload = Directory.CreateDirectory(Path.Combine(root, "payload")).FullName;
+            string target = Directory.CreateDirectory(Path.Combine(root, "target")).FullName;
+            string image = Path.Combine(target, "DeskBox.exe");
+            string marker = Path.Combine(target, "Assets", "other.txt");
+            File.WriteAllText(image, "old");
+            File.WriteAllText(Path.Combine(payload, "DeskBox.exe"), "new");
+            Directory.CreateDirectory(Path.Combine(payload, "Assets"));
+            File.WriteAllText(Path.Combine(payload, "Assets", "other.txt"), "payload");
+            string script = Path.Combine(root, "guard.iss");
+            File.WriteAllText(script, $$"""
+                #define MyAppReleaseDir "{{payload}}"
+                #define MyAppExeName "DeskBox.exe"
+                #define DeskBoxInstallerPeMachineHex "$8664"
+                [Setup]
+                AppName=DeskBoxImageGuardProbe
+                AppVersion=1
+                DefaultDirName={{target}}
+                UsePreviousAppDir=no
+                Uninstallable=no
+                PrivilegesRequired=lowest
+                CloseApplications=no
+                OutputDir={{root}}
+                OutputBaseFilename=probe
+                [CustomMessages]
+                UpdateImageBusy=Cannot replace image
+                [Files]
+                Source: "{{payload}}\DeskBox.exe"; DestDir: "{app}"; Flags: ignoreversion; BeforeInstall: ReleaseDeskBoxImage; Check: CopyImage
+                Source: "{{payload}}\*"; DestDir: "{code:VerifiedDeskBoxDir}"; Excludes: "DeskBox.exe"; Flags: ignoreversion recursesubdirs createallsubdirs
+                #include "{{installer}}\DeskBox.Installation.iss"
+                #include "{{installer}}\DeskBox.ImageGuard.iss"
+                [Code]
+                function CopyImage: Boolean;
+                begin
+                  Result := not FileExists('{{root}}\skip');
+                end;
+                """, System.Text.Encoding.UTF8);
+            RunProcessOrThrow(compiler, ["/Q", script]);
+            string probe = Path.Combine(root, "probe.exe");
+            string[] args = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"];
+            using (File.Open(image, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                Assert.NotEqual(0, RunProcess(probe, args).ExitCode);
+                Assert.False(File.Exists(marker));
+            }
+            Assert.Equal("old", File.ReadAllText(image));
+            File.WriteAllText(Path.Combine(root, "skip"), "");
+            string skipLog = Path.Combine(root, "skip.log");
+            Assert.True(RunProcess(probe, [.. args, $"/LOG={skipLog}"]).ExitCode != 0, File.ReadAllText(skipLog));
+            Assert.False(File.Exists(marker));
+            File.Delete(Path.Combine(root, "skip"));
+            RunProcessOrThrow(probe, args);
+            Assert.Equal("new", File.ReadAllText(image));
+            Assert.Equal("payload", File.ReadAllText(marker));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     [Fact]
@@ -969,6 +1042,7 @@ public sealed class InstallerUninstallContractTests
                 function InitializeSetup: Boolean;
                 var
                   SelfExePath: string;
+                  Image: THandle;
                 begin
                   Log('PROBE:BRACE=' + NormalizeDirPath('C:\Portable\{LiteralBrace}\DeskBox\'));
                   Log('PROBE:UNQUOTE_SPACE=' + UnquoteExecutablePath('C:\Program Files\DeskBox\DeskBox.exe'));
@@ -995,6 +1069,12 @@ public sealed class InstallerUninstallContractTests
                   LogBool('TASK_UNRELATED', IsInstallStartupTaskName('Other Startup Task'));
                   LogBool('WIN32_SELF_PATH', TryQueryProcessExecutablePath(GetCurrentProcessId, SelfExePath) and FileExists(SelfExePath));
                   LogBool('WIN32_SELF_ACTIVE', IsProcessStillActive(GetCurrentProcessId));
+                  LogBool('IMAGE_RUNNING', not TryReserveDeskBoxImage(SelfExePath, Image));
+                  LogBool('IMAGE_MISSING', TryReserveDeskBoxImage('{{tempRoot}}\Missing.exe', Image) and (Image = 0));
+                  SaveStringToFile('{{tempRoot}}\Idle.exe', 'stub', False);
+                  LogBool('IMAGE_IDLE', TryReserveDeskBoxImage('{{tempRoot}}\Idle.exe', Image) and (Image <> 0));
+                  CloseHandle(Image);
+                  LogBool('IMAGE_RELEASED', DeleteFile('{{tempRoot}}\Idle.exe'));
                   try
                     RegWriteStringValue(HKEY_CURRENT_USER, '{{storeProbeRegBase}}\Installed\AppModel\Repository\Packages\D1FC332A.DeskBoxWidgets_1.6.0.0_x64__abc', '', '');
                     RegWriteStringValue(HKEY_CURRENT_USER, '{{storeProbeRegBase}}\NotInstalled\AppModel\Repository\Packages\OtherVendor.OtherApp_1.0.0.0_x64__xyz', '', '');
@@ -1079,6 +1159,10 @@ public sealed class InstallerUninstallContractTests
             Assert.Contains("PROBE:TASK_UNRELATED=0", log, StringComparison.Ordinal);
             Assert.Contains("PROBE:WIN32_SELF_PATH=1", log, StringComparison.Ordinal);
             Assert.Contains("PROBE:WIN32_SELF_ACTIVE=1", log, StringComparison.Ordinal);
+            foreach (string state in new[] { "RUNNING", "MISSING", "IDLE", "RELEASED" })
+            {
+                Assert.Contains($"PROBE:IMAGE_{state}=1", log, StringComparison.Ordinal);
+            }
             Assert.Contains("PROBE:STORE_INSTALLED=1", log, StringComparison.Ordinal);
             Assert.Contains("PROBE:STORE_NOT_INSTALLED=0", log, StringComparison.Ordinal);
             Assert.Contains("PROBE:STORE_FRESH_PROFILE=0", log, StringComparison.Ordinal);
@@ -1124,6 +1208,14 @@ public sealed class InstallerUninstallContractTests
 
     private static void RunProcessOrThrow(string fileName, IReadOnlyList<string> arguments)
     {
+        var (exitCode, stdout, stderr) = RunProcess(fileName, arguments);
+        Assert.True(
+            exitCode == 0,
+            $"Command failed with exit code {exitCode}: {fileName}{Environment.NewLine}{stdout}{Environment.NewLine}{stderr}");
+    }
+
+    private static (int ExitCode, string Stdout, string Stderr) RunProcess(string fileName, IReadOnlyList<string> arguments)
+    {
         var psi = new System.Diagnostics.ProcessStartInfo
         {
             FileName = fileName,
@@ -1142,9 +1234,7 @@ public sealed class InstallerUninstallContractTests
         string stdout = process.StandardOutput.ReadToEnd();
         string stderr = process.StandardError.ReadToEnd();
         Assert.True(process.WaitForExit(30000), $"Process timed out: {fileName}");
-        Assert.True(
-            process.ExitCode == 0,
-            $"Command failed with exit code {process.ExitCode}: {fileName}{Environment.NewLine}{stdout}{Environment.NewLine}{stderr}");
+        return (process.ExitCode, stdout, stderr);
     }
 
     private static string ReadRepositoryFile(string relativePath)

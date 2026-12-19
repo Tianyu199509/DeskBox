@@ -505,7 +505,7 @@ public class IconHelperTests
         string source = File.ReadAllText(TestPaths.FromRepository(
             "src/DeskBox/Helpers/IconHelper.cs"));
         int start = source.IndexOf(
-            "private static async Task<BitmapImage?> CreateMediaThumbnailAsync(",
+            "private static async Task<ThumbnailResult> CreateMediaThumbnailAsync(",
             StringComparison.Ordinal);
         int end = source.IndexOf(
             "private static async Task<BitmapImage?> CreateShellThumbnailAsync(",

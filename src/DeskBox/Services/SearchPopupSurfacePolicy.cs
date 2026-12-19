@@ -89,6 +89,7 @@ internal static class SearchPopupSurfacePolicy
     public const int RecommendationHorizontalPaddingLogical = 24;
     public const int RecommendationTileMinWidthLogical = 98;
     public const int RecommendationColumnSpacingLogical = 6;
+    private const int MaxRecommendationRows = 3;
     public const int RecommendationRowStrideLogical = 98;
     public const int RecommendationVerticalPaddingLogical = 18;
     public const int MaxPopupHeightLogicalCap = 540;
@@ -135,6 +136,9 @@ internal static class SearchPopupSurfacePolicy
         (!detailsPaneVisible ||
          (double.IsFinite(popupWidthLogical) &&
           popupWidthLogical >= FullTableColumnsWithDetailsMinWidthLogical));
+
+    public static int LoadingRecommendationCount(int popupWidthLogical) =>
+        EstimateRecommendationColumns(popupWidthLogical) * MaxRecommendationRows;
 
     public static int EstimateRecommendationColumns(int popupWidthLogical)
     {
@@ -250,7 +254,7 @@ internal static class SearchPopupSurfacePolicy
                     int rows = Math.Clamp(
                         (state.RecommendationEntryCount + cols - 1) / cols,
                         1,
-                        3);
+                        MaxRecommendationRows);
                     height += RecommendationVerticalPaddingLogical + (rows * RecommendationRowStrideLogical);
                 }
                 else if (state.ShowAllHiddenRecommendationsHint)

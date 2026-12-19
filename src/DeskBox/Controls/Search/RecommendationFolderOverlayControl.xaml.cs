@@ -45,6 +45,7 @@ public sealed partial class RecommendationFolderOverlayControl : UserControl
     private SearchPopupViewModel _viewModel = null!;
     private LocalizationService _localizationService = null!;
     private ISearchRecommendationOverlayHost? _host;
+    private readonly RecommendationIconSlots _realizedIcons = new();
 
     private int _overlayAnimationGeneration;
     private bool _isOverlayClosing;
@@ -129,14 +130,17 @@ public sealed partial class RecommendationFolderOverlayControl : UserControl
 
     internal void SuspendDragForExternalHandoff() => SuspendOverlayDragForExternalHandoff();
 
-    internal void RefreshIcons()
+    internal void RefreshIcons(IReadOnlySet<SearchResultItem>? changedItems = null)
     {
-        RefreshOverlayRepeaterIcons(FolderAppsRepeater);
-        RefreshOverlayRepeaterIcons(HiddenAppsRepeater);
+        if (changedItems is null || IsAnyOverlayOpen)
+        {
+            _realizedIcons.Refresh(changedItems);
+        }
     }
 
     internal void ClearRealizedVisuals()
     {
+        _realizedIcons.ClearAll();
         ClearOverlayRepeaterVisuals(FolderAppsRepeater);
         ClearOverlayRepeaterVisuals(HiddenAppsRepeater);
     }
@@ -186,11 +190,6 @@ public sealed partial class RecommendationFolderOverlayControl : UserControl
                 }
 
                 card.Opacity = 1;
-                if (SearchRecommendationLayoutEngine.FindDescendant<Image>(card) is { } iconImage)
-                {
-                    iconImage.Source = null;
-                }
-
                 card.DataContext = null;
             }
         }
@@ -218,12 +217,7 @@ public sealed partial class RecommendationFolderOverlayControl : UserControl
             grid.Background = SearchRecommendationLayoutEngine.TransparentCardBrush;
         }
 
-        if (SearchRecommendationLayoutEngine.FindDescendant<Image>(card) is { } overlayImage)
-        {
-            ImageSource? resolvedIcon = resolvedItem?.Icon;
-            overlayImage.Source = resolvedIcon;
-        }
-
+        _realizedIcons.Prepare(card, resolvedItem);
         ArmCardImplicitOffsetAnimation(card);
     }
 
@@ -246,30 +240,8 @@ public sealed partial class RecommendationFolderOverlayControl : UserControl
         }
 
         card.Opacity = 1;
-        if (SearchRecommendationLayoutEngine.FindDescendant<Image>(card) is { } overlayImage)
-        {
-            overlayImage.Source = null;
-        }
-
+        _realizedIcons.Clear(card);
         card.DataContext = null;
-    }
-
-    private static void RefreshOverlayRepeaterIcons(ItemsRepeater repeater)
-    {
-        int childCount = VisualTreeHelper.GetChildrenCount(repeater);
-        for (int i = 0; i < childCount; i++)
-        {
-            if (VisualTreeHelper.GetChild(repeater, i) is FrameworkElement card &&
-                card.DataContext is SearchResultItem entryItem &&
-                SearchRecommendationLayoutEngine.FindDescendant<Image>(card) is { } overlayImage)
-            {
-                ImageSource? resolvedIcon = entryItem.Icon;
-                if (!ReferenceEquals(overlayImage.Source, resolvedIcon))
-                {
-                    overlayImage.Source = resolvedIcon;
-                }
-            }
-        }
     }
 
     private void RecommendationOverlaysLayer_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -339,7 +311,7 @@ public sealed partial class RecommendationFolderOverlayControl : UserControl
         RecommendationOverlaysLayer.Visibility = Visibility.Visible;
         _host?.UpdatePopupDynamicBounds();
         FolderOverlayScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
-        RefreshOverlayRepeaterIcons(FolderAppsRepeater);
+        RefreshIcons();
         AnimateRecommendationOverlayOpen(FolderOverlayScrim, FolderOverlayCard);
 
         if (startRename)
@@ -366,7 +338,7 @@ public sealed partial class RecommendationFolderOverlayControl : UserControl
         RecommendationOverlaysLayer.Visibility = Visibility.Visible;
         _host?.UpdatePopupDynamicBounds();
         HiddenOverlayScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
-        RefreshOverlayRepeaterIcons(HiddenAppsRepeater);
+        RefreshIcons();
         AnimateRecommendationOverlayOpen(HiddenAppsOverlayScrim, HiddenAppsOverlayCard);
     }
 
@@ -550,7 +522,7 @@ public sealed partial class RecommendationFolderOverlayControl : UserControl
             _folderOverlayItems.Add(member);
         }
 
-        RefreshOverlayRepeaterIcons(FolderAppsRepeater);
+        RefreshIcons();
     }
 
     private void BeginFolderTitleEdit()

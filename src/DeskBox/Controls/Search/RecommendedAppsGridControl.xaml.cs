@@ -29,7 +29,7 @@ internal interface ISearchRecommendationGridHost
     void OpenFolderOverlay(RecommendedGridEntry folderEntry, bool startRename = false);
     void CloseOverlays(bool immediate = false);
     void CancelOverlayDrag();
-    void RefreshOverlayIcons();
+    void RefreshOverlayIcons(IReadOnlySet<SearchResultItem>? changedItems);
     void UpdateRecommendationHeaderState();
     void SyncEditModeChrome(bool isEditMode, int multiSelectedCount);
     void TryPreviewSelectedItem();
@@ -42,8 +42,113 @@ internal interface ISearchRecommendationGridHost
     void QueueRunItemAsAdministrator(SearchResultItem item);
 }
 
+// Only realized cards own slots. Resolve template parts at preparation, never on
+// icon progress. A member may appear in both a folder preview and its overlay.
+internal sealed class RecommendationIconSlots
+{
+    private readonly Dictionary<FrameworkElement, (object Owner, List<Slot> Slots)> _cards =
+        new(ReferenceEqualityComparer.Instance);
+
+    private readonly record struct Slot(SearchResultItem Item, Image Image, FontIcon? Placeholder)
+    {
+        internal void Update(bool clear = false)
+        {
+            ImageSource? source = clear ? null : Item.Icon;
+            if (!ReferenceEquals(Image.Source, source))
+            {
+                Image.Source = source;
+            }
+
+            // Miniatures have no individual fallback; the folder plate stays visible.
+            FrameworkElement visual = Placeholder is null ? Image : Placeholder;
+            Visibility visibility = GetSlotVisibility(Placeholder is not null, source is not null, clear);
+            if (visual.Visibility != visibility)
+            {
+                visual.Visibility = visibility;
+            }
+        }
+    }
+
+    internal static Visibility GetSlotVisibility(bool isPlaceholder, bool hasIcon, bool clear) =>
+        !clear && (isPlaceholder ? !hasIcon : hasIcon) ? Visibility.Visible : Visibility.Collapsed;
+
+    internal static SearchResultItem? GetSlotItem(object? owner, int index) => owner switch
+    {
+        RecommendedGridEntry { IsFolder: true } folder when
+            index is >= 0 and < 4 && index < folder.FolderItems.Count => folder.FolderItems[index],
+        RecommendedGridEntry { IsFolder: false } app when index == 0 => app.AppItem,
+        SearchResultItem overlayItem when index == 0 => overlayItem,
+        _ => null
+    };
+
+    internal void Prepare(FrameworkElement card, object? owner)
+    {
+        Clear(card);
+        if (owner is null)
+        {
+            return;
+        }
+
+        static T? Part<T>(FrameworkElement root, string name) where T : FrameworkElement =>
+            root.FindName(name) as T ?? SearchRecommendationLayoutEngine.FindVisualChild<T>(root, name);
+
+        bool isFolder = owner is RecommendedGridEntry { IsFolder: true };
+        var slots = new List<Slot>(isFolder ? 4 : 1);
+        for (int i = 0; GetSlotItem(owner, i) is { } item; i++)
+        {
+            string name = isFolder ? $"FolderMiniIcon{i}" : "SingleAppIcon";
+            if (Part<Image>(card, name) is { } image)
+            {
+                var slot = new Slot(item, image, isFolder ? null : Part<FontIcon>(card, "AppIconPlaceholder"));
+                slot.Update();
+                slots.Add(slot);
+            }
+        }
+        _cards[card] = (owner, slots);
+    }
+
+    internal void Refresh(IReadOnlySet<SearchResultItem>? changedItems = null)
+    {
+        foreach (var (card, binding) in _cards)
+        {
+            foreach (Slot slot in binding.Slots)
+            {
+                if ((changedItems is null || changedItems.Contains(slot.Item)) &&
+                    ReferenceEquals(card.DataContext, binding.Owner))
+                {
+                    slot.Update();
+                }
+            }
+        }
+    }
+
+    internal void Clear(FrameworkElement card)
+    {
+        if (_cards.Remove(card, out var binding))
+        {
+            foreach (Slot slot in binding.Slots)
+            {
+                slot.Update(clear: true);
+            }
+        }
+    }
+
+    internal void ClearAll()
+    {
+        foreach (var binding in _cards.Values)
+        {
+            foreach (Slot slot in binding.Slots)
+            {
+                slot.Update(clear: true);
+            }
+        }
+        _cards.Clear();
+    }
+}
+
 public sealed partial class RecommendedAppsGridControl : UserControl
 {
+    private readonly RecommendationIconSlots _realizedIcons = new();
     private SearchPopupViewModel _viewModel = null!;
     private SettingsService _settingsService = null!;
     private LocalizationService _localizationService = null!;
@@ -127,7 +232,7 @@ public sealed partial class RecommendedAppsGridControl : UserControl
     internal int MultiSelectedCount => _recMultiSelectedKeys.Count;
     internal bool HasActiveInteraction => _recIsDragging || _isRecRubberBanding;
     internal bool IsAppsPanelVisible => RecommendedAppsPanel.Visibility == Visibility.Visible;
-    internal bool IsSkeletonVisible => AppsSkeletonPanel.Visibility == Visibility.Visible;
+    internal bool IsWaitingForRecommendations => _skeletonDelayCancellation is not null;
     internal bool IsAllHiddenHintVisible => AllRecommendedHiddenHintPanel.Visibility == Visibility.Visible;
 
     internal void BindItemsSource()
@@ -254,6 +359,9 @@ public sealed partial class RecommendedAppsGridControl : UserControl
 
     internal void RefreshIcons() => RefreshRecommendedAppIcons();
 
+    internal void RefreshIcons(IReadOnlyList<SearchResultItem> changedItems) =>
+        RefreshRecommendedAppIcons(new HashSet<SearchResultItem>(changedItems, ReferenceEqualityComparer.Instance));
+
     internal void RefreshEditVisuals() => RefreshAllRecommendedCardEditVisuals();
 
     internal void AnimateEntrance() => AnimateAppIconsEntrance();
@@ -274,6 +382,7 @@ public sealed partial class RecommendedAppsGridControl : UserControl
 
     internal void ClearRealizedVisuals()
     {
+        _realizedIcons.ClearAll();
         int appChildCount = VisualTreeHelper.GetChildrenCount(RecommendedAppsRepeater);
         for (int i = 0; i < appChildCount; i++)
         {
@@ -376,19 +485,6 @@ public sealed partial class RecommendedAppsGridControl : UserControl
             quickHideButton.Opacity = 1;
         }
 
-        if (SearchRecommendationLayoutEngine.FindVisualChild<Image>(card, "SingleAppIcon") is { } singleImage)
-        {
-            singleImage.Source = null;
-        }
-
-        for (int slot = 0; slot < 4; slot++)
-        {
-            if (SearchRecommendationLayoutEngine.FindVisualChild<Image>(card, $"FolderMiniIcon{slot}") is { } miniImage)
-            {
-                miniImage.Source = null;
-            }
-        }
-
         card.DataContext = null;
     }
 
@@ -458,21 +554,7 @@ public sealed partial class RecommendedAppsGridControl : UserControl
             folderPreviewPlate.Visibility = entry?.FolderPreviewVisibility ?? Visibility.Collapsed;
         }
 
-        // Always assign image.Source (even when Icon is null) so recycled
-        // containers never flash a previous app's icon while async icons load.
-        if (SearchRecommendationLayoutEngine.FindVisualChild<Image>(card, "SingleAppIcon") is { } image)
-        {
-            if (entry is { IsFolder: false, AppItem: { } item })
-            {
-                image.Source = item.Icon;
-            }
-            else
-            {
-                image.Source = null;
-            }
-        }
-
-        PopulateFolderPreviewIcons(card, entry);
+        _realizedIcons.Prepare(card, entry);
         ApplyRecommendedCardEditVisuals(card, entry);
     }
 
@@ -514,58 +596,14 @@ public sealed partial class RecommendedAppsGridControl : UserControl
                 System.Numerics.Vector3.Zero);
         }
 
+        _realizedIcons.Clear(card);
         ClearRecommendedCardVisuals(card);
     }
 
-    private static void PopulateFolderPreviewIcons(FrameworkElement card, RecommendedGridEntry? entry)
+    private void RefreshRecommendedAppIcons(IReadOnlySet<SearchResultItem>? changedItems = null)
     {
-        for (int slot = 0; slot < 4; slot++)
-        {
-            if (SearchRecommendationLayoutEngine.FindVisualChild<Image>(card, $"FolderMiniIcon{slot}") is not { } miniImage)
-            {
-                continue;
-            }
-
-            if (entry is { IsFolder: true } && slot < entry.FolderItems.Count)
-            {
-                ImageSource? memberIcon = entry.FolderItems[slot].Icon;
-                miniImage.Source = memberIcon;
-                miniImage.Visibility = memberIcon is not null ? Visibility.Visible : Visibility.Collapsed;
-            }
-            else
-            {
-                miniImage.Source = null;
-                miniImage.Visibility = Visibility.Collapsed;
-            }
-        }
-    }
-
-    private void RefreshRecommendedAppIcons()
-    {
-        int childCount = VisualTreeHelper.GetChildrenCount(RecommendedAppsRepeater);
-        for (int i = 0; i < childCount; i++)
-        {
-            if (VisualTreeHelper.GetChild(RecommendedAppsRepeater, i) is not FrameworkElement card ||
-                card.DataContext is not RecommendedGridEntry entry)
-            {
-                continue;
-            }
-
-            if (!entry.IsFolder && entry.AppItem is { } item)
-            {
-                var image = SearchRecommendationLayoutEngine.FindVisualChild<Image>(card, "SingleAppIcon");
-                if (image is not null && !ReferenceEquals(image.Source, item.Icon))
-                {
-                    image.Source = item.Icon;
-                }
-            }
-            else if (entry.IsFolder)
-            {
-                PopulateFolderPreviewIcons(card, entry);
-            }
-        }
-
-        _host?.RefreshOverlayIcons();
+        _realizedIcons.Refresh(changedItems);
+        _host?.RefreshOverlayIcons(changedItems);
     }
 
     private void SetRecommendationEditMode(bool enabled)
@@ -964,19 +1002,23 @@ public sealed partial class RecommendedAppsGridControl : UserControl
             return;
         }
 
-        if (!cancellationToken.IsCancellationRequested && (_host?.IsPopupVisible == true))
+        DispatcherQueue.TryEnqueue(() =>
         {
-            DispatcherQueue.TryEnqueue(ShowAppsSkeleton);
-        }
+            // The first cards can be published between the delay and this UI turn.
+            if (!cancellationToken.IsCancellationRequested && !_viewModel.HasRecommendedEntries &&
+                !_viewModel.HasHiddenRecommendations && _host is { IsPopupVisible: true, IsWindowClosed: false })
+            {
+                ShowAppsSkeleton();
+            }
+        });
     }
 
     private void ShowAppsSkeleton()
     {
         // Populate skeleton items to match the grid layout.
-        int count = Math.Max(8, _viewModel.CurrentResults.Count);
+        int count = SearchPopupSurfacePolicy.LoadingRecommendationCount((int)ActualWidth);
         AppsSkeletonRepeater.ItemsSource = Enumerable.Range(0, count).Select(_ => new object()).ToList();
         AppsSkeletonPanel.Visibility = Visibility.Visible;
-        RecommendedAppsPanel.Visibility = Visibility.Collapsed;
 
         var visual = ElementCompositionPreview.GetElementVisual(AppsSkeletonPanel);
         visual.StopAnimation("Opacity");

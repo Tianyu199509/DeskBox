@@ -171,6 +171,9 @@
                                                 <Grid x:Name="SingleIconHost"
                                                       Visibility="{x:Bind SingleIconVisibility, Mode=OneTime}"
                                                       Width="40" Height="40" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                    <FontIcon x:Name="AppIconPlaceholder" Glyph="&#xE71D;" FontSize="26"
+                                                              Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                              AutomationProperties.AccessibilityView="Raw" IsHitTestVisible="False"/>
                                                     <Image x:Name="SingleAppIcon" Width="36" Height="36"
                                                            Stretch="Uniform"/>
                                                 </Grid>
@@ -190,10 +193,10 @@
                                                             <ColumnDefinition Width="*"/>
                                                             <ColumnDefinition Width="*"/>
                                                         </Grid.ColumnDefinitions>
-                                                        <Image x:Name="FolderMiniIcon0" Grid.Row="0" Grid.Column="0" Width="15" Height="15" Stretch="Uniform"/>
-                                                        <Image x:Name="FolderMiniIcon1" Grid.Row="0" Grid.Column="1" Width="15" Height="15" Stretch="Uniform"/>
-                                                        <Image x:Name="FolderMiniIcon2" Grid.Row="1" Grid.Column="0" Width="15" Height="15" Stretch="Uniform"/>
-                                                        <Image x:Name="FolderMiniIcon3" Grid.Row="1" Grid.Column="1" Width="15" Height="15" Stretch="Uniform"/>
+                                                        <Image x:Name="FolderMiniIcon0" Grid.Row="0" Grid.Column="0" Width="15" Height="15" Stretch="Uniform" Visibility="Collapsed"/>
+                                                        <Image x:Name="FolderMiniIcon1" Grid.Row="0" Grid.Column="1" Width="15" Height="15" Stretch="Uniform" Visibility="Collapsed"/>
+                                                        <Image x:Name="FolderMiniIcon2" Grid.Row="1" Grid.Column="0" Width="15" Height="15" Stretch="Uniform" Visibility="Collapsed"/>
+                                                        <Image x:Name="FolderMiniIcon3" Grid.Row="1" Grid.Column="1" Width="15" Height="15" Stretch="Uniform" Visibility="Collapsed"/>
                                                     </Grid>
                                                 </Border>
                                             </Grid>

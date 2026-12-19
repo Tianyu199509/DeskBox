@@ -34,9 +34,7 @@ public static partial class IconHelper
             return false;
         }
 
-        if (IsPerFileIconExtension(extension) ||
-            ShortcutHelper.IsShortcutPath(path) ||
-            ShortcutHelper.IsInternetShortcutPath(path))
+        if (RequiresInstanceIcon(path))
         {
             return false;
         }
@@ -90,9 +88,9 @@ public static partial class IconHelper
                     $"{prefix}:{normalizedCacheScope}|{path}:{stamp.FileSize:x}:{stamp.LastWriteTimeUtcTicks:x}:decode={thumbDecodeWidth}";
                 lock (s_thumbLock)
                 {
-                    if (s_thumbCache.TryGetValue(thumbKey, out Task<BitmapImage?>? thumbTask) &&
+                    if (s_thumbCache.TryGetValue(thumbKey, out var thumbTask) &&
                         thumbTask.IsCompletedSuccessfully &&
-                        thumbTask.Result is { } cachedThumb)
+                        thumbTask.Result.Image is { } cachedThumb)
                     {
                         TouchThumbnailLruLocked(thumbKey);
                         s_thumbLastAccess[thumbKey] = Stopwatch.GetTimestamp();
@@ -281,7 +279,7 @@ public static partial class IconHelper
                 bool inspected = false;
                 for (LinkedListNode<string>? node = s_thumbLru.Last; node is not null; node = node.Previous)
                 {
-                    if (!s_thumbCache.TryGetValue(node.Value, out Task<BitmapImage?>? task))
+                    if (!s_thumbCache.TryGetValue(node.Value, out var task))
                     {
                         continue;
                     }

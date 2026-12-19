@@ -15,6 +15,24 @@ internal readonly record struct OfficialPackageSignatureCheckResult(
 /// </summary>
 internal static class ShellIntegrationFileOps
 {
+    internal static async Task<byte[]?> WithGenericIconProbeAsync(Func<string, Task<byte[]?>> readIcon)
+    {
+        // Use an unregistered extension and close the file before the proxy
+        // opens it. Shell handlers need not share delete access.
+        string path = Path.Combine(Path.GetTempPath(), $"DeskBox.{Guid.NewGuid():N}");
+        File.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.None).Dispose();
+        try
+        {
+            return await readIcon(path).ConfigureAwait(false);
+        }
+        finally
+        {
+            try { File.Delete(path); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
     internal static void WriteJsonFileAtomically(string destinationFilePath, ReadOnlySpan<byte> utf8Bytes)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(destinationFilePath);

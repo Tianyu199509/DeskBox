@@ -1,4 +1,18 @@
 ﻿; Automatic upgrade failure guidance.
+english.UpdateImageBusy=Setup cannot replace DeskBox.exe. Close DeskBox and its settings. If you use DeskBox MCP, disconnect it in your AI client or close the client, then retry.
+chinesesimplified.UpdateImageBusy=无法替换 DeskBox.exe。请退出 DeskBox 并关闭设置窗口。若使用了 DeskBox MCP，请在 AI 客户端中断开连接或退出客户端，然后重试。
+chinesetraditional.UpdateImageBusy=無法取代 DeskBox.exe。請結束 DeskBox 並關閉設定視窗。若使用 DeskBox MCP，請在 AI 用戶端中斷連線或結束用戶端，然後重試。
+japanese.UpdateImageBusy=DeskBox.exe を置き換えられません。DeskBox と設定画面を閉じてください。DeskBox MCP を使用している場合は、AI クライアントで接続を切るかクライアントを終了してから再試行してください。
+german.UpdateImageBusy=DeskBox.exe kann nicht ersetzt werden. Schließen Sie DeskBox und die Einstellungen. Wenn Sie DeskBox MCP verwenden, trennen Sie die Verbindung im KI-Client oder schließen Sie ihn. Versuchen Sie es dann erneut.
+brazilianportuguese.UpdateImageBusy=Não foi possível substituir DeskBox.exe. Feche o DeskBox e as configurações. Se usar o DeskBox MCP, desconecte-o no cliente de IA ou feche o cliente e tente novamente.
+hindi.UpdateImageBusy=DeskBox.exe को बदला नहीं जा सका। DeskBox और इसकी सेटिंग बंद करें। यदि आप DeskBox MCP का उपयोग करते हैं, तो AI क्लाइंट में इसका कनेक्शन काटें या क्लाइंट बंद करें और फिर प्रयास करें।
+spanish.UpdateImageBusy=No se puede reemplazar DeskBox.exe. Cierra DeskBox y su configuración. Si usas DeskBox MCP, desconéctalo en el cliente de IA o cierra el cliente y vuelve a intentarlo.
+french.UpdateImageBusy=Impossible de remplacer DeskBox.exe. Fermez DeskBox et ses paramètres. Si vous utilisez DeskBox MCP, déconnectez-le dans le client IA ou fermez le client, puis réessayez.
+arabic.UpdateImageBusy=تعذر استبدال DeskBox.exe. أغلق DeskBox وإعداداته. إذا كنت تستخدم DeskBox MCP، فاقطع اتصاله من عميل الذكاء الاصطناعي أو أغلق العميل، ثم أعد المحاولة.
+bengali.UpdateImageBusy=DeskBox.exe প্রতিস্থাপন করা যায়নি। DeskBox এবং এর সেটিংস বন্ধ করুন। DeskBox MCP ব্যবহার করলে AI ক্লায়েন্ট থেকে সংযোগ বিচ্ছিন্ন করুন বা ক্লায়েন্ট বন্ধ করে আবার চেষ্টা করুন।
+russian.UpdateImageBusy=Не удаётся заменить DeskBox.exe. Закройте DeskBox и окно настроек. Если вы используете DeskBox MCP, отключите его в ИИ-клиенте или закройте клиент и повторите попытку.
+korean.UpdateImageBusy=DeskBox.exe를 교체할 수 없습니다. DeskBox와 설정 창을 닫으세요. DeskBox MCP를 사용 중이면 AI 클라이언트에서 연결을 끊거나 클라이언트를 종료한 후 다시 시도하세요.
+turkish.UpdateImageBusy=DeskBox.exe değiştirilemiyor. DeskBox ve ayarlarını kapatın. DeskBox MCP kullanıyorsanız yapay zekâ istemcisinde bağlantıyı kesin veya istemciyi kapatıp tekrar deneyin.
 english.UpdateArm64Required=Your installed DeskBox needs the ARM64 package. Download %1 and run it in the original folder. Open the official download page?
 english.UpdateManualRepair=The existing installation could not be updated safely. Reopen DeskBox and download the latest installer for the same architecture, installation scope and folder.
 chinesesimplified.UpdateArm64Required=当前设备或已安装的 DeskBox 需要 ARM64 版。请下载 %1 并在原目录覆盖安装。是否打开官网下载页？

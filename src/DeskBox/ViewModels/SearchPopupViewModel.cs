@@ -23,8 +23,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
     private CancellationTokenSource? _recommendationCts;
     private long _recommendationGeneration;
     private readonly object _metadataTaskGate = new();
-    private readonly Dictionary<SearchResultItem, Task> _metadataTasks =
-        new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<(SearchResultItem Item, bool Stats, CancellationToken Token), Task> _metadataTasks = [];
     private long _searchGeneration;
     private bool _isDisposed;
     private int _nextFileResultOffset;
@@ -366,6 +365,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         _recommendationCts = new CancellationTokenSource();
         CancellationToken token = _recommendationCts.Token;
         long generation = Interlocked.Increment(ref _recommendationGeneration);
+        long startedAt = Environment.TickCount64;
         bool hadRecommendationCache = HasRecommendationCache;
         var loadedItems = new List<SearchResultItem>();
         bool recommendationsEnabled =
@@ -376,38 +376,22 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             try
             {
                 var previousByKey = _recentContentItems
-                    .Where(existing => existing.IconResolved)
+                    .Where(existing => existing.Icon is not null || !existing.NeedsIcon)
                     .GroupBy(Services.SearchResultRanker.GetIdentityKey, StringComparer.OrdinalIgnoreCase)
                     .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
 
-                var deduplicator = new Helpers.AppRecommendationDeduplicator();
                 var engineItems = await _searchEngine.GetRecommendationsAsync(token);
-                // Apply the same filter to recent launches so an uninstaller
-                // cannot reappear on the home screen through history.
-                foreach (var recommendation in engineItems.Concat(_historyService.RecentResults))
+                // History entries may still need .lnk reads. Only touch the live icons on the UI thread.
+                loadedItems = await Task.Run(() => BuildRecommendationItems(
+                    engineItems.Concat(_historyService.RecentResults), token), token);
+                foreach (var item in loadedItems)
                 {
-                    token.ThrowIfCancellationRequested();
-                    if (!recommendation.IsApplication || Services.SearchApplication.IsUninstaller(recommendation.Title))
-                    {
-                        continue;
-                    }
-
-                    var keys = recommendation.ResolvedIdentityKeys ?? Helpers.AppRecommendationIdentity.ResolveKeys(
-                        recommendation.DetailPath, recommendation.Title, recommendation.AppUserModelId);
-                    if (!deduplicator.TryAccept(recommendation.DetailPath, recommendation.Title, keys, out string canonicalKey))
-                    {
-                        continue;
-                    }
-
-                    var item = ToResultItem(recommendation);
-                    item.RecommendationKey = canonicalKey;
                     if (previousByKey.TryGetValue(Services.SearchResultRanker.GetIdentityKey(item), out SearchResultItem? cached))
                     {
                         item.Icon = cached.Icon;
                         item.IconResolved = cached.IconResolved;
+                        item.IconRetryAt = cached.IconRetryAt;
                     }
-
-                    loadedItems.Add(item);
                 }
             }
             catch (OperationCanceledException)
@@ -439,12 +423,14 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         if (!hadRecommendationCache)
         {
             ReplaceRecommendationItems(loadedItems);
+            Services.IconDeliveryDiagnostics.RecordRecommendationList(Environment.TickCount64 - startedAt);
             if (loadedItems.Count > 0)
             {
                 _ = CompletePublishedRecommendationEnrichmentAsync(
                     loadedItems,
                     generation,
-                    token);
+                    token,
+                    startedAt);
             }
 
             return;
@@ -477,10 +463,32 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         _lastRecommendationLoadUtc = DateTime.UtcNow;
     }
 
+    private static List<SearchResultItem> BuildRecommendationItems(
+        IEnumerable<SearchRecommendationItem> candidates, CancellationToken token)
+    {
+        var result = new List<SearchResultItem>();
+        var deduplicator = new Helpers.AppRecommendationDeduplicator();
+        foreach (var candidate in candidates)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!candidate.IsApplication || Services.SearchApplication.IsUninstaller(candidate.Title)) continue;
+
+            var keys = candidate.ResolvedIdentityKeys ?? Helpers.AppRecommendationIdentity.ResolveKeys(
+                candidate.DetailPath, candidate.Title, candidate.AppUserModelId);
+            if (!deduplicator.TryAccept(candidate.DetailPath, candidate.Title, keys, out string canonicalKey)) continue;
+
+            var item = ToResultItem(candidate);
+            item.RecommendationKey = canonicalKey;
+            result.Add(item);
+        }
+        return result;
+    }
+
     private async Task CompletePublishedRecommendationEnrichmentAsync(
         List<SearchResultItem> publishedItems,
         long generation,
-        CancellationToken token)
+        CancellationToken token,
+        long? coldStart = null)
     {
         _isRecommendationEnrichmentInFlight = true;
         try
@@ -488,40 +496,38 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             IReadOnlyList<SearchResultItem> prioritizedItems =
                 BuildPrioritizedRecommendationEnrichmentList(publishedItems);
 
-            int uiNotificationQueued = 0;
-            void NotifyIconsProgress()
+            // A single UI post drains concurrent completions. Only newly available
+            // icons are published; an old popup generation cannot repaint the new one.
+            var pending = new List<SearchResultItem>();
+            void NotifyIconsProgress(SearchResultItem item)
             {
-                if (_isDisposed ||
-                    token.IsCancellationRequested ||
-                    generation != Volatile.Read(ref _recommendationGeneration))
+                if (token.IsCancellationRequested || _isDisposed) return;
+                lock (pending)
                 {
-                    return;
+                    pending.Add(item);
+                    if (pending.Count != 1) return;
                 }
 
-                if (Interlocked.Exchange(ref uiNotificationQueued, 1) != 0)
-                {
-                    return;
-                }
+                if (_uiContext is null) DispatchOnUi(null);
+                else _uiContext.Post(DispatchOnUi, null);
+            }
 
-                void DispatchOnUi()
-                {
-                    Interlocked.Exchange(ref uiNotificationQueued, 0);
-                    if (!_isDisposed &&
-                        !token.IsCancellationRequested &&
-                        generation == Volatile.Read(ref _recommendationGeneration))
-                    {
-                        RecommendationIconsResolved?.Invoke();
-                    }
-                }
+            void DispatchOnUi(object? _)
+            {
+                if (_isDisposed || token.IsCancellationRequested ||
+                    generation != Volatile.Read(ref _recommendationGeneration)) return;
 
-                if (_uiContext is not null)
+                SearchResultItem[] changed;
+                lock (pending)
                 {
-                    _uiContext.Post(_ => DispatchOnUi(), null);
+                    changed = pending.ToArray();
+                    pending.Clear();
                 }
-                else
+                if (coldStart is long start)
                 {
-                    DispatchOnUi();
+                    Services.IconDeliveryDiagnostics.RecordFirstRecommendationIcon(Environment.TickCount64 - start);
                 }
+                RecommendationIconsResolved?.Invoke(changed);
             }
 
             await _fileMetaService.EnrichRecommendationIconsAsync(
@@ -530,11 +536,10 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
                 token,
                 hideShortcutArrowOverlay: true);
 
-            if (!token.IsCancellationRequested &&
+            if (coldStart.HasValue && !token.IsCancellationRequested &&
                 generation == Volatile.Read(ref _recommendationGeneration))
             {
                 _lastRecommendationLoadUtc = DateTime.UtcNow;
-                RecommendationIconsResolved?.Invoke();
             }
         }
         finally
@@ -1504,8 +1509,8 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             if (sortDependsOnStats)
             {
                 var pending = items
-                    .Where(item => !item.IconResolved)
-                    .Select(EnsureResultMetadataAsync)
+                    .Where(item => !item.StatsResolved)
+                    .Select(EnsureResultStatsAsync)
                     .ToList();
                 if (pending.Count > 0)
                 {
@@ -1521,7 +1526,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
                         return;
                     }
 
-                    if (!item.IconResolved)
+                    if (item.NeedsMetadata)
                     {
                         await EnsureResultMetadataAsync(item);
                     }
@@ -1548,39 +1553,35 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>
-    /// Resolves metadata for a result only when its row is actually realized.
-    /// This keeps large result sets cheap while ensuring rows beyond the initial
-    /// enrichment batch never remain as empty icon placeholders.
-    /// </summary>
-    public Task EnsureResultMetadataAsync(SearchResultItem item)
-    {
-        if (_isDisposed ||
-            item.IconResolved ||
-            !Services.FileMetaService.CanEnrich(item))
-        {
-            return Task.CompletedTask;
-        }
+    public Task EnsureResultMetadataAsync(SearchResultItem item) =>
+        Task.WhenAll(EnsureResultIconAsync(item), EnsureResultStatsAsync(item));
 
+    internal Task EnsureResultIconAsync(SearchResultItem item) => EnsureResultPartAsync(item, stats: false);
+    internal Task EnsureResultStatsAsync(SearchResultItem item) => EnsureResultPartAsync(item, stats: true);
+
+    // A reused result may still have a cancelled task from the previous query.
+    // Share work with the details pane and prefetch only within the same query.
+    private Task EnsureResultPartAsync(SearchResultItem item, bool stats)
+    {
+        if (_isDisposed || (stats ? item.StatsResolved : !item.NeedsIcon) ||
+            !Services.FileMetaService.CanEnrich(item)) return Task.CompletedTask;
+
+        CancellationToken token = _searchCts?.Token ?? CancellationToken.None;
+        var key = (item, stats, token);
         lock (_metadataTaskGate)
         {
-            if (_metadataTasks.TryGetValue(item, out var existing))
-            {
-                return existing;
-            }
+            if (_metadataTasks.TryGetValue(key, out var existing)) return existing;
 
-            Task task = EnrichVisibleResultAsync(item);
-            _metadataTasks[item] = task;
+            Task task = EnrichVisibleResultAsync(item, stats, token);
+            if (task.IsCompleted) return task;
+            _metadataTasks[key] = task;
             _ = task.ContinueWith(
                 _ =>
                 {
                     lock (_metadataTaskGate)
                     {
-                        if (_metadataTasks.TryGetValue(item, out var current) &&
-                            ReferenceEquals(current, task))
-                        {
-                            _metadataTasks.Remove(item);
-                        }
+                        if (_metadataTasks.TryGetValue(key, out var current) && ReferenceEquals(current, task))
+                            _metadataTasks.Remove(key);
                     }
                 },
                 CancellationToken.None,
@@ -1590,13 +1591,18 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         }
     }
 
-    private async Task EnrichVisibleResultAsync(SearchResultItem item)
+    private async Task EnrichVisibleResultAsync(SearchResultItem item, bool stats, CancellationToken token)
     {
         try
         {
-            CancellationToken token = _searchCts?.Token ?? CancellationToken.None;
-            await _fileMetaService.EnrichAsync([item], token);
-            if (string.IsNullOrEmpty(item.TypeDisplay))
+            if (!stats)
+            {
+                await _fileMetaService.EnrichIconAsync(item, token);
+                return;
+            }
+
+            await _fileMetaService.EnrichStatsAsync(item, token);
+            if (!token.IsCancellationRequested && string.IsNullOrEmpty(item.TypeDisplay))
             {
                 item.TypeDisplay = GetTypeDisplay(item);
             }
@@ -2500,6 +2506,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         {
             item.Icon = null;
             item.IconResolved = false;
+            item.IconRetryAt = 0;
         }
     }
 
@@ -2530,6 +2537,14 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             (HasRecommendationCache && _isRecommendationEnrichmentInFlight))
         {
             RebuildEmptyStateItems();
+            if (!_isRecommendationEnrichmentInFlight && _recentContentItems.Any(item => item.NeedsIcon))
+            {
+                // A fresh app list can still contain temporary shell failures.
+                _recommendationCts?.Dispose();
+                _recommendationCts = new CancellationTokenSource();
+                _ = CompletePublishedRecommendationEnrichmentAsync(
+                    _recentContentItems, Interlocked.Increment(ref _recommendationGeneration), _recommendationCts.Token);
+            }
             return;
         }
 
@@ -2659,7 +2674,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
     /// resolved finishes enrichment. Cards realized early keep their one-time
     /// null icon binding, so the view must patch them itself.
     /// </summary>
-    public event Action? RecommendationIconsResolved;
+    public event Action<IReadOnlyList<SearchResultItem>>? RecommendationIconsResolved;
 
     /// <summary>
     /// Raised whenever the recommendation layout projection (entries, folders, or hidden list) updates.

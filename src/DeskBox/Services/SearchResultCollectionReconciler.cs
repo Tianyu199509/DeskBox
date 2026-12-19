@@ -24,7 +24,8 @@ internal static class SearchResultCollectionReconciler
             if (!string.Equals(
                     SearchResultRanker.GetIdentityKey(current[index]),
                     SearchResultRanker.GetIdentityKey(incoming[index]),
-                    StringComparison.OrdinalIgnoreCase))
+                    StringComparison.OrdinalIgnoreCase) ||
+                HasChangedFileVersion(current[index], incoming[index]))
             {
                 return false;
             }
@@ -57,7 +58,7 @@ internal static class SearchResultCollectionReconciler
         {
             if (existingByIdentity.TryGetValue(
                     SearchResultRanker.GetIdentityKey(item),
-                    out SearchResultItem? existing))
+                    out SearchResultItem? existing) && !HasChangedFileVersion(existing, item))
             {
                 if (HasSameDisplayPresentation(existing, item))
                 {
@@ -88,6 +89,8 @@ internal static class SearchResultCollectionReconciler
                 {
                     item.Icon ??= existing.Icon;
                     item.IconResolved |= existing.IconResolved;
+                    item.IconRetryAt = existing.IconRetryAt;
+                    item.StatsResolved |= existing.StatsResolved;
                     item.CreatedAt ??= existing.CreatedAt;
                     item.FileSize ??= existing.FileSize;
                     item.SizeDisplay ??= existing.SizeDisplay;
@@ -105,6 +108,11 @@ internal static class SearchResultCollectionReconciler
 
         return merged;
     }
+
+    private static bool HasChangedFileVersion(SearchResultItem existing, SearchResultItem incoming) =>
+        existing.Kind == SearchResultKind.File &&
+        ((incoming.ModifiedAt.HasValue && existing.ModifiedAt.HasValue && incoming.ModifiedAt != existing.ModifiedAt) ||
+         (incoming.FileSize.HasValue && existing.FileSize.HasValue && incoming.FileSize != existing.FileSize));
 
     private static bool HasSameDisplayPresentation(SearchResultItem existing, SearchResultItem incoming) =>
         string.Equals(existing.Title, incoming.Title, StringComparison.Ordinal) &&

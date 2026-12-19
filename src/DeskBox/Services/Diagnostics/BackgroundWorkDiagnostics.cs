@@ -3,7 +3,10 @@ namespace DeskBox.Services;
 public sealed record BackgroundWorkDiagnostic(long FailedFrameRegistrations, long MergedThumbnailRequests,
     long ExpiredThumbnailRequests, long DeclinedThumbnailRequests, long ThumbnailHighWater,
     long DeclinedShellCommands, long DuplicateShellCommands, long DroppedSettingsEvents,
-    long ExhaustedDisplayRestores);
+    long ExhaustedDisplayRestores)
+{
+    public IconDeliveryDiagnostic? IconDelivery { get; init; }
+}
 
 internal static class BackgroundWorkDiagnostics
 {
@@ -28,5 +31,5 @@ internal static class BackgroundWorkDiagnostics
         Interlocked.Read(ref ExpiredThumbnailRequests), Interlocked.Read(ref DeclinedThumbnailRequests),
         Interlocked.Read(ref _thumbnailHighWater), Interlocked.Read(ref DeclinedShellCommands),
         Interlocked.Read(ref DuplicateShellCommands), Interlocked.Read(ref DroppedSettingsEvents),
-        Interlocked.Read(ref ExhaustedDisplayRestores));
+        Interlocked.Read(ref ExhaustedDisplayRestores)) { IconDelivery = IconDeliveryDiagnostics.Snapshot() };
 }

@@ -36,6 +36,7 @@ public partial class WidgetItem : ObservableObject
     [NotifyPropertyChangedFor(nameof(IconVisibility))]
     [NotifyPropertyChangedFor(nameof(FallbackIconVisibility))]
     public partial BitmapImage? Icon { get; set; }
+    internal int? LastFailedIconVersion { get; set; }
 
     /// <summary>File size in bytes (0 for folders).</summary>
     [ObservableProperty]
@@ -189,7 +190,7 @@ public partial class WidgetItem : ObservableObject
             ? "\uE71B"
             : string.Equals(System.IO.Path.GetExtension(Path), ".exe", StringComparison.OrdinalIgnoreCase)
                 ? "\uECAA"
-                : "\uE7C3";
+                : Helpers.IconHelper.IsImageFile(Path) ? "\uE91B" : "\uE7C3";
 
     private static string FormatFileSize(long bytes)
     {

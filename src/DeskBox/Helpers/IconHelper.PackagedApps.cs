@@ -7,18 +7,28 @@ namespace DeskBox.Helpers;
 
 public static partial class IconHelper
 {
-    internal static async Task<byte[]?> LoadPackagedAppLogoAsync(
-        string sourceAppUserModelId, bool fitSearchIcon = false)
+    private static AppDisplayInfo? TryGetPackagedDisplayInfo(string appId)
     {
         try
         {
-            AppInfo? appInfo = AppInfo.GetFromAppUserModelId(sourceAppUserModelId);
-            AppDisplayInfo? displayInfo = appInfo?.DisplayInfo;
-            if (displayInfo is null)
-            {
-                return null;
-            }
+            return AppInfo.GetFromAppUserModelId(appId)?.DisplayInfo;
+        }
+        catch (Exception ex)
+        {
+            App.LogVerbose($"[IconHelper] Package registration unavailable: {ex.GetType().Name}");
+            return null;
+        }
+    }
 
+    internal static Task<byte[]?> LoadPackagedAppLogoAsync(
+        string sourceAppUserModelId, bool fitSearchIcon = false) =>
+        ReadPackagedAppLogoAsync(TryGetPackagedDisplayInfo(sourceAppUserModelId), fitSearchIcon);
+
+    private static async Task<byte[]?> ReadPackagedAppLogoAsync(AppDisplayInfo? displayInfo, bool fitSearchIcon)
+    {
+        if (displayInfo is null) return null;
+        try
+        {
             RandomAccessStreamReference logoRef = displayInfo.GetLogo(new Windows.Foundation.Size(48, 48));
             using IRandomAccessStreamWithContentType stream = await logoRef.OpenReadAsync();
             if (stream.Size == 0 || stream.Size > 2 * 1024 * 1024)

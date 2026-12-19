@@ -43,6 +43,7 @@
                         Width="{x:Bind LayoutContext.IconImageSize, Mode=OneWay}"
                         Height="{x:Bind LayoutContext.IconImageSize, Mode=OneWay}"
                         Source="{Binding Icon}"
+                        ImageFailed="FileIcon_ImageFailed"
                         Stretch="Uniform"
                         Visibility="{Binding IconVisibility}" />
                     <ContentControl
@@ -107,6 +108,7 @@
                         Width="{x:Bind LayoutContext.ListIconSize, Mode=OneWay}"
                         Height="{x:Bind LayoutContext.ListIconSize, Mode=OneWay}"
                         Source="{Binding Icon}"
+                        ImageFailed="FileIcon_ImageFailed"
                         Stretch="Uniform"
                         Visibility="{Binding IconVisibility}" />
                     <ContentControl

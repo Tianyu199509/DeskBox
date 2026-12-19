@@ -201,6 +201,10 @@ public sealed class SearchResultItem
 
     /// <summary>Whether <see cref="Icon"/> has been resolved (to distinguish pending vs. none).</summary>
     public bool IconResolved { get; set; }
+    internal long IconRetryAt { get; set; }
+    internal bool StatsResolved { get; set; }
+    internal bool NeedsIcon => !IconResolved && Environment.TickCount64 >= IconRetryAt;
+    internal bool NeedsMetadata => NeedsIcon || !StatsResolved;
 
     /// <summary>Application name without the shortcut/executable extension.</summary>
     public string AppDisplayName => Kind == SearchResultKind.PackagedApp

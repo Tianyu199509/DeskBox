@@ -125,6 +125,27 @@ public sealed class SearchRedesignAndEnhancementsTests : IDisposable
         Assert.True(acrylicLightZero.SurfacePlateColor.R > acrylicDarkZero.SurfacePlateColor.R);
     }
 
+    [Theory]
+    [InlineData(520, 1080)]
+    [InlineData(760, 1080)]
+    [InlineData(960, 480)]
+    public void ColdLauncher_ReservesTheSameBoundsAsThreeRowsOfApps(int width, int workHeight)
+    {
+        var loading = new SearchPopupLayoutState(
+            HasQuery: false, IsSearching: false, ResultCount: 0,
+            ShowFilterBar: false, ShowSortHeader: false, ShowEverythingBanner: false,
+            ShowRecommendations: true,
+            RecommendationEntryCount: SearchPopupSurfacePolicy.LoadingRecommendationCount(width),
+            ShowAllHiddenRecommendationsHint: false, ShowNoResults: false,
+            ShowFooter: true, PopupWidthLogical: width);
+        int firstHeight = SearchPopupSurfacePolicy.ComputeDesiredLogicalHeight(loading, workHeight);
+        Assert.Equal(Math.Min(410, SearchPopupSurfacePolicy.ComputeMaxLogicalHeight(workHeight)), firstHeight);
+        Assert.Equal(firstHeight, SearchPopupSurfacePolicy.ComputeDesiredLogicalHeight(
+            loading with { RecommendationEntryCount = 100 }, workHeight));
+        Assert.Equal(56, SearchPopupSurfacePolicy.ComputeDesiredLogicalHeight(
+            loading with { ShowRecommendations = false, ShowFooter = false }, workHeight));
+    }
+
     [Fact]
     public void SurfacePolicy_CapsuleOnlyWhenRecommendationsOffAndExpandsDownwardFromTopAnchor()
     {

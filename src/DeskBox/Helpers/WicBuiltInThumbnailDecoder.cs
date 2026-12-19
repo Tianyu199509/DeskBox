@@ -5,9 +5,8 @@ namespace DeskBox.Helpers;
 /// <summary>
 /// In-process last-resort thumbnail decode for the formats every Windows
 /// install can read with a built-in WIC decoder (png/jpg/jpeg/tiff/tif/bmp).
-/// Used only after the isolated Shell proxy failed or blacklisted a path
-/// (feedback 226/452/495: after sleep/resume the proxy process could die with
-/// CRT runtime error R6016, leaving these images without any preview).
+/// Used when the native media provider or isolated Shell proxy cannot return
+/// a preview, or when the native provider must not see the file.
 /// <see cref="DecodeAsync"/> always creates the decoder through
 /// <c>BitmapDecoder.CreateAsync(decoderId, stream)</c> with one of the
 /// built-in decoder identifiers, which per the Windows documentation
@@ -22,12 +21,16 @@ internal static class WicBuiltInThumbnailDecoder
     // Bound the transient decode allocation. The in-host XAML media path has
     // no such cap, so this stays at the same order of magnitude: 64 MP is an
     // 8000x8000 photo and costs ~256 MB of BGRA while scaling down.
-    private const long MaximumSourcePixels = 64_000_000;
+    private const ulong MaximumSourcePixels = 64_000_000;
     // Absurd image files (embedded payloads in a renamed container) are not
     // worth streaming at all.
     private const long MaximumFileBytes = 512L * 1024 * 1024;
 
-    private static readonly ConcurrentDictionary<string, long> s_recentFailures =
+    internal enum DecodeStatus { Success, Unsupported, Restricted, Transient }
+    internal readonly record struct DecodeResult(DecodeStatus Status, byte[]? Bytes = null, long RetryAt = 0);
+
+    private readonly record struct Failure(FileThumbnailStamp Stamp, long RetryAt);
+    private static readonly ConcurrentDictionary<string, Failure> s_recentFailures =
         new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -51,28 +54,49 @@ internal static class WicBuiltInThumbnailDecoder
     }
 
     /// <summary>
-    /// Decodes one whitelisted image to a BMPv5 payload shaped exactly like
-    /// the native proxy's output, so the regular visibility check and XAML
-    /// decode path apply unchanged. Returns null for non-whitelisted
-    /// extensions, blacklisted paths, and any decode failure.
+    /// Only failed attempts to decode a known version enter cooldown. A hit
+    /// carries the original deadline, not a new 30 seconds on every lookup.
     /// </summary>
-    internal static async Task<byte[]?> DecodeAsync(string path, int requestedSize)
+    internal static async Task<DecodeResult> DecodeAsync(string path, int requestedSize)
     {
         if (!TryGetBuiltInDecoderId(path, out Guid decoderId))
-        {
-            return null;
-        }
+            return new(DecodeStatus.Unsupported);
 
         string normalizedPath = NormalizePath(path);
-        if (IsRecentFailure(normalizedPath))
-        {
-            return null;
-        }
-
-        byte[]? payload = null;
+        FileThumbnailStamp stamp = default;
+        bool attempted = false, success = false;
         try
         {
-            payload = await DecodeWhitelistedImageAsync(path, decoderId, requestedSize);
+            var file = new FileInfo(path);
+            if (!file.Exists) return new(DecodeStatus.Transient);
+            if (IsRestricted(file.Length, (uint)file.Attributes)) return new(DecodeStatus.Restricted);
+
+            // Match the backing file opened by ClipboardStorageFileOps. A logical
+            // path can be redirected to a different physical entry in a package.
+            string physical = DeskBox.Platform.Win32Helper.ResolveUnvirtualizedPhysicalPath(path);
+            if (!string.Equals(path, physical, StringComparison.OrdinalIgnoreCase) && File.Exists(physical))
+            {
+                file = new FileInfo(physical);
+                if (IsRestricted(file.Length, (uint)file.Attributes)) return new(DecodeStatus.Restricted);
+            }
+            stamp = new(file.Length, file.LastWriteTimeUtc.Ticks, false);
+            long retryAt = RetryAt(normalizedPath, stamp, Environment.TickCount64);
+            if (retryAt > 0) return new(DecodeStatus.Transient, RetryAt: retryAt);
+
+            attempted = true;
+            var result = await DecodeWhitelistedImageAsync(path, decoderId, requestedSize);
+            if (result.Status != DecodeStatus.Success) return result;
+            success = result.Bytes is { } payload && ShellThumbnailProxy.IsVisibleBitmapPayload(payload);
+            if (success)
+            {
+                s_recentFailures.TryRemove(normalizedPath, out _);
+                return result;
+            }
+        }
+        catch (Exception ex) when (ex is NotSupportedException ||
+            unchecked((uint)ex.HResult) is 0x88982F80 or 0x88982F81) // WIC unsupported pixel format/operation
+        {
+            return new(DecodeStatus.Unsupported);
         }
         catch (Exception ex)
         {
@@ -80,34 +104,22 @@ internal static class WicBuiltInThumbnailDecoder
                 $"[WicBuiltInThumbnailDecoder] Decode failed path={normalizedPath}: " +
                 $"{ex.Message}");
         }
-
-        if (payload is null || !ShellThumbnailProxy.IsVisibleBitmapPayload(payload))
+        finally
         {
-            RecordFailure(normalizedPath);
-            return null;
+            if (attempted) DeskBox.Services.IconDeliveryDiagnostics.RecordWic(success);
         }
 
-        s_recentFailures.TryRemove(normalizedPath, out _);
-        return payload;
+        return new(DecodeStatus.Transient, RetryAt: RecordFailure(normalizedPath, stamp, Environment.TickCount64));
     }
 
-    private static async Task<byte[]?> DecodeWhitelistedImageAsync(
+    internal static bool IsRestricted(long length, uint attributes) =>
+        length > MaximumFileBytes || DeskBox.Platform.DriveMediaInterop.HasUnhydratedCloudFileAttributes(attributes);
+
+    private static async Task<DecodeResult> DecodeWhitelistedImageAsync(
         string path,
         Guid decoderId,
         int requestedSize)
     {
-        if (!File.Exists(path) ||
-            DeskBox.Platform.DriveMediaInterop.HasUnhydratedCloudAttributesOnDisk(path))
-        {
-            return null;
-        }
-
-        var fileInfo = new FileInfo(path);
-        if (fileInfo.Length > MaximumFileBytes)
-        {
-            return null;
-        }
-
         using Windows.Storage.Streams.IRandomAccessStream stream =
             DeskBox.Platform.ClipboardStorageFileOps.OpenReadRandomAccessStream(path);
         // The Guid overload pins the exact built-in decoder; the plain
@@ -116,14 +128,10 @@ internal static class WicBuiltInThumbnailDecoder
         Windows.Graphics.Imaging.BitmapDecoder decoder =
             await Windows.Graphics.Imaging.BitmapDecoder.CreateAsync(decoderId, stream);
         if (decoder.PixelWidth == 0 || decoder.PixelHeight == 0)
-        {
-            return null;
-        }
+            return new(DecodeStatus.Unsupported);
 
-        if ((long)decoder.PixelWidth * decoder.PixelHeight > MaximumSourcePixels)
-        {
-            return null;
-        }
+        if ((ulong)decoder.PixelWidth * decoder.PixelHeight > MaximumSourcePixels)
+            return new(DecodeStatus.Restricted);
 
         (int scaledWidth, int scaledHeight) = ComputeScaledDimensions(
             decoder.PixelWidth,
@@ -153,11 +161,9 @@ internal static class WicBuiltInThumbnailDecoder
             scaledWidth,
             scaledHeight);
         if (bgra.Length != checked(outputWidth * outputHeight * 4))
-        {
-            return null;
-        }
+            return new(DecodeStatus.Unsupported);
 
-        return EncodeBgraAsBitmapV5(outputWidth, outputHeight, bgra);
+        return new(DecodeStatus.Success, EncodeBgraAsBitmapV5(outputWidth, outputHeight, bgra));
     }
 
     /// <summary>
@@ -247,31 +253,22 @@ internal static class WicBuiltInThumbnailDecoder
         s_recentFailures.Clear();
     }
 
-    private static bool IsRecentFailure(string normalizedPath)
+    internal static long RetryAt(string normalizedPath, FileThumbnailStamp stamp, long now) =>
+        s_recentFailures.TryGetValue(normalizedPath, out var failure) &&
+        failure.Stamp == stamp && failure.RetryAt > now ? failure.RetryAt : 0;
+
+    internal static long RecordFailure(string normalizedPath, FileThumbnailStamp stamp, long now)
     {
-        if (!s_recentFailures.TryGetValue(normalizedPath, out long failedAt))
-        {
-            return false;
-        }
-
-        if (Environment.TickCount64 - failedAt < FailureRetryDelayMilliseconds)
-        {
-            return true;
-        }
-
-        s_recentFailures.TryRemove(normalizedPath, out _);
-        return false;
-    }
-
-    private static void RecordFailure(string normalizedPath)
-    {
+        if (!stamp.IsValid) return 0;
         if (s_recentFailures.Count >= MaximumFailureEntries &&
             !s_recentFailures.ContainsKey(normalizedPath))
         {
             s_recentFailures.Clear();
         }
 
-        s_recentFailures[normalizedPath] = Environment.TickCount64;
+        long retryAt = now + FailureRetryDelayMilliseconds;
+        s_recentFailures[normalizedPath] = new(stamp, retryAt);
+        return retryAt;
     }
 
     private static string NormalizePath(string path)

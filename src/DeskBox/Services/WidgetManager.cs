@@ -2641,12 +2641,9 @@ public sealed partial class WidgetManager
         {
             try
             {
-                // A persistent group surface can be shown without activation
-                // while the startup layer handoff is still settling. In that
-                // window, the initial asynchronous icon hydration can be
-                // interrupted and leave every item on its fallback glyph.
-                // Match the existing manual refresh once, but only for a
-                // visible grouped file surface that still has no loaded icons.
+                // A persistent group can be shown without activation during
+                // startup handoff. Repair missing displayed icons once; reserve
+                // the manual refresh for an entirely blank, idle surface.
                 await Task.Delay(900);
 
                 foreach (WidgetGroupConfig group in _settingsService.Settings.WidgetGroups.ToList())
@@ -2673,31 +2670,27 @@ public sealed partial class WidgetManager
                         continue;
                     }
 
-                    int itemCount = fileSurface.ViewModel.Items.Count;
-                    if (itemCount == 0 ||
-                        fileSurface.ViewModel.Items.Any(item => item.Icon is not null))
+                    var viewModel = fileSurface.ViewModel;
+                    if (fileSurface.IsDisposed || !viewModel.HasMissingTargetIcons()) continue;
+                    if (viewModel.IsItemHydrationActive)
                     {
+                        await WaitForItemHydrationToSettleAsync(viewModel);
+                        if (viewModel.IsItemHydrationActive || fileSurface.IsDisposed ||
+                            !group.IsVisible || !window.Visible ||
+                            !ReferenceEquals(window.CurrentContent, fileSurface) ||
+                            !string.Equals(group.ActiveMemberId, fileSurface.WidgetId, StringComparison.Ordinal) ||
+                            !viewModel.HasMissingTargetIcons()) continue;
+                    }
+
+                    // Do not invalidate good icons or a pending proxy cooldown
+                    // just because another tile still shows a glyph.
+                    if (viewModel.IsWaitingForIconCooldown || viewModel.Items.Any(item => item.Icon is not null))
+                    {
+                        viewModel.HealReleasedItemIconsIfIdle();
                         continue;
                     }
 
-                    // "Every icon still null" is also the normal mid-pass state
-                    // of a slow cold hydration (8-item batches through a
-                    // 2-slot shell scheduler; a single OneDrive-bound item can
-                    // stall its batch for seconds). Restarting hydration while
-                    // a pass is still running would discard that in-flight
-                    // work, so give it a bounded grace window and only match
-                    // the manual refresh once the pass has actually ended with
-                    // nothing resolved.
-                    if (fileSurface.ViewModel.IsItemHydrationActive)
-                    {
-                        await WaitForItemHydrationToSettleAsync(fileSurface.ViewModel);
-                        if (fileSurface.ViewModel.IsItemHydrationActive ||
-                            fileSurface.ViewModel.Items.Any(item => item.Icon is not null))
-                        {
-                            continue;
-                        }
-                    }
-
+                    int itemCount = viewModel.Items.Count;
                     await fileSurface.RefreshAsync();
                     App.Log(
                         $"[StartupIconRecovery] Refreshed visible grouped file surface " +

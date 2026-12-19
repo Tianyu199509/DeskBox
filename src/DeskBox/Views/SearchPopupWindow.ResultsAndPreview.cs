@@ -636,7 +636,7 @@ public sealed partial class SearchPopupWindow
         // so this must run on every prepare.
         row.RefreshIconVisuals();
         row.SetFileColumnsVisible(AreFileColumnsVisible());
-        if (row.Item is { IconResolved: false } item)
+        if (row.Item is { NeedsMetadata: true } item && Services.FileMetaService.CanEnrich(item))
         {
             _ = EnrichPreparedResultRowAsync(row, item);
         }
@@ -695,7 +695,19 @@ public sealed partial class SearchPopupWindow
         SearchResultRowControl row,
         SearchResultItem item)
     {
-        await _viewModel.EnsureResultMetadataAsync(item);
+        var icon = _viewModel.EnsureResultIconAsync(item);
+        var stats = _viewModel.EnsureResultStatsAsync(item);
+        if (!icon.IsCompleted || !stats.IsCompleted)
+        {
+            await Task.WhenAny(icon, stats);
+            if ((!icon.IsCompleted || !stats.IsCompleted) && DispatcherQueue.HasThreadAccess &&
+                !_isWindowClosed && ReferenceEquals(row.Item, item))
+            {
+                row.RefreshIconVisuals();
+            }
+        }
+
+        await Task.WhenAll(icon, stats);
         if (!DispatcherQueue.HasThreadAccess)
         {
             DispatcherQueue.TryEnqueue(() => RefreshPreparedResultRow(row, item));
@@ -709,16 +721,8 @@ public sealed partial class SearchPopupWindow
         SearchResultRowControl row,
         SearchResultItem item)
     {
-        if (ReferenceEquals(row.Item, item))
-        {
-            row.RefreshIconVisuals();
-        }
-
-        if (ReferenceEquals(_displayedDetailsItem, item) &&
-            DetailsPaneCard.Visibility == Visibility.Visible)
-        {
-            PopulateDetailsPane(item, immediate: true);
-        }
+        if (_isWindowClosed || !ReferenceEquals(row.Item, item)) return;
+        row.RefreshIconVisuals();
     }
 
     private void ResultsPanel_RightTapped(object sender, RightTappedRoutedEventArgs e)
