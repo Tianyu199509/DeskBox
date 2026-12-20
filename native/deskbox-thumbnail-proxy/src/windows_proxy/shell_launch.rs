@@ -38,6 +38,30 @@ fn optional(text: &[u16]) -> PCWSTR {
     }
 }
 
+/// A child must not keep the receipt pipe open if this worker dies in
+/// ShellExecuteEx. The private protocol duplicate is also non-inheritable.
+pub(super) fn keep_receipt_private() -> Result<(), String> {
+    use windows::Win32::Foundation::{HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation};
+    // SAFETY: the parent redirects our standard output to a dedicated pipe.
+    unsafe {
+        let handle = GetStdHandle(STD_OUTPUT_HANDLE).map_err(|e| e.to_string())?;
+        SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0))
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// The parent sends nothing until COM and both protocol ends are available.
+/// Publish the Shell result before COM teardown or DLL detach can alter the
+/// process exit status. The original v1 command keeps its exit-code contract.
+pub(super) fn run_with_receipt() -> Result<i32, String> {
+    write_stdout(b"DBR2")?;
+    let code = run()?;
+    let mut reply = *b"DBA2\0\0\0\0";
+    reply[4..].copy_from_slice(&code.to_le_bytes());
+    write_stdout(&reply)?;
+    Ok(0)
+}
+
 pub(super) fn run() -> Result<i32, String> {
     let mut input = io::stdin().lock();
     let mut header = [0; 9];

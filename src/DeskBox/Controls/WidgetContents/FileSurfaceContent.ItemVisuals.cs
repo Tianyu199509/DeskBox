@@ -2563,7 +2563,7 @@ public sealed partial class FileSurfaceContent
                 paths,
                 dropOwnerHwnd,
                 _lifetimeCancellation.Token);
-            if (launchOutcome == ShellLaunchOutcome.Launched)
+            if (launchOutcome.MayHaveLaunched())
             {
                 e.AcceptedOperation = DataPackageOperation.Link;
             }

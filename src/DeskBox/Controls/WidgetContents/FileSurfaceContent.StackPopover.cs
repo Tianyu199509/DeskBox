@@ -5349,7 +5349,7 @@ public sealed partial class FileSurfaceContent
                     existingPaths,
                     ActiveStackPopoverWindowHandle,
                     _lifetimeCancellation.Token);
-                if (launchOutcome == ShellLaunchOutcome.Launched && containsTemporaryFiles)
+                if (launchOutcome.MayHaveLaunched() && containsTemporaryFiles)
                 {
                     deferTemporaryCleanup = true;
                     IReadOnlyList<string> launchedTempPaths = paths;
@@ -5365,7 +5365,7 @@ public sealed partial class FileSurfaceContent
                     HideStackPopoverForReuse(restoreOwnerForeground: false);
                 }
 
-                return launchOutcome == ShellLaunchOutcome.Launched;
+                return launchOutcome.MayHaveLaunched();
             }
 
             WidgetItem effectiveTargetItem = childIconTarget is not null &&
@@ -5984,7 +5984,7 @@ public sealed partial class FileSurfaceContent
                 HideStackPopoverForReuse(restoreOwnerForeground: false);
             }
 
-            return launchOutcome == ShellLaunchOutcome.Launched;
+            return launchOutcome.MayHaveLaunched();
         }
 
         WidgetItem effectiveTargetItem = childIconTarget is not null &&

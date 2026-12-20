@@ -1488,7 +1488,7 @@ public sealed partial class ContentWidgetWindow
                 file.ShowShortcutLaunchRefusedFeedback(applicationName);
             }
         });
-        if (launchOutcome == ShellLaunchOutcome.Launched && containsTemporaryFiles)
+        if (launchOutcome.MayHaveLaunched() && containsTemporaryFiles)
         {
             // D7: Retain materialized virtual files opened by an external app for
             // 24 hours (refreshing as the user edits) and clean on next startup

@@ -220,7 +220,9 @@ mod windows_proxy {
             path: PathBuf,
             size: i32,
         },
-        ShellLaunch,
+        ShellLaunch {
+            receipt: bool,
+        },
         Extract {
             path: PathBuf,
             size: i32,
@@ -679,11 +681,18 @@ mod windows_proxy {
     }
 
     pub fn run() -> Result<i32, String> {
+        if std::env::args_os().nth(1).as_deref() == Some(OsStr::new("--shell-launch-v2")) {
+            shell_launch::keep_receipt_private()?;
+        }
         let _ = isolate_protocol_stdout();
         match parse_request()? {
-            ProxyRequest::ShellLaunch => {
+            ProxyRequest::ShellLaunch { receipt } => {
                 let _com = initialize_com()?;
-                shell_launch::run()
+                if receipt {
+                    shell_launch::run_with_receipt()
+                } else {
+                    shell_launch::run()
+                }
             }
             ProxyRequest::SelfTest => {
                 let pixels = vec![
@@ -805,8 +814,13 @@ mod windows_proxy {
         let mut first = arguments
             .next()
             .ok_or_else(|| "missing path argument".to_string())?;
-        if first == "--shell-launch-v1" && arguments.next().is_none() {
-            return Ok(ProxyRequest::ShellLaunch);
+        if first == "--shell-launch-v1" || first == "--shell-launch-v2" {
+            if arguments.next().is_some() {
+                return Err("unexpected extra arguments".to_owned());
+            }
+            return Ok(ProxyRequest::ShellLaunch {
+                receipt: first == "--shell-launch-v2",
+            });
         }
         if first == "--webp" {
             let path = PathBuf::from(arguments.next().ok_or("missing WebP path")?);

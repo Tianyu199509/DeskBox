@@ -249,7 +249,7 @@ public sealed partial class FileSurfaceContent
             existingPaths,
             ownerHwnd,
             _lifetimeCancellation.Token);
-        if (outcome == ShellLaunchOutcome.Launched && containsTemporaryFiles)
+        if (outcome.MayHaveLaunched() && containsTemporaryFiles)
         {
             _ = Task.Run(() => DropStagingFileOps.MarkStagingBatchLaunchedRetention(droppedPaths));
         }
