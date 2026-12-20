@@ -1221,21 +1221,7 @@ internal static unsafe partial class DesktopIconPositionInterop
 
     private static bool IsShellViewInlineRenameActive(nint shellView)
     {
-        if (shellView == 0)
-        {
-            return false;
-        }
-
-        nint* svVtbl = *(nint**)shellView;
-        // IShellView::GetWindow (inherited from IOleWindow) sits at slot 3.
-        var getWindow = (delegate* unmanaged[Stdcall]<nint, nint*, int>)svVtbl[3];
-        nint defViewHwnd = 0;
-        if (getWindow(shellView, &defViewHwnd) < 0 || defViewHwnd == 0)
-        {
-            return false;
-        }
-
-        nint listViewHwnd = FindWindowExW(defViewHwnd, 0, "SysListView32", null);
+        nint listViewHwnd = GetDesktopListView(shellView, out _);
         return listViewHwnd != 0 && IsListViewInlineRenameActive(listViewHwnd);
     }
 
@@ -1698,21 +1684,33 @@ internal static unsafe partial class DesktopIconPositionInterop
         return getAutoArrange(folderView) == 0;
     }
 
-    private static bool TryGetDesktopViewBounds(nint shellView, out NativeRect bounds)
+    private static nint GetDesktopListView(nint shellView, out nint defView)
     {
-        bounds = default;
+        defView = 0;
+        if (shellView == 0)
+        {
+            return 0;
+        }
+
         nint* svVtbl = *(nint**)shellView;
         // IShellView::GetWindow (inherited from IOleWindow) sits at slot 3.
         var getWindow = (delegate* unmanaged[Stdcall]<nint, nint*, int>)svVtbl[3];
         nint defViewHwnd = 0;
-        if (getWindow(shellView, &defViewHwnd) < 0 || defViewHwnd == 0)
+        if (getWindow(shellView, &defViewHwnd) != 0 || defViewHwnd == 0)
         {
-            return false;
+            return 0;
         }
 
-        nint listViewHwnd = FindWindowExW(defViewHwnd, 0, "SysListView32", null);
+        defView = defViewHwnd;
+        return FindWindowExW(defViewHwnd, 0, "SysListView32", null);
+    }
+
+    private static bool TryGetDesktopViewBounds(nint shellView, out NativeRect bounds)
+    {
+        bounds = default;
+        nint listViewHwnd = GetDesktopListView(shellView, out nint defViewHwnd);
         nint targetHwnd = listViewHwnd != 0 ? listViewHwnd : defViewHwnd;
-        return GetClientRect(targetHwnd, out bounds) &&
+        return targetHwnd != 0 && GetClientRect(targetHwnd, out bounds) &&
                bounds.Right > bounds.Left &&
                bounds.Bottom > bounds.Top;
     }

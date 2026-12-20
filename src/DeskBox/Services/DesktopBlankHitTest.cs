@@ -8,9 +8,8 @@ namespace DeskBox.Services;
 
 /// <summary>
 /// Distinguishes Explorer's blank desktop surface from desktop icons using
-/// MSAA hit-testing (<see cref="DesktopListViewAccessibilityInterop"/>) with
-/// zero cross-process memory allocation or writes into Explorer. Class matches
-/// are additionally restricted to the shell process: the same window classes
+/// MSAA hit-testing and a read-only Shell view fallback when the accessibility
+/// proxy cannot query Explorer. We also check the shell process. These classes
 /// also appear inside third-party applications, and their blank areas must not
 /// trigger desktop gestures.
 /// </summary>
