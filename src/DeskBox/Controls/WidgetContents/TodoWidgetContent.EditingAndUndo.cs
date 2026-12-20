@@ -177,9 +177,7 @@ public sealed partial class TodoWidgetContent
 
         DateTimeOffset effectiveMinDate = ResolveCustomDuePickerMinDate(dueDate, DateTime.Today);
 
-        picker.Date = null;
-        picker.MinDate = effectiveMinDate;
-        picker.Date = dueDate;
+        global::DeskBox.Controls.Todo.CustomDueCalendarRange.Configure(picker, effectiveMinDate, dueDate);
     }
 
     private void CustomDueIncludeTimeToggle_Toggled(object sender, RoutedEventArgs e)
