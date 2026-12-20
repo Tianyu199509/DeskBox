@@ -1038,7 +1038,12 @@ internal sealed class Migration_21_To_22 : ISettingsMigration
 {
     public int FromVersion => 21;
 
-    public void Migrate(AppSettings settings)
+    public void Migrate(AppSettings settings) => ApplyRecordingPreferences(settings);
+
+    // The pre-22 settings file may omit all layout keys. Re-evaluate on
+    // the first load after merging the authoritative layout, before saving.
+    // A subsequent load of schema 22 must never reinterpret a manual pin.
+    internal static void ApplyRecordingPreferences(AppSettings settings)
     {
         bool widgetOn = FeatureWidgetSettings.IsEnabled(settings, WidgetKind.Clipboard);
         bool hotkeyOn = settings.Clipboard.ClipboardHotkeyEnabled;

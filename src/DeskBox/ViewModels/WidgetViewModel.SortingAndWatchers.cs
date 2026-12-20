@@ -1477,6 +1477,7 @@ public partial class WidgetViewModel
             target.HydratedIconRequestSignature = source.HydratedIconRequestSignature;
         }
         else if (target.IsCloudUnhydrated != source.IsCloudUnhydrated ||
+                 (!source.IsFolder && target.CreatedAt != source.CreatedAt) ||
                  ShouldDropStaleHydratedIcon(
                      target.Icon is not null,
                      target.HydratedIconFileSize,

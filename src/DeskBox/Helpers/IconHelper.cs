@@ -82,7 +82,8 @@ public static partial class IconHelper
     // Each waiter must see the same retry decision, even when the fallback
     // type bitmap is already warm. Null = final, zero = ordinary short retry.
     private readonly record struct ThumbnailResult(BitmapImage? Image, long? RetryAt = null);
-    private static readonly Dictionary<string, Task<ThumbnailResult>> s_thumbCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly record struct ThumbnailEntry(string Version, Task<ThumbnailResult> Task);
+    private static readonly Dictionary<string, ThumbnailEntry> s_thumbCache = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<string, long> s_thumbEstimatedBytes = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<string, long> s_thumbLastAccess = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<string, HashSet<string>> s_thumbKeysByScope = new(StringComparer.OrdinalIgnoreCase);
@@ -272,6 +273,10 @@ public static partial class IconHelper
 
     private static int ThumbnailWidth(int width) => width <= 0 ? 96 : Math.Clamp(width, 24, 256);
 
+    private static Task<string> ReadThumbnailVersionAsync(
+        Microsoft.UI.Dispatching.DispatcherQueue dispatcher, string path) =>
+        dispatcher.HasThreadAccess ? Task.Run(() => GetFileIconVersion(path)) : Task.FromResult(GetFileIconVersion(path));
+
     private static async Task<ThumbnailResult> LoadMediaThumbnailAsync(
         Microsoft.UI.Dispatching.DispatcherQueue dispatcher,
         string path,
@@ -280,7 +285,7 @@ public static partial class IconHelper
     {
         int width = ThumbnailWidth(decodePixelWidth);
         return await LoadCachedThumbnailAsync(
-            $"thumb:{cacheScope}|{path}:", GetFileIconVersion(path), width,
+            $"thumb:{cacheScope}|{path}:", await ReadThumbnailVersionAsync(dispatcher, path), width,
             () => CreateMediaThumbnailAsync(dispatcher, path, width));
     }
 
@@ -299,7 +304,7 @@ public static partial class IconHelper
         int normalizedDecodePixelWidth = ThumbnailWidth(decodePixelWidth);
         var result = await LoadCachedThumbnailAsync(
             $"shell-thumb:{cacheScope}|{path}:",
-            GetFileIconVersion(path),
+            await ReadThumbnailVersionAsync(dispatcher, path),
             normalizedDecodePixelWidth,
             async () => new ThumbnailResult(await CreateShellThumbnailAsync(
                 dispatcher,
@@ -314,7 +319,9 @@ public static partial class IconHelper
         int decodePixelWidth,
         Func<Task<ThumbnailResult>> createThumbnail)
     {
-        string versionPrefix = $"{pathPrefix}{version}:";
+        int separator = version.IndexOf('#');
+        string stamp = separator < 0 ? version : version[..separator];
+        string versionPrefix = $"{pathPrefix}{stamp}:";
         string cacheKey = $"{versionPrefix}decode={decodePixelWidth}";
         Task<ThumbnailResult>? cachedTask = null;
         lock (s_thumbLock)
@@ -322,12 +329,12 @@ public static partial class IconHelper
             // Update diagnostics
             PerformanceLogger.ThumbnailCacheCount = s_thumbCache.Count;
 
-            if (s_thumbCache.TryGetValue(cacheKey, out var cached))
+            if (s_thumbCache.TryGetValue(cacheKey, out var cached) && cached.Version == version)
             {
                 // Move to front of LRU
                 TouchThumbnailLruLocked(cacheKey);
                 s_thumbLastAccess[cacheKey] = Stopwatch.GetTimestamp();
-                cachedTask = cached;
+                cachedTask = cached.Task;
             }
         }
 
@@ -344,10 +351,12 @@ public static partial class IconHelper
         bool createdTask = false;
         lock (s_thumbLock)
         {
-            if (!s_thumbCache.TryGetValue(cacheKey, out task!))
+            if (!s_thumbCache.TryGetValue(cacheKey, out var current) || current.Version != version)
             {
+                // Same cheap stamp, different file ID or change time.
+                if (current.Task is not null) RemoveThumbnailCacheEntry(cacheKey);
                 task = CreateThumbnailWithDiagnosticsAsync(createThumbnail);
-                s_thumbCache[cacheKey] = task;
+                s_thumbCache[cacheKey] = new(version, task);
                 IndexThumbnailScopeKey(cacheKey);
                 createdTask = true;
                 long estimatedBytes = EstimateDecodedBitmapBytes(decodePixelWidth);
@@ -359,6 +368,7 @@ public static partial class IconHelper
             }
             else
             {
+                task = current.Task;
                 TouchThumbnailLruLocked(cacheKey);
                 s_thumbLastAccess[cacheKey] = Stopwatch.GetTimestamp();
             }
@@ -545,7 +555,7 @@ public static partial class IconHelper
     {
         lock (s_thumbLock)
         {
-            if (s_thumbCache.TryGetValue(cacheKey, out var current) && ReferenceEquals(current, task))
+            if (s_thumbCache.TryGetValue(cacheKey, out var current) && ReferenceEquals(current.Task, task))
             {
                 RemoveThumbnailCacheEntry(cacheKey);
                 PerformanceLogger.ThumbnailCacheCount = s_thumbCache.Count;
@@ -936,7 +946,7 @@ public static partial class IconHelper
             thumbnailCountBefore = s_thumbCache.Count;
             thumbnailBytesBefore = s_totalThumbnailEstimatedBytes;
             string[] completedKeys = s_thumbCache
-                .Where(entry => entry.Value.IsCompleted)
+                .Where(entry => entry.Value.Task.IsCompleted)
                 .Select(entry => entry.Key)
                 .ToArray();
             foreach (string key in completedKeys)
@@ -1515,12 +1525,12 @@ public static partial class IconHelper
              node is not null;
              node = node.Previous)
         {
-            if (!s_thumbCache.TryGetValue(node.Value, out var task))
+            if (!s_thumbCache.TryGetValue(node.Value, out var entry))
             {
                 return node;
             }
 
-            if (!task.IsCompleted)
+            if (!entry.Task.IsCompleted)
             {
                 continue;
             }
@@ -2717,10 +2727,12 @@ public static partial class IconHelper
 
         if (IsPerFileIconExtension(extension) || ShortcutHelper.IsShortcutPath(sourcePath))
         {
-            string sourceVersion = ShortcutHelper.IsShortcutPath(sourcePath)
-                ? GetFileIconVersion(sourcePath)
-                : "source";
-            return $"{sourceCachePrefix}path:{resolvedPath}:{iconSource.IconIndex}:{iconSource.UsesExplicitIconIndex}:{iconSource.UsesShellItemIcon}:{GetFileIconVersion(resolvedPath)}:{sourceVersion}";
+            string targetVersion = GetFileIconVersion(resolvedPath);
+            string sourceVersion = !ShortcutHelper.IsShortcutPath(sourcePath)
+                ? "source"
+                : string.Equals(sourcePath, resolvedPath, StringComparison.OrdinalIgnoreCase)
+                    ? targetVersion : GetFileIconVersion(sourcePath);
+            return $"{sourceCachePrefix}path:{resolvedPath}:{iconSource.IconIndex}:{iconSource.UsesExplicitIconIndex}:{iconSource.UsesShellItemIcon}:{targetVersion}:{sourceVersion}";
         }
 
         // Warm lookup uses the same per-file exclusion list.
@@ -2747,7 +2759,7 @@ public static partial class IconHelper
         }
     }
 
-    private static string GetFileIconVersion(string filePath)
+    internal static string GetFileIconVersion(string filePath)
     {
         try
         {
@@ -2756,8 +2768,7 @@ public static partial class IconHelper
                 return "missing";
             }
 
-            var fileInfo = new FileInfo(filePath);
-            return $"{fileInfo.Length:x}:{fileInfo.LastWriteTimeUtc.Ticks:x}";
+            return FileArtworkVersion.Read(new FileInfo(filePath)).CacheKey;
         }
         catch
         {
@@ -3031,7 +3042,7 @@ public static partial class IconHelper
         lock (s_thumbLock)
         {
             RemoveThumbnailCacheEntry(cacheKey);
-            s_thumbCache[cacheKey] = WrapAsync(task);
+            s_thumbCache[cacheKey] = new(string.Empty, WrapAsync(task));
             IndexThumbnailScopeKey(cacheKey);
             s_thumbEstimatedBytes[cacheKey] = estimatedBytes;
             s_totalThumbnailEstimatedBytes += estimatedBytes;

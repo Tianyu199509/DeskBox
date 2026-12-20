@@ -13,6 +13,7 @@ internal static class StoreProfileUpgrade
 {
     private const string SplitReceipt = ".store-profile-verified.v3";
     private const string CacheReceipt = ".store-cache-verified.v3";
+    private const string SelectedProfile = ".store-profile-selected.v1";
     private const string Swap = ".store-swap.v3";
 
     // During a replacement there is a crash window between two same-volume
@@ -35,6 +36,45 @@ internal static class StoreProfileUpgrade
         StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(journal);
     }
 
+    // settings.json and widget-layout.json have been independent stores
+    // since before 1.6.2. Logs/cache folders alone do not identify a profile.
+    internal static bool HasProfileFiles(string data) =>
+        Exists(Path.Combine(data, "settings.json")) ||
+        Exists(Path.Combine(data, "settings.json.bak")) ||
+        HasIndependentData(data);
+
+    internal static bool HasSelectedProfile(string root) =>
+        Exists(Path.Combine(root, SelectedProfile)) || HasProfileFiles(Path.Combine(root, "data"));
+
+    private static bool HasIndependentData(string data)
+    {
+        if (Exists(Path.Combine(data, "widget-layout.json")) ||
+            Exists(Path.Combine(data, "widget-layout.json.bak"))) return true;
+
+        foreach (string name in new[] { "widgets", "quick-capture", "custom-widgets", "clipboard", "glance", "widget-assets" })
+        {
+            string folder = Path.Combine(data, name);
+            if (Exists(folder) && Directory.EnumerateFileSystemEntries(folder).Any()) return true;
+        }
+        return false;
+    }
+
+    private static bool TryArchive(string source, string destination)
+    {
+        try
+        {
+            CopyTree(source, destination, keepBoth: true);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Do not stamp a receipt. A later boot retries using verified,
+            // non-overwriting copies. This is never used for the active data.
+            App.Log($"[StoreMigration] Archive deferred: {ex.Message}");
+            return false;
+        }
+    }
+
     internal static bool Import(string source, string? recovery, string target, string? targetRecovery,
         bool split, bool replace = false, string? logicalData = null)
     {
@@ -44,12 +84,17 @@ internal static class StoreProfileUpgrade
         RecoverInterruptedSwap(target);
         string from = Path.Combine(source, "data");
         string to = Path.Combine(target, "data");
+        string selected = Path.Combine(target, SelectedProfile);
+        bool established = Exists(selected);
+        // A missing active tree is handled by startup snapshot recovery or
+        // by an explicit reset, never an automatic rollback to a retained source.
+        if (established && !HasProfileFiles(to) && !replace) return false;
         string receipt = Path.Combine(target, split ? SplitReceipt : CacheReceipt);
         string pending = receipt + ".pending";
         string oldPending = Path.Combine(target, split ? StoreUserAssetMigrationFileOps.RootSplitMigrationInProgressMarkerFileName
             : StoreUserAssetMigrationFileOps.MigrationInProgressMarkerFileName);
         if (!replace && Exists(receipt) && !Exists(oldPending) && !Exists(pending) &&
-            Same(File.ReadAllText(receipt), source) && File.Exists(Path.Combine(to, "settings.json")))
+            Same(File.ReadAllText(receipt), source) && HasProfileFiles(to))
             return false;
 
         bool hasData = Exists(from);
@@ -80,31 +125,33 @@ internal static class StoreProfileUpgrade
         CheckAncestors(target);
         Directory.CreateDirectory(target);
         _ = Exists(to);
-        bool resume = Exists(oldPending);
-        bool targetHasSettings = HasUsableSettings(to);
-        bool sourceHasSettings = hasData && HasUsableSettings(from);
-        bool sourceHasFiles = hasData && Directory.EnumerateFileSystemEntries(from).Any();
-        bool canAdopt = sourceHasSettings && (replace || !targetHasSettings);
+        bool resume = !established && Exists(oldPending);
+        bool targetHasProfile = established || HasIndependentData(to) || HasUsableSettings(to);
+        bool inspectSource = hasData && (replace || !targetHasProfile || resume);
+        bool sourceHasSettings = inspectSource && HasUsableSettings(from);
+        bool independentStore = inspectSource && (split || logicalData is not null) && HasIndependentData(from);
+        bool canAdopt = (sourceHasSettings || independentStore) && (replace || !targetHasProfile);
 
         // A v1/v2 build could have published settings before the last file.
         // A new valid profile is authoritative, including edits after a crash.
         // Only fill missing files when the old in-progress marker proves this
         // is the same migration. Never mix two independent sets of databases.
-        if (!targetHasSettings && !sourceHasSettings && hasData &&
+        if (!targetHasProfile && !sourceHasSettings && !independentStore && hasData &&
             (Exists(Path.Combine(from, "settings.json")) || Exists(Path.Combine(from, "settings.json.bak"))))
             throw new InvalidDataException("Neither the old settings nor their backup can be read.");
         if (replace && !sourceHasSettings) throw new InvalidDataException("No usable source settings.");
 
         // Some early Store releases renamed LocalCache data after migrating.
         // Preserve those snapshots outside MSIX without making them live again.
+        bool archived = true;
         if (targetRecovery is not null)
             foreach (string saved in retired)
-                CopyTree(saved, Path.Combine(targetRecovery, "legacy-cache", Path.GetFileName(saved)), keepBoth: true);
-        if (hasBackups) CopyTree(backups, Path.Combine(target, "backups"), keepBoth: true);
+                archived &= TryArchive(saved, Path.Combine(targetRecovery, "legacy-cache", Path.GetFileName(saved)));
+        if (hasBackups) archived &= TryArchive(backups, Path.Combine(target, "backups"));
         if (hasRecovery && !string.IsNullOrWhiteSpace(targetRecovery))
         {
             CheckDistinct(recovery!, targetRecovery);
-            CopyTree(recovery!, targetRecovery, keepBoth: true);
+            archived &= TryArchive(recovery!, targetRecovery);
         }
 
         if (split)
@@ -116,7 +163,7 @@ internal static class StoreProfileUpgrade
             }
         }
 
-        if (canAdopt || (sourceHasFiles && resume && targetHasSettings))
+        if (canAdopt || (hasData && resume && targetHasProfile))
         {
             WriteMarker(pending, source);
             string stage = Path.Combine(target, ".store-stage-" + Guid.NewGuid().ToString("N"));
@@ -124,8 +171,11 @@ internal static class StoreProfileUpgrade
             {
                 CopyTree(from, stage, keepBoth: false);
                 StoreUserAssetMigrationFileOps.RebaseMigratedJsonStorePaths(from, stage, to, logicalData);
-                SelectReadableDocument(stage, "settings.json", IsSettings);
                 SelectReadableDocument(stage, "widget-layout.json", IsLayout);
+                if (sourceHasSettings || !independentStore)
+                    SelectReadableDocument(stage, "settings.json", IsSettings);
+                // Keep damaged settings for ResilientJsonStore. A valid layout
+                // still loads on its own and must not be replaced with Direct.
                 if (canAdopt)
                 {
                     // Promote a complete directory in one filesystem rename.
@@ -160,15 +210,17 @@ internal static class StoreProfileUpgrade
                 catch (UnauthorizedAccessException) { }
             }
         }
-        else if (sourceHasFiles && targetRecovery is not null)
+        else if (hasData && targetRecovery is not null &&
+            !(established && Same(File.ReadAllText(selected), source)))
         {
             // In particular LocalCache can disappear at uninstall. Preserve
             // the entire alternate profile without overwriting the live one.
-            CopyTree(from, Path.Combine(targetRecovery, split ? "legacy-store" : "legacy-cache", "data"), keepBoth: true);
+            archived &= TryArchive(from, Path.Combine(targetRecovery, split ? "legacy-store" : "legacy-cache", "data"));
         }
 
-        if (sourceHasSettings && !HasUsableSettings(to)) throw new InvalidDataException("Missing migrated settings.");
-        WriteMarker(receipt, source);
+        if (canAdopt && sourceHasSettings && !HasUsableSettings(to)) throw new InvalidDataException("Missing migrated settings.");
+        if (canAdopt) WriteMarker(selected, source);
+        if (archived) WriteMarker(receipt, source);
         WriteMarker(Path.Combine(target, split ? StoreUserAssetMigrationFileOps.RootSplitMigrationSentinelFileName
             : StoreUserAssetMigrationFileOps.MigrationSentinelFileName), split ? "v2\n" : "v1\n");
         StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(oldPending);

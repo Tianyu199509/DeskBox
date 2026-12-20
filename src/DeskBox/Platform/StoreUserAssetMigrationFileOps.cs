@@ -42,7 +42,7 @@ internal static class StoreUserAssetMigrationFileOps
         }
 
         if (string.IsNullOrWhiteSpace(legacyLocalAppDataRoot)) return;
-        if (File.Exists(Path.Combine(durableRootPath, "data", "settings.json")) &&
+        if (StoreProfileUpgrade.HasSelectedProfile(durableRootPath) &&
             !File.Exists(Path.Combine(durableRootPath, MigrationInProgressMarkerFileName))) return;
         StoreProfileUpgrade.Import(legacyLocalAppDataRoot, legacyRecoveryRoot,
             durableRootPath, durableRecoveryPath, split: false);
@@ -476,62 +476,79 @@ internal static class StoreUserAssetMigrationFileOps
         }
     }
 
+    // Match only fields that carry paths. A note, title, tag or script may
+    // contain a path (even as its entire value) and is not a storage reference.
+    // Includes the old background aliases used by pre-1.6 profiles.
+    private static readonly HashSet<string> PathFields = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "imagePath", "filePath", "localPath", "path", "localFolderPath", "mappedFolderPath",
+        "mirrorFolderPath", "widgetBackgroundUnifiedImage", "widgetBackgroundPanoramaImage",
+        "backgroundImagePath", "backgroundImage", "titleIconImage", "customAsset",
+        "clipboardImagePath", "cover", "bg"
+    };
+
     internal static string RewriteJsonPathPrefixesContent(
         string content,
         IReadOnlyList<string> oldPrefixes,
         string newPrefix)
     {
-        string updated = content;
-        string escapedNew = EscapeJsonBackslashes(newPrefix);
-        string slashNew = newPrefix.Replace('\\', '/');
-        string defaultEncodedNew = System.Text.Json.JsonEncodedText.Encode(
-            newPrefix,
-            System.Text.Encodings.Web.JavaScriptEncoder.Default).ToString();
-        string defaultEncodedSlashNew = System.Text.Json.JsonEncodedText.Encode(
-            slashNew,
-            System.Text.Encodings.Web.JavaScriptEncoder.Default).ToString();
-
-        foreach (string oldPrefix in oldPrefixes)
+        // Splice changed tokens only, retaining unknown fields, formatting and
+        // exact numeric literals. A malformed primary must still reach .bak recovery.
+        byte[] utf8 = Encoding.UTF8.GetBytes(content);
+        var reader = new Utf8JsonReader(utf8);
+        using var output = new MemoryStream();
+        int copied = 0;
+        string? field = null;
+        int pathArrayDepth = -1;
+        try
         {
-            string oldSlash = oldPrefix.Replace('\\', '/');
-            // 1. Default System.Text.Json JavaScriptEncoder escaping (\uXXXX for non-ASCII & HTML chars).
-            string defaultEncodedOld = System.Text.Json.JsonEncodedText.Encode(
-                oldPrefix,
-                System.Text.Encodings.Web.JavaScriptEncoder.Default).ToString();
-            updated = updated.Replace(
-                defaultEncodedOld,
-                defaultEncodedNew,
-                StringComparison.OrdinalIgnoreCase);
+            while (reader.Read())
+            {
+                if (reader.TokenType == JsonTokenType.PropertyName)
+                {
+                    field = reader.GetString();
+                    continue;
+                }
+                if (reader.TokenType == JsonTokenType.StartArray &&
+                    field is "localImagePaths" or "filePaths")
+                    pathArrayDepth = reader.CurrentDepth + 1;
+                if (reader.TokenType == JsonTokenType.EndArray && reader.CurrentDepth < pathArrayDepth)
+                    pathArrayDepth = -1;
 
-            string defaultEncodedSlashOld = System.Text.Json.JsonEncodedText.Encode(
-                oldSlash,
-                System.Text.Encodings.Web.JavaScriptEncoder.Default).ToString();
-            updated = updated.Replace(
-                defaultEncodedSlashOld,
-                defaultEncodedSlashNew,
-                StringComparison.OrdinalIgnoreCase);
+                bool isPath = (field is not null && PathFields.Contains(field)) ||
+                    reader.CurrentDepth == pathArrayDepth;
+                field = null;
+                if (!isPath || reader.TokenType != JsonTokenType.String) continue;
 
-            // 2. Raw Unicode escaped-backslash and forward-slash forms.
-            updated = updated.Replace(
-                EscapeJsonBackslashes(oldPrefix),
-                escapedNew,
-                StringComparison.OrdinalIgnoreCase);
-            updated = updated.Replace(
-                oldSlash,
-                slashNew,
-                StringComparison.OrdinalIgnoreCase);
+                string value = reader.GetString()!;
+                foreach (string prefix in oldPrefixes)
+                {
+                    if (prefix.Length == 0) continue;
+                    bool slash = value.StartsWith(prefix.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase);
+                    if (!slash && !value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                    string replacement = (slash ? newPrefix.Replace('\\', '/') : newPrefix) + value[prefix.Length..];
+                    output.Write(utf8.AsSpan(copied, (int)reader.TokenStartIndex - copied));
+                    output.WriteByte((byte)'"');
+                    output.Write(JsonEncodedText.Encode(replacement).EncodedUtf8Bytes);
+                    output.WriteByte((byte)'"');
+                    copied = (int)reader.BytesConsumed;
+                    break;
+                }
+            }
         }
-
-        return updated;
+        catch (JsonException)
+        {
+            return content;
+        }
+        if (copied == 0) return content;
+        output.Write(utf8.AsSpan(copied));
+        return Encoding.UTF8.GetString(output.GetBuffer(), 0, (int)output.Length);
     }
 
     internal static bool IsLegacyLocalCachePath(string path) =>
         !string.IsNullOrWhiteSpace(path) &&
         path.Contains(@"\Packages\", StringComparison.OrdinalIgnoreCase) &&
         path.Contains(@"\LocalCache\", StringComparison.OrdinalIgnoreCase);
-
-    private static string EscapeJsonBackslashes(string value) =>
-        value.Replace("\\", "\\\\", StringComparison.Ordinal);
 
     private static string EnsureTrailingBackslash(string path) =>
         TrimTrailingSeparators(path) + "\\";

@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using DeskBox.Models;
 using Windows.Services.Store;
 using WinRT.Interop;
@@ -14,7 +13,6 @@ public sealed class StoreAppUpdateService : IAppUpdateService
     private const string StoreInstallFailedError = "STORE_INSTALL_FAILED";
 
     private IReadOnlyList<StorePackageUpdate> _pendingUpdates = [];
-    private static IntPtr s_lastInitializedOwnerHwnd;
 
     public AppUpdateCheckResult? LastCheckResult { get; private set; }
     public DateTime? LastCheckTimeUtc { get; private set; }
@@ -78,7 +76,7 @@ public sealed class StoreAppUpdateService : IAppUpdateService
                 currentVersion,
                 manifest));
         }
-        catch (TaskCanceledException)
+        catch (OperationCanceledException)
         {
             // Cancellation here is the re-entry path cancelling a previous
             // check; reporting it as "store unavailable" flashes a failure
@@ -134,7 +132,9 @@ public sealed class StoreAppUpdateService : IAppUpdateService
             }
 
             var storeContext = StoreContext.GetDefault();
-            EnsureStoreContextOwnerInitialized(storeContext, ownerWindow);
+            // GetDefault can return a different COM object even when retrying
+            // in the same settings window. The owner belongs to this instance.
+            InitializeWithWindow.Initialize(storeContext, ownerWindow);
             var result = await storeContext
                 .RequestDownloadAndInstallStorePackageUpdatesAsync(_pendingUpdates)
                 .AsTask(
@@ -169,7 +169,7 @@ public sealed class StoreAppUpdateService : IAppUpdateService
                 AppUpdateDownloadFailureKind.Network,
                 $"{StoreInstallFailedError}:{overallState}");
         }
-        catch (TaskCanceledException)
+        catch (OperationCanceledException)
         {
             return AppUpdateDownloadResult.Failed(
                 AppUpdateDownloadFailureKind.Cancelled,
@@ -199,29 +199,6 @@ public sealed class StoreAppUpdateService : IAppUpdateService
         LastCheckTimeUtc = DateTime.UtcNow;
         CheckCompleted?.Invoke(result);
         return result;
-    }
-
-    private static void EnsureStoreContextOwnerInitialized(StoreContext storeContext, IntPtr windowHandle = default)
-    {
-        if (windowHandle == IntPtr.Zero)
-        {
-            windowHandle = GetSettingsWindowHandle();
-        }
-
-        if (windowHandle == IntPtr.Zero)
-        {
-            return;
-        }
-
-        IntPtr previousOwner = Volatile.Read(ref s_lastInitializedOwnerHwnd);
-        bool previousStillValid = previousOwner != IntPtr.Zero &&
-            Platform.Win32Helper.IsWindow(previousOwner) &&
-            Platform.Win32Helper.IsWindowVisible(previousOwner);
-        if (!previousStillValid || previousOwner != windowHandle)
-        {
-            InitializeWithWindow.Initialize(storeContext, windowHandle);
-            Volatile.Write(ref s_lastInitializedOwnerHwnd, windowHandle);
-        }
     }
 
     private static IntPtr GetSettingsWindowHandle()

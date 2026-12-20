@@ -286,7 +286,7 @@ public sealed class Win10PlatformCompatibilityTests : IDisposable
             new Dictionary<string, string>
             {
                 ["bg"] = oldRoot + @"backgrounds\photo.jpg",
-                ["slash"] = (oldRoot + @"attachments/doc.pdf").Replace('\\', '/')
+                ["filePath"] = (oldRoot + @"attachments/doc.pdf").Replace('\\', '/')
             },
             new JsonSerializerOptions { Encoder = JavaScriptEncoder.Default });
 
@@ -301,7 +301,7 @@ public sealed class Win10PlatformCompatibilityTests : IDisposable
         Dictionary<string, string>? parsed = JsonSerializer.Deserialize<Dictionary<string, string>>(rewritten);
         Assert.NotNull(parsed);
         Assert.Equal(newRoot + @"backgrounds\photo.jpg", parsed!["bg"]);
-        Assert.Equal((newRoot + @"attachments/doc.pdf").Replace('\\', '/'), parsed["slash"]);
+        Assert.Equal((newRoot + @"attachments/doc.pdf").Replace('\\', '/'), parsed["filePath"]);
     }
 
     [Fact]

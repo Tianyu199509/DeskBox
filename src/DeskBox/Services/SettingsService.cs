@@ -1070,6 +1070,8 @@ settings.FocusClickedWidgetOnRaise = false;
                     // (idempotent on an adopted seed, safe unconditionally).
                     changed |= NormalizeWidgetContentSettings(_settings);
                     changed |= NormalizeFeatureWidgetSettings(_settings);
+                    if (loadedFromDisk && loadedSettingsSchemaVersion < 22 && _settings.SchemaVersion >= 22)
+                        Migration_21_To_22.ApplyRecordingPreferences(_settings);
                     changed |= NormalizeWidgetTopologyLayouts(_settings);
                     // The organizer normalize READS layout members: rule
                     // validity is judged against this merged list, and its
@@ -4686,21 +4688,13 @@ settings.FocusClickedWidgetOnRaise = false;
 
     private static bool ClearRetiredQuickCaptureClipboardFlags(AppSettings settings)
     {
-        bool changed = false;
-        QuickCaptureSettingsSlice quickCapture = settings.QuickCapture;
-        if (quickCapture.QuickCaptureClipboardEnabled)
-        {
-            quickCapture.QuickCaptureClipboardEnabled = false;
-            changed = true;
-        }
+        var capture = settings.QuickCapture;
+        if (!capture.QuickCaptureClipboardEnabled && !capture.QuickCaptureImageClipboardEnabled)
+            return false;
 
-        if (quickCapture.QuickCaptureImageClipboardEnabled)
-        {
-            quickCapture.QuickCaptureImageClipboardEnabled = false;
-            changed = true;
-        }
-
-        return changed;
+        capture.QuickCaptureClipboardEnabled = false;
+        capture.QuickCaptureImageClipboardEnabled = false;
+        return true;
     }
 
     internal static bool NormalizeTodoSettings(AppSettings settings)

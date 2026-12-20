@@ -254,6 +254,17 @@ public sealed class FileMetaService : IDisposable
         }
     }
 
+    internal void InvalidatePackageLogos()
+    {
+        // App IDs survive Store upgrades. Only a catalog refresh (not every
+        // popup open) should re-read these logos. Keep shared type icons.
+        foreach (var pair in _iconCache)
+        {
+            if (pair.Key.StartsWith("app:", StringComparison.OrdinalIgnoreCase))
+                EvictIconCacheEntryIfMatch(pair.Key, pair.Value);
+        }
+    }
+
     private void EvictIconCacheEntryIfMatch(string cacheKey, Task<BitmapImage?> expectedTask)
     {
         lock (_iconCacheLock)
