@@ -1032,8 +1032,7 @@ public sealed partial class ContentWidgetWindow
             _contentHost.OnDeactivated();
             if (Visible && !IsAtDesktopLayer &&
                 !IsRaisedFromManager &&
-                App.Current.WidgetManager is not { WidgetsRaisedFromTray: true } &&
-                (DateTime.UtcNow - LastElevateForInteractionUtc).TotalMilliseconds > 300)
+                App.Current.WidgetManager is not { WidgetsRaisedFromTray: true })
             {
                 App.Log($"[ZOrder] Content Deactivated→QueueRestore hwnd=0x{HWnd.ToInt64():X}");
                 QueueRestoreDesktopLayerIfForegroundLeavesDeskBox();
@@ -1085,7 +1084,10 @@ public sealed partial class ContentWidgetWindow
         long generation = WindowInteractionGeneration;
         DispatcherQueue.TryEnqueue(async () =>
         {
-            await Task.Delay(80);
+            // A fast launch can deactivate inside the interaction guard.
+            // Wait out its remainder instead of discarding the only edge.
+            double ageMs = (DateTime.UtcNow - LastElevateForInteractionUtc).TotalMilliseconds;
+            await Task.Delay((int)Math.Clamp(310 - ageMs, 80, 310));
             if (!IsCurrentWindowInteraction(generation) ||
                 IsAtDesktopLayer ||
                 IsRaisedFromManager ||
@@ -1109,15 +1111,20 @@ public sealed partial class ContentWidgetWindow
             // Raised-session holds are decided inline: while the tray session
             // is alive its restore monitor owns the layer; otherwise this
             // window restores itself.
-            if (App.Current.WidgetManager is not { WidgetsRaisedFromTray: true })
+            var manager = App.Current.WidgetManager;
+            if (manager is not { WidgetsRaisedFromTray: true })
             {
-                if (App.Current.WidgetManager is { HasActiveTemporaryRaiseLease: true } manager &&
-                    manager.RestoreTemporarilyRaisedWidgetsToDesktopLayer("deskbox-leave"))
+                if (manager is { HasActiveTemporaryRaiseLease: true } && manager.IsTemporarilyRaisedPeer(HWnd))
                 {
+                    // If interaction/animation delays the group restore, its
+                    // owner still controls this peer. Never drop it separately.
+                    if (manager.RestoreTemporarilyRaisedWidgetsToDesktopLayer("deskbox-leave"))
+                        manager.RestorePreferredPeerOrder();
                     return;
                 }
 
                 RestoreDesktopLayer(force: true);
+                manager?.RestorePreferredPeerOrder();
             }
         });
     }

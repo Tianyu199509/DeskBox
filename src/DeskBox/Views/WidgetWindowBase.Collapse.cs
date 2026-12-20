@@ -189,6 +189,9 @@ public abstract partial class WidgetWindowBase
     private bool _isPointerOverCompactActions;
     private bool _isPointerOverCompactMoveHandle;
     private bool _suppressSmartExpansionUntilPointerExit;
+    // Manual collapse (button/Escape) requires an actual exit. WinUI emits
+    // routed enter/move/exit while the capsule animates under a still mouse.
+    private bool _manualCollapseAwaitingExit;
     private bool _suppressHoverExpansionAfterDragUntilPointerExit;
     private bool _isPointerOverWidget;
     private bool _isPointerOverCompactExpansionZone;
@@ -446,7 +449,7 @@ public abstract partial class WidgetWindowBase
         CancelTimer(ref _collapseHoverTimer);
         CancelTimer(ref _collapseLeaveTimer);
         _isSmartPinnedOpen = false;
-        _suppressSmartExpansionUntilPointerExit = true;
+        _manualCollapseAwaitingExit = behavior == WidgetCollapseBehavior.Smart;
         SetCollapsedState(
             true,
             persistManualState: behavior == WidgetCollapseBehavior.Click,
@@ -490,7 +493,7 @@ public abstract partial class WidgetWindowBase
     protected void CollapseWidgetFromHost()
     {
         _isSmartPinnedOpen = false;
-        _suppressSmartExpansionUntilPointerExit = true;
+        _manualCollapseAwaitingExit = UsesSmartCollapseBehavior();
         _compactInteractionDepth = 0;
         if (EffectiveCollapseBehavior == WidgetCollapseBehavior.Expanded)
         {
@@ -2186,6 +2189,7 @@ public abstract partial class WidgetWindowBase
             if (CompactHoverRecoveryTargets[i].TryGetTarget(out WidgetWindowBase? target) &&
                 target._isCompactHoverRecoveryRegistered &&
                 (target._isPointerOverWidget ||
+                 target._manualCollapseAwaitingExit ||
                  target._isCompactDragInside ||
                  target._nativeCompactMouseActivityQueued ||
                  target._nativeCompactMouseLeaveQueued ||
@@ -2296,6 +2300,14 @@ public abstract partial class WidgetWindowBase
             cursor.X < windowBounds.X + windowBounds.Width &&
             cursor.Y >= windowBounds.Y &&
             cursor.Y < windowBounds.Y + windowBounds.Height;
+        // The native probe runs only on settled capsules. Loss of pointer
+        // ownership to a popup or an overlapping widget is not a physical exit.
+        if (WidgetCompactInteractionPolicy.IsSettledCapsuleExit(true, windowBounds, cursor.X, cursor.Y))
+        {
+            _manualCollapseAwaitingExit = false;
+            _suppressSmartExpansionUntilPointerExit = false;
+            _suppressHoverExpansionAfterDragUntilPointerExit = false;
+        }
         if (!EvaluateCompactPointerOwnership(pointerInsideWindow, pointerRootWindow, clearPendingHoverOnPeerOcclusion: true))
         {
             bool hadPointerState =
@@ -2424,6 +2436,7 @@ public abstract partial class WidgetWindowBase
 
     private void ResetCompactPointerStateAfterHide()
     {
+        _manualCollapseAwaitingExit = false;
         ClearCompactRoutedPointerAuthority();
         _isPointerOverWidget = false;
         _isPointerOverCompactExpansionZone = false;
@@ -2673,6 +2686,7 @@ public abstract partial class WidgetWindowBase
         if (_lastEffectiveCollapseBehavior != behavior)
         {
             _lastEffectiveCollapseBehavior = behavior;
+            _manualCollapseAwaitingExit = false;
             _isSmartPinnedOpen = false;
             _suppressSmartExpansionUntilPointerExit = false;
             _suppressHoverExpansionAfterDragUntilPointerExit = false;
@@ -2818,16 +2832,12 @@ public abstract partial class WidgetWindowBase
             return;
         }
 
-        bool transitionActive = _isCollapseAnimationRendering || _isShellTransitionActive;
-        bool canRelease = transitionActive
-            ? _targetCollapsed && WidgetShellControl.IsCollapsed
-            : WidgetCompactInteractionPolicy
-                .CanReleaseHoverSuppressionAfterRoutedPointerIntent(
-                    establishesNewPointerIntent,
-                    _targetCollapsed,
-                    WidgetShellControl.IsCollapsed,
-                    isBoundsTransitionActive: false,
-                    isShellTransitionActive: false);
+        bool canRelease = WidgetCompactInteractionPolicy.CanReleaseHoverSuppressionAfterRoutedPointerIntent(
+            establishesNewPointerIntent,
+            _targetCollapsed,
+            WidgetShellControl.IsCollapsed,
+            _isCollapseAnimationRendering,
+            _isShellTransitionActive);
         if (!canRelease)
         {
             return;
@@ -2879,6 +2889,13 @@ public abstract partial class WidgetWindowBase
 
     private void WidgetShellControl_CompactPointerExited(object? sender, EventArgs e)
     {
+        if (_manualCollapseAwaitingExit && Win32Helper.GetCursorPos(out var cursor))
+        {
+            // A fast leave/re-entry may happen between recovery ticks.
+            _manualCollapseAwaitingExit = !WidgetCompactInteractionPolicy.IsSettledCapsuleExit(
+                _targetCollapsed && WidgetShellControl.IsCollapsed && !IsCompactTransitionActive,
+                GetActualWindowBounds(), cursor.X, cursor.Y);
+        }
         ClearCompactRoutedPointerAuthority();
         _isPointerOverWidget = false;
         _isPointerOverCompactExpansionZone = false;
@@ -3483,6 +3500,7 @@ public abstract partial class WidgetWindowBase
         UpdateCompactViewState();
         if (!collapsed)
         {
+            _manualCollapseAwaitingExit = false;
             CancelCollapsedHibernationTimers();
             EnsureCollapsedContentViewAttached();
         }
@@ -3844,6 +3862,7 @@ public abstract partial class WidgetWindowBase
         }
 
         _targetCollapsed = collapsed;
+        if (!collapsed) _manualCollapseAwaitingExit = false;
         OnCompactVisualStateChanged(collapsed);
         _compactState = collapsed ? WidgetCompactState.Collapsing : WidgetCompactState.Expanding;
         UpdateCompactViewState();
@@ -5642,7 +5661,7 @@ public abstract partial class WidgetWindowBase
             IsDragging: IsDragging,
             IsResizing: IsResizing,
             HasBlockingSurface: HasBlockingFlyoutOpen(),
-            SuppressHoverExpansion: _suppressSmartExpansionUntilPointerExit ||
+            SuppressHoverExpansion: _manualCollapseAwaitingExit || _suppressSmartExpansionUntilPointerExit ||
                 _suppressHoverExpansionAfterDragUntilPointerExit);
     }
 

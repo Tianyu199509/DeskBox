@@ -342,6 +342,7 @@ public abstract partial class WidgetWindowBase
         {
             DeferDesktopPinnedRestore(reason);
         }
+        App.Current.WidgetManager?.SelectPinnedPeer(this);
     }
 
     private bool WasRecentlyNativeSuppressed()
@@ -969,7 +970,7 @@ public abstract partial class WidgetWindowBase
                     IsAtDesktopLayer,
                     _expandedWidgetLayerLeaseGeneration != 0,
                     IsDragging || IsResizing || IsBoundsTransitionActive,
-                    App.Current?.WidgetManager?.WidgetsRaisedFromTray == true,
+                    manager?.WidgetsRaisedFromTray == true,
                     _lastDirectMouseActivateTick,
                     out bool mayBeDynamicDesktopClick))
             {

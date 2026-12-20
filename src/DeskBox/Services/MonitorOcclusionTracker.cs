@@ -520,7 +520,7 @@ public sealed unsafe class MonitorOcclusionTracker : IDisposable
             }
 
             if (eventType is EventSystemForeground or EventSystemMinimizeStart or
-                EventSystemMinimizeEnd or EventObjectReorder)
+                EventSystemMinimizeEnd or EventObjectReorder or EventObjectUncloaked)
             {
                 Interlocked.Exchange(ref instance._desktopLayerSignalPending, 1);
             }

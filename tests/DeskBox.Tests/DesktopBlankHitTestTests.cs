@@ -44,6 +44,12 @@ public sealed class DesktopBlankHitTestTests
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern ushort RegisterClassW(ref WindowClass windowClass);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool UnregisterClassW(string className, IntPtr instance);
+
+    [DllImport("user32.dll")]
+    private static extern nint SetThreadDpiAwarenessContext(nint context);
+
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct WindowClass
     {
@@ -227,6 +233,68 @@ public sealed class DesktopBlankHitTestTests
             IntPtr.Zero,
             0,
             0));
+    }
+
+    [Fact]
+    public void EmptyList_RechecksCountEditControlAndClientBoundsAtNegativeScreenOrigin()
+    {
+        nint previous = SetThreadDpiAwarenessContext(-4); // Per-monitor v2, like DeskBox.
+        Assert.NotEqual(IntPtr.Zero, previous);
+        try
+        {
+            VerifyEmptyListHitTest();
+        }
+        finally
+        {
+            SetThreadDpiAwarenessContext(previous);
+        }
+    }
+
+    private static void VerifyEmptyListHitTest()
+    {
+        // Exercise the real scalar messages and screen-to-client conversion
+        // without moving the cursor, changing monitors or editing a desktop item.
+        int count = 0;
+        nint edit = 0;
+        var wc = new WindowClass
+        {
+            ClassName = $"DeskBoxTestList{Guid.NewGuid():N}",
+            Instance = Win32Helper.GetModuleHandle(null),
+            Procedure = (h, msg, w, l) => msg switch
+            {
+                0x1004 => count, // LVM_GETITEMCOUNT
+                0x1018 => edit,  // LVM_GETEDITCONTROL
+                _ => DefWindowProcW(h, msg, w, l)
+            }
+        };
+        Assert.NotEqual((ushort)0, RegisterClassW(ref wc));
+        nint list = CreateWindowExW(
+            Win32Helper.WS_EX_NOACTIVATE | Win32Helper.WS_EX_TOOLWINDOW,
+            wc.ClassName, null, Win32Helper.WS_POPUP | Win32Helper.WS_VISIBLE,
+            -16000, -12000, 240, 120, 0, 0, wc.Instance, 0);
+        try
+        {
+            Assert.NotEqual(IntPtr.Zero, list);
+            bool? Test(int x) => DesktopIconPositionInterop.HitTestDesktopIcons(
+                list, x, -11950, 0, Environment.TickCount64);
+
+            Assert.Equal(0, DesktopIconPositionInterop.ReadListViewCount(list));
+            Assert.True(Test(-15900));
+            Assert.Null(Test(-16001));
+            edit = list;
+            Assert.False(Test(-15900));
+            edit = 0;
+            count = 1;
+            Assert.Null(Test(-15900));
+        }
+        finally
+        {
+            DestroyWindow(list);
+            UnregisterClassW(wc.ClassName, wc.Instance);
+            GC.KeepAlive(wc.Procedure);
+        }
+
+        Assert.Null(DesktopIconPositionInterop.ReadListViewCount(list));
     }
 
     private static IntPtr CreateTopLevelWindow(string className)
