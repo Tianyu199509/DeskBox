@@ -5,6 +5,16 @@ namespace DeskBox.Tests;
 public sealed class IdleWidgetZOrderPolicyTests
 {
     [Fact]
+    public void PreferPeerKeepsOtherPeersStableAndNeverAddsANonMember()
+    {
+        List<IntPtr> handles = [1, 2, 3, 4];
+        IdleWidgetZOrderPolicy.PreferPeer(handles, 3);
+        IdleWidgetZOrderPolicy.PreferPeer(handles, 0);
+        IdleWidgetZOrderPolicy.PreferPeer(handles, 9);
+        Assert.Equal(new IntPtr[] { 3, 1, 2, 4 }, handles);
+    }
+
+    [Fact]
     public void OrderHighestToLowest_PlacesLowerRowsAboveUpperRows()
     {
         var candidates = new[]

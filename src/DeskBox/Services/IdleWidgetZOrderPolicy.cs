@@ -31,6 +31,14 @@ internal static class IdleWidgetZOrderPolicy
             .ToList();
     }
 
+    // Stable promotion applies only to the caller's verified peer set.
+    internal static void PreferPeer(List<IntPtr> handles, IntPtr preferred)
+    {
+        if (preferred == IntPtr.Zero || handles.IndexOf(preferred) <= 0) return;
+        handles.Remove(preferred);
+        handles.Insert(0, preferred);
+    }
+
     /// <summary>
     /// Reports whether the HWND z-order already matches the requested peer
     /// order: no requested peer may sit above the requested highest handle,

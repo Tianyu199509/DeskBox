@@ -50,6 +50,38 @@ public static partial class WidgetLayerService
         _ = ApplyWindowOrderHighestToLowest(handles, anchor, "show-desktop");
     }
 
+    // A peer preference only changes overlap *inside* the current widget
+    // band. Never step over another application, popup, or a TOPMOST boundary.
+    // One nonactivating move keeps unrelated siblings in their existing order.
+    internal static bool RestoreOverlappingPeerOrder(IntPtr preferred, IReadOnlySet<IntPtr> peers)
+    {
+        if (!peers.Contains(preferred) || !Win32Helper.IsWindowInCurrentProcess(preferred) ||
+            !Win32Helper.IsWindowVisible(preferred) || MonitorAndBackdropInterop.IsIconic(preferred) != 0 ||
+            Win32Helper.IsWindowCloaked(preferred) || Win32Helper.IsWindowTopMost(preferred) ||
+            !Win32Helper.GetWindowRect(preferred, out var bounds)) return false;
+
+        IntPtr highest = IntPtr.Zero;
+        IntPtr previous = Win32Helper.GetWindow(preferred, Win32Helper.GW_HWNDPREV);
+        for (int i = 0; i < MaxBeddingWalkWindows && previous != IntPtr.Zero; i++)
+        {
+            if (Win32Helper.IsWindowTopMost(previous)) break;
+            if (Win32Helper.IsWindowVisible(previous) && MonitorAndBackdropInterop.IsIconic(previous) == 0 &&
+                !Win32Helper.IsWindowCloaked(previous))
+            {
+                if (!peers.Contains(previous) || !Win32Helper.IsWindowInCurrentProcess(previous)) break;
+                if (Win32Helper.GetWindowRect(previous, out var peerBounds) && RectsIntersect(bounds, peerBounds))
+                    highest = previous;
+            }
+            previous = Win32Helper.GetWindow(previous, Win32Helper.GW_HWNDPREV);
+        }
+        if (highest == IntPtr.Zero) return false;
+        IntPtr anchor = Win32Helper.GetWindow(highest, Win32Helper.GW_HWNDPREV);
+        if (anchor == IntPtr.Zero || Win32Helper.IsWindowTopMost(anchor)) anchor = Win32Helper.HWND_TOP;
+        return Win32Helper.SetWindowPos(preferred, anchor, 0, 0, 0, 0,
+            Win32Helper.SWP_NOMOVE | Win32Helper.SWP_NOSIZE | Win32Helper.SWP_NOACTIVATE |
+            Win32Helper.SWP_NOOWNERZORDER);
+    }
+
     private static readonly HashSet<IntPtr> s_showDesktopLiftedWindows = [];
 
     private static IntPtr GetPromotedDesktopHost(IntPtr windowHandle)

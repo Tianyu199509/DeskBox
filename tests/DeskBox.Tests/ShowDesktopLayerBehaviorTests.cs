@@ -362,6 +362,100 @@ public sealed class ShowDesktopLayerBehaviorTests(ITestOutputHelper output)
         Assert.NotEqual(0, MonitorAndBackdropInterop.IsIconic(minimized.Handle));
     }
 
+    [Fact]
+    public void BlockedLastDesktopNotificationRequestsAnotherSampleAndPreservesVisibility()
+    {
+        using var widget = new TestWindow();
+        using var hidden = new TestWindow(visible: false);
+        using var host = new TestWindow();
+        using var view = new TestWindow(parent: host.Handle);
+        var session = new ShowDesktopLayerSession();
+        void Sample(bool ready, string source) => session.Observe(view.Handle, host.Handle,
+            () => [new(widget.Handle, ready), new(hidden.Handle, false)], source, output.WriteLine);
+
+        Sample(false, "shell-settled");
+        Assert.True(session.NeedsRecheck);
+        Assert.True(Above(host.Handle, widget.Handle));
+        Sample(true, "recheck");
+        Assert.True(Above(widget.Handle, host.Handle));
+        Assert.False(session.NeedsRecheck);
+        Assert.False(Win32Helper.IsWindowVisible(hidden.Handle));
+    }
+
+    [Fact]
+    public void ApplicationCanReturnBeforeNormalDesktopCommitsItsFinalOrder()
+    {
+        using var widget = new TestWindow();
+        using var app = new TestWindow();
+        using var host = new TestWindow();
+        using var view = new TestWindow(parent: host.Handle);
+        var session = new ShowDesktopLayerSession();
+        void Observe(IntPtr fg, string source) => session.Observe(view.Handle, fg,
+            () => [new(widget.Handle, true)], source, output.WriteLine);
+
+        Observe(host.Handle, "foreground");
+        Observe(app.Handle, "foreground");
+        Observe(app.Handle, "shell-settled");
+        Assert.True(session.NeedsRecheck);
+        PlaceAfter(host.Handle, app.Handle);
+        Observe(app.Handle, "recheck");
+        Assert.True(Above(app.Handle, widget.Handle));
+        Assert.True(Above(widget.Handle, host.Handle));
+        Assert.False(session.NeedsRecheck);
+    }
+
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, false)]
+    public void CoalescedDesktopGestureOnlyLowersRestingPinnedPeers(
+        bool pinned, bool leased, bool expectDescent)
+    {
+        using var host = new TestWindow();
+        using var view = new TestWindow(parent: host.Handle);
+        using var app = new TestWindow();
+        using var widget = new TestWindow();
+        using var overlay = new TestWindow(topMost: true);
+        var session = new ShowDesktopLayerSession();
+        session.Observe(view.Handle, app.Handle, () => [
+            new(widget.Handle, true, leased, pinned), new(overlay.Handle, true, false, true)
+        ], "shell-settled", output.WriteLine);
+        Assert.Equal(expectDescent, Above(app.Handle, widget.Handle));
+        Assert.True(Above(widget.Handle, host.Handle));
+        Assert.True(Win32Helper.IsWindowTopMost(overlay.Handle));
+        Assert.False(Win32Helper.IsWindowTopMost(widget.Handle));
+    }
+
+    [Fact]
+    public void SelectedPeerReturnsAboveItsOverlapWithoutCrossingAnotherApplication()
+    {
+        using var selected = new TestWindow();
+        using var overlapping = new TestWindow();
+        using var app = new TestWindow();
+        using var other = new TestWindow();
+        HashSet<IntPtr> peers = [selected.Handle, overlapping.Handle, other.Handle];
+        Assert.True(WidgetLayerService.RestoreOverlappingPeerOrder(selected.Handle, peers));
+        Assert.True(Above(app.Handle, selected.Handle));
+        Assert.True(Above(other.Handle, app.Handle));
+        Assert.True(Above(selected.Handle, overlapping.Handle));
+        Assert.False(Win32Helper.IsWindowTopMost(selected.Handle));
+        Assert.False(WidgetLayerService.RestoreOverlappingPeerOrder(selected.Handle, peers));
+    }
+
+    [Fact]
+    public void PreferredPeerDoesNotChangeAnIndependentTopmostOrHiddenWindow()
+    {
+        using var hidden = new TestWindow(visible: false);
+        using var preferred = new TestWindow();
+        using var overlay = new TestWindow(topMost: true);
+        HashSet<IntPtr> peers = [hidden.Handle, preferred.Handle, overlay.Handle];
+        Assert.False(WidgetLayerService.RestoreOverlappingPeerOrder(preferred.Handle, peers));
+        Assert.False(WidgetLayerService.RestoreOverlappingPeerOrder(hidden.Handle, peers));
+        Assert.False(Win32Helper.IsWindowVisible(hidden.Handle));
+        Assert.True(Win32Helper.IsWindowTopMost(overlay.Handle));
+        Assert.False(Win32Helper.IsWindowTopMost(preferred.Handle));
+    }
+
     private static IntPtr Owner(IntPtr hwnd) =>
         Win32Helper.GetWindowLongPtr(hwnd, Win32Helper.GWLP_HWNDPARENT);
 
