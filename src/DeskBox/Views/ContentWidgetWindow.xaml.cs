@@ -1176,10 +1176,10 @@ return PrepareTrayShowAnimationCore(restoreBoundsForCurrentTopology: true);
 private bool PrepareTrayShowAnimationCore(bool restoreBoundsForCurrentTopology)
 {
         bool boundsRestored = false;
-        _waitForColdTraySurface = WidgetTrayAnimationPreparation.NeedsColdFrame(
-            HiddenSinceTickMs, Environment.TickCount64, _contentHost.IsCurrentContentHibernated);
         bool prepared = WidgetTrayAnimationPreparation.TryPrepare(() =>
         {
+            NeedsColdTrayFrame = WidgetTrayAnimationPreparation.NeedsColdFrame(
+                HiddenSinceTickMs, Environment.TickCount64, _contentHost.IsCurrentContentHibernated);
             SetTrayHideInputSuppressed(false);
             TrayAnimation.NextGeneration();
             TrayAnimation.StopAndRestoreWindowPosition();
@@ -1252,15 +1252,15 @@ private bool PrepareTrayShowAnimationCore(bool restoreBoundsForCurrentTopology)
         StartTrayRaiseAnimationAfterVisualCommit(activateOnReveal: false);
     }
 
-    private bool _waitForColdTraySurface;
+    internal bool NeedsColdTrayFrame { get; private set; }
 
     public async Task WaitForPreparedTrayShowCommitAsync()
     {
         // A commit of an empty, newly reattached tree is not a painted frame.
         // Wait behind the cloak before starting the GPU and HWND clocks together.
-        if (_waitForColdTraySurface)
+        if (NeedsColdTrayFrame)
         {
-            _waitForColdTraySurface = false;
+            NeedsColdTrayFrame = false;
             await WidgetTrayAnimationPreparation.WaitForColdFrameAsync();
         }
         await TrayAnimation.WaitForVisualCommitAsync();
@@ -1268,6 +1268,7 @@ private bool PrepareTrayShowAnimationCore(bool restoreBoundsForCurrentTopology)
 
     public void RevealPreparedTrayShow()
     {
+        NeedsColdTrayFrame = false;
         TrayAnimation.RevealWindowForTrayShow();
     }
 

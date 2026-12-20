@@ -186,7 +186,7 @@ public static class WidgetSlideBoundaryPolicy
     /// <summary>
     /// Resolves a drawer-style bezel slide (<c>ScreenEdgeSlide</c>).
     /// When <paramref name="requestedDirection"/> is <c>"Auto"</c>, chooses the
-    /// nearest physical outer bezel that has no adjacent display. If the chosen
+    /// nearest unobstructed bezel unless that would require a long detour. If the chosen
     /// direction is blocked by an adjacent display (either forced by the user
     /// or on a fully surrounded center display), falls back to a seam-clamped
     /// short-throw fade inside the current monitor so 0 pixels cross the seam.

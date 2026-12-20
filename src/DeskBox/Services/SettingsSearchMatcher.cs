@@ -330,7 +330,7 @@ internal static partial class SettingsSearchMatcher
         PinyinToken[] rented = ArrayPool<PinyinToken>.Shared.Rent(text.Length);
         try
         {
-            int tokenCount = ExtractPinyinTokensInto(text, rented);
+            int tokenCount = ExtractPinyinTokensInto(text, rented, out bool hasLiteral);
             if (tokenCount == 0)
             {
                 return NoMatch;
@@ -368,7 +368,7 @@ internal static partial class SettingsSearchMatcher
 
             // Preserve complete Latin brand names alongside one initial per
             // Han character: WPS文字 -> wpswz, rather than just wwz or wpswenzi.
-            for (int start = 0; start < tokenSpan.Length; start++)
+            for (int start = 0; hasLiteral && start < tokenSpan.Length; start++)
             {
                 int score = start == 0 ? prefixScore : substringBaseScore + Math.Min(start, 9);
                 if (start > 0 && score >= best) break;
@@ -553,8 +553,9 @@ internal static partial class SettingsSearchMatcher
         return false;
     }
 
-    private static int ExtractPinyinTokensInto(string text, Span<PinyinToken> destination)
+    private static int ExtractPinyinTokensInto(string text, Span<PinyinToken> destination, out bool hasLiteral)
     {
+        hasLiteral = false;
         int count = 0;
         int asciiRunStart = -1;
 
@@ -575,6 +576,7 @@ internal static partial class SettingsSearchMatcher
             {
                 if (asciiRunStart < 0)
                 {
+                    hasLiteral = true;
                     asciiRunStart = index;
                 }
             }
