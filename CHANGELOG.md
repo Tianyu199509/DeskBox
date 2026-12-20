@@ -6,12 +6,22 @@
 
 - **Icons and thumbnails** — Fixed generic document icons on some Microsoft Store app shortcuts. Icons now appear as they load, and replacing a file at the same path no longer leaves the old thumbnail behind. File widgets and search can preview WebP images even without the Windows WebP extension. Animated WebP files show their first frame.
 - **Search** — The search window opens without waiting for recommended apps and reserves space for their icons to reduce layout shifts. Closing it no longer interrupts searches in widgets.
+- **Opening files** — DeskBox no longer repeats a launch when Windows may already have opened the file. Renaming a new folder inside a stack now targets the folder in the pop-up.
+- **Desktop and displays** — Improved widget stacking after Show Desktop, recovery of saved positions after rotating a display, and the first animation after a long time hidden. Acrylic backgrounds are checked again after sign-in.
+- **File widgets** — When either the personal or public desktop is temporarily unavailable, files from the other desktop stay visible. Narrow widgets give more space to names and move extra commands into the menu.
+- **Typing and dates** — Reduced redraws while composing Chinese text, improved mixed Latin and pinyin searches, and fixed the to-do calendar skipping the rest of the current month.
+- **Direct updates** — Interrupted downloads can retry once on the same source when no other download source is available.
 - **Direct installer** — If DeskBox.exe is still in use, Setup stops before replacing files and explains how to disconnect DeskBox MCP in your AI client before retrying.
 
 ### 中文
 
 - **图标与缩略图** — 修复部分 Microsoft Store 应用快捷方式显示为白纸图标的问题。图标加载好即可显示，替换同路径文件后不再沿用旧缩略图。未安装 Windows WebP 扩展时，文件格子和搜索也能显示 WebP 缩略图，动图显示首帧。
 - **搜索** — 搜索窗口打开时不再等待推荐应用加载，并提前预留图标位置，减少布局跳动。关闭搜索窗口也不会中断格子内的搜索。
+- **打开文件** — 系统可能已经打开文件时，格子不再重复发起打开请求。在堆叠中创建文件夹后，可以直接在弹层里重命名。
+- **桌面与多屏** — 改进显示桌面后的格子层级、旋转屏幕后的位置恢复，以及长时间隐藏后首次唤出的动画。登录后会再次检查亚克力背景。
+- **文件格子** — 个人桌面或公共桌面暂时无法读取时，另一侧的文件仍可显示。窄格子会将部分操作移到更多菜单，给标题和重命名留出空间。
+- **输入与日期** — 减少拼音输入期间的界面刷新，改善英文与拼音首字母混合搜索，修复待办日期选择器跳过当月剩余日期的问题。
+- **直装版更新** — 下载中断且没有其他可用下载源时，可从当前来源再试一次。
 - **直装版安装** — 若 DeskBox.exe 仍被占用，安装程序会在替换文件前暂停，并提示如何在 AI 客户端中断开 DeskBox MCP 连接后重试。
 
 ## 1.6.3 - Unreleased
