@@ -37,6 +37,7 @@ public sealed partial class SearchPopupWindow
         if (_appWindow is not null) _appWindow.Changed += ResumeWindowBoundsChanged;
         RootGrid.SizeChanged += ResumeRootSizeChanged;
         SearchTextBox.TextCompositionStarted += SearchTextBox_CompositionStarted;
+        SearchTextBox.TextCompositionEnded += SearchTextBox_CompositionEnded;
     }
 
     private void DetachResumeBubble()
@@ -45,11 +46,39 @@ public sealed partial class SearchPopupWindow
         if (_appWindow is not null) _appWindow.Changed -= ResumeWindowBoundsChanged;
         RootGrid.SizeChanged -= ResumeRootSizeChanged;
         SearchTextBox.TextCompositionStarted -= SearchTextBox_CompositionStarted;
+        SearchTextBox.TextCompositionEnded -= SearchTextBox_CompositionEnded;
+        _searchComposition.Reset();
         DismissResumeBubble();
     }
 
-    private void SearchTextBox_CompositionStarted(TextBox sender, TextCompositionStartedEventArgs e) =>
+    private readonly SearchInputComposition _searchComposition = new();
+
+    private void SearchTextBox_CompositionStarted(TextBox sender, TextCompositionStartedEventArgs e)
+    {
+        _enterRequest++;
+        _searchComposition.Begin(sender.Text, _searchDebounceTimer?.IsEnabled == true);
+        _searchDebounceTimer?.Stop();
         DismissResumeBubble(animate: true);
+    }
+
+    private void SearchTextBox_CompositionEnded(TextBox sender, TextCompositionEndedEventArgs e) =>
+        QueueCommittedSearchInput();
+
+    // TSF can deliver TextChanged either side of CompositionEnded. Read the live
+    // value once on the next UI turn, including a paste or replacement arriving
+    // before dispatch. Only the current opening can consume its own callback.
+    private void QueueCommittedSearchInput()
+    {
+        if (!_searchComposition.Holding) return;
+        int generation = _searchComposition.Generation;
+        if (!DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!IsPopupVisible || _isWindowClosed || _lockingSession ||
+                !_searchComposition.TryFinish(generation, SearchTextBox.Text, out bool changed)) return;
+            if (changed) ProcessCommittedSearchText();
+            else UpdatePanelVisibility();
+        })) _searchComposition.Reset();
+    }
 
     private void UpdateHotkeyHint()
     {
@@ -143,7 +172,7 @@ public sealed partial class SearchPopupWindow
         return string.Empty;
     }
 
-    private bool CanShowResumeBubble => _resumeBubble.CanShow(
+    private bool CanShowResumeBubble => !_searchComposition.Holding && _resumeBubble.CanShow(
         _settingsService.Settings.Search.SearchShowResumeBubble,
         IsPopupVisible && !_isWindowClosed && !_lockingSession, HasInputPrefix, SearchTextBox.Text);
 
