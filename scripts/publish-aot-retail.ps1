@@ -454,6 +454,7 @@ foreach ($publishedFile in Get-ChildItem -LiteralPath $publishDir -File -Recurse
 }
 $installManifestEntries.Add($installManifestName)
 $installManifestEntries = @($installManifestEntries | Sort-Object -Unique)
+& (Join-Path $PSScriptRoot 'Assert-DeskBoxRetailContent.ps1') -Paths $installManifestEntries
 [System.IO.File]::WriteAllLines(
     $installManifestPath,
     $installManifestEntries,
