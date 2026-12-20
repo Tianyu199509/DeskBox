@@ -688,10 +688,15 @@ public sealed class FileSurfaceParityContractTests
         Assert.Contains("_itemRenameStackKey", source, StringComparison.Ordinal);
         Assert.Contains("ViewModel.FindStackByKey(stackKey)", source, StringComparison.Ordinal);
         Assert.Contains("SetStackNameOverride(stackKey, newName)", source, StringComparison.Ordinal);
-        Assert.Contains(
-            "targetLeft + ((target.ActualWidth - width) / 2)",
-            source,
-            StringComparison.Ordinal);
+        string popoverRename = File.ReadAllText(Path.Combine(root,
+            "src/DeskBox/Controls/WidgetContents/FileSurfaceContent.StackPopoverRename.cs"));
+        Assert.Contains("PositionRenameEditor(ItemRenameTextBox, target, contentHost", source, StringComparison.Ordinal);
+        Assert.Contains("PositionRenameEditor(editor, target, itemsHost", popoverRename, StringComparison.Ordinal);
+        // Check the geometry shared by both surfaces, including editor chrome.
+        var layout = DeskBox.Controls.WidgetContents.RenameEditorLayout.Place(
+            300, 100, 44, 70, 12, 280, listMode: false);
+        Assert.Equal(82, layout.Width);
+        Assert.Equal(122, layout.Left + layout.Width / 2);
         Assert.DoesNotContain("new ContentDialog", menus, StringComparison.Ordinal);
 
         Assert.DoesNotContain("AddDeleteThemeTransition", xaml, StringComparison.Ordinal);
