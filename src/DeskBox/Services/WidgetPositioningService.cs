@@ -19,7 +19,7 @@ public static class WidgetPositioningService
     private const int MinimumVisibleExtent = 48;
     private const int FallbackOffset = 32;
 
-    private readonly record struct AvailableMonitorWorkArea(
+    internal readonly record struct AvailableMonitorWorkArea(
         RectInt32 WorkArea,
         string? DeviceName,
         string? StableId,
@@ -172,14 +172,56 @@ public static class WidgetPositioningService
         }
 
         var fallbackWorkArea = resolvedFallback ?? availableWorkAreas[0].WorkArea;
-
-
-
         return ResolveBoundsCore(
             config,
             fallbackWorkArea,
             availableWorkAreas,
             out fellBack);
+    }
+
+    // Creating an HWND restores existing intent. A projected left anchor
+    // may now be closer to the right edge, or be temporarily sheltered on a
+    // different display. Recapturing either as intent corrupts the outgoing
+    // profile on the next topology activation.
+    internal static bool InitializeWindowPlacement(
+        WidgetConfig config,
+        IReadOnlyList<AvailableMonitorWorkArea>? availableWorkAreas = null)
+    {
+        if (UsesLogicalBounds(config) && HasValidAnchor(config))
+        {
+            return false;
+        }
+
+        availableWorkAreas ??= GetAvailableMonitorWorkAreas();
+        if (availableWorkAreas.Count == 0 ||
+            availableWorkAreas.Any(area => MonitorHardwareIdentity.IsDisconnected(area.StableId)))
+        {
+            return false;
+        }
+
+        var workArea = SelectWorkAreaCore(config, availableWorkAreas[0].WorkArea, availableWorkAreas);
+        double scale = FindMonitorForWorkArea(workArea, availableWorkAreas)?.DpiScale ?? 1;
+
+        // Resolve both raw legacy pixels and unanchored logical bounds first.
+        // A temporary offscreen fallback must never become the saved home.
+        RectInt32 bounds = ResolveOnWorkArea(config, workArea, scale, out bool fellBack);
+        if (fellBack)
+        {
+            return false;
+        }
+
+        if (UsesLogicalBounds(config))
+        {
+            config.X = bounds.X;
+            config.Y = bounds.Y;
+        }
+        else
+        {
+            UpdateConfigFromPhysicalBoundsCore(config, bounds, workArea, _ => scale);
+        }
+
+        CaptureAnchorCore(config, bounds, workArea, _ => scale, availableWorkAreas);
+        return true;
     }
 
     public static bool EnsureCurrentBoundsCoordinateVersionForCurrentTopology(

@@ -40,7 +40,7 @@ public sealed partial class WidgetManager
         ArgumentNullException.ThrowIfNull(config);
 
         IReadOnlyList<WidgetScreenInfo> screens = WidgetScreenCatalog.Capture();
-        if (screens.Count == 0)
+        if (screens.Count == 0 || screens.Any(screen => MonitorHardwareIdentity.IsDisconnected(screen.StableId)))
         {
             return;
         }
@@ -247,7 +247,13 @@ public sealed partial class WidgetManager
             // (no-op when the topology key is transiently mismatched), then
             // promote it. Capture never promotes on its own (spec 4.2), so the
             // promotion has to happen here.
-            _topologyLayoutService.CaptureCurrentSurface(settings, config);
+            if (!_topologyLayoutService.CaptureCurrentSurface(settings, config))
+            {
+                // The live display set already changed. Promoting the old
+                // entry here would apply the new placement to the wrong set.
+                return;
+            }
+
             WidgetGroupConfig? group = WidgetGroupSettings.FindByMember(settings, config.Id);
             string surfaceId = group is not null
                 ? _topologyLayoutService.ResolveSurfaceIdForGroup(group)

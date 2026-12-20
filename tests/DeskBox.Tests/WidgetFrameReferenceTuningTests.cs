@@ -1,6 +1,7 @@
 using DeskBox.Models;
 using DeskBox.Services;
 using DeskBox.Services.Display;
+using Windows.Graphics;
 
 namespace DeskBox.Tests;
 
@@ -101,6 +102,141 @@ public sealed class WidgetFrameReferenceTuningTests
         service.Activate(settings, fhd);
         Assert.Equal(600, widget.Width, 6);
         Assert.Equal(500, widget.Height, 6);
+    }
+
+    [Theory]
+    [InlineData(SettingsService.WidgetDisplayScalingFixedSize)]
+    [InlineData(SettingsService.WidgetDisplayScalingElasticScale)]
+    public void CaptureDuringRotation_DoesNotConsumePendingProjectionForOtherWindows(string mode)
+    {
+        var first = Widget("first", 24);
+        var last = Widget("last", 1296);
+        var settings = new AppSettings { Widgets = [first, last] };
+        settings.WidgetLayout.WidgetDisplayScalingMode = mode;
+        var service = new WidgetTopologyLayoutService();
+        var landscape = WidgetTopologyLayoutService.CreateSnapshotForTest(Monitor(1920, 1040));
+        var portrait = WidgetTopologyLayoutService.CreateSnapshotForTest(Monitor(1080, 1880));
+        service.Activate(settings, landscape);
+
+        // Collapse, resize or move can capture one HWND before the queued
+        // topology pass runs. Its edits belong only to the incoming frame.
+        first.Width = 420;
+        CommitUserEdit(service, settings, first, portrait, DateTimeOffset.UtcNow.AddMinutes(1));
+        service.Activate(settings, portrait);
+        Assert.InRange(last.PositionMarginX + last.Width, 1, 1080.01);
+        Assert.Equal(420, first.Width, 6);
+
+        // A second capture during the return must not freeze the portrait
+        // projection across a restart either.
+        Assert.True(service.CaptureSurface(settings, first, landscape));
+        new WidgetTopologyLayoutService().Activate(settings, landscape);
+        Assert.Equal(600, first.Width, 6);
+        Assert.Equal(1296, last.PositionMarginX, 6);
+        Assert.Equal(600, last.Width, 6);
+
+        service.Activate(settings, portrait);
+        Assert.Equal(420, first.Width, 6);
+    }
+
+    [Theory]
+    [InlineData(SettingsService.WidgetDisplayScalingFixedSize)]
+    [InlineData(SettingsService.WidgetDisplayScalingElasticScale)]
+    public void ColdPortraitWindowCreation_DoesNotReanchorAndOverwriteLandscape(string mode)
+    {
+        var widget = Widget("far", 1296);
+        var settings = new AppSettings { Widgets = [widget] };
+        settings.WidgetLayout.WidgetDisplayScalingMode = mode;
+        var service = new WidgetTopologyLayoutService();
+        var landscape = WidgetTopologyLayoutService.CreateSnapshotForTest(Monitor(1920, 1040));
+        var portrait = WidgetTopologyLayoutService.CreateSnapshotForTest(Monitor(1080, 1880));
+        service.Activate(settings, landscape);
+        service.Activate(settings, portrait);
+
+        var work = new RectInt32(0, 0, 1080, 1880);
+        RectInt32 visible = WidgetPositioningService.ResolveOnWorkArea(widget, work, 1, out bool fellBack);
+        Assert.False(fellBack);
+        Assert.True(visible.X > work.Width - visible.X - visible.Width);
+        Assert.False(WidgetPositioningService.InitializeWindowPlacement(widget,
+            [new(work, @"\\.\DISPLAY1", "panel", true, work, 1)]));
+
+        // Creating the HWND on the right half of the portrait screen must
+        // leave the left anchor and full precision reference intact.
+        new WidgetTopologyLayoutService().Activate(settings, landscape);
+        Assert.Equal(WidgetPositionAnchors.LeftTop, widget.PositionAnchor);
+        Assert.Equal(1296, widget.PositionMarginX, 6);
+        Assert.Equal(600, widget.Width, 6);
+        Assert.Equal(500, widget.Height, 6);
+    }
+
+    [Fact]
+    public void ColdStartWhileDisconnected_DoesNotLearnTemporaryShelter()
+    {
+        var widget = Widget("far", 1296);
+        var settings = new AppSettings { Widgets = [widget] };
+        var service = new WidgetTopologyLayoutService();
+        var home = WidgetTopologyLayoutService.CreateSnapshotForTest(Monitor(1920, 1040));
+        var transient = Monitor(800, 560);
+        transient.StableId = "WinDisc";
+        service.Activate(settings, home);
+        Assert.False(service.Activate(settings, WidgetTopologyLayoutService.CreateSnapshotForTest(transient)));
+
+        var work = new RectInt32(0, 0, 800, 560);
+        _ = WidgetPositioningService.ResolveOnWorkArea(widget, work, 1, out bool fellBack);
+        Assert.True(fellBack);
+        Assert.False(WidgetPositioningService.InitializeWindowPlacement(widget,
+            [new(work, @"\\.\DISPLAY1", "WinDisc", true, work, 1)]));
+
+        service.Activate(settings, home);
+        var entry = settings.WidgetTopologyLayouts[home.Key].Surfaces[widget.Id];
+        Assert.Equal(1296, entry.Reference!.PositionMarginX, 6);
+        Assert.Equal("panel", widget.PositionMonitorStableId);
+        Assert.Equal(1296, widget.PositionMarginX, 6);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RotationWithSwappedDisplayAliases_CapturesOnThePhysicalPanel(bool grouped)
+    {
+        var widget = Widget("first", 24);
+        var settings = new AppSettings { Widgets = [widget] };
+        string surfaceId = widget.Id;
+        if (grouped)
+        {
+            var peer = Widget("peer", 24);
+            settings.Widgets.Add(peer);
+            surfaceId = "surface";
+            settings.WidgetGroups.Add(new WidgetGroupConfig
+            {
+                Id = "group", SurfaceId = surfaceId,
+                MemberIds = [widget.Id, peer.Id], ActiveMemberId = widget.Id,
+                Width = 600, Height = 500,
+                PositionAnchor = widget.PositionAnchor,
+                PositionMarginX = 24, PositionMarginY = 40,
+                PositionMonitorStableId = "panel",
+                PositionMonitorDeviceName = @"\\.\DISPLAY1",
+                BoundsCoordinateVersion = WidgetConfig.CurrentBoundsCoordinateVersion
+            });
+        }
+
+        var service = new WidgetTopologyLayoutService();
+        var other = Monitor(1920, 1040);
+        other.IsPrimary = false;
+        other.StableId = "other";
+        other.MonitorX = other.WorkAreaX = -1920;
+        other.DeviceName = @"\\.\DISPLAY2";
+        var landscape = WidgetTopologyLayoutService.CreateSnapshotForTest(Monitor(1920, 1040), other);
+        service.Activate(settings, landscape);
+
+        var rotated = Monitor(1080, 1880);
+        rotated.DeviceName = @"\\.\DISPLAY2";
+        other.DeviceName = @"\\.\DISPLAY1";
+        var portrait = WidgetTopologyLayoutService.CreateSnapshotForTest(rotated, other);
+        Assert.True(service.CaptureSurface(settings, widget, portrait));
+        var entry = settings.WidgetTopologyLayouts[portrait.Key].Surfaces[surfaceId];
+        Assert.Equal("panel", entry.PositionMonitorStableId);
+        service.Activate(settings, portrait);
+        Assert.All(settings.Widgets, member => Assert.Equal("panel", member.PositionMonitorStableId));
     }
 
     [Fact]
