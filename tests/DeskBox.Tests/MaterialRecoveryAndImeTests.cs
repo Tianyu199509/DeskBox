@@ -46,6 +46,35 @@ public sealed class MaterialRecoveryAndImeTests
         bool composing, bool focused, bool promoted, bool expected) =>
         Assert.Equal(expected, WidgetManager.ShouldDeferImeLayer(composing, focused, promoted));
 
+    [Theory]
+    [InlineData("ime-settled", false, true, false)]
+    [InlineData("widget-message", false, true, false)]
+    [InlineData("foreground", true, false, false)]
+    [InlineData("widget-message", true, true, true)]
+    public void DeferredShellSettlementRunsExactlyOnceOnFirstEligibleObservation(
+        string signal, bool composing, bool focused, bool promoted)
+    {
+        var signals = new WidgetManager.DeferredDesktopSignals();
+        Assert.Null(signals.Observe("recheck", defer: true));
+        Assert.Null(signals.Observe("shell-settled", defer: true));
+        Assert.Null(signals.Observe("widget-message", defer: true));
+        Assert.Null(signals.Observe("recheck", defer: true));
+        Assert.Null(signals.Observe("ime-settled", defer: true));
+        Assert.Equal("shell-settled", signals.Observe(signal,
+            WidgetManager.ShouldDeferImeLayer(composing, focused, promoted)));
+        Assert.Equal("foreground", signals.Observe("foreground", defer: false));
+    }
+
+    [Theory]
+    [InlineData("widget-message", "ime-settled")]
+    [InlineData("recheck", "recheck")]
+    public void TypingAloneDoesNotSynthesizeAShellSettlement(string signal, string expected)
+    {
+        var signals = new WidgetManager.DeferredDesktopSignals();
+        Assert.Null(signals.Observe(signal, defer: true));
+        Assert.Equal(expected, signals.Observe("ime-settled", defer: false));
+    }
+
     [Fact]
     public void AutomaticForegroundProtectsDarkAndLightPlatesButPreservesUserChoice()
     {
