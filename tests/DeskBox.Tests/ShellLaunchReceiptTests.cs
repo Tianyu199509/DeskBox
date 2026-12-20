@@ -87,6 +87,57 @@ public sealed class ShellLaunchReceiptTests
             result with { AttemptedPhases = 0x7F, ExecuteHResult = unchecked((int)0x800704C7) }));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void EveryFieldRejectsOversizeOrEmbeddedNulBeforeWriting(int index)
+    {
+        string[] fields = ["file.lnk", "open", "arg", @"C:\work"];
+        foreach (string invalid in new[] { "x\0y", new string('x', 32766) + "\U0001F4C1" })
+        {
+            fields[index] = invalid;
+            AssertRejected(fields[0], fields[1], fields[2], fields[3]);
+        }
+    }
+
+    [Fact]
+    public void EmptyTargetAndCombinedDropOverflowAreTerminalFailures()
+    {
+        AssertRejected("", null, null, null);
+        var arguments = ShortcutFileLauncher.BuildArgumentString(
+            Enumerable.Range(0, 2000).Select(i => $@"C:\folder\sample {i}.txt").ToArray());
+        Assert.True(arguments.Length > 32767);
+        AssertRejected("file.lnk", null, arguments, null);
+    }
+
+    private static void AssertRejected(string file, string? verb, string? parameters, string? directory)
+    {
+        using var request = new MemoryStream();
+        using var response = new MemoryStream("DBA2\0\0\0\0"u8.ToArray());
+        var result = FileService.DispatchLocal(() =>
+        {
+            int hr = IsolatedShellLaunch.Exchange(request, response, 0, 0, file, verb, parameters, directory);
+            return IsolatedShellLaunch.Classify(IsolatedShellLaunch.Win32Error(hr));
+        }, () => throw new InvalidOperationException("Invalid request retried"), false);
+        Assert.Equal(0, request.Length);
+        Assert.Equal(0, response.Position);
+        Assert.Equal(ShellLaunchOutcome.Failed, result);
+        Assert.False(result.MayHaveLaunched());
+        Assert.False(result.Handled());
+    }
+
+    [Fact]
+    public void Exactly32767Utf16UnitsRemainEncodable()
+    {
+        using var request = new MemoryStream();
+        using var response = new MemoryStream("DBA2\0\0\0\0"u8.ToArray());
+        string field = new string('a', 32765) + "\U0001F4C1";
+        Assert.Equal(0, IsolatedShellLaunch.Exchange(request, response, 0, 0, field, field, field, field));
+        Assert.Equal(9 + 4 * (4 + 2 * 32767), request.Length);
+    }
+
     [Fact]
     public void CompletedReceiptPreservesSuccessEvenWhenHostExitIsNotAvailable()
     {

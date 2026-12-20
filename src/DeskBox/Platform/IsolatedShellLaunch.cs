@@ -20,6 +20,18 @@ internal static class IsolatedShellLaunch
     // Distinguish "no request sent" (the caller may still use local Shell)
     // from "accepted by the host, no reliable answer" (never replay).
     internal const int UnknownResult = -1;
+    private const int InvalidParameter = 87; // terminal, unlike ERROR_FILENAME_EXCED_RANGE
+
+    // Match the native field() reader before starting the helper or allowing a
+    // local fallback. Size is measured in UTF-16 code units, including quotes
+    // and separators inserted when multiple dropped paths are combined.
+    private static bool IsValidRequest(string? file, string? verb, string? parameters, string? directory)
+    {
+        static bool Field(string? value) =>
+            value is null || (value.Length <= 32767 && !value.Contains('\0'));
+
+        return !string.IsNullOrEmpty(file) && Field(file) && Field(verb) && Field(parameters) && Field(directory);
+    }
 
     internal static ShellLaunchOutcome Classify(int error) => error switch
     {
@@ -61,10 +73,10 @@ internal static class IsolatedShellLaunch
     internal static bool Execute(ref ElevatedLaunchNativeMethods.ShellExecuteInfo info, out int error)
     {
         // runas and callers requiring a process handle belong to Windows/UAC.
-        if (info.Mask == 0x100 && info.Show == 1 &&
-            !string.Equals(info.Verb, "runas", StringComparison.OrdinalIgnoreCase) &&
-            TryDispatch(Operation.Execute, info.OwnerWindow, info.FileName!, info.Verb,
-                info.Parameters, info.Directory, out error))
+        bool useHost = info.Mask == 0x100 && info.Show == 1 &&
+            !string.Equals(info.Verb, "runas", StringComparison.OrdinalIgnoreCase);
+        if (TryDispatch(Operation.Execute, info.OwnerWindow, info.FileName!, info.Verb,
+                info.Parameters, info.Directory, out error, useHost))
             return error == 0;
 
         bool result = ElevatedLaunchNativeMethods.ShellExecuteEx(ref info);
@@ -82,9 +94,16 @@ internal static class IsolatedShellLaunch
             Path.GetExtension(path), null, out int error) ? Classify(error).Handled() : null;
 
     private static bool TryDispatch(Operation operation, nint owner, string file, string? verb,
-        string? parameters, string? directory, out int error)
+        string? parameters, string? directory, out int error, bool useHost = true)
     {
+        if (!IsValidRequest(file, verb, parameters, directory))
+        {
+            error = InvalidParameter;
+            return true; // rejected locally; never retry via Shell
+        }
+
         error = 0;
+        if (!useHost) return false;
         string host = Path.Combine(AppContext.BaseDirectory, ShellThumbnailProxy.ExecutableName);
         if (!File.Exists(host))
         {
@@ -148,6 +167,10 @@ internal static class IsolatedShellLaunch
     internal static int Exchange(Stream input, Stream output, byte operation, nint owner, string file,
         string? verb, string? parameters, string? directory)
     {
+        // Reject malformed requests without emitting even a partial header.
+        if (operation > (byte)Operation.InvokeHandler || !IsValidRequest(file, verb, parameters, directory))
+            return unchecked((int)0x80070000) | InvalidParameter;
+
         // Once a write starts we can no longer prove that the host did not
         // receive the entire frame. Wait for its explicit result (not EOF
         // or a process exit code). Never time out a UAC or picker dialog.
