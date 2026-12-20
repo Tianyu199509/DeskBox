@@ -6,10 +6,9 @@ namespace DeskBox.Platform;
 /// <summary>
 /// Probes whether a screen point over Explorer's desktop <c>SysListView32</c>
 /// lands on blank desktop space using MSAA (<c>oleacc.dll!AccessibleObjectFromWindow</c>
-/// + <c>IAccessible::accHitTest</c>). Runs on a bounded warm STA worker with a
-/// short watchdog so Explorer stalls never block the low-level mouse hook drain
-/// and zero cross-process memory allocation or writes into <c>explorer.exe</c>
-/// are performed.
+/// + <c>IAccessible::accHitTest</c>). The Windows proxy itself may be blocked
+/// by Explorer protection. Both the probe and its Shell fallback share a
+/// single bounded STA operation and watchdog, off the low-level mouse hook.
 /// </summary>
 internal static unsafe partial class DesktopListViewAccessibilityInterop
 {
@@ -19,6 +18,12 @@ internal static unsafe partial class DesktopListViewAccessibilityInterop
 
     private static readonly Guid IidIAccessible =
         new("618736E0-3C3D-11CF-810C-00AA00389B71");
+
+    private static readonly DesktopListViewHitTestPolicy s_policy = new(
+        DesktopIconPositionInterop.ReadListViewCount,
+        HitTestOnStaThread,
+        DesktopIconPositionInterop.HitTestDesktopIcons,
+        static message => App.Log(message));
 
     private static readonly BoundedStaOperationRunner s_hitTestStaRunner = new(
         maxConcurrency: 1,
@@ -63,7 +68,7 @@ internal static unsafe partial class DesktopListViewAccessibilityInterop
                 TimeSpan.FromMilliseconds(250),
                 pollInterval: TimeSpan.FromMilliseconds(25));
             StaOperationResult<bool> result = s_hitTestStaRunner.RunAsync(
-                    () => HitTestOnStaThread(listView, screenX, screenY),
+                    () => s_policy.IsBlank(listView, screenX, screenY, Environment.TickCount64),
                     CancellationToken.None,
                     watchdog)
                 .GetAwaiter()
@@ -72,14 +77,18 @@ internal static unsafe partial class DesktopListViewAccessibilityInterop
         }
         catch (StaOperationAbandonedException)
         {
+            s_policy.BackOff(listView, Environment.TickCount64);
             return false;
         }
         catch (OperationCanceledException)
         {
             return false;
         }
-        catch
+        catch (Exception ex)
         {
+            long now = Environment.TickCount64;
+            s_policy.BackOff(listView, now);
+            s_policy.ReportFailure("STA", ex.HResult, now);
             return false;
         }
     }
@@ -90,7 +99,7 @@ internal static unsafe partial class DesktopListViewAccessibilityInterop
         int childId) =>
         hresult == 0 && variantType == VtI4 && childId == ChildIdSelf;
 
-    private static bool HitTestOnStaThread(
+    private static DesktopAccessibleHit HitTestOnStaThread(
         IntPtr listView,
         int screenX,
         int screenY)
@@ -102,7 +111,7 @@ internal static unsafe partial class DesktopListViewAccessibilityInterop
             out nint accessible);
         if (hr < 0 || accessible == 0)
         {
-            return false;
+            return new(hr, false, "AccessibleObjectFromWindow");
         }
 
         try
@@ -120,10 +129,11 @@ internal static unsafe partial class DesktopListViewAccessibilityInterop
                     NativeVariant*,
                     int>)vtable[24];
                 int hitHr = accHitTest(accessible, screenX, screenY, &varChild);
-                return IsBlankHitTestResult(
+                bool blank = IsBlankHitTestResult(
                     hitHr,
                     varChild.Vt,
                     unchecked((int)varChild.Data1));
+                return new(hitHr, blank, "accHitTest");
             }
             finally
             {

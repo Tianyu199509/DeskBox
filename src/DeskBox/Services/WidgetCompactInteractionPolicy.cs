@@ -368,6 +368,11 @@ internal static class WidgetCompactInteractionPolicy
             (nativeRootCanReceivePointer || hasRecentRoutedPointerEvidence);
     }
 
+    internal static bool IsSettledCapsuleExit(
+        bool settled, Windows.Graphics.RectInt32 bounds, int x, int y) =>
+        settled && bounds.Width > 0 && bounds.Height > 0 &&
+        (x < bounds.X || x >= bounds.X + bounds.Width || y < bounds.Y || y >= bounds.Y + bounds.Height);
+
     public static bool CanReleaseHoverSuppressionAfterRoutedPointerIntent(
         bool establishesNewPointerIntent,
         bool isTargetCollapsed,

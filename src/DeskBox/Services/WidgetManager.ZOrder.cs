@@ -90,6 +90,8 @@ public sealed partial class WidgetManager
     private int _dynamicDesktopProbeInFlight;
 
     internal bool HasActiveTemporaryRaiseLease => _temporaryRaiseLease.IsActive;
+    internal bool IsTemporarilyRaisedPeer(IntPtr handle) =>
+        _temporaryRaiseLease.ActiveWindowHandles.Contains(handle);
     private readonly QuickRevealDesktopDismissTracker _quickRevealDesktopDismissTracker =
         QuickRevealDesktopDismissTracker.CreateForCurrentSystem();
     private WidgetExpandedLayerLease _expandedWidgetLayerLease;
@@ -440,6 +442,7 @@ public sealed partial class WidgetManager
         }
 
         _showDesktopSession.Reset();
+        _lastPinnedSelection = null;
         string previousMode = _lastWidgetLayerMode;
         _lastWidgetLayerMode = layerMode;
         _lastKeepWidgetsVisibleOnShowDesktop = keepVisibleOnShowDesktop;
@@ -743,7 +746,11 @@ public sealed partial class WidgetManager
             try
             {
                 await Task.Delay(delay);
+                if (App.IsShuttingDown) return;
+                if (reason == "display-topology-restored")
+                    ObserveShowDesktopLayer(reason);
                 VerifyDesktopPinnedBedding(reason, requireConfirmation: false);
+                RestorePreferredPeerOrder();
             }
             catch (Exception ex)
             {
@@ -826,6 +833,7 @@ public sealed partial class WidgetManager
         bool applied = WidgetLayerService.RestoreGroupPreservingForeground(
             siblings,
             reason);
+        RestorePreferredPeerOrder();
         App.LogVerbose(
             $"[ZOrder] Pinned siblings re-bedded after activation " +
             $"reason={reason} count={siblings.Count} applied={applied} " +
@@ -838,7 +846,8 @@ public sealed partial class WidgetManager
             _widgetsRaisedFromTray ||
             _isTogglingWidgetsDesktopLayer ||
             _sessionManager.IsInteractionActive ||
-            HasActiveExpandedWidgetLayerLease())
+            ShellContextMenuProxy.IsMenuRoundInFlight ||
+            (HasActiveExpandedWidgetLayerLease() && !HasExternalApplicationForeground()))
         {
             _beddingLeakTracking = BeddingLeakConfirmationPolicy.ClearPendingObservation(
                 _beddingLeakTracking);
@@ -848,7 +857,7 @@ public sealed partial class WidgetManager
         IntPtr witness = IntPtr.Zero;
         foreach (IDesktopWidgetWindow window in GetLoadedDesktopWindows())
         {
-            if (!window.Visible || window.WindowHandle == IntPtr.Zero)
+            if (!CanRepairRestingLayer(window) || window.WindowHandle == IntPtr.Zero)
             {
                 continue;
             }
@@ -919,7 +928,7 @@ public sealed partial class WidgetManager
             : IntPtr.Zero;
         List<IntPtr> handles = GetWindowsInIdleHighestFirstOrder(
                 GetLoadedDesktopWindows()
-                    .Where(window => window.Visible &&
+                    .Where(window => CanRepairRestingLayer(window) &&
                         window.WindowHandle != IntPtr.Zero &&
                         Win32Helper.IsWindow(window.WindowHandle) &&
                         !(window is WidgetWindowBase activeInputWindow &&
@@ -931,6 +940,10 @@ public sealed partial class WidgetManager
         {
             return;
         }
+
+        // Geometry order is only a default. Retain the expanded capsule or
+        // last clicked overlapping peer across an Explorer-hosted launch.
+        IdleWidgetZOrderPolicy.PreferPeer(handles, PreferredPeerHandle());
 
         // Pinned mode's resting state is the desktop band bottom; the group
         // restore re-attaches every window and re-applies the peer order in
@@ -1035,11 +1048,14 @@ public sealed partial class WidgetManager
         }
 
         bool activeVisualWork = HasActiveVisualWork;
+        bool expanded = HasActiveExpandedWidgetLayerLease();
+        // An expanded lease controls peer order, not whether the group may
+        // obscure an application that just took the foreground.
         if (_widgetsRaisedFromTray ||
             _isTogglingWidgetsDesktopLayer ||
             _sessionManager.IsInteractionActive ||
             ShellContextMenuProxy.IsMenuRoundInFlight ||
-            HasActiveExpandedWidgetLayerLease() ||
+            (expanded && !HasExternalApplicationForeground()) ||
             activeVisualWork)
         {
             App.LogVerbose(
@@ -1052,7 +1068,8 @@ public sealed partial class WidgetManager
             if ((retryWhenBusy || activeVisualWork) &&
                 attempt < MaxTemporaryRaiseRestoreAttempts &&
                 !_widgetsRaisedFromTray &&
-                !_expandedWidgetLayerLease.IsActive)
+                (!expanded || activeVisualWork || _sessionManager.IsInteractionActive ||
+                    ShellContextMenuProxy.IsMenuRoundInFlight))
             {
                 QueueTemporaryRaisedWidgetRestore(
                     reason,
@@ -1102,7 +1119,8 @@ public sealed partial class WidgetManager
             .Cast<IDesktopWidgetWindow>()
             .ToList();
         int restored = visibleWindows.Count;
-        if (restored > 1)
+        IntPtr expandedOwner = expanded ? _expandedWidgetLayerLease.WindowHandle : IntPtr.Zero;
+        if (restored > 1 || (restored == 1 && visibleWindows[0].WindowHandle == expandedOwner))
         {
             foreach (IDesktopWidgetWindow window in visibleWindows)
             {
@@ -1119,8 +1137,10 @@ public sealed partial class WidgetManager
             }
 
             _idlePeerOrderGeneration++;
+            var ordered = visibleWindows.Select(static window => window.WindowHandle).ToList();
+            IdleWidgetZOrderPolicy.PreferPeer(ordered, expandedOwner);
             _ = WidgetLayerService.RestoreGroupPreservingForeground(
-                visibleWindows.Select(static window => window.WindowHandle).ToList(),
+                ordered,
                 $"temp-raise-{reason}",
                 out RelativeLayerRestoreDisposition disposition);
             bool placedAtDesktopLayer =
@@ -1293,8 +1313,9 @@ public sealed partial class WidgetManager
         // highest widget supplies the global boundary, so a group restored
         // directly behind an activated application is not subsequently
         // flattened to HWND_BOTTOM.
-        bool applied = WidgetLayerService.ApplyPeerOrderHighestToLowest(
-            ordered.Select(window => window.WindowHandle).ToList());
+        var peerHandles = ordered.Select(window => window.WindowHandle).ToList();
+        IdleWidgetZOrderPolicy.PreferPeer(peerHandles, PreferredPeerHandle());
+        bool applied = WidgetLayerService.ApplyPeerOrderHighestToLowest(peerHandles);
         App.LogVerbose(
             $"[ZOrder] Cohesion-exit peer normalize reason={reason} count={ordered.Count} " +
             $"applied={applied} order={FormatIdlePeerOrder(ordered)}");
@@ -1993,6 +2014,15 @@ public sealed partial class WidgetManager
 
         IntPtr pointerWindow = Win32Helper.WindowFromPoint(cursor.Value);
         return App.Current.IsDeskBoxOrTextInputExperienceWindow(pointerWindow);
+    }
+
+    private static bool HasExternalApplicationForeground() =>
+        IsExternalApplicationForeground(Win32Helper.GetForegroundWindow());
+
+    private static bool IsExternalApplicationForeground(IntPtr foreground)
+    {
+        return foreground != IntPtr.Zero && !IsDeskBoxForegroundWindow(foreground) &&
+            !IsDesktopShellWindow(foreground) && !IsTaskbarWindow(foreground);
     }
 
     private static bool IsForegroundDeskBoxWindow()

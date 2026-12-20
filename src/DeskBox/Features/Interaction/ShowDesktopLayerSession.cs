@@ -2,7 +2,8 @@ using DeskBox.Platform;
 
 namespace DeskBox.Services;
 
-internal readonly record struct ShowDesktopWidget(IntPtr Handle, bool CanRepair, bool KeepDetached = false);
+internal readonly record struct ShowDesktopWidget(
+    IntPtr Handle, bool CanRepair, bool KeepDetached = false, bool DesktopPinned = false);
 
 /// <summary>Observes Explorer's desktop promotion and foreground transitions on the UI thread.</summary>
 internal sealed class ShowDesktopLayerSession
@@ -13,12 +14,15 @@ internal sealed class ShowDesktopLayerSession
     private Phase _phase;
     private IntPtr _host;
     private int _round;
+    internal bool NeedsRecheck { get; private set; }
+    internal bool RepairedOrder { get; private set; }
 
     internal void Reset()
     {
         WidgetLayerService.ReleaseShowDesktopLifts();
         _last.Clear();
         _placed.Clear();
+        NeedsRecheck = false;
         _phase = Phase.Resting;
         _host = IntPtr.Zero;
     }
@@ -26,9 +30,14 @@ internal sealed class ShowDesktopLayerSession
     internal void Observe(IntPtr desktopView, IntPtr foreground, Func<IEnumerable<ShowDesktopWidget>> windows,
         string source, Action<string> log)
     {
+        RepairedOrder = false;
         IntPtr host = Win32Helper.GetAncestor(desktopView, Win32Helper.GA_ROOT);
         if (host == IntPtr.Zero || (_host != IntPtr.Zero && _host != host)) Reset();
-        if (host == IntPtr.Zero) return;
+        if (host == IntPtr.Zero)
+        {
+            NeedsRecheck = true;
+            return;
+        }
         _host = host;
 
         bool promoted = Win32Helper.IsWindowTopMost(host);
@@ -43,18 +52,33 @@ internal sealed class ShowDesktopLayerSession
         // coalesced. An owned HWND can also follow Explorer down on its own.
         var released = promoted ? null : WidgetLayerService.ReleaseShowDesktopLifts();
         bool idle = !edge && phase == Phase.Resting && released == null && _placed.Count == 0;
-        if (idle && source == "foreground") return;
+        if (idle && source == "foreground" && !NeedsRecheck) return;
+        NeedsRecheck = false;
 
         // A desktop reorder can arrive after focus has already moved on.
         // Rank, not the TOPMOST bit or owner, tells us who is obscured.
         var ranks = ReadRanks();
-        if (!ranks.TryGetValue(host, out int hostRank)) return;
+        if (!ranks.TryGetValue(host, out int hostRank))
+        {
+            NeedsRecheck = true;
+            return;
+        }
+        bool hasAppRank = ranks.TryGetValue(foreground, out int appRank);
+        // A rapid desktop <-> app gesture can be coalesced into a single
+        // resting sample. Pinned windows do not need a previous placement by
+        // this observer to qualify for correction below the foreground app.
+        bool checkPinned = phase == Phase.Resting && hasAppRank &&
+            appRank < hostRank && Win32Helper.IsWindowVisible(foreground) &&
+            MonitorAndBackdropInterop.IsIconic(foreground) == 0 && !Win32Helper.IsWindowCloaked(foreground);
+        bool waitingForDescent = false;
         var samples = new List<(ShowDesktopWidget Widget, WindowFacts Before, string Action)>();
         var displaced = new List<ShowDesktopWidget>();
         foreach (var widget in windows().OrderBy(w => ranks.GetValueOrDefault(w.Handle, int.MaxValue)))
         {
             IntPtr hwnd = widget.Handle;
-            if (!ranks.TryGetValue(hwnd, out int rank) || (idle && rank < hostRank)) continue;
+            if (!ranks.TryGetValue(hwnd, out int rank)) continue;
+            bool pinnedAboveApp = checkPinned && widget.DesktopPinned && rank < appRank;
+            if (idle && rank < hostRank && !pinnedAboveApp) continue;
             if (!Win32Helper.IsWindowInCurrentProcess(hwnd)) continue;
             WindowFacts before = ReadWindow(hwnd, host, desktopView, ranks);
             bool wasLifted = released?.Contains(hwnd) == true;
@@ -62,24 +86,42 @@ internal sealed class ShowDesktopLayerSession
             bool followedHost = leavingTopMost && before.Owned &&
                 _last.TryGetValue(hwnd, out var prior) && prior.TopMost;
             // Explorer can lower its normal-band host separately from the
-            // foreground notification. Re-anchor only peers we actually moved
-            // and only when an application has come between them and the host.
-            bool stranded = phase == Phase.Resting && _placed.Contains(hwnd) && !detached &&
-                ((ranks.TryGetValue(foreground, out int appRank) && rank < appRank && appRank < hostRank) ||
-                 WidgetLayerService.FindForeignWindowBelow(hwnd) != IntPtr.Zero);
+            // foreground notification. Dynamic windows need our placement
+            // evidence; resting pinned windows must also respect the foreground
+            // when Explorer changed the owner band's order without our help.
+            bool pending = _placed.Contains(hwnd);
+            bool stranded = phase == Phase.Resting && !detached &&
+                (pinnedAboveApp || (pending &&
+                    ((hasAppRank && rank < appRank && appRank < hostRank) ||
+                     WidgetLayerService.FindForeignWindowBelow(hwnd) != IntPtr.Zero)));
             bool rebed = !detached && !before.TopMost && (wasLifted || followedHost || stranded);
             string action = wasLifted ? "release" : "none";
-            if (widget.CanRepair && before.Visible && !before.Minimized && !before.Cloaked &&
-                (rank > hostRank || rebed))
+            if (before.Visible && !before.Minimized && (rank > hostRank || rebed))
             {
-                displaced.Add(widget with { KeepDetached = detached });
-                action = rebed ? "rebed" : "place";
+                if (widget.CanRepair && !before.Cloaked)
+                {
+                    displaced.Add(widget with { KeepDetached = detached });
+                    action = rebed ? "rebed" : "place";
+                }
+                else
+                {
+                    // DWM cloak and tray/bounds transitions can end after the
+                    // last Explorer event. Never show or move a blocked HWND.
+                    NeedsRecheck = true;
+                    if (rebed) _placed.Add(hwnd);
+                }
+            }
+            if (phase == Phase.Resting && pending && !detached && before.Visible &&
+                !before.Minimized && (!hasAppRank || hostRank < appRank))
+            {
+                waitingForDescent = true;
             }
             samples.Add((widget, before, action));
         }
 
         if (displaced.Count > 0)
         {
+            RepairedOrder = true;
             WidgetLayerService.RepairShowDesktopOrder(desktopView, host, promoted, displaced);
             ranks = ReadRanks();
         }
@@ -90,6 +132,14 @@ internal sealed class ShowDesktopLayerSession
             WindowFacts after = displaced.Count > 0 ? ReadWindow(hwnd, host, desktopView, ranks) : before;
             string result = action is "place" or "rebed" && after.Order != "above" ? "place-failed" : action;
             if (result is "place" or "rebed") _placed.Add(hwnd);
+            if (result == "place-failed") NeedsRecheck = true;
+            if (phase == Phase.Resting && !widget.KeepDetached &&
+                ((widget.DesktopPinned && checkPinned) || _placed.Contains(hwnd)) &&
+                after.Visible && !after.Minimized && !after.TopMost &&
+                hasAppRank && appRank < hostRank && ranks.TryGetValue(hwnd, out int finalRank) && finalRank < appRank)
+            {
+                NeedsRecheck = true;
+            }
             if (edge || action != "none" || !_last.TryGetValue(hwnd, out var last) || last != after || before != after)
             {
                 log($"[ShowDesktop] round={_round} phase={phaseName} source={source} hwnd=0x{hwnd:X} " +
@@ -100,10 +150,18 @@ internal sealed class ShowDesktopLayerSession
             }
             _last[hwnd] = after;
         }
-        if (phase == Phase.Resting && source == "shell-settled")
+        if (phase == Phase.Resting && source is "shell-settled" or "recheck")
         {
-            _placed.Clear();
-            _last.Clear();
+            // The foreground may change before Explorer commits the host
+            // descent. Keep the evidence through that edge, including when a
+            // transition prevented the first repair.
+            if (waitingForDescent && (source == "shell-settled" || foreground != IntPtr.Zero))
+                NeedsRecheck = true;
+            if (!NeedsRecheck)
+            {
+                _placed.Clear();
+                _last.Clear();
+            }
         }
     }
 
