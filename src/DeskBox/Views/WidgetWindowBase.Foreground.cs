@@ -1,5 +1,7 @@
 using DeskBox.Controls;
 using DeskBox.Helpers;
+using DeskBox.Models;
+using DeskBox.Platform;
 using DeskBox.Services;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
@@ -24,6 +26,7 @@ public abstract partial class WidgetWindowBase
         Color customColor = WidgetForegroundSettings.ResolveCustomColor(
             Config,
             SettingsService.Settings);
+        mode = ResolveFileContrast(mode, highContrast);
         WidgetForegroundPalette palette = ResolveForegroundPalette(
             mode,
             customColor,
@@ -33,6 +36,91 @@ public abstract partial class WidgetWindowBase
         ApplyForegroundBrushes(palette);
         WidgetShellControl.SetGroupTitleForegroundColors(
             palette.Primary, palette.Secondary, palette.Disabled, highContrast);
+    }
+
+    private Win32Helper.RECT? _foregroundMonitor;
+    private Task<MicaWallpaper.Classification>? _pendingForegroundProbe;
+    private (Win32Helper.RECT Monitor, Color? Background)? _lastDesktopColor;
+
+    internal void RefreshFileContrast()
+    {
+        if (!IsClosing && Config.WidgetKind == WidgetKind.File)
+            ApplyWidgetForegroundAppearance();
+    }
+
+    private string ResolveFileContrast(string mode, bool highContrast)
+    {
+        _foregroundMonitor = null;
+        if (Config.WidgetKind != WidgetKind.File || highContrast ||
+            mode != WidgetForegroundSettings.ModeFollowTheme ||
+            WidgetBackgroundCustomization.GetImageFileNameOverride(Config) is not null ||
+            Contracts.WidgetBackgroundModeKinds.Normalize(SettingsService.Settings.WidgetShell.WidgetBackgroundMode) !=
+                Contracts.WidgetBackgroundModeKinds.Material)
+            return mode;
+        bool dark = RootElement.ActualTheme != ElementTheme.Light;
+        if (AccentColorHelper.TryParseHex(WidgetBackgroundCustomization.GetColorOverride(Config), out Color color))
+            return ResolveReadableMode(mode, dark, highContrast, color);
+
+        var shell = SettingsService.Settings.WidgetShell;
+        string material = WindowsCompatibilityService.ResolveWidgetMaterialType(shell.WidgetMaterialType);
+        bool acrylic = SettingsService.IsAcrylicMaterial(material);
+        if (material != SettingsService.WidgetMaterialTypeSolid && !acrylic) return mode;
+        if (acrylic && (!WindowsCompatibilityService.AreAdvancedEffectsEnabled ||
+            MaterialCapabilityAdvisor.ReadEnergySaverActive() == true)) return mode;
+
+        double coverage = WidgetMaterialVisualCalculator.ResolveEffectivePlateOpacity(
+            material, dark, shell.WidgetOpacity, shell.WidgetMaterialIntensity,
+            acrylicControllerAttached: acrylic, micaControllerAttached: false,
+            legacyAccentBackdropActive: false);
+        if (coverage >= 0.5 || HWnd == 0 || !Win32Helper.TryGetWindowMonitorRect(HWnd, out var monitor))
+            return mode;
+        _foregroundMonitor = monitor;
+        var task = MicaWallpaper.Current.Probe(monitor);
+        if (!task.IsCompleted)
+        {
+            if (!ReferenceEquals(task, _pendingForegroundProbe))
+            {
+                _pendingForegroundProbe = task;
+                _ = RefreshFileContrastAsync(task);
+            }
+        }
+        else if (task.IsCompletedSuccessfully)
+        {
+            _lastDesktopColor = (monitor, task.Result.UniformColor);
+        }
+
+        // During a slideshow or an unrelated WM_SETTINGCHANGE, retain the
+        // current color until the fresh monitor sample actually arrives.
+        if (_lastDesktopColor is not { } last || !last.Monitor.Equals(monitor) ||
+            last.Background is not { } background) return mode;
+        var plate = AccentColorHelper.BlendOpaqueRgb(background, BuildNativeBackdropTintColor(dark), coverage);
+        return ResolveReadableMode(mode, dark, highContrast, plate);
+    }
+
+    private async Task RefreshFileContrastAsync(Task<MicaWallpaper.Classification> task)
+    {
+        try
+        {
+            await task;
+            if (!ReferenceEquals(_pendingForegroundProbe, task)) return;
+            _pendingForegroundProbe = null;
+            if (_foregroundMonitor is not null) RefreshFileContrast();
+        }
+        catch (Exception ex)
+        {
+            App.LogVerbose($"[Foreground] Wallpaper contrast probe failed (0x{ex.HResult:X8}).");
+        }
+    }
+
+    internal static string ResolveReadableMode(string mode, bool dark, bool highContrast, Color background)
+    {
+        if (highContrast || mode != WidgetForegroundSettings.ModeFollowTheme) return mode;
+        var light = Color.FromArgb(255, 247, 247, 247);
+        var deep = Color.FromArgb(255, 26, 26, 26);
+        double current = ComputeContrastRatio(dark ? light : deep, background);
+        double alternative = ComputeContrastRatio(dark ? deep : light, background);
+        if (current >= 4.5 || alternative <= current) return mode;
+        return dark ? WidgetForegroundSettings.ModeDark : WidgetForegroundSettings.ModeLight;
     }
 
     protected virtual void OnWidgetForegroundChanged()
@@ -145,6 +233,8 @@ public abstract partial class WidgetWindowBase
 
     private void CleanupWidgetForegroundAppearance()
     {
+        _pendingForegroundProbe = null;
+        _foregroundMonitor = null;
         if (_foregroundAccessibilitySettings is not null)
         {
             _foregroundAccessibilitySettings.HighContrastChanged -=
@@ -201,7 +291,7 @@ public abstract partial class WidgetWindowBase
             if (RootElement.Resources.TryGetValue(key, out object? value) &&
                 value is SolidColorBrush brush)
             {
-                brush.Color = color;
+                if (!brush.Color.Equals(color)) brush.Color = color;
             }
         }
     }

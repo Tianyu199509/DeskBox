@@ -1894,12 +1894,23 @@ public sealed partial class WidgetManager
         return allRestored;
     }
 
-    internal void RecoverWidgetBackdrops()
+    internal void RefreshFileContrasts()
+    {
+        if (App.IsShuttingDown) return;
+        foreach (var window in GetLoadedDesktopWindows().OfType<WidgetWindowBase>())
+            window.RefreshFileContrast();
+    }
+
+    internal void RecoverWidgetBackdrops(bool verifyOnly = false)
     {
         if (_settingsService.Settings.WidgetMaterialType == SettingsService.WidgetMaterialTypeSolid)
         {
             return;
         }
+
+        if (verifyOnly && !MicaWallpaper.EffectsAllowed(WindowsCompatibilityService.IsHighContrast,
+                WindowsCompatibilityService.AreAdvancedEffectsEnabled, MaterialCapabilityAdvisor.ReadEnergySaverActive()))
+            return;
 
         // Release every target before reacquiring the first one. Otherwise the
         // next window using the same tint keeps the old shared controller alive.
@@ -1907,7 +1918,12 @@ public sealed partial class WidgetManager
             .OfType<WidgetWindowBase>()
             .Where(window => !window.IsClosing)
             .ToArray();
-        App.Log($"[Backdrop] Recovering desktop widget materials count={windows.Length}");
+        if (verifyOnly)
+        {
+            windows = windows.Where(window => window.NeedsBackdropRepair()).ToArray();
+            if (windows.Length == 0) return;
+        }
+        App.Log($"[Backdrop] Recovering desktop widget materials count={windows.Length} verification={verifyOnly}");
         foreach (WidgetWindowBase window in windows)
         {
             window.ReleaseBackdropForDisplayRecovery();
@@ -2862,6 +2878,7 @@ public sealed partial class WidgetManager
     /// </summary>
     public void CloseAll()
     {
+        CancelImeLayerObservation();
         CancelAllWidgetSurfaceSwitches();
         StopTrayLayerRestoreMonitor();
         StopDesktopPinnedBeddingWatchdog();

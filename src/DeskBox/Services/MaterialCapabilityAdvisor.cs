@@ -150,6 +150,11 @@ internal static class MaterialCapabilityAdvisor
         return status.SystemStatusFlag switch { 0 => false, 1 => true, _ => null };
     }
 
+    internal static bool ShouldRefreshGlass(bool? previouslyAllowed, bool allowed, bool exitedSaver,
+        string? material, string? background) =>
+        ((previouslyAllowed is bool previous && previous != allowed) || (allowed && exitedSaver)) &&
+        Contracts.WidgetMaterialKinds.UsesGlassBackground(material, background);
+
     internal static bool ObserveEnergySaverExit(ref bool? lastKnown, bool? current)
     {
         if (!current.HasValue) return false;

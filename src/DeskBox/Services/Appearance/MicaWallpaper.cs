@@ -12,7 +12,9 @@ internal sealed class MicaWallpaper
     [ThreadStatic] private static MicaWallpaper? s_current;
     internal static MicaWallpaper Current => s_current ??= new();
 
-    private readonly Dictionary<Win32Helper.RECT, Task<bool>> _probes = new();
+    internal readonly record struct Classification(bool NeedsFallback, Color? UniformColor);
+
+    private readonly Dictionary<Win32Helper.RECT, Task<Classification>> _probes = new();
     private readonly Dictionary<bool, Task<WriteableBitmap?>> _textures = new();
     private CancellationTokenSource? _pending;
 
@@ -24,7 +26,7 @@ internal sealed class MicaWallpaper
         _probes.Clear();
     }
 
-    internal Task<bool> Probe(Win32Helper.RECT monitor)
+    internal Task<Classification> Probe(Win32Helper.RECT monitor)
     {
         if (_probes.TryGetValue(monitor, out var task)) return task;
         var token = (_pending ??= new CancellationTokenSource()).Token;
@@ -37,14 +39,19 @@ internal sealed class MicaWallpaper
                 var wallpaper = DesktopWallpaperReadOps.ForMonitor(monitor);
                 var result = await WallpaperSample.ReadAsync(wallpaper, monitor, null, token,
                     classifyOnly: true).ConfigureAwait(false);
-                result.Bitmap?.Dispose();
-                return result.NeedsFallback;
+                using var bitmap = result.Bitmap;
+                // Only a solid desktop or a successfully decoded uniform black
+                // image gives a reliable backdrop color. A missing wallpaper
+                // file, camera image or live wallpaper is not evidence of black.
+                Color? background = wallpaper.FileName == string.Empty ? wallpaper.Background :
+                    bitmap is not null && result.NeedsFallback ? Color.FromArgb(255, 0, 0, 0) : null;
+                return new Classification(result.NeedsFallback, background);
             }
-            catch (OperationCanceledException) when (token.IsCancellationRequested) { return false; }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return default(Classification); }
             catch (Exception ex)
             {
                 App.LogVerbose($"[Mica] Wallpaper probe failed (0x{ex.HResult:X8}).");
-                return true;
+                return new Classification(true, null);
             }
         });
     }

@@ -173,12 +173,17 @@ public abstract partial class WidgetWindowBase
     protected void UpdateCustomPanoramaViewport()
     {
         BitmapSource? bitmap = _micaTexture ?? _customPanoramaSource as BitmapSource;
-        if ((bitmap is null && _micaMonitor is null) || HWnd == IntPtr.Zero ||
+        if ((bitmap is null && _micaMonitor is null && _foregroundMonitor is null) || HWnd == IntPtr.Zero ||
             !Win32Helper.TryGetWindowMonitorRect(HWnd, out Win32Helper.RECT monitorRect))
         {
             return;
         }
 
+        if (_foregroundMonitor is { } foreground && !foreground.Equals(monitorRect))
+        {
+            _foregroundMonitor = monitorRect;
+            DispatcherQueue.TryEnqueue(RefreshFileContrast);
+        }
         if (_micaMonitor is { } previous && !previous.Equals(monitorRect))
         {
             _micaMonitor = monitorRect;
@@ -396,6 +401,7 @@ public abstract partial class WidgetWindowBase
         {
             InvalidateCustomAssetSources();
             ApplyCustomWidgetBackground();
+            RefreshFileContrast();
             ApplyCustomTitleIcon();
         };
         customizer.PickImageRequested += (_, _) => pickImage();
@@ -435,7 +441,11 @@ public abstract partial class WidgetWindowBase
             if (stillVisible)
             {
                 InvalidateCustomAssetSources();
-                if (background) ApplyCustomWidgetBackground();
+                if (background)
+                {
+                    ApplyCustomWidgetBackground();
+                    RefreshFileContrast();
+                }
                 else ApplyCustomTitleIconAndGroupIdentity();
             }
             return;
