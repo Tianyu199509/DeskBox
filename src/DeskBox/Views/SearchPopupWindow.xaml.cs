@@ -569,6 +569,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         }
 
         if (!_lockingSession) CaptureSearchSession();
+        _searchComposition.Reset();
         DismissResumeBubble();
         _restoredDetails = null;
         _restoredSortHeader = null;
@@ -2141,6 +2142,9 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
     private void UpdatePanelVisibility(bool forceBoundsWhenOpening)
     {
+        // Keep the input and native IME candidate anchors stationary during
+        // composition, even if the preceding provider completes meanwhile.
+        if (!forceBoundsWhenOpening && _searchComposition.Holding) return;
         bool wasResultsVisible = ResultsPanel.Visibility == Visibility.Visible;
         bool hasQuery = HasActiveSearchOrScope;
         if (!hasQuery)
@@ -2780,6 +2784,12 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         }
 
         _enterRequest++;
+        if (_searchComposition.Holding) return;
+        ProcessCommittedSearchText();
+    }
+
+    private void ProcessCommittedSearchText()
+    {
         if (SearchTextBox.Text.Length > 0)
             DismissResumeBubble(animate: true);
         if (IsQuickCreating)
@@ -2856,6 +2866,8 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
     private void SearchTextBox_LostFocus(object sender, RoutedEventArgs e)
     {
+        // Focus loss can cancel TSF without TextCompositionEnded.
+        QueueCommittedSearchInput();
         HotkeyHintBadge.Opacity = 0.68;
         ApplySearchInputWellVisuals();
     }
@@ -2865,6 +2877,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
     private void ApplySearchInput()
     {
         _searchDebounceTimer?.Stop();
+        if (_searchComposition.Holding) return;
         if (IsQuickCreating)
         {
             UpdatePanelVisibility();
@@ -2885,7 +2898,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
     private async void SearchTextBox_KeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (DeskBox.Helpers.ImeCompositionGuard.IsImeCompositionKeyEvent(e))
+        if (_searchComposition.Holding || DeskBox.Helpers.ImeCompositionGuard.IsImeCompositionKeyEvent(e))
         {
             return;
         }
