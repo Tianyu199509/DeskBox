@@ -2242,6 +2242,37 @@ public sealed class WidgetTopologyLayoutServiceTests
         Assert.True(adjacent.Width > 400);
     }
 
+    [Theory]
+    [InlineData(SettingsService.WidgetDisplayScalingFixedSize)]
+    [InlineData(SettingsService.WidgetDisplayScalingElasticScale)]
+    public void RotatingPanelAndReturningPreservesTheLandscapeArrangement(string mode)
+    {
+        var left = CreateRowWidget("left", WidgetPositionAnchors.LeftTop, 24);
+        var middle = CreateRowWidget("middle", WidgetPositionAnchors.LeftTop, 640);
+        var right = CreateRowWidget("right", WidgetPositionAnchors.RightTop, 24);
+        var settings = new AppSettings { Widgets = [left, middle, right] };
+        settings.WidgetLayout.WidgetDisplayScalingMode = mode;
+        var service = new WidgetTopologyLayoutService();
+        var landscape = WidgetTopologyLayoutService.CreateSnapshotForTest(
+            Monitor("panel", @"\\.\DISPLAY1", true, 0, 0, 1920, 1040, 1));
+        var portrait = WidgetTopologyLayoutService.CreateSnapshotForTest(
+            Monitor("panel", @"\\.\DISPLAY1", true, 0, 0, 1080, 1880, 1));
+
+        service.Activate(settings, landscape);
+        service.Activate(settings, portrait);
+        Assert.All(settings.Widgets, w => Assert.InRange(w.X, 0, 1080 - w.Width + 1));
+        service.Recalibrate(settings, portrait);
+        service.Activate(settings, landscape);
+        Assert.Equal(24, left.X, 1);
+        Assert.Equal(640, middle.X, 1);
+        Assert.Equal(1296, right.X, 1);
+        Assert.All(settings.Widgets, w =>
+        {
+            Assert.Equal(600, w.Width, 1);
+            Assert.Equal(500, w.Height, 1);
+        });
+    }
+
     private static WidgetTopologyMonitorProfile Monitor(
         string stableId,
         string deviceName,

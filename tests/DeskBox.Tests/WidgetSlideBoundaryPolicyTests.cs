@@ -52,6 +52,29 @@ public sealed class WidgetSlideBoundaryPolicyTests
         Assert.Equal(0, bezelY);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1920)]
+    public void AutoSlideNextToSeamDoesNotTravelAcrossTheDisplay(int origin)
+    {
+        var bounds = new Windows.Graphics.RectInt32(origin, 0, 1920, 1080);
+        var rect = new Windows.Foundation.Rect(origin + 4, 400, 240, 280);
+        var adjacent = new WidgetSlideBoundaryPolicy.AdjacentDisplaySides(true, false, true, true);
+        var plan = WidgetSlideBoundaryPolicy.ResolveScreenEdgeSlide(
+            SettingsService.WidgetAnimationSlideDirectionAuto, rect, bounds, bounds, adjacent);
+        Assert.True(plan.UseShortFadeFallback);
+        Assert.Equal(-4, plan.OffsetX);
+        Assert.Equal(0, plan.OffsetY);
+    }
+
+    [Theory]
+    [InlineData(0, 90000, false, false)]
+    [InlineData(1000, 30000, false, false)]
+    [InlineData(1000, 31000, false, true)]
+    [InlineData(0, 10, true, true)]
+    public void OnlyColdRevealsWaitForSurfaceFrame(long hiddenSince, long now, bool hibernated, bool expected) =>
+        Assert.Equal(expected, WidgetTrayAnimationPreparation.NeedsColdFrame(hiddenSince, now, hibernated));
+
     [Fact]
     public void ScreenEdgeSlide_AutoAvoidsAdjacentMonitorSeamAndPicksNearestBezel()
     {

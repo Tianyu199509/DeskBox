@@ -65,7 +65,7 @@ public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, I
 
     public bool IsRegistered => _isRegistered &&
         (_usesUIAccessRelay
-            ? UIAccessRelayService.IsRelayActive
+            ? UIAccessRelayService.Current?.IsSlotRegistered(UIAccessHotkeySlot.Main) == true
             : (!_usesReservedHook || _reservedHotkeyHook.IsActive));
     public bool UsesReservedHook => _usesReservedHook && IsRegistered;
     public long ReceivedCount => Interlocked.Read(ref _receivedSequence);
@@ -541,11 +541,23 @@ public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, I
     string IHookRegistrationMaintenanceTarget.MaintenanceName => "global-hotkey-registration";
 
     bool IHookRegistrationMaintenanceTarget.RegistrationMaintenanceWanted =>
-        !(_usesUIAccessRelay && UIAccessRelayService.IsRelayActive) &&
-        !_suspendedForRecording &&
+        !_suspendedForRecording && _isSubclassInstalled &&
         _windowHandle != IntPtr.Zero &&
         _settingsService.Settings.GlobalHotkeyEnabled &&
-        UsesRegisterHotKeyChord(CurrentActivation);
+        NeedsRegistrationMaintenance(CurrentActivation, IsRegistered, _usesUIAccessRelay,
+            IsReservedHookDisabledByEnvironment());
+
+    // A reserved gesture which failed during logon has no hook to probe.
+    // Retry that registration with the existing watchdog backoff. A healthy
+    // double tap must not be reset periodically in the middle of a gesture.
+    internal static bool NeedsRegistrationMaintenance(GlobalHotkeyActivation activation,
+        bool registered, bool relayed, bool reservedDisabled)
+    {
+        if (!IsValidActivation(activation)) return false;
+        return TryGetReservedHookMode(activation, out _)
+            ? !registered && !reservedDisabled
+            : !relayed || !registered;
+    }
 
     bool IHookRegistrationMaintenanceTarget.RegistrationHealthy => IsRegistered;
 
@@ -556,10 +568,9 @@ public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, I
         // mid-recording would break that contract. Both this method and the
         // suspend/resume calls run on the UI dispatcher, so the flag read is
         // race-free.
-        if (_suspendedForRecording)
-        {
-            return;
-        }
+        // The watchdog queues this callback. Registration may have recovered,
+        // or the settings recorder may have opened since it was queued.
+        if (!((IHookRegistrationMaintenanceTarget)this).RegistrationMaintenanceWanted) return;
 
         bool wasRegistered = IsRegistered;
         string? previousError = LastError;

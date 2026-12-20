@@ -169,6 +169,19 @@ public sealed class GlobalHotkeyGestureTests
         Assert.True(GlobalHotkeyService.IsReservedSystemGesture(SearchHotkeyService.AltSpaceGesture));
     }
 
+    [Theory]
+    [InlineData(true, true, false, false)]
+    [InlineData(true, false, false, false)]
+    [InlineData(false, false, true, false)]
+    [InlineData(false, false, false, true)]
+    [InlineData(false, true, false, true)]
+    public void RecoverUnregisteredDoubleAltWithoutResettingAWorkingGesture(
+        bool registered, bool relayed, bool disabled, bool expected)
+    {
+        var alt = GlobalHotkeyActivation.FromDoubleTapModifier(HotkeyModifierKeys.Alt);
+        Assert.Equal(expected, GlobalHotkeyService.NeedsRegistrationMaintenance(alt, registered, relayed, disabled));
+    }
+
     [Fact]
     public void UsesRegisterHotKeyChord_PlainChordsRideHeartbeatReservedModesDoNot()
     {

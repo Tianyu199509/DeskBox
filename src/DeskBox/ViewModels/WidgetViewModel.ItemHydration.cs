@@ -73,60 +73,35 @@ public partial class WidgetViewModel
 
         IReadOnlyList<WidgetItem> items;
         var (userDesktop, publicDesktop) = FileService.GetDesktopPaths();
-        if (folderPath.Equals(userDesktop, StringComparison.OrdinalIgnoreCase))
+        bool desktop = PathsEqual(folderPath, userDesktop);
+        bool incomplete = false;
+        string[] confirmedRoots;
+        if (desktop)
         {
-            FolderEnumerationResult userResult = await Task.Run(
-                () => _fileService.EnumerateDirectoryForRefreshAsync(
-                    userDesktop,
-                    hideShortcutArrowOverlay: _hideShortcutArrowOverlay,
-                    showImageFilesAsIcons: _showImageFilesAsIcons,
-                    showFileExtensions: _showFileExtensions,
-                    hideShortcutExtensionWhenShowingFileExtensions: _hideShortcutExtensionWhenShowingFileExtensions,
-                    loadIcons: false,
-                    loadFolderItemCounts: false),
-                cancellationToken).WaitAsync(cancellationToken);
+            var user = await ReadFolderSnapshotAsync(userDesktop, cancellationToken);
+            var shared = await ReadFolderSnapshotAsync(publicDesktop, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            FolderEnumerationResult publicResult = await Task.Run(
-                () => _fileService.EnumerateDirectoryForRefreshAsync(
-                    publicDesktop,
-                    hideShortcutArrowOverlay: _hideShortcutArrowOverlay,
-                    showImageFilesAsIcons: _showImageFilesAsIcons,
-                    showFileExtensions: _showFileExtensions,
-                    hideShortcutExtensionWhenShowingFileExtensions: _hideShortcutExtensionWhenShowingFileExtensions,
-                    loadIcons: false,
-                    loadFolderItemCounts: false),
-                cancellationToken).WaitAsync(cancellationToken);
-
-            if (!FolderSnapshotStatusPolicy.IsSuccessful(userResult.Status) ||
-                !FolderSnapshotStatusPolicy.IsSuccessful(publicResult.Status))
+            var snapshot = DesktopFolderSnapshot.Combine(userDesktop, user, publicDesktop, shared, Items);
+            incomplete = snapshot.ConfirmedRoots.Length != 2;
+            if (incomplete)
             {
-                App.Log(
-                    $"[FolderRefresh] Desktop snapshot incomplete; retaining existing items " +
-                    $"user={userResult.Status} public={publicResult.Status}");
-                SetFolderUnavailable(folderPath, true);
-                return false;
+                App.Log($"[FolderRefresh] Desktop sources user={user.Status} public={shared.Status} " +
+                    $"readable={snapshot.ConfirmedRoots.Length} visible={snapshot.Items.Count}");
+                if (snapshot.ConfirmedRoots.Length == 0 || snapshot.Items.Count == 0)
+                {
+                    SetFolderUnavailable(folderPath, true);
+                    return false;
+                }
             }
 
-            items = userResult.Items.Concat(publicResult.Items)
-                .GroupBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
-                .Select(group => group.First())
-                .OrderBy(item => !item.IsFolder)
-                .ThenBy(item => item.Name, NaturalStringComparer.CurrentCultureIgnoreCase)
-                .ToList();
+            confirmedRoots = snapshot.ConfirmedRoots;
+            items = snapshot.Items;
         }
         else
         {
             var enumerateStopwatch = System.Diagnostics.Stopwatch.StartNew();
-            FolderEnumerationResult result = await Task.Run(
-                () => _fileService.EnumerateDirectoryForRefreshAsync(
-                    folderPath,
-                    hideShortcutArrowOverlay: _hideShortcutArrowOverlay,
-                    showImageFilesAsIcons: _showImageFilesAsIcons,
-                    showFileExtensions: _showFileExtensions,
-                    hideShortcutExtensionWhenShowingFileExtensions: _hideShortcutExtensionWhenShowingFileExtensions,
-                    loadIcons: false,
-                    loadFolderItemCounts: false),
-                cancellationToken).WaitAsync(cancellationToken);
+            FolderEnumerationResult result = await ReadFolderSnapshotAsync(folderPath, cancellationToken);
+            confirmedRoots = [folderPath];
             enumerateStopwatch.Stop();
             enumerateMs = enumerateStopwatch.ElapsedMilliseconds;
             if (!FolderSnapshotStatusPolicy.IsSuccessful(result.Status))
@@ -167,19 +142,19 @@ public partial class WidgetViewModel
         }
 
         long afterEnumerateMs = loadStopwatch.ElapsedMilliseconds;
-        _activeAddedAtDirectories = folderPath.Equals(userDesktop, StringComparison.OrdinalIgnoreCase)
-            ? [NormalizeAddedAtDirectoryKey(userDesktop), NormalizeAddedAtDirectoryKey(publicDesktop)]
-            : [NormalizeAddedAtDirectoryKey(folderPath)];
+        _activeAddedAtDirectories = confirmedRoots.Select(NormalizeAddedAtDirectoryKey).ToArray();
         ApplyPersistedAddedTimes(items);
         cancellationToken.ThrowIfCancellationRequested();
         beforeItemsReplaced?.Invoke();
-        SetFolderUnavailable(folderPath, false);
+        SetFolderUnavailable(folderPath, incomplete);
         long afterAddedMs = loadStopwatch.ElapsedMilliseconds;
         long afterSyncMs;
         long afterSortMs;
         using (DeferStackDisplayRebuild())
         {
             SyncFolderItems(items);
+            // Never prune manual order for a desktop root we could not read.
+            if (!incomplete) PersistManualOrderSnapshotIfChanged();
             // A refresh may reuse a WidgetItem after the path was replaced.
             Interlocked.Increment(ref _tagVersion);
             foreach (var item in Items) item.TagIdentity = null;
@@ -221,6 +196,18 @@ public partial class WidgetViewModel
         return true;
     }
 
+    private Task<FolderEnumerationResult> ReadFolderSnapshotAsync(string path, CancellationToken cancellationToken)
+    {
+        bool hideArrow = _hideShortcutArrowOverlay;
+        bool asIcons = _showImageFilesAsIcons;
+        bool extensions = _showFileExtensions;
+        bool hideLink = _hideShortcutExtensionWhenShowingFileExtensions;
+        return Task.Run(() => DesktopFolderSnapshot.ReadStableAsync(
+            () => _fileService.EnumerateDirectoryForRefreshAsync(path, hideArrow, asIcons, extensions,
+                hideLink, loadIcons: false, loadFolderItemCounts: false), cancellationToken),
+            cancellationToken).WaitAsync(cancellationToken);
+    }
+
     private void SyncFolderItems(IReadOnlyList<WidgetItem> refreshedItems)
     {
         var existingByPath = Items
@@ -256,7 +243,6 @@ public partial class WidgetViewModel
 
             ApplyReconciledManualOrder(reconciled);
             NormalizeSortOrder();
-            PersistManualOrderSnapshotIfChanged();
             return;
         }
 

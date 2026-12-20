@@ -237,7 +237,13 @@ public static class WidgetSlideBoundaryPolicy
                 }
             }
 
-            if (bestBezelDirection is not null)
+            // At a seam, taking the only unblocked edge can send a widget
+            // across the entire monitor. Prefer a nearby bezel when available,
+            // otherwise keep the short fade on the widget's own display.
+            bool remoteBezel = adjacentSides.HasAdjacentOn(nearestAnyDirection) &&
+                bestBezelGap - nearestAnyGap > Math.Max(fallbackShortThrowPx,
+                    Math.Min(restingBounds.Width, restingBounds.Height));
+            if (bestBezelDirection is not null && !remoteBezel)
             {
                 double offscreenTravel = GetOffscreenBezelTravel(
                     bestBezelDirection,
