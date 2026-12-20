@@ -58,6 +58,53 @@ public sealed class WidgetPositioningServiceTests
             _ => scale);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WindowCreation_InitializesUnanchoredAndMigratesLegacyBoundsOnce(bool legacy)
+    {
+        var config = new WidgetConfig
+        {
+            X = 1500, Y = 80,
+            Width = legacy ? 400 : 200,
+            Height = legacy ? 600 : 300,
+            PositionAnchor = null,
+            BoundsCoordinateVersion = legacy ? 0 : WidgetConfig.CurrentBoundsCoordinateVersion
+        };
+        var work = new RectInt32(0, 0, 1920, 1040);
+        WidgetPositioningService.AvailableMonitorWorkArea[] screens =
+            [new(work, @"\\.\DISPLAY1", "panel", true, work, 2)];
+        Assert.False(WidgetPositioningService.InitializeWindowPlacement(config, []));
+        Assert.False(WidgetPositioningService.InitializeWindowPlacement(config,
+            [screens[0] with { StableId = "WinDisc" }]));
+        Assert.True(WidgetPositioningService.InitializeWindowPlacement(config, screens));
+        Assert.Equal(WidgetPositionAnchors.RightTop, config.PositionAnchor);
+        Assert.Equal(10, config.PositionMarginX);
+        Assert.Equal(40, config.PositionMarginY);
+        Assert.Equal(200, config.Width);
+        Assert.Equal(300, config.Height);
+        Assert.Equal("panel", config.PositionMonitorStableId);
+        Assert.False(WidgetPositioningService.InitializeWindowPlacement(config, screens));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WindowCreation_DoesNotAnchorUnplacedSurfaceToOffscreenFallback(bool legacy)
+    {
+        var config = new WidgetConfig
+        {
+            X = 3000, Y = 120, Width = 400, Height = 300,
+            PositionAnchor = null,
+            BoundsCoordinateVersion = legacy ? 0 : WidgetConfig.CurrentBoundsCoordinateVersion
+        };
+        var work = new RectInt32(0, 0, 1920, 1040);
+        Assert.False(WidgetPositioningService.InitializeWindowPlacement(config,
+            [new(work, @"\\.\DISPLAY1", "panel", true, work, 1)]));
+        Assert.Equal(3000, config.X);
+        Assert.Null(config.PositionAnchor);
+    }
+
     [Fact]
     public void CaptureAnchor_UsesNearestCornerMargins()
     {
