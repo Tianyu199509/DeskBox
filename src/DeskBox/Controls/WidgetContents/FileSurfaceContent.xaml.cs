@@ -2476,6 +2476,7 @@ public sealed partial class FileSurfaceContent :
 
         // Let the MenuFlyout finish closing before taking keyboard focus.
         await Task.Yield();
+        if (_isDisposed || await TryRenamePopoverMemberAsync(item) || _isDisposed) return;
         await StartItemRenameAsync(item);
     }
 
@@ -2513,7 +2514,7 @@ public sealed partial class FileSurfaceContent :
         FrameworkElement? target = stableStackKey is not null
             ? await FindOrRealizeStackRenameTargetAsync(stableStackKey)
             : await FindOrRealizeItemRenameTargetAsync(item);
-        UIElement? contentHost = SelectionOverlay.Parent as UIElement;
+        FrameworkElement? contentHost = SelectionOverlay.Parent as FrameworkElement;
         if (target is null ||
             contentHost is null ||
             EnsureItemRenameTextBoxLoaded() is null)
@@ -2539,10 +2540,9 @@ public sealed partial class FileSurfaceContent :
         _isCancellingItemRename = false;
         ItemRenameTextBox.Text = renameItem.Name;
 
-        if (nameElement is TextBlock nameText)
+        if (nameElement is TextBlock { Visibility: Visibility.Visible } nameText)
         {
             _itemRenameNameText = nameText;
-            nameText.Visibility = Visibility.Collapsed;
             ItemRenameTextBox.FontSize =
                 nameText.FontSize > 0 ? nameText.FontSize : 14;
             ItemRenameTextBox.TextAlignment = nameText.TextAlignment;
@@ -2573,7 +2573,8 @@ public sealed partial class FileSurfaceContent :
             ItemRenameTextBox.TextWrapping = TextWrapping.NoWrap;
         }
 
-        PositionItemRenameTextBox(target, contentHost);
+        PositionRenameEditor(ItemRenameTextBox, target, contentHost, ViewModel.IsListMode);
+        if (_itemRenameNameText is not null) _itemRenameNameText.Visibility = Visibility.Collapsed;
         ItemRenameTextBox.Visibility = Visibility.Visible;
         ItemRenameTextBox.IsHitTestVisible = true;
         _itemRenameOpenedAtTick = Environment.TickCount64;
@@ -2730,96 +2731,6 @@ public sealed partial class FileSurfaceContent :
         }
     }
 
-    private void PositionItemRenameTextBox(
-        FrameworkElement target,
-        UIElement contentHost)
-    {
-        Windows.Foundation.Point topLeft = target
-            .TransformToVisual(contentHost)
-            .TransformPoint(new Windows.Foundation.Point(0, 0));
-        const double border = 1;
-        const double horizontalPadding = 2;
-        double targetLeft = topLeft.X;
-        double offsetX = targetLeft - border - horizontalPadding;
-        double offsetY = topLeft.Y - border;
-        double hostPaddingHorizontal = 0;
-        double hostPaddingVertical = 0;
-        if (contentHost is Grid grid)
-        {
-            hostPaddingHorizontal = grid.Padding.Left + grid.Padding.Right;
-            hostPaddingVertical = grid.Padding.Top + grid.Padding.Bottom;
-            targetLeft -= grid.Padding.Left;
-            offsetX = targetLeft - border - horizontalPadding;
-            offsetY -= grid.Padding.Top;
-        }
-
-        double height = Math.Max(target.ActualHeight + (2 * border), 20);
-        double width;
-        if (contentHost is FrameworkElement host)
-        {
-            double contentWidth =
-                Math.Max(60, host.ActualWidth - hostPaddingHorizontal);
-            double availableWidth =
-                Math.Max(60, contentWidth - offsetX - 8);
-            width = ViewModel.IsListMode
-                ? Math.Clamp(availableWidth, 80, contentWidth)
-                : Math.Clamp(
-                    target.ActualWidth +
-                    (2 * (border + horizontalPadding)),
-                    60,
-                    availableWidth);
-            double contentHeight =
-                Math.Max(20, host.ActualHeight - hostPaddingVertical);
-            height = Math.Min(
-                height,
-                Math.Max(20, contentHeight - offsetY - 4));
-            if (!ViewModel.IsListMode)
-            {
-                // Desktop-style rename: the editor keeps the label's width
-                // and grows downward instead, wrapping the full name until
-                // the surface bottom.
-                double labelMaxWidth =
-                    target is TextBlock nameTarget &&
-                    double.IsFinite(nameTarget.MaxWidth)
-                        ? nameTarget.MaxWidth
-                        : target.ActualWidth;
-                double fullTextHeight = MeasureRenameTextHeight(
-                    ItemRenameTextBox.Text,
-                    ItemRenameTextBox.FontSize,
-                    labelMaxWidth);
-                height = Math.Max(
-                    height,
-                    SelectedNameExpansionPolicy.ClampRenameEditorHeight(
-                        fullTextHeight + 6,
-                        target.ActualHeight + (2 * border),
-                        contentHeight - offsetY - 4,
-                        20));
-
-                // Icon labels are often narrower than the editor's minimum
-                // width. Growing only toward the right visibly detaches the
-                // editor from the icon, so keep both centers aligned and only
-                // clamp when the item is next to a surface edge.
-                offsetX = targetLeft + ((target.ActualWidth - width) / 2);
-                offsetX = Math.Clamp(
-                    offsetX,
-                    0,
-                    Math.Max(0, contentWidth - width));
-            }
-        }
-        else
-        {
-            width = Math.Max(
-                target.ActualWidth +
-                (2 * (border + horizontalPadding)),
-                60);
-        }
-
-        ItemRenameTextBox.Width = width;
-        ItemRenameTextBox.Height = height;
-        ItemRenameTextBox.Margin =
-            new Thickness(offsetX, offsetY, 0, 0);
-    }
-
     /// <summary>
     /// Measures how tall the full rename text wraps at the label's width.
     /// The probe reuses the label's font size; a few pixels of editor chrome
@@ -2888,6 +2799,9 @@ public sealed partial class FileSurfaceContent :
             return null;
         }
 
+        var surface = FindVisualDescendant<FileItemSurface>(container);
+        if (surface is not null && ReferenceEquals(surface.DataContext, item))
+            return surface.ItemNameText;
         return FindItemSurface(item) is Border border
             ? FileItemSurface.FindOwner(border)?.ItemNameText
             : null;
@@ -2900,15 +2814,16 @@ public sealed partial class FileSurfaceContent :
         ViewModel.RevealItemForInteraction(item.Path);
         // A brand-new item can sort beyond the current render window; cover it
         // before scanning the projected view, or every pass finds nothing.
-        ViewModel.EnsureItemRendered(item);
         for (int pass = 0; pass < realizationPasses; pass++)
         {
+            if (_isDisposed || !IsLoaded) return null;
+            // A watcher upsert after creation can replace the item object.
+            // The render budget is computed by reference, so follow its path.
+            var current = RenameTargetPolicy.ResolveCurrent(ViewModel.Items, item.Path);
+            if (current is null) return null;
+            ViewModel.EnsureItemRendered(current);
             ListViewBase activeView = GetActiveItemsView();
             WidgetItem? displayedItem = FindDisplayedItem(item);
-            if (_isDisposed)
-            {
-                return null;
-            }
 
             if (displayedItem is not null)
             {
@@ -2921,7 +2836,8 @@ public sealed partial class FileSurfaceContent :
                 FrameworkElement? target =
                     FindItemNameElement(displayedItem) ??
                     FindItemSurface(displayedItem);
-                if (target is not null)
+                if (target is { XamlRoot: not null, ActualWidth: > 0 } &&
+                    ReferenceEquals(target.DataContext, displayedItem))
                 {
                     return target;
                 }
@@ -2933,11 +2849,12 @@ public sealed partial class FileSurfaceContent :
             }
         }
 
-        WidgetItem? finalItem = FindDisplayedItem(item);
-        return finalItem is null
-            ? null
-            : FindItemNameElement(finalItem) ??
-              FindItemSurface(finalItem);
+        if (_isDisposed || FindDisplayedItem(item) is not { } finalItem) return null;
+        var finalTarget = FindItemNameElement(finalItem);
+        if (finalTarget is not { XamlRoot: not null, ActualWidth: > 0 })
+            finalTarget = FindItemSurface(finalItem);
+        return finalTarget is { XamlRoot: not null } && ReferenceEquals(finalTarget.DataContext, finalItem)
+            ? finalTarget : null;
     }
 
     private async Task<FrameworkElement?>

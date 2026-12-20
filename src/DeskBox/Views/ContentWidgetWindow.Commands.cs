@@ -359,7 +359,7 @@ public sealed partial class ContentWidgetWindow
             return;
         }
 
-        FrameworkElement anchor = ContentWidgetShell.QuickSettingsActionButton;
+        FrameworkElement anchor = ContentWidgetShell.TitleActionAnchor(ContentWidgetShell.QuickSettingsActionButton);
         string logicalKey = $"custom-quick-settings:{_config.Id}";
         if (WidgetEditorPopoverWindow.TryConsumeToggleOrCloseExisting(HWnd, logicalKey, anchor))
         {
@@ -586,7 +586,7 @@ public sealed partial class ContentWidgetWindow
 
         ShowFlyoutWithInteraction(
             flyout,
-            ContentWidgetShell.AddActionButton);
+            ContentWidgetShell.TitleActionAnchor(ContentWidgetShell.AddActionButton));
     }
 
     /// <summary>
@@ -761,6 +761,27 @@ public sealed partial class ContentWidgetWindow
             if (IsCurrentWindowInteraction(menuGeneration))
                 ShowFlyoutWithInteraction(next, ContentWidgetShell);
         });
+        // A narrow title uses the existing More menu. Its normal entries
+        // already cover locking, placement and closing. Keep the remaining
+        // configured commands accessible without shrinking their hit targets.
+        if (ContentWidgetShell.HasNarrowActions)
+        {
+            void AddOverflow(Button button, Action invoke)
+            {
+                if (button.Visibility != Visibility.Visible) return;
+                var command = new MenuFlyoutItem { Text = Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(button) };
+                command.Click += (_, _) => QueueNext(() =>
+                {
+                    if (IsCurrentWindowInteraction(menuGeneration)) invoke();
+                });
+                flyout.Items.Add(command);
+            }
+            AddOverflow(ContentWidgetShell.AddActionButton, ShowWidgetCreateFlyout);
+            AddOverflow(ContentWidgetShell.QuickSettingsActionButton,
+                () => QuickSettingsButton_Click(this, new RoutedEventArgs()));
+            AddOverflow(ContentWidgetShell.CollapseActionButton, ContentWidgetShell.CollapseFromNarrowMenu);
+            if (flyout.Items.Count > 0) flyout.Items.Add(new MenuFlyoutSeparator());
+        }
         bool showTodoExportWhenClosed = false;
         TodoWidgetContentAdapter? pendingTodoExportAdapter = null;
 

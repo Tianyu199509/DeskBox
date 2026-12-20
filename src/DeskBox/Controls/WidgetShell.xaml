@@ -169,6 +169,13 @@
                     x:Name="RightActionButtonsHost"
                     Grid.Column="1"
                     VerticalAlignment="Center">
+                    <Button
+                        x:Name="NarrowActionsButton"
+                        Visibility="Collapsed"
+                        Click="NarrowActionsButton_Click"
+                        Style="{StaticResource WidgetTitleActionButtonStyle}">
+                        <FontIcon FontSize="14" Glyph="&#xE712;" />
+                    </Button>
                     <StackPanel
                         x:Name="RightActionButtons"
                         Orientation="Horizontal"

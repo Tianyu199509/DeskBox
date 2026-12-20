@@ -132,7 +132,6 @@ public sealed partial class FileSurfaceContent
 
         if (nameText is not null)
         {
-            nameText.Visibility = Visibility.Collapsed;
             editor.FontSize = nameText.FontSize > 0
                 ? nameText.FontSize
                 : ResolveStackPopoverRenameFontSize();
@@ -164,11 +163,8 @@ public sealed partial class FileSurfaceContent
             editor.TextWrapping = TextWrapping.NoWrap;
         }
 
-        PositionStackPopoverItemRenameEditor(
-            editor,
-            target,
-            itemsHost,
-            ViewModel.IsListMode);
+        PositionRenameEditor(editor, target, itemsHost, ViewModel.IsListMode);
+        if (nameText is not null) nameText.Visibility = Visibility.Collapsed;
         editor.Visibility = Visibility.Visible;
         editor.IsHitTestVisible = true;
         _stackPopoverItemRenameOpenedAtTick = Environment.TickCount64;
@@ -222,64 +218,6 @@ public sealed partial class FileSurfaceContent
             ? null
             : FindItemNameElement(finalItem) ??
               FindItemSurface(finalItem);
-    }
-
-    private static void PositionStackPopoverItemRenameEditor(
-        TextBox editor,
-        FrameworkElement target,
-        FrameworkElement contentHost,
-        bool isListMode)
-    {
-        Windows.Foundation.Point topLeft = target
-            .TransformToVisual(contentHost)
-            .TransformPoint(new Windows.Foundation.Point(0, 0));
-        const double border = 1;
-        const double horizontalPadding = 2;
-        double offsetX = topLeft.X - border - horizontalPadding;
-        double offsetY = topLeft.Y - border;
-        double hostWidth = Math.Max(60, contentHost.ActualWidth);
-        double hostHeight = Math.Max(20, contentHost.ActualHeight);
-        double availableWidth = Math.Max(60, hostWidth - offsetX - 8);
-        double width = isListMode
-            ? Math.Min(hostWidth, Math.Max(80, availableWidth))
-            : Math.Clamp(
-                target.ActualWidth +
-                    (2 * (border + horizontalPadding)),
-                60,
-                Math.Min(hostWidth, availableWidth));
-
-        double height = Math.Max(target.ActualHeight + (2 * border), 20);
-        height = Math.Min(
-            height,
-            Math.Max(20, hostHeight - offsetY - 4));
-        if (!isListMode && target is TextBlock nameTarget &&
-            double.IsFinite(nameTarget.MaxWidth))
-        {
-            // Desktop-style rename: keep the label width, grow downward,
-            // wrap the full name until the popover bottom.
-            double fullTextHeight = MeasureRenameTextHeight(
-                editor.Text,
-                editor.FontSize,
-                nameTarget.MaxWidth);
-            height = Math.Max(
-                height,
-                SelectedNameExpansionPolicy.ClampRenameEditorHeight(
-                    fullTextHeight + 6,
-                    target.ActualHeight + (2 * border),
-                    hostHeight - offsetY - 4,
-                    20));
-        }
-
-        if (!isListMode)
-        {
-            offsetX = topLeft.X + ((target.ActualWidth - width) / 2);
-            offsetX = Math.Clamp(offsetX, 0, Math.Max(0, hostWidth - width));
-        }
-
-        editor.Width = width;
-        editor.Height = height;
-        editor.Margin = new Thickness(offsetX, offsetY, 0, 0);
-
     }
 
     private async void StackPopoverItemRenameEditor_KeyDown(

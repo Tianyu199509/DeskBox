@@ -1930,6 +1930,8 @@ IsHideAnimationRunning = true;
         AutomationProperties.SetName(ContentWidgetShell.AddActionButton, localization.T("Widget.Tooltip.Add"));
         AutomationProperties.SetName(ContentWidgetShell.QuickSettingsActionButton, localization.T("CustomWidget.QuickSettings.ButtonTip"));
         AutomationProperties.SetName(ContentWidgetShell.MoreActionButton, localization.T("Widget.Tooltip.More"));
+        AutomationProperties.SetName(ContentWidgetShell.TitleOverflowButton, localization.T("Widget.Tooltip.More"));
+        ToolTipService.SetToolTip(ContentWidgetShell.TitleOverflowButton, localization.T("Widget.Tooltip.More"));
         AutomationProperties.SetName(ContentWidgetShell.CloseActionButton, localization.T("Widget.FeatureWidget.Disable"));
         AutomationProperties.SetName(ContentWidgetShell.CollapseActionButton, localization.T("Widget.Shell.Collapse"));
     }
