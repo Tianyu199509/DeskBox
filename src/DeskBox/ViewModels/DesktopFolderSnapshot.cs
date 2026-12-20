@@ -18,6 +18,24 @@ internal sealed record DesktopFolderSnapshot(IReadOnlyList<WidgetItem> Items, st
         return await read().ConfigureAwait(false);
     }
 
+    // Preserve slots that were absent from a partial snapshot. A drag can
+    // still change the relative order of the visible items while offline.
+    internal static List<string> RestoreMissingSlots(
+        IEnumerable<WidgetItem> live, IReadOnlyList<WidgetItemConfig> persisted)
+    {
+        var visible = live.Select(item => item.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var available = visible.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var merged = new List<string>(Math.Max(visible.Count, persisted.Count));
+        int next = 0;
+        foreach (var path in persisted.OrderBy(item => item.SortOrder).Select(item => item.Path)
+            .Where(path => !string.IsNullOrWhiteSpace(path)).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            merged.Add(available.Contains(path) ? visible[next++] : path);
+        }
+        for (; next < visible.Count; next++) merged.Add(visible[next]);
+        return merged;
+    }
+
     internal static DesktopFolderSnapshot Combine(
         string userPath, FolderEnumerationResult user,
         string publicPath, FolderEnumerationResult shared,

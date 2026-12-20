@@ -58,6 +58,8 @@ public partial class WidgetViewModel
         return CurrentFolderPath ?? Config.MappedFolderPath ?? string.Empty;
     }
 
+    private string? _incompleteDesktopPath;
+
     private async Task<bool> LoadFolderContentsAsync(
         string folderPath,
         bool clearIconCacheBeforeHydration = false,
@@ -87,7 +89,7 @@ public partial class WidgetViewModel
             {
                 App.Log($"[FolderRefresh] Desktop sources user={user.Status} public={shared.Status} " +
                     $"readable={snapshot.ConfirmedRoots.Length} visible={snapshot.Items.Count}");
-                if (snapshot.ConfirmedRoots.Length == 0 || snapshot.Items.Count == 0)
+                if (snapshot.ConfirmedRoots.Length == 0)
                 {
                     SetFolderUnavailable(folderPath, true);
                     return false;
@@ -153,6 +155,7 @@ public partial class WidgetViewModel
         using (DeferStackDisplayRebuild())
         {
             SyncFolderItems(items);
+            _incompleteDesktopPath = incomplete ? folderPath : null;
             // Never prune manual order for a desktop root we could not read.
             if (!incomplete) PersistManualOrderSnapshotIfChanged();
             // A refresh may reuse a WidgetItem after the path was replaced.
@@ -219,7 +222,11 @@ public partial class WidgetViewModel
 
         if (EffectiveSortMode == WidgetSortMode.Manual)
         {
-            List<string> liveOrderPaths = Items.Select(item => item.Path).ToList();
+            var persisted = GetPersistedManualOrderItemsForCurrentFolder();
+            IReadOnlyList<string> liveOrderPaths = _incompleteDesktopPath is not null &&
+                PathsEqual(_incompleteDesktopPath, CurrentFolderPath)
+                ? DesktopFolderSnapshot.RestoreMissingSlots(Items, persisted)
+                : Items.Select(item => item.Path).ToList();
             List<WidgetItem> snapshotItems = refreshedItems
                 .Select(refreshedItem =>
                 {
@@ -238,7 +245,7 @@ public partial class WidgetViewModel
             IReadOnlyList<WidgetItem> reconciled = WidgetManualOrderPolicy.Reconcile(
                 snapshotItems,
                 liveOrderPaths,
-                GetPersistedManualOrderItemsForCurrentFolder(),
+                persisted,
                 item => item.Path);
 
             ApplyReconciledManualOrder(reconciled);

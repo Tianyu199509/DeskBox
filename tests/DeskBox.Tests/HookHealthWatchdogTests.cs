@@ -444,6 +444,27 @@ public sealed class HookHealthWatchdogTests
     }
 
     [Fact]
+    public async Task RecoveredGestureStopsHeartbeatsAndStartsNextOutageWithoutBackoff()
+    {
+        var target = new FakeMaintenanceTarget { Healthy = false };
+        using var watchdog = CreateMaintenanceWatchdog(target, new HookWatchdogPolicy
+        {
+            MaintenanceIntervalMs = 1_000, MaintenanceMaxIntervalMs = 4_000,
+            MaintenanceEvaluationGraceMs = 500
+        });
+        foreach (int ticks in new[] { 1000, 1501, 3001, 3502, 7002 })
+            await watchdog.RunCycleOnceAsync(true, 0, ticks);
+        Assert.Equal(3, target.HeartbeatCalls);
+        target.Wanted = false;
+        target.Healthy = true;
+        await watchdog.RunCycleOnceAsync();
+        target.Healthy = false;
+        target.Wanted = true;
+        await watchdog.RunCycleOnceAsync(true, 0, 7100);
+        Assert.Equal(4, target.HeartbeatCalls);
+    }
+
+    [Fact]
     public async Task ChordHeartbeat_SkippedWhileNotWantedAndReissuesAfter()
     {
         var target = new FakeMaintenanceTarget();

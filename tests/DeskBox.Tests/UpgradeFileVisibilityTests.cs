@@ -30,6 +30,28 @@ public sealed class UpgradeFileVisibilityTests : IDisposable
     }
 
     [Fact]
+    public void DesktopRecoveryRestoresPublicSlotAndKeepsReorderWhileOffline()
+    {
+        var a = FileItem(@"C:\User\A.txt");
+        var b = FileItem(@"C:\User\B.txt");
+        var shared = FileItem(@"C:\Public\P.txt");
+        WidgetItemConfig[] saved = [new() { Path = shared.Path, SortOrder = 0 },
+            new() { Path = a.Path, SortOrder = 1 }, new() { Path = b.Path, SortOrder = 2 }];
+        var user = new FolderEnumerationResult(FolderSnapshotStatus.SuccessWithItems, [a, b]);
+        var offline = new FolderEnumerationResult(FolderSnapshotStatus.Unavailable, []);
+        var partial = DesktopFolderSnapshot.Combine(@"C:\User", user, @"C:\Public", offline, []);
+        var full = DesktopFolderSnapshot.Combine(@"C:\User", user, @"C:\Public",
+            new(FolderSnapshotStatus.SuccessWithItems, [shared]), partial.Items);
+        var order = DesktopFolderSnapshot.RestoreMissingSlots(partial.Items.Reverse(), saved);
+        Assert.Equal([shared, b, a], WidgetManualOrderPolicy.Reconcile(
+            full.Items, order, saved, item => item.Path));
+        var empty = DesktopFolderSnapshot.Combine(@"C:\User",
+            new(FolderSnapshotStatus.SuccessEmpty, []), @"C:\Public", offline, partial.Items);
+        Assert.Empty(empty.Items);
+        Assert.Single(empty.ConfirmedRoots);
+    }
+
+    [Fact]
     public async Task AChangeDuringFirstEnumerationGetsOneStableRetry()
     {
         int count = 0;

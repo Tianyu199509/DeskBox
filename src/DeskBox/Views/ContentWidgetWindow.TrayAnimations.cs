@@ -168,7 +168,7 @@ public sealed partial class ContentWidgetWindow
             {
                 if (TrayAnimation.IsWindowCloakedForTrayShow)
                 {
-                    await TrayAnimation.WaitForVisualCommitAsync();
+                    await WaitForPreparedTrayShowCommitAsync();
                 }
             }
             finally
