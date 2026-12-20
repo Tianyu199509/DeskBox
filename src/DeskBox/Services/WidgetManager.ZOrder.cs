@@ -435,12 +435,14 @@ public sealed partial class WidgetManager
             // window only picked up the desktop owner on its next restore.
             _lastKeepWidgetsVisibleOnShowDesktop = keepVisibleOnShowDesktop;
             if (layerMode != SettingsService.WidgetLayerModeDynamic) return;
+            CancelImeLayerObservation();
             _showDesktopSession.Reset();
             App.Log($"[WidgetManager] Keep visible on show desktop changed -> {keepVisibleOnShowDesktop}");
             refreshLayers("show-desktop-visibility-changed");
             return;
         }
 
+        CancelImeLayerObservation();
         _showDesktopSession.Reset();
         _lastPinnedSelection = null;
         string previousMode = _lastWidgetLayerMode;

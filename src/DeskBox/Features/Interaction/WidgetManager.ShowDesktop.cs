@@ -27,10 +27,10 @@ public sealed partial class WidgetManager
         });
     }
 
-    internal void ObserveShowDesktopLayer(string source)
+    internal void ObserveShowDesktopLayer(string signal)
     {
         if (App.IsShuttingDown) return;
-        if (DeferShowDesktopForIme()) return;
+        if (ResolveDesktopSignalForIme(signal) is not { } source) return;
         if (!RelativeLayerRestorePolicy.KeepsWidgetsOnDesktop(_settingsService.Settings.WidgetShell))
         {
             _showDesktopSession.Reset();

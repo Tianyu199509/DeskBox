@@ -9,6 +9,26 @@ public sealed partial class WidgetManager
     private bool _waitingForImeEnd;
     private int _imeLayerGeneration;
     private bool _imeLayerQueued;
+    private DeferredDesktopSignals _imeDesktopSignals;
+
+    // The shell consumes its settled notification before calling us. Preserve
+    // that final pass even if more letters or a queued recheck arrive during
+    // composition. Replay only the signal, never stale HWNDs or Z-order.
+    internal struct DeferredDesktopSignals
+    {
+        private string? _pending;
+
+        internal string? Observe(string source, bool defer)
+        {
+            if (source == "shell-settled" || (source == "recheck" && _pending is null))
+                _pending = source;
+            if (defer) return null;
+
+            string effective = _pending ?? source;
+            _pending = null;
+            return effective;
+        }
+    }
 
     // A TSF candidate window can produce a burst of committed owner/reorder
     // messages while the editor retains focus. Re-bedding all the siblings on
@@ -16,16 +36,17 @@ public sealed partial class WidgetManager
     internal static bool ShouldDeferImeLayer(bool composingOrGrace, bool widgetFocused, bool desktopPromoted) =>
         composingOrGrace && widgetFocused && !desktopPromoted;
 
-    private bool DeferShowDesktopForIme()
+    private string? ResolveDesktopSignalForIme(string source)
     {
         bool composing = ImeCompositionGuard.IsComposingOrWithinGrace();
         nint foreground = composing ? Win32Helper.GetForegroundWindow() : 0;
         bool editing = foreground != 0 && (IsWidgetWindow(foreground) ||
             IsWidgetWindow(Win32Helper.GetAncestor(foreground, Win32Helper.GA_ROOT)));
-        if (!ShouldDeferImeLayer(composing, editing, editing && WidgetLayerService.IsDesktopHostTopMost()))
+        bool defer = ShouldDeferImeLayer(composing, editing, editing && WidgetLayerService.IsDesktopHostTopMost());
+        if (_imeDesktopSignals.Observe(source, defer) is { } effective)
         {
             CancelImeLayerObservation();
-            return false;
+            return effective;
         }
 
         if (ImeCompositionGuard.IsActivelyComposing())
@@ -40,7 +61,7 @@ public sealed partial class WidgetManager
         {
             QueueImeLayerObservation();
         }
-        return true;
+        return null;
     }
 
     private void OnLayerCompositionEnded(DependencyObject _)
@@ -69,6 +90,7 @@ public sealed partial class WidgetManager
 
     private void CancelImeLayerObservation()
     {
+        _imeDesktopSignals = default;
         if (_waitingForImeEnd)
         {
             ImeCompositionGuard.CompositionEnded -= OnLayerCompositionEnded;
