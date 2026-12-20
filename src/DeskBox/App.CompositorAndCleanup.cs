@@ -70,11 +70,63 @@ public partial class App
     }
 
     private bool? _lastEnergySaverActive;
-    private bool? _lastMicaEffectsAllowed;
+    private bool? _lastGlassEffectsAllowed;
+    private int _materialVerificationGeneration;
+
+    private void RecoverDesktopMaterials()
+    {
+        if (IsShuttingDown || WidgetManager is null) return;
+        WidgetManager.RecoverWidgetBackdrops();
+        ScheduleMaterialVerification();
+    }
+
+    private void ScheduleMaterialVerification()
+    {
+        int generation = ++_materialVerificationGeneration;
+        var shell = SettingsService.Settings.WidgetShell;
+        if (!IsShuttingDown && Contracts.WidgetMaterialKinds.UsesGlassBackground(
+                shell.WidgetMaterialType, shell.WidgetBackgroundMode))
+            _ = VerifyDesktopMaterialsAsync(generation);
+    }
+
+    private async Task VerifyDesktopMaterialsAsync(int generation)
+    {
+        // The Shell can settle before DWM is ready. A recovery request alone
+        // is not success: inspect the actual controllers and their brushes.
+        // A new transition supersedes these bounded checks, including on exit.
+        try
+        {
+            foreach (int delayMs in new[] { 1100, 4000, 10000 })
+            {
+                await Task.Delay(delayMs);
+                if (IsShuttingDown || generation != _materialVerificationGeneration) return;
+                if (_displayTopologyTransitionCoordinator?.Gate.IsClosed != false ||
+                    Helpers.ImeCompositionGuard.IsComposingOrWithinGrace()) continue;
+                WidgetManager?.RecoverWidgetBackdrops(verifyOnly: true);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log($"[Backdrop] Verification failed: {ex.Message}");
+        }
+    }
+
+    private bool _fileContrastQueued;
+
+    private void QueueFileContrastRefresh()
+    {
+        if (_fileContrastQueued || IsShuttingDown || UiDispatcherQueue is not { } queue) return;
+        _fileContrastQueued = queue.TryEnqueue(() =>
+        {
+            _fileContrastQueued = false;
+            WidgetManager?.RefreshFileContrasts();
+        });
+    }
 
     private void OnWallpaperChanged()
     {
         MicaWallpaper.Current.Invalidate();
+        QueueFileContrastRefresh();
         var shell = SettingsService.Settings.WidgetShell;
         if (!IsShuttingDown && SettingsService.IsMicaMaterial(shell.WidgetMaterialType) &&
             Contracts.WidgetBackgroundModeKinds.Normalize(shell.WidgetBackgroundMode) == Contracts.WidgetBackgroundModeKinds.Material &&
@@ -88,17 +140,15 @@ public partial class App
         var shell = SettingsService.Settings.WidgetShell;
         bool allowed = MicaWallpaper.EffectsAllowed(WindowsCompatibilityService.IsHighContrast,
             WindowsCompatibilityService.AreAdvancedEffectsEnabled, active);
-        if (_lastMicaEffectsAllowed is { } previous && previous != allowed &&
-            SettingsService.IsMicaMaterial(shell.WidgetMaterialType) &&
-            shell.WidgetMicaSource != Contracts.MicaSourceKinds.System)
-            _displayTopologyTransitionCoordinator?.RequestBackdropRecovery();
-        _lastMicaEffectsAllowed = allowed;
-        if (MaterialCapabilityAdvisor.ObserveEnergySaverExit(ref _lastEnergySaverActive, active) &&
-            Contracts.WidgetMaterialKinds.UsesGlassBackground(shell.WidgetMaterialType, shell.WidgetBackgroundMode))
+        bool exitedSaver = MaterialCapabilityAdvisor.ObserveEnergySaverExit(ref _lastEnergySaverActive, active);
+        if (MaterialCapabilityAdvisor.ShouldRefreshGlass(_lastGlassEffectsAllowed, allowed, exitedSaver,
+                shell.WidgetMaterialType, shell.WidgetBackgroundMode))
         {
             _displayTopologyTransitionCoordinator?.RequestBackdropRecovery();
-            Log("[Material] Energy saver turned off; requested widget backdrop recovery.");
+            QueueFileContrastRefresh();
+            Log($"[Material] Glass effects changed allowed={allowed} exitedSaver={exitedSaver}.");
         }
+        _lastGlassEffectsAllowed = allowed;
         MaterialCapabilityAdvisor.WarnIfMaterialDegraded(
             shell.WidgetMaterialType, shell.WidgetBackgroundMode, active,
             (title, body) => ShowSettingsNotification(title, body, TrayBalloonIconKind.Warning,

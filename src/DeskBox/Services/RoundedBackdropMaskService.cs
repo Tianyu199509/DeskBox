@@ -829,6 +829,17 @@ internal sealed partial class MaskedBackdropTargetProxy :
         }
     }
 
+    internal bool HasAppliedBrush
+    {
+        get
+        {
+            if (_disposed || _sourceBrush is null || _appliedTargetBrush is null) return false;
+            try { return _realTarget.SystemBackdrop is not null; }
+            catch (NotImplementedException) { return true; }
+            catch (Exception) { return false; }
+        }
+    }
+
     internal void RetryPendingBrush()
     {
         if (_retryBrush && !_disposed && _sourceBrush is not null)

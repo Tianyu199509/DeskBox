@@ -1644,7 +1644,7 @@ public partial class App : Application
                         if (restored) _displayTopologyTransitionCoordinator?.Gate.ClearCompletedRemovalGrace();
                         return restored;
                     },
-                    widgetManager.RecoverWidgetBackdrops);
+                    RecoverDesktopMaterials);
                 InitializeTopologyGatePolling();
                 if (WidgetManager is not null)
                 {
@@ -2241,6 +2241,7 @@ public partial class App : Application
         widgetManager.RefreshVisibleWidgetDesktopLayers(
             "startup-explorer-desktop-ready");
         LogStartupCheckpoint("desktop-layer");
+        ScheduleMaterialVerification();
     }
 
     private void OnUIAccessRelayStateChanged()

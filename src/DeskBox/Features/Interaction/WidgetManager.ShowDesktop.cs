@@ -27,6 +27,7 @@ public sealed partial class WidgetManager
     internal void ObserveShowDesktopLayer(string source)
     {
         if (App.IsShuttingDown) return;
+        if (DeferShowDesktopForIme()) return;
         if (!RelativeLayerRestorePolicy.KeepsWidgetsOnDesktop(_settingsService.Settings.WidgetShell))
         {
             _showDesktopSession.Reset();

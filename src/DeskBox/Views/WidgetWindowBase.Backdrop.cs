@@ -410,11 +410,60 @@ public abstract partial class WidgetWindowBase
                   IsSolidColorBackdropActive == (signature.EffectiveCornerRadius <= 0);
     }
 
+    // A controller may be attached while its effective state is Fallback, or
+    // while the target has rejected its brush. Check after the initial frame,
+    // not in every hot appearance/resize path.
+    internal bool NeedsBackdropRepair()
+    {
+        if (IsClosing || IsHideAnimationRunning || IsDragging || IsResizing ||
+            _isInteractionBackdropDowngraded || !IsWindowVisibleForBackdrop)
+            return false;
+
+        try
+        {
+            if (LegacyAccentBackdropActive) return false;
+            bool hostReady = Win32Helper.IsTransparentWindowHostReady(HWnd) &&
+                _solidColorBackdrop is { HasConnectedBrush: true } &&
+                ReferenceEquals(SystemBackdrop, _solidColorBackdrop);
+            var material = WindowsCompatibilityService.ResolveWidgetMaterialType(
+                SettingsService.Settings.WidgetMaterialType);
+            bool needsController = !HasBuiltInMica &&
+                (SettingsService.IsAcrylicMaterial(material) && WindowsCompatibilityService.SupportsDesktopAcrylic ||
+                 SettingsService.IsMicaMaterial(material) && WindowsCompatibilityService.SupportsMica);
+            SystemBackdropState? state = AcrylicControllerAttached && AcrylicController is { IsClosed: false }
+                ? AcrylicController.State
+                : MicaControllerAttached ? MicaController?.State : null;
+            bool hasBrush = _materialBackdropBridge?.Target is MaskedBackdropTargetProxy { HasAppliedBrush: true };
+            bool needsRepair = ShouldRepairGlass(hostReady, needsController, hasBrush, state);
+            if (needsRepair)
+                App.Log($"[Backdrop] Verify hwnd=0x{HWnd:X} host={hostReady} brush={hasBrush} state={state} material={material}");
+            return needsRepair;
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[Backdrop] Verify hwnd=0x{HWnd:X} failed HR=0x{ex.HResult:X8}");
+            return true;
+        }
+    }
+
+    internal static bool ShouldRepairGlass(bool hostReady, bool needsController, bool hasBrush,
+        SystemBackdropState? state) =>
+        !hostReady || (needsController && (!hasBrush || state is null or SystemBackdropState.Fallback));
+
     internal void ReleaseBackdropForDisplayRecovery()
     {
         try
         {
-            SuspendBackdropTargetsForHiddenWindow();
+            // Keep a healthy transparent HWND host connected throughout the
+            // visible rebind. The hidden-window cleanup disables alpha and
+            // exposes the black redirection bitmap in the intervening frame.
+            _lastAppliedBackdropSignature = null;
+            DetachAcrylicControllerTarget();
+            DetachMicaControllerTarget();
+            _materialBackdropBridge?.Suspend();
+            if (_solidColorBackdrop is not { HasConnectedBrush: true } ||
+                !ReferenceEquals(SystemBackdrop, _solidColorBackdrop))
+                ClearSolidColorBackdrop();
         }
         catch (Exception ex)
         {
