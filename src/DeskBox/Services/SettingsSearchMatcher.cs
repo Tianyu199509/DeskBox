@@ -330,7 +330,7 @@ internal static partial class SettingsSearchMatcher
         PinyinToken[] rented = ArrayPool<PinyinToken>.Shared.Rent(text.Length);
         try
         {
-            int tokenCount = ExtractPinyinTokensInto(text, rented);
+            int tokenCount = ExtractPinyinTokensInto(text, rented, out bool hasLiteral);
             if (tokenCount == 0)
             {
                 return NoMatch;
@@ -363,6 +363,20 @@ internal static partial class SettingsSearchMatcher
                             break;
                         }
                     }
+                }
+            }
+
+            // Preserve complete Latin brand names alongside one initial per
+            // Han character: WPS文字 -> wpswz, rather than just wwz or wpswenzi.
+            for (int start = 0; hasLiteral && start < tokenSpan.Length; start++)
+            {
+                int score = start == 0 ? prefixScore : substringBaseScore + Math.Min(start, 9);
+                if (start > 0 && score >= best) break;
+                if (MatchesBrandAndInitials(tokenSpan[start..], querySpan, out bool complete))
+                {
+                    if (start == 0 && complete) return exactScore;
+                    best = Math.Min(best, score);
+                    break;
                 }
             }
 
@@ -419,6 +433,35 @@ internal static partial class SettingsSearchMatcher
         return true;
     }
 
+    private static bool MatchesBrandAndInitials(
+        ReadOnlySpan<PinyinToken> tokens, ReadOnlySpan<char> query, out bool complete)
+    {
+        complete = false;
+        bool usedLiteral = false;
+        for (int i = 0; i < tokens.Length; i++)
+        {
+            ref readonly var token = ref tokens[i];
+            if (token.IsLiteral)
+            {
+                var literal = token[0].AsSpan();
+                if (!query.StartsWith(literal, StringComparison.OrdinalIgnoreCase)) return false;
+                query = query[literal.Length..];
+                usedLiteral = true;
+            }
+            else
+            {
+                if (!token.HasInitial((char)(query[0] | 0x20))) return false;
+                query = query[1..];
+            }
+            if (query.IsEmpty)
+            {
+                complete = i == tokens.Length - 1;
+                return usedLiteral;
+            }
+        }
+        return false;
+    }
+
     private static bool MatchesFullPinyinFrom(
         ReadOnlySpan<PinyinToken> tokens,
         int startToken,
@@ -433,6 +476,7 @@ internal static partial class SettingsSearchMatcher
             ? stackalloc bool[queryLength + 1]
             : new bool[queryLength + 1];
 
+        reachable.Clear();
         reachable[0] = true;
         bool prefixMatched = false;
 
@@ -509,8 +553,9 @@ internal static partial class SettingsSearchMatcher
         return false;
     }
 
-    private static int ExtractPinyinTokensInto(string text, Span<PinyinToken> destination)
+    private static int ExtractPinyinTokensInto(string text, Span<PinyinToken> destination, out bool hasLiteral)
     {
+        hasLiteral = false;
         int count = 0;
         int asciiRunStart = -1;
 
@@ -521,7 +566,7 @@ internal static partial class SettingsSearchMatcher
             {
                 if (asciiRunStart >= 0)
                 {
-                    destination[count++] = new PinyinToken(SliceLowerAscii(text, asciiRunStart, index - asciiRunStart));
+                    destination[count++] = new PinyinToken(SliceLowerAscii(text, asciiRunStart, index - asciiRunStart), isLiteral: true);
                     asciiRunStart = -1;
                 }
 
@@ -531,19 +576,20 @@ internal static partial class SettingsSearchMatcher
             {
                 if (asciiRunStart < 0)
                 {
+                    hasLiteral = true;
                     asciiRunStart = index;
                 }
             }
             else if (asciiRunStart >= 0)
             {
-                destination[count++] = new PinyinToken(SliceLowerAscii(text, asciiRunStart, index - asciiRunStart));
+                destination[count++] = new PinyinToken(SliceLowerAscii(text, asciiRunStart, index - asciiRunStart), isLiteral: true);
                 asciiRunStart = -1;
             }
         }
 
         if (asciiRunStart >= 0)
         {
-            destination[count++] = new PinyinToken(SliceLowerAscii(text, asciiRunStart, text.Length - asciiRunStart));
+            destination[count++] = new PinyinToken(SliceLowerAscii(text, asciiRunStart, text.Length - asciiRunStart), isLiteral: true);
         }
 
         return count;
@@ -641,8 +687,11 @@ internal static partial class SettingsSearchMatcher
         private string? _r3;
         private string? _r4;
 
-        public PinyinToken(string primary)
+        public readonly bool IsLiteral;
+
+        public PinyinToken(string primary, bool isLiteral = false)
         {
+            IsLiteral = isLiteral;
             _r0 = primary;
             _r1 = null;
             _r2 = null;

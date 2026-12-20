@@ -1178,6 +1178,8 @@ private bool PrepareTrayShowAnimationCore(bool restoreBoundsForCurrentTopology)
         bool boundsRestored = false;
         bool prepared = WidgetTrayAnimationPreparation.TryPrepare(() =>
         {
+            NeedsColdTrayFrame = WidgetTrayAnimationPreparation.NeedsColdFrame(
+                HiddenSinceTickMs, Environment.TickCount64, _contentHost.IsCurrentContentHibernated);
             SetTrayHideInputSuppressed(false);
             TrayAnimation.NextGeneration();
             TrayAnimation.StopAndRestoreWindowPosition();
@@ -1250,13 +1252,23 @@ private bool PrepareTrayShowAnimationCore(bool restoreBoundsForCurrentTopology)
         StartTrayRaiseAnimationAfterVisualCommit(activateOnReveal: false);
     }
 
-    public Task WaitForPreparedTrayShowCommitAsync()
+    internal bool NeedsColdTrayFrame { get; private set; }
+
+    public async Task WaitForPreparedTrayShowCommitAsync()
     {
-        return TrayAnimation.WaitForVisualCommitAsync();
+        // A commit of an empty, newly reattached tree is not a painted frame.
+        // Wait behind the cloak before starting the GPU and HWND clocks together.
+        if (NeedsColdTrayFrame)
+        {
+            NeedsColdTrayFrame = false;
+            await WidgetTrayAnimationPreparation.WaitForColdFrameAsync();
+        }
+        await TrayAnimation.WaitForVisualCommitAsync();
     }
 
     public void RevealPreparedTrayShow()
     {
+        NeedsColdTrayFrame = false;
         TrayAnimation.RevealWindowForTrayShow();
     }
 
@@ -1918,6 +1930,8 @@ IsHideAnimationRunning = true;
         AutomationProperties.SetName(ContentWidgetShell.AddActionButton, localization.T("Widget.Tooltip.Add"));
         AutomationProperties.SetName(ContentWidgetShell.QuickSettingsActionButton, localization.T("CustomWidget.QuickSettings.ButtonTip"));
         AutomationProperties.SetName(ContentWidgetShell.MoreActionButton, localization.T("Widget.Tooltip.More"));
+        AutomationProperties.SetName(ContentWidgetShell.TitleOverflowButton, localization.T("Widget.Tooltip.More"));
+        ToolTipService.SetToolTip(ContentWidgetShell.TitleOverflowButton, localization.T("Widget.Tooltip.More"));
         AutomationProperties.SetName(ContentWidgetShell.CloseActionButton, localization.T("Widget.FeatureWidget.Disable"));
         AutomationProperties.SetName(ContentWidgetShell.CollapseActionButton, localization.T("Widget.Shell.Collapse"));
     }

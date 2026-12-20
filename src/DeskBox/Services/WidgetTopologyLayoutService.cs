@@ -90,21 +90,24 @@ internal sealed partial class WidgetTopologyLayoutService
             return false;
         }
 
-        PreserveHardwareIds(profile.Monitors, topology.Monitors);
-        profile.Monitors = CloneMonitors(topology.Monitors);
+        // One window can commit while a rotation/DPI change is still queued.
+        // Use the live frame for its edit, but only a whole-profile projection
+        // may advance profile.Monitors. Otherwise Activate sees no metadata
+        // change under the same v4 key and leaves every peer on the old frame.
+        var monitors = topology.Monitors;
         profile.LastUsedAtUtc = DateTimeOffset.UtcNow;
         // A capture here means the user placed the surface by hand (drag
         // persist / explicit move): the profile is no longer provisional.
         PromoteProvisionalProfile(topology.Key);
-        Dictionary<DisplayPlanKey, ElasticDisplayPlan> plans = BuildDisplayPlans(settings, profile);
+        Dictionary<DisplayPlanKey, ElasticDisplayPlan> plans = BuildDisplayPlans(settings, profile, monitors);
         WidgetGroupConfig? group = WidgetGroupSettings.FindByMember(settings, member.Id);
         if (group is not null)
         {
             string surfaceId = ResolveGroupSurfaceId(group);
             profile.Surfaces[surfaceId] = MergeCapturedEntry(
                 profile.Surfaces.GetValueOrDefault(surfaceId),
-                CaptureGroupLayout(group, profile.Monitors),
-                profile.Monitors,
+                CaptureGroupLayout(group, monitors),
+                monitors,
                 plans,
                 IsFixedContentSurface(settings, member, group),
                 IsSizeLockedSurface(member, group),
@@ -114,8 +117,8 @@ internal sealed partial class WidgetTopologyLayoutService
         {
             profile.Surfaces[member.Id] = MergeCapturedEntry(
                 profile.Surfaces.GetValueOrDefault(member.Id),
-                CaptureWidgetLayout(member, profile.Monitors),
-                profile.Monitors,
+                CaptureWidgetLayout(member, monitors),
+                monitors,
                 plans,
                 IsFixedContentSurface(settings, member, null),
                 IsSizeLockedSurface(member, null),
@@ -1547,8 +1550,10 @@ internal sealed partial class WidgetTopologyLayoutService
 
     private static Dictionary<DisplayPlanKey, ElasticDisplayPlan> BuildDisplayPlans(
         AppSettings settings,
-        WidgetTopologyLayoutProfile profile)
+        WidgetTopologyLayoutProfile profile,
+        IReadOnlyList<WidgetTopologyMonitorProfile>? monitors = null)
     {
+        monitors ??= profile.Monitors;
         bool allowGrow = string.Equals(
             SettingsService.NormalizeWidgetDisplayScalingMode(settings.WidgetLayout.WidgetDisplayScalingMode),
             SettingsService.WidgetDisplayScalingElasticScale,
@@ -1559,7 +1564,7 @@ internal sealed partial class WidgetTopologyLayoutService
         {
             if (!profile.Surfaces.TryGetValue(surfaceId, out WidgetSurfaceLayoutProfile? entry) ||
                 entry is null ||
-                ResolveRealizationMonitor(entry, profile.Monitors) is not { } monitor ||
+                ResolveRealizationMonitor(entry, monitors) is not { } monitor ||
                 UsableReference(entry, monitor) is not { } reference)
             {
                 continue;
@@ -1585,7 +1590,7 @@ internal sealed partial class WidgetTopologyLayoutService
         // same monitor, while borrowed cohorts from another resolution still
         // compress cleanly into this monitor's work area.
         Dictionary<DisplayPlanKey, ElasticDisplayPlan> plans = [];
-        foreach (WidgetTopologyMonitorProfile monitor in profile.Monitors)
+        foreach (WidgetTopologyMonitorProfile monitor in monitors)
         {
             (double width, double height) = EffectiveWorkArea(monitor);
             DisplayPlanKey nativeKey = PlanKey(monitor, width, height);
@@ -2146,6 +2151,7 @@ internal sealed partial class WidgetTopologyLayoutService
             PositionMarginY = config.PositionMarginY,
             PositionMonitorKey = config.PositionMonitorKey,
             PositionMonitorDeviceName = config.PositionMonitorDeviceName,
+            PositionMonitorStableId = config.PositionMonitorStableId,
             PositionMonitorWasPrimary = config.PositionMonitorWasPrimary,
             ScreenBindingMode = config.ScreenBindingMode,
             BoundScreenId = config.BoundScreenId,
@@ -2155,7 +2161,7 @@ internal sealed partial class WidgetTopologyLayoutService
             CompactPlacement = CloneCompactPlacement(config.CompactPlacement),
             CompactWidth = config.CompactWidth
         };
-        WidgetTopologyMonitorProfile? monitor = SelectSourceMonitor(layout, monitors);
+        WidgetTopologyMonitorProfile? monitor = SelectCapturedMonitor(layout, monitors);
         layout.PositionMonitorStableId = monitor?.StableId;
         layout.Reference = DeriveReference(layout, monitor);
         return layout;
@@ -2174,6 +2180,7 @@ internal sealed partial class WidgetTopologyLayoutService
             PositionMarginY = group.PositionMarginY,
             PositionMonitorKey = group.PositionMonitorKey,
             PositionMonitorDeviceName = group.PositionMonitorDeviceName,
+            PositionMonitorStableId = group.PositionMonitorStableId,
             PositionMonitorWasPrimary = group.PositionMonitorWasPrimary,
             ScreenBindingMode = group.ScreenBindingMode,
             BoundScreenId = group.BoundScreenId,
@@ -2183,7 +2190,7 @@ internal sealed partial class WidgetTopologyLayoutService
             CompactPlacement = CloneCompactPlacement(group.CompactPlacement),
             CompactWidth = group.CompactWidth
         };
-        WidgetTopologyMonitorProfile? monitor = SelectSourceMonitor(layout, monitors);
+        WidgetTopologyMonitorProfile? monitor = SelectCapturedMonitor(layout, monitors);
         layout.PositionMonitorStableId = monitor?.StableId;
         layout.Reference = DeriveReference(layout, monitor);
         return layout;
@@ -2411,6 +2418,29 @@ internal sealed partial class WidgetTopologyLayoutService
         group.Height = layout.Height;
         group.CompactPlacement = CloneCompactPlacement(layout.CompactPlacement);
         group.CompactWidth = layout.CompactWidth;
+    }
+
+    private static WidgetTopologyMonitorProfile? SelectCapturedMonitor(
+        WidgetSurfaceLayoutProfile layout,
+        IReadOnlyList<WidgetTopologyMonitorProfile> monitors)
+    {
+        // Older cross-screen moves updated all the physical placement hints
+        // but left the previous stable id behind. Accept that move only when
+        // alias, exact work area and actual location agree. A renumbered
+        // DISPLAYn alone must never override a known physical panel.
+        if (!DisplayPlacementResolver.IsDegenerateIdentity(layout.PositionMonitorStableId) &&
+            !string.IsNullOrWhiteSpace(layout.PositionMonitorDeviceName) &&
+            !string.IsNullOrWhiteSpace(layout.PositionMonitorKey) &&
+            monitors.FirstOrDefault(monitor =>
+                string.Equals(monitor.DeviceName, layout.PositionMonitorDeviceName, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(CreateWorkAreaKey(monitor), layout.PositionMonitorKey, StringComparison.Ordinal) &&
+                layout.X >= monitor.MonitorX && layout.X < monitor.MonitorX + monitor.MonitorWidth &&
+                layout.Y >= monitor.MonitorY && layout.Y < monitor.MonitorY + monitor.MonitorHeight) is { } placed)
+        {
+            return placed;
+        }
+
+        return SelectSourceMonitor(layout, monitors);
     }
 
     private static WidgetTopologyMonitorProfile? SelectSourceMonitor(

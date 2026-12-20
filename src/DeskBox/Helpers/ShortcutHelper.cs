@@ -35,8 +35,7 @@ public static class ShortcutHelper
     }
 
     private sealed record StoredShortcutCacheEntry(
-        long Length,
-        long LastWriteTimeUtcTicks,
+        FileArtworkVersion Version,
         bool MetadataLoaded,
         ShortcutInfo? Metadata,
         long ReadAtTickCount,
@@ -173,13 +172,11 @@ public static class ShortcutHelper
             string extendedPath = StorageMigrationNativeMethods.Extended(normalizedPath);
             var fileInfo = new FileInfo(
                 File.Exists(normalizedPath) ? normalizedPath : extendedPath);
-            long length = fileInfo.Length;
-            long lastWriteTimeUtcTicks = fileInfo.LastWriteTimeUtc.Ticks;
+            var version = FileArtworkVersion.Read(fileInfo);
             if (s_storedMetadataCache.TryGetValue(
                     normalizedPath,
                     out StoredShortcutCacheEntry? cached) &&
-                cached.Length == length &&
-                cached.LastWriteTimeUtcTicks == lastWriteTimeUtcTicks &&
+                cached.Version == version &&
                 cached.MetadataLoaded)
             {
                 if (cached.Metadata is null &&
@@ -207,8 +204,7 @@ public static class ShortcutHelper
 
             ShortcutInfo? metadata = ReadStoredMetadataUncached(normalizedPath);
             bool preserveEffectiveEvaluated = cached is not null &&
-                cached.Length == length &&
-                cached.LastWriteTimeUtcTicks == lastWriteTimeUtcTicks &&
+                cached.Version == version &&
                 cached.EffectiveTargetEvaluated;
             string? preservedEffectiveTarget = preserveEffectiveEvaluated
                 ? cached!.EffectiveTargetPath
@@ -216,8 +212,7 @@ public static class ShortcutHelper
             StoreStoredMetadataCacheEntry(
                 normalizedPath,
                 new StoredShortcutCacheEntry(
-                    length,
-                    lastWriteTimeUtcTicks,
+                    version,
                     MetadataLoaded: true,
                     metadata,
                     Environment.TickCount64,
@@ -424,13 +419,11 @@ public static class ShortcutHelper
             string extendedPath = StorageMigrationNativeMethods.Extended(normalizedPath);
             var fileInfo = new FileInfo(
                 File.Exists(normalizedPath) ? normalizedPath : extendedPath);
-            long length = fileInfo.Length;
-            long lastWriteTimeUtcTicks = fileInfo.LastWriteTimeUtc.Ticks;
+            var version = FileArtworkVersion.Read(fileInfo);
             if (s_storedMetadataCache.TryGetValue(
                     normalizedPath,
                     out StoredShortcutCacheEntry? cached) &&
-                cached.Length == length &&
-                cached.LastWriteTimeUtcTicks == lastWriteTimeUtcTicks &&
+                cached.Version == version &&
                 cached.EffectiveTargetEvaluated)
             {
                 TouchStoredMetadataCacheEntry(normalizedPath);
@@ -439,14 +432,12 @@ public static class ShortcutHelper
 
             string? resolved = TryReadEffectiveTargetPathUncached(normalizedPath);
             bool preserveMetadata = cached is not null &&
-                cached.Length == length &&
-                cached.LastWriteTimeUtcTicks == lastWriteTimeUtcTicks &&
+                cached.Version == version &&
                 cached.MetadataLoaded;
             StoreStoredMetadataCacheEntry(
                 normalizedPath,
                 new StoredShortcutCacheEntry(
-                    length,
-                    lastWriteTimeUtcTicks,
+                    version,
                     MetadataLoaded: preserveMetadata,
                     Metadata: preserveMetadata ? cached!.Metadata : null,
                     ReadAtTickCount: preserveMetadata ? cached!.ReadAtTickCount : 0,

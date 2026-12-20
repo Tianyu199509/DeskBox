@@ -127,21 +127,14 @@ internal static class AppDataRootBootstrapStore
                 LegacyCopyRootPath: rawLegacyCopy);
         }
 
-        if (!IsRootVolumeAccessible(normalizedCustomRoot))
+        if (!IsRootVolumeAccessible(normalizedCustomRoot) ||
+            (isMicrosoftStore && !Directory.Exists(Path.Combine(normalizedCustomRoot, "data"))) ||
+            HasReparsePointInExistingAncestors(normalizedCustomRoot))
         {
             return new AppDataRootBootstrapResolution(
                 AppDataRootBootstrapState.CustomRootOfflineOrUnavailable,
                 defaultRoot,
                 ConfiguredCustomRootPath: normalizedCustomRoot,
-                LegacyCopyRootPath: rawLegacyCopy);
-        }
-
-        if (HasReparsePointInExistingAncestors(normalizedCustomRoot))
-        {
-            return new AppDataRootBootstrapResolution(
-                AppDataRootBootstrapState.DefaultRoot,
-                defaultRoot,
-                ConfiguredCustomRootPath: null,
                 LegacyCopyRootPath: rawLegacyCopy);
         }
 
@@ -453,10 +446,9 @@ internal static class AppDataRootBootstrapStore
                 return false;
             }
 
-            if (Directory.Exists(normalizedRootPath))
-            {
-                _ = Directory.EnumerateFileSystemEntries(normalizedRootPath).FirstOrDefault();
-            }
+            // A mounted drive can still have a missing or renamed profile.
+            // Never create a new profile at the old location on startup.
+            _ = Directory.EnumerateFileSystemEntries(normalizedRootPath).FirstOrDefault();
 
             return true;
         }

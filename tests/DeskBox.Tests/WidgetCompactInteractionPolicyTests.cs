@@ -50,6 +50,18 @@ public sealed class WidgetCompactInteractionPolicyTests
     }
 
     [Fact]
+    public void ManualCollapseRequiresPhysicalExitFromSettledCapsule()
+    {
+        var bounds = new Windows.Graphics.RectInt32(-500, 50, 200, 44);
+        Assert.False(WidgetCompactInteractionPolicy.IsSettledCapsuleExit(false, bounds, -200, 51));
+        Assert.False(WidgetCompactInteractionPolicy.IsSettledCapsuleExit(true, default, -200, 51));
+        Assert.False(WidgetCompactInteractionPolicy.IsSettledCapsuleExit(true, bounds, -500, 50));
+        Assert.False(WidgetCompactInteractionPolicy.IsSettledCapsuleExit(true, bounds, -301, 93));
+        Assert.True(WidgetCompactInteractionPolicy.IsSettledCapsuleExit(true, bounds, -300, 93));
+        Assert.True(WidgetCompactInteractionPolicy.IsSettledCapsuleExit(true, bounds, -301, 94));
+    }
+
+    [Fact]
     public void RoutedPointerAuthorityLifetime_CoversLongestHoverDelayAndTwoRecoveryProbes()
     {
         Assert.Equal(

@@ -40,7 +40,7 @@ public sealed class MediaThumbnailPolicyTests
     [Fact]
     public async Task NoCodecIsFinalUnlessTheNativeRequestItselfFailed()
     {
-        var unavailable = await Wic.DecodeAsync("photo.webp", 48);
+        var unavailable = await Wic.DecodeAsync("photo.heic", 48);
         Assert.Equal(Wic.DecodeStatus.Unsupported, unavailable.Status);
         Assert.Null(IconHelper.MediaRetryAt(false, unavailable));
         Assert.Equal(0L, IconHelper.MediaRetryAt(true, unavailable));

@@ -33,7 +33,7 @@ public abstract partial class WidgetWindowBase
             if (!Win32Helper.TryGetWindowMonitorRect(HWnd, out var monitor)) return null;
             _micaMonitor = monitor;
             var probe = shared.Probe(monitor);
-            if (!IsMicaReady(probe) || !probe.Result) return null;
+            if (!IsMicaReady(probe) || !probe.Result.NeedsFallback) return null;
         }
         var texture = shared.Texture(dark);
         return IsMicaReady(texture) ? texture.Result : null;

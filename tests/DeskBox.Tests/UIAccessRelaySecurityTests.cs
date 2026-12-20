@@ -677,6 +677,8 @@ public class UIAccessRelaySecurityTests
             SetNonPublicField(main, "_windowHandle", new IntPtr(0x1234));
             SetNonPublicField(search, "_windowHandle", new IntPtr(0x1234));
             SetNonPublicField(clipboard, "_windowHandle", new IntPtr(0x1234));
+            SetNonPublicField(main, "_isSubclassInstalled", true);
+            SetNonPublicField(main, "_isRegistered", true);
             SetNonPublicField(main, "_usesUIAccessRelay", true);
             SetNonPublicField(search, "_usesUIAccessRelay", true);
             SetNonPublicField(clipboard, "_usesUIAccessRelay", true);
@@ -687,13 +689,22 @@ public class UIAccessRelaySecurityTests
             Assert.True(((IHookRegistrationMaintenanceTarget)search).RegistrationMaintenanceWanted);
             Assert.True(((IHookRegistrationMaintenanceTarget)clipboard).RegistrationMaintenanceWanted);
 
-            // Once UIAccess relay is active, none of the three services should tear down and
-            // re-register their chord via IPC every 90s watchdog heartbeat.
+            // A live relay can have lost only the main slot. It must still be repaired.
             SetNonPublicField(relay, "_isActive", true);
             Assert.True(UIAccessRelayService.IsRelayActive);
+            SetNonPublicField(relay, "_activeSlotsBitmask", (byte)0b110);
+            Assert.False(main.IsRegistered);
+            Assert.True(((IHookRegistrationMaintenanceTarget)main).RegistrationMaintenanceWanted);
+
+            // Once all slots are active, none should be re-registered by a periodic heartbeat.
+            SetNonPublicField(relay, "_activeSlotsBitmask", (byte)0b111);
+            Assert.True(main.IsRegistered);
             Assert.False(((IHookRegistrationMaintenanceTarget)main).RegistrationMaintenanceWanted);
             Assert.False(((IHookRegistrationMaintenanceTarget)search).RegistrationMaintenanceWanted);
             Assert.False(((IHookRegistrationMaintenanceTarget)clipboard).RegistrationMaintenanceWanted);
+            SetNonPublicField(main, "_isSubclassInstalled", false);
+            SetNonPublicField(relay, "_activeSlotsBitmask", (byte)0);
+            Assert.False(((IHookRegistrationMaintenanceTarget)main).RegistrationMaintenanceWanted);
         }
         finally
         {

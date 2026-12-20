@@ -148,7 +148,7 @@ public sealed class PackagedShortcutIdentityTests : IDisposable
 
     // Minimal Explorer AppsFolder PIDL: a single APPS child containing a serialized
     // AppUserModel property store. No installed package or local shortcut fixture required.
-    private static byte[] AppsFolderPidl(string id = AppId)
+    internal static byte[] AppsFolderPidl(string id = AppId)
     {
         Assert.Equal(30, id.Length); // The fixed record sizes below include UTF-16 padding.
         return

@@ -82,32 +82,9 @@ public sealed partial class SearchPopupWindow
         SyncScopeHeaderVisuals(SearchTextBox?.Text);
     }
 
-    private bool _searchScopeCompositionEndHooked;
-
     private bool TryLatchInlineScopeFromInput(string? rawInput)
     {
-        if (!_searchScopeCompositionEndHooked && SearchTextBox is not null)
-        {
-            _searchScopeCompositionEndHooked = true;
-            SearchTextBox.TextCompositionEnded += (_, _) =>
-            {
-                DispatcherQueue.TryEnqueue(() =>
-                {
-                    if (IsPopupVisible && !_isWindowClosed && IsQuickCreating)
-                    {
-                        UpdateQuickCreateInputState();
-                        return;
-                    }
-                    if (IsPopupVisible && !_isWindowClosed && SearchTextBox is not null &&
-                        TryLatchInlineScopeFromInput(SearchTextBox.Text))
-                    {
-                        // The final IME commit can follow the last TextChanged.
-                        ApplySearchInput();
-                    }
-                });
-            };
-        }
-
+        if (_searchComposition.Holding) return false;
         if (_suppressScopeLatchTextChange ||
             HasInputPrefix ||
             string.IsNullOrEmpty(rawInput) ||

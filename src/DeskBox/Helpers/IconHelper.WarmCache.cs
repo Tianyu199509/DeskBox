@@ -89,13 +89,15 @@ public static partial class IconHelper
                 lock (s_thumbLock)
                 {
                     if (s_thumbCache.TryGetValue(thumbKey, out var thumbTask) &&
-                        thumbTask.IsCompletedSuccessfully &&
-                        thumbTask.Result.Image is { } cachedThumb)
+                        thumbTask.Task.IsCompletedSuccessfully &&
+                        thumbTask.Task.Result.Image is { } cachedThumb)
                     {
                         TouchThumbnailLruLocked(thumbKey);
                         s_thumbLastAccess[thumbKey] = Stopwatch.GetTimestamp();
                         icon = cachedThumb;
-                        isFinal = true;
+                        // The directory stamp lacks the file ID. Paint now;
+                        // the background lookup must validate the stronger version.
+                        isFinal = false;
                         isSharedTypeIcon = false;
                         return true;
                     }
@@ -279,13 +281,13 @@ public static partial class IconHelper
                 bool inspected = false;
                 for (LinkedListNode<string>? node = s_thumbLru.Last; node is not null; node = node.Previous)
                 {
-                    if (!s_thumbCache.TryGetValue(node.Value, out var task))
+                    if (!s_thumbCache.TryGetValue(node.Value, out var entry))
                     {
                         continue;
                     }
 
                     inspected = true;
-                    if (!task.IsCompleted)
+                    if (!entry.Task.IsCompleted)
                     {
                         Consider(TimeSpan.FromSeconds(15));
                     }

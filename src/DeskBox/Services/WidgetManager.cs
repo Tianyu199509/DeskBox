@@ -1894,12 +1894,23 @@ public sealed partial class WidgetManager
         return allRestored;
     }
 
-    internal void RecoverWidgetBackdrops()
+    internal void RefreshFileContrasts()
+    {
+        if (App.IsShuttingDown) return;
+        foreach (var window in GetLoadedDesktopWindows().OfType<WidgetWindowBase>())
+            window.RefreshFileContrast();
+    }
+
+    internal void RecoverWidgetBackdrops(bool verifyOnly = false)
     {
         if (_settingsService.Settings.WidgetMaterialType == SettingsService.WidgetMaterialTypeSolid)
         {
             return;
         }
+
+        if (verifyOnly && !MicaWallpaper.EffectsAllowed(WindowsCompatibilityService.IsHighContrast,
+                WindowsCompatibilityService.AreAdvancedEffectsEnabled, MaterialCapabilityAdvisor.ReadEnergySaverActive()))
+            return;
 
         // Release every target before reacquiring the first one. Otherwise the
         // next window using the same tint keeps the old shared controller alive.
@@ -1907,7 +1918,12 @@ public sealed partial class WidgetManager
             .OfType<WidgetWindowBase>()
             .Where(window => !window.IsClosing)
             .ToArray();
-        App.Log($"[Backdrop] Recovering desktop widget materials count={windows.Length}");
+        if (verifyOnly)
+        {
+            windows = windows.Where(window => window.NeedsBackdropRepair()).ToArray();
+            if (windows.Length == 0) return;
+        }
+        App.Log($"[Backdrop] Recovering desktop widget materials count={windows.Length} verification={verifyOnly}");
         foreach (WidgetWindowBase window in windows)
         {
             window.ReleaseBackdropForDisplayRecovery();
@@ -2862,6 +2878,7 @@ public sealed partial class WidgetManager
     /// </summary>
     public void CloseAll()
     {
+        CancelImeLayerObservation();
         CancelAllWidgetSurfaceSwitches();
         StopTrayLayerRestoreMonitor();
         StopDesktopPinnedBeddingWatchdog();
@@ -3387,63 +3404,16 @@ public sealed partial class WidgetManager
         // Elastic projection may legitimately size a widget below the
         // preferred minimum under extreme shrink; re-clamping to it here
         // would push the widget over its neighbours on the work area.
-        int width = (int)Math.Round(Math.Max(WidgetElasticLayout.AbsoluteMinWidgetSizeDips, config.Width));
-        int height = (int)Math.Round(Math.Max(WidgetElasticLayout.AbsoluteMinWidgetSizeDips, config.Height));
-        int x = (int)Math.Round(config.X);
-        int y = (int)Math.Round(config.Y);
-        double previousX = config.X;
-        double previousY = config.Y;
-        double previousWidth = config.Width;
-        double previousHeight = config.Height;
-        string? previousAnchor = config.PositionAnchor;
-        double previousMarginX = config.PositionMarginX;
-        double previousMarginY = config.PositionMarginY;
-        string? previousMonitorKey = config.PositionMonitorKey;
-        string? previousMonitorDeviceName = config.PositionMonitorDeviceName;
-        string? previousMonitorStableId = config.PositionMonitorStableId;
-        bool? previousMonitorWasPrimary = config.PositionMonitorWasPrimary;
-        int previousBoundsCoordinateVersion = config.BoundsCoordinateVersion;
-
-        var area = DisplayArea.GetFromRect(
-            new Windows.Graphics.RectInt32(x, y, width, height),
-            DisplayAreaFallback.Nearest);
-        var workArea = area.WorkArea;
-        WidgetPositioningService.EnsureCurrentBoundsCoordinateVersionForCurrentTopology(config, workArea);
-
-        var safeBounds = WidgetPositioningService.ResolveBoundsForCurrentTopology(config);
-        var selectedWorkArea = DisplayArea.GetFromRect(safeBounds, DisplayAreaFallback.Nearest).WorkArea;
-        bool shouldCaptureAnchor = string.IsNullOrWhiteSpace(config.PositionAnchor) ||
-                                   string.IsNullOrWhiteSpace(config.PositionMonitorKey) ||
-                                   string.IsNullOrWhiteSpace(config.PositionMonitorDeviceName) ||
-                                   string.IsNullOrWhiteSpace(config.PositionMonitorStableId) ||
-                                   !config.PositionMonitorWasPrimary.HasValue ||
-                                   config.PositionMonitorWasPrimary == true ||
-                                   string.Equals(
-                                       config.PositionMonitorKey,
-                                       WidgetPositioningService.CreateMonitorKey(selectedWorkArea),
-                                       StringComparison.Ordinal);
-        if (shouldCaptureAnchor)
-        {
-            WidgetPositioningService.CaptureAnchor(config, safeBounds, selectedWorkArea);
-        }
-
-        WidgetPositioningService.UpdateConfigFromPhysicalBounds(config, safeBounds, selectedWorkArea);
-
-        bool changed =
-            Math.Abs(config.Width - previousWidth) > double.Epsilon ||
-            Math.Abs(config.Height - previousHeight) > double.Epsilon ||
-            Math.Abs(config.X - previousX) > double.Epsilon ||
-            Math.Abs(config.Y - previousY) > double.Epsilon ||
-            previousBoundsCoordinateVersion != config.BoundsCoordinateVersion ||
-            !string.Equals(config.PositionAnchor, previousAnchor, StringComparison.Ordinal) ||
-            Math.Abs(config.PositionMarginX - previousMarginX) > double.Epsilon ||
-            Math.Abs(config.PositionMarginY - previousMarginY) > double.Epsilon ||
-            !string.Equals(config.PositionMonitorKey, previousMonitorKey, StringComparison.Ordinal) ||
-            !string.Equals(config.PositionMonitorDeviceName, previousMonitorDeviceName, StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(config.PositionMonitorStableId, previousMonitorStableId, StringComparison.OrdinalIgnoreCase) ||
-            config.PositionMonitorWasPrimary != previousMonitorWasPrimary;
-
-        if (!changed)
+        double width = double.IsFinite(config.Width)
+            ? Math.Max(WidgetElasticLayout.AbsoluteMinWidgetSizeDips, config.Width)
+            : SettingsService.DefaultWidgetWidth;
+        double height = double.IsFinite(config.Height)
+            ? Math.Max(WidgetElasticLayout.AbsoluteMinWidgetSizeDips, config.Height)
+            : SettingsService.DefaultWidgetHeight;
+        bool sizeChanged = config.Width != width || config.Height != height;
+        config.Width = width;
+        config.Height = height;
+        if (!WidgetPositioningService.InitializeWindowPlacement(config) && !sizeChanged)
         {
             return;
         }

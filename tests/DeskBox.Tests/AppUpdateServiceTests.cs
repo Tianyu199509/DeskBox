@@ -1319,6 +1319,53 @@ public sealed class AppUpdateServiceTests : IDisposable
         Assert.Equal(expected, UpdateDownloadRoutes.IsSlow(rate * seconds, TimeSpan.FromSeconds(seconds), rate * secondsRemaining));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InterruptedOriginRecoversOnceWithoutUsingAMirror(bool timeout)
+    {
+        byte[] bytes = [11, 22, 33, 44];
+        int calls = 0;
+        using var client = CreateHttpClient(request =>
+        {
+            Assert.Equal("github.com", request.RequestUri!.Host);
+            if (++calls == 1)
+            {
+                if (timeout) throw new TaskCanceledException("header timeout");
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                    { Content = new ByteArrayContent(bytes[..2]) { Headers = { ContentLength = bytes.Length } } };
+            }
+            if (timeout)
+            {
+                Assert.Null(request.Headers.Range);
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
+            }
+            Assert.Equal(2L, Assert.Single(request.Headers.Range!.Ranges).From);
+            return new HttpResponseMessage(HttpStatusCode.PartialContent)
+            {
+                Content = new ByteArrayContent(bytes[2..])
+                    { Headers = { ContentRange = new System.Net.Http.Headers.ContentRangeHeaderValue(2, 3, 4) } }
+            };
+        });
+        var service = new AppUpdateService(client, null, _tempRoot, null, TrustedSyntheticSignatureVerifier, () => false);
+        var result = await service.DownloadUpdateAsync(CreateRoutedManifest(bytes));
+        Assert.True(result.Success);
+        Assert.Equal(2, calls);
+        Assert.Equal(bytes, File.ReadAllBytes(result.FilePath!));
+    }
+
+    [Fact]
+    public async Task NoRetryLoopOnPersistentTimeout()
+    {
+        int calls = 0;
+        using var client = CreateHttpClient(_ => { calls++; throw new TaskCanceledException("timeout"); });
+        var service = new AppUpdateService(client, null, _tempRoot, null, TrustedSyntheticSignatureVerifier, () => false);
+        var result = await service.DownloadUpdateAsync(CreateRoutedManifest([1, 2]));
+        Assert.Equal(AppUpdateDownloadFailureKind.Network, result.FailureKind);
+        Assert.Equal(2, calls);
+        Assert.Null(service.LastDownloadedInstallerPath);
+    }
+
     private static AppUpdateManifest CreateRoutedManifest(byte[] bytes)
     {
         string arch = AppUpdateService.CurrentInstallerArchitectureSuffix;

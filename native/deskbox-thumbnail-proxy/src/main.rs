@@ -10,6 +10,7 @@ mod media_session;
 mod windows_proxy {
     mod extension_menu;
     mod shell_launch;
+    mod webp;
     use std::{
         cell::RefCell,
         ffi::{OsStr, OsString, c_void},
@@ -215,7 +216,13 @@ mod windows_proxy {
     #[derive(Debug)]
     enum ProxyRequest {
         SelfTest,
-        ShellLaunch,
+        Webp {
+            path: PathBuf,
+            size: i32,
+        },
+        ShellLaunch {
+            receipt: bool,
+        },
         Extract {
             path: PathBuf,
             size: i32,
@@ -674,11 +681,18 @@ mod windows_proxy {
     }
 
     pub fn run() -> Result<i32, String> {
+        if std::env::args_os().nth(1).as_deref() == Some(OsStr::new("--shell-launch-v2")) {
+            shell_launch::keep_receipt_private()?;
+        }
         let _ = isolate_protocol_stdout();
         match parse_request()? {
-            ProxyRequest::ShellLaunch => {
+            ProxyRequest::ShellLaunch { receipt } => {
                 let _com = initialize_com()?;
-                shell_launch::run()
+                if receipt {
+                    shell_launch::run_with_receipt()
+                } else {
+                    shell_launch::run()
+                }
             }
             ProxyRequest::SelfTest => {
                 let pixels = vec![
@@ -688,6 +702,19 @@ mod windows_proxy {
                 write_stdout(&encode_bgra_as_bitmap_v5(2, 2, pixels)?)?;
                 self_test_batch_manifest()?;
                 Ok(0)
+            }
+            ProxyRequest::Webp { path, size } => {
+                // A dedicated process: no Shell, COM or installed image codecs.
+                // Never hold up an unrelated Explorer icon batch.
+                match webp::thumbnail(&path, size) {
+                    Ok(image) => {
+                        write_stdout(&image)?;
+                        Ok(0)
+                    }
+                    Err(webp::Failure::Invalid) => Ok(5),
+                    Err(webp::Failure::Transient) => Ok(6),
+                    Err(webp::Failure::Restricted) => Ok(7),
+                }
             }
             ProxyRequest::Extract { path, size, mode } => {
                 let _com = initialize_com()?;
@@ -787,8 +814,27 @@ mod windows_proxy {
         let mut first = arguments
             .next()
             .ok_or_else(|| "missing path argument".to_string())?;
-        if first == "--shell-launch-v1" && arguments.next().is_none() {
-            return Ok(ProxyRequest::ShellLaunch);
+        if first == "--shell-launch-v1" || first == "--shell-launch-v2" {
+            if arguments.next().is_some() {
+                return Err("unexpected extra arguments".to_owned());
+            }
+            return Ok(ProxyRequest::ShellLaunch {
+                receipt: first == "--shell-launch-v2",
+            });
+        }
+        if first == "--webp" {
+            let path = PathBuf::from(arguments.next().ok_or("missing WebP path")?);
+            let size = arguments
+                .next()
+                .and_then(|value| value.to_str()?.parse::<i32>().ok())
+                .ok_or("missing WebP size")?;
+            if !path.is_absolute() || arguments.next().is_some() {
+                return Err("expected an absolute WebP path and size".to_owned());
+            }
+            return Ok(ProxyRequest::Webp {
+                path,
+                size: size.clamp(MIN_THUMBNAIL_SIZE, MAX_THUMBNAIL_SIZE),
+            });
         }
         if first == "--self-test" {
             if arguments.next().is_some() {

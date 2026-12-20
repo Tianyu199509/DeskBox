@@ -178,6 +178,18 @@ internal sealed class HookHealthWatchdog : IDisposable
         internal bool HasAttempted;
         internal int ConsecutiveFailures;
         internal bool AttemptInFlight;
+
+        internal void StopMaintenance(IHookRegistrationMaintenanceTarget? target)
+        {
+            AttemptInFlight = false;
+            // A recovered reserved gesture stops requesting heartbeats. A
+            // later registration loss must not inherit this outage's delay.
+            if (HasAttempted && target?.RegistrationHealthy == true)
+            {
+                HasAttempted = false;
+                ConsecutiveFailures = 0;
+            }
+        }
     }
 
     internal HookHealthWatchdog(
@@ -257,13 +269,14 @@ internal sealed class HookHealthWatchdog : IDisposable
             MaintenanceSlot slot = maintenanceSlots[i];
             try
             {
-                if (slot.Resolve()?.RegistrationMaintenanceWanted == true)
+                var target = slot.Resolve();
+                if (target?.RegistrationMaintenanceWanted == true)
                 {
                     anyMaintenanceWanted = true;
                 }
                 else
                 {
-                    slot.AttemptInFlight = false;
+                    slot.StopMaintenance(target);
                 }
             }
             catch
@@ -515,7 +528,7 @@ internal sealed class HookHealthWatchdog : IDisposable
     {
         if (!target.RegistrationMaintenanceWanted)
         {
-            slot.AttemptInFlight = false;
+            slot.StopMaintenance(target);
             return;
         }
 

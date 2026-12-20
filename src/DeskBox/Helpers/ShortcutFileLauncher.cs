@@ -138,11 +138,8 @@ internal static class ShortcutFileLauncher
                     return outcome;
                 }
 
-                if (directOutcome == DeskBox.Platform.ShellLaunchOutcome.UserCancelled)
-                {
-                    outcome = DeskBox.Platform.ShellLaunchOutcome.UserCancelled;
-                    return outcome;
-                }
+                if (directOutcome != DeskBox.Platform.ShellLaunchOutcome.RetryableFailure)
+                    return outcome = directOutcome;
             }
 
             // No Verb either (feedback 246): a NULL verb is the desktop
@@ -155,6 +152,8 @@ internal static class ShortcutFileLauncher
                 fallbackWorkingDirectory,
                 verb: null,
                 out outcome);
+            if (outcome == DeskBox.Platform.ShellLaunchOutcome.RetryableFailure)
+                outcome = DeskBox.Platform.ShellLaunchOutcome.Failed;
             if (outcome == DeskBox.Platform.ShellLaunchOutcome.Launched)
             {
                 App.Log(

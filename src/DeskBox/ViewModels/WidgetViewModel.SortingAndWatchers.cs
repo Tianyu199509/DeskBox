@@ -504,14 +504,17 @@ public partial class WidgetViewModel
             return false;
         }
 
-        bool changed = Config.Items.Count != Items.Count;
+        var recovered = _incompleteDesktopPath is not null && PathsEqual(_incompleteDesktopPath, CurrentFolderPath)
+            ? DesktopFolderSnapshot.RestoreMissingSlots(Items, Config.Items) : null;
+        int count = recovered?.Count ?? Items.Count;
+        string PathAt(int i) => recovered?[i] ?? Items[i].Path;
+        bool changed = Config.Items.Count != count;
         if (!changed)
         {
-            for (int index = 0; index < Items.Count; index++)
+            for (int index = 0; index < count; index++)
             {
-                WidgetItem item = Items[index];
                 WidgetItemConfig persisted = Config.Items[index];
-                if (!string.Equals(item.Path, persisted.Path, StringComparison.OrdinalIgnoreCase) ||
+                if (!string.Equals(PathAt(index), persisted.Path, StringComparison.OrdinalIgnoreCase) ||
                     persisted.SortOrder != index)
                 {
                     changed = true;
@@ -526,12 +529,11 @@ public partial class WidgetViewModel
         }
 
         Config.Items.Clear();
-        for (int index = 0; index < Items.Count; index++)
+        for (int index = 0; index < count; index++)
         {
-            WidgetItem item = Items[index];
             Config.Items.Add(new WidgetItemConfig
             {
-                Path = item.Path,
+                Path = PathAt(index),
                 SortOrder = index
             });
         }
@@ -1477,6 +1479,7 @@ public partial class WidgetViewModel
             target.HydratedIconRequestSignature = source.HydratedIconRequestSignature;
         }
         else if (target.IsCloudUnhydrated != source.IsCloudUnhydrated ||
+                 (!source.IsFolder && target.CreatedAt != source.CreatedAt) ||
                  ShouldDropStaleHydratedIcon(
                      target.Icon is not null,
                      target.HydratedIconFileSize,

@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.Services;
@@ -56,6 +55,10 @@ public sealed class DesktopAutoOrganizationWatcherDeferredStartTests : IDisposab
             () => clock.Now,
             (delay, cancellationToken) => Task.Delay(TimeSpan.FromMilliseconds(50), cancellationToken));
 
+        var organized = new TaskCompletionSource<DesktopAutoOrganizationCompleted>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        watcher.ItemOrganized += result => organized.TrySetResult(result);
+
         // Deferred-start window: a settings save would run the enable branch
         // and arm the FileSystemWatcher without the pre-start guard.
         settingsService.Settings.DesktopAutoOrganizationEnabled = true;
@@ -68,28 +71,21 @@ public sealed class DesktopAutoOrganizationWatcherDeferredStartTests : IDisposab
         Assert.True(File.Exists(file),
             "a settings save before Start must not activate organization");
 
+        Assert.False(organized.Task.IsCompleted);
+
         // The deferred Start adopts the current setting and organizes.
         watcher.Start();
         await Task.Delay(500);
         clock.Advance(TimeSpan.FromSeconds(30));
-        await WaitForAsync(() => !File.Exists(file));
+        // The source disappears before the organizer persists its history.
+        // Wait for the notification after the transaction and widget refresh
+        // before the fixture tries to remove the settings directory.
+        var result = await organized.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal("deferred.txt", result.FileName);
+        Assert.Equal("docs-widget", result.TargetWidgetId);
+        Assert.False(File.Exists(file));
         Assert.True(File.Exists(Path.Combine(targetStorage, "deferred.txt")));
-    }
-
-    private static async Task WaitForAsync(Func<bool> condition)
-    {
-        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
-        while (DateTime.UtcNow < deadline)
-        {
-            if (condition())
-            {
-                return;
-            }
-
-            await Task.Delay(20);
-        }
-
-        Assert.True(condition(), "Condition was not met before the timeout.");
+        Assert.True(await settingsService.FlushPendingSaveAsync());
     }
 
     public void Dispose()

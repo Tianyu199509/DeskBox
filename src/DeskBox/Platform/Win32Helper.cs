@@ -14,7 +14,9 @@ internal enum ShellLaunchOutcome
 {
     Launched,
     UserCancelled,
-    Failed
+    Failed,
+    RetryableFailure,
+    Unconfirmed
 }
 
 /// <summary>
@@ -3727,8 +3729,12 @@ public static partial class Win32Helper
     /// <paramref name="ownerWindow"/> is forwarded to the "Open With" fallback so any
     /// system dialog has a real parent.
     /// </remarks>
-    public static bool OpenFileOrChooseApp(IntPtr ownerWindow, string path)
+    public static bool OpenFileOrChooseApp(IntPtr ownerWindow, string path) =>
+        OpenFileOrChooseApp(ownerWindow, path, out _);
+
+    internal static bool OpenFileOrChooseApp(IntPtr ownerWindow, string path, out bool retryable)
     {
+        retryable = false;
         // Win32 ERROR_NO_ASSOCIATION: "No application is associated with the specified
         // file for this operation." ShellExecuteEx surfaces this (1155) rather than the
         // legacy SE_ERR_NOASSOC (31) that raw ShellExecute returns.
@@ -3771,17 +3777,21 @@ public static partial class Win32Helper
         else
         {
             ExplorerLaunchCircuitBreaker.RecordFailure(explorerLaunchHResult);
+            ShellLaunchOutcome failure = IsolatedShellLaunch.ExplorerFailure(explorerLaunchResult);
+            if (failure != ShellLaunchOutcome.RetryableFailure)
+            {
+                App.Log($"[OpenFile] Explorer dispatch ended hr=0x{explorerLaunchHResult:X8} outcome={failure}; no replay.");
+                return failure.Handled();
+            }
             App.Log(
                 $"[OpenFile] Explorer-hosted launch unavailable for '{effectivePath}': " +
                 $"implementation={explorerBackend} " +
                 $"{explorerLaunchError ?? "unknown error"}. Falling back to local ShellExecuteEx.");
         }
 
-        LocalShellExecuteCompletionMarker pendingLocalLaunch =
-            WatchPendingLocalShellExecute(effectivePath);
-
         try
         {
+            using var pendingLocalLaunch = WatchPendingLocalShellExecute(effectivePath);
             // Deliberately pass a NULL verb (feedback 246): that is the desktop
             // double-click dispatch. Forward ownerWindow + SEE_MASK_NOASYNC and
             // grant foreground activation so UAC/SmartScreen prompts parent to
@@ -3800,17 +3810,17 @@ public static partial class Win32Helper
             };
             if (!IsolatedShellLaunch.Execute(ref executeInfo, out int errorCode))
             {
-                if (errorCode == 1223) // ERROR_CANCELLED (e.g. user dismissed UAC/SmartScreen)
+                var outcome = IsolatedShellLaunch.Classify(errorCode);
+                if (outcome.Handled())
                 {
-                    pendingLocalLaunch.MarkCompleted();
-                    App.Log($"[OpenFile] User cancelled launch (ERROR_CANCELLED) for '{path}'");
+                    App.Log($"[OpenFile] Local Shell outcome={outcome} win32={errorCode}; no replay.");
                     return true;
                 }
 
+                retryable = outcome == ShellLaunchOutcome.RetryableFailure && errorCode != ErrorNoAssociation;
                 throw new Win32Exception(errorCode);
             }
 
-            pendingLocalLaunch.MarkCompleted();
             App.Log(
                 $"[OpenFile] backend=local-shell-execute path='{path}'");
             return true;
@@ -3831,7 +3841,7 @@ public static partial class Win32Helper
         }
         catch (Exception ex)
         {
-            if (ShortcutTargetProbe.IsUncPath(path) &&
+            if (retryable && ShortcutTargetProbe.IsUncPath(path) &&
                 TryOpenUncWithExplorer(ownerWindow, path))
             {
                 return true;
@@ -3854,22 +3864,21 @@ public static partial class Win32Helper
         IntPtr ownerWindow,
         string path,
         string workingDirectory) =>
-        OpenWithDefaultVerbLocally(ownerWindow, path, workingDirectory, out _) != ShellLaunchOutcome.Failed;
+        OpenWithDefaultVerbLocally(ownerWindow, path, workingDirectory, out _).Handled();
 
     internal static ShellLaunchOutcome OpenWithDefaultVerbLocally(
         IntPtr ownerWindow,
         string path,
         string workingDirectory,
-        out ShellLaunchOutcome outcome)
-    {
-        LocalShellExecuteCompletionMarker pendingLocalLaunch =
-            WatchPendingLocalShellExecute(path);
+        out ShellLaunchOutcome outcome) =>
+        outcome = ExecuteLocalVerb(ownerWindow, path, workingDirectory, null, null, "local-default-verb");
 
+    private static ShellLaunchOutcome ExecuteLocalVerb(
+        IntPtr ownerWindow, string path, string workingDirectory, string? parameters, string? verb, string backend)
+    {
         try
         {
-            // Deliberately pass a NULL verb: that is the desktop double-click
-            // dispatch, resolving the target's default handler directly via
-            // ShellExecuteExW without SEE_MASK_NOCLOSEPROCESS handle waits.
+            // NULL verb retains desktop double-click (including template "New").
             _ = AllowSetForegroundWindow(uint.MaxValue);
             string effectivePath = ResolveEffectiveLocalLaunchPaths(path, workingDirectory, out string? effectiveWorkingDir);
             var executeInfo = new ElevatedLaunchNativeMethods.ShellExecuteInfo
@@ -3877,36 +3886,27 @@ public static partial class Win32Helper
                 Size = (uint)Marshal.SizeOf<ElevatedLaunchNativeMethods.ShellExecuteInfo>(),
                 Mask = 0x00000100u, // SEE_MASK_NOASYNC
                 OwnerWindow = ownerWindow,
-                Verb = null,
+                Verb = string.IsNullOrWhiteSpace(verb) ? null : verb,
                 FileName = effectivePath,
-                Parameters = null,
+                Parameters = string.IsNullOrWhiteSpace(parameters) ? null : parameters,
                 Directory = effectiveWorkingDir,
                 Show = 1 // SW_SHOWNORMAL
             };
+            using var pendingLocalLaunch = WatchPendingLocalShellExecute(path);
             if (!IsolatedShellLaunch.Execute(ref executeInfo, out int errorCode))
             {
-                if (errorCode == 1223) // ERROR_CANCELLED
-                {
-                    pendingLocalLaunch.MarkCompleted();
-                    App.Log($"[OpenFile] User cancelled default-verb launch (ERROR_CANCELLED) for '{path}'");
-                    outcome = ShellLaunchOutcome.UserCancelled;
-                    return outcome;
-                }
-
-                throw new Win32Exception(errorCode);
+                var outcome = IsolatedShellLaunch.Classify(errorCode);
+                App.Log($"[OpenFile] backend={backend} outcome={outcome} win32={errorCode} path='{path}'");
+                return outcome;
             }
 
-            pendingLocalLaunch.MarkCompleted();
-            App.Log(
-                $"[OpenFile] backend=local-default-verb path='{path}'");
-            outcome = ShellLaunchOutcome.Launched;
-            return outcome;
+            App.Log($"[OpenFile] backend={backend} path='{path}'");
+            return ShellLaunchOutcome.Launched;
         }
         catch (Exception ex)
         {
-            App.Log($"[OpenFile] Failed to open '{path}' with the default verb: {ex.Message}");
-            outcome = ShellLaunchOutcome.Failed;
-            return outcome;
+            App.Log($"[OpenFile] backend={backend} failed for '{path}': {ex.Message}");
+            return ShellLaunchOutcome.Failed;
         }
     }
 
@@ -3943,7 +3943,7 @@ public static partial class Win32Helper
         return marker;
     }
 
-    private sealed class LocalShellExecuteCompletionMarker
+    private sealed class LocalShellExecuteCompletionMarker : IDisposable
     {
         // Volatile: the timer thread reads what the caller thread writes;
         // a stale read only costs a wrong pending log line.
@@ -3951,7 +3951,7 @@ public static partial class Win32Helper
 
         internal bool Completed => _completed;
 
-        internal void MarkCompleted()
+        public void Dispose()
         {
             _completed = true;
         }
@@ -4007,7 +4007,7 @@ public static partial class Win32Helper
             parameters,
             workingDirectory,
             verb,
-            out _) != ShellLaunchOutcome.Failed;
+            out _).Handled();
 
     internal static ShellLaunchOutcome OpenWithParametersLocally(
         IntPtr ownerWindow,
@@ -4015,52 +4015,8 @@ public static partial class Win32Helper
         string? parameters,
         string workingDirectory,
         string? verb,
-        out ShellLaunchOutcome outcome)
-    {
-        LocalShellExecuteCompletionMarker pendingLocalLaunch =
-            WatchPendingLocalShellExecute(path);
-
-        try
-        {
-            _ = AllowSetForegroundWindow(uint.MaxValue);
-            string effectivePath = ResolveEffectiveLocalLaunchPaths(path, workingDirectory, out string? effectiveWorkingDir);
-            var executeInfo = new ElevatedLaunchNativeMethods.ShellExecuteInfo
-            {
-                Size = (uint)Marshal.SizeOf<ElevatedLaunchNativeMethods.ShellExecuteInfo>(),
-                Mask = 0x00000100u, // SEE_MASK_NOASYNC
-                OwnerWindow = ownerWindow,
-                Verb = string.IsNullOrWhiteSpace(verb) ? null : verb,
-                FileName = effectivePath,
-                Parameters = string.IsNullOrWhiteSpace(parameters) ? null : parameters,
-                Directory = effectiveWorkingDir,
-                Show = 1 // SW_SHOWNORMAL
-            };
-            if (!IsolatedShellLaunch.Execute(ref executeInfo, out int errorCode))
-            {
-                if (errorCode == 1223) // ERROR_CANCELLED
-                {
-                    pendingLocalLaunch.MarkCompleted();
-                    App.Log($"[OpenFile] User cancelled parameterized launch (ERROR_CANCELLED) for '{path}'");
-                    outcome = ShellLaunchOutcome.UserCancelled;
-                    return outcome;
-                }
-
-                throw new Win32Exception(errorCode);
-            }
-
-            pendingLocalLaunch.MarkCompleted();
-            App.Log(
-                $"[OpenFile] backend=local-parameterized-launch path='{path}'");
-            outcome = ShellLaunchOutcome.Launched;
-            return outcome;
-        }
-        catch (Exception ex)
-        {
-            App.Log($"[OpenFile] Failed parameterized launch for '{path}': {ex.Message}");
-            outcome = ShellLaunchOutcome.Failed;
-            return outcome;
-        }
-    }
+        out ShellLaunchOutcome outcome) =>
+        outcome = ExecuteLocalVerb(ownerWindow, path, workingDirectory, parameters, verb, "local-parameterized-launch");
 
     private static bool TryOpenUncWithExplorer(IntPtr ownerWindow, string path)
     {

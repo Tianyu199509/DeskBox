@@ -115,6 +115,11 @@ internal static class WicBuiltInThumbnailDecoder
     internal static bool IsRestricted(long length, uint attributes) =>
         length > MaximumFileBytes || DeskBox.Platform.DriveMediaInterop.HasUnhydratedCloudFileAttributes(attributes);
 
+    // Optional Microsoft WebP extension. This is deliberately separate
+    // from codecs guaranteed to exist, and never uses codec arbitration.
+    internal static Task<DecodeResult> DecodeSystemWebpAsync(string path, int size) =>
+        DecodeWhitelistedImageAsync(path, Windows.Graphics.Imaging.BitmapDecoder.WebpDecoderId, size);
+
     private static async Task<DecodeResult> DecodeWhitelistedImageAsync(
         string path,
         Guid decoderId,
@@ -245,11 +250,13 @@ internal static class WicBuiltInThumbnailDecoder
 
     internal static void Invalidate(string path)
     {
+        WebpThumbnailDecoder.Invalidate(path);
         s_recentFailures.TryRemove(NormalizePath(path), out _);
     }
 
     internal static void ClearTransientFailures()
     {
+        WebpThumbnailDecoder.ClearFailures();
         s_recentFailures.Clear();
     }
 

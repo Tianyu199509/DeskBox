@@ -281,70 +281,31 @@ public sealed partial class FileService
                         return result;
                     }
 
-                    ShellLaunchOutcome outcome = ShellLaunchOutcome.Failed;
-                    // When a local .lnk stores a non-empty WorkingDirectory whose
-                    // directory was deleted, Windows CShellLink ignores outer
-                    // lpDirectory and fails CreateProcessW with ERROR_DIRECTORY
-                    // (and pops a modal error dialog when SEE_MASK_FLAG_NO_UI is
-                    // absent). Launch the resolved target directly with its stored
-                    // arguments, repaired directory, and SLDF_RUNAS_USER verb first.
-                    if (shellLink &&
-                        HasBrokenShortcutWorkingDirectory(shortcutMetadata) &&
-                        TryResolveDirectLocalShortcutTarget(
-                            itemPath,
-                            targetPath,
-                            shortcutMetadata,
-                            out string directTarget,
-                            out string? storedArguments,
-                            out string? shortcutVerb))
+                    ShellLaunchOutcome OpenDefault() => Win32Helper.OpenWithDefaultVerbLocally(
+                        ownerHwnd, pathToOpen, launchDirectory, out _);
+
+                    ShellLaunchOutcome OpenAlternate()
                     {
-                        Win32Helper.OpenWithParametersLocally(
-                            ownerHwnd,
-                            directTarget,
-                            storedArguments,
-                            launchDirectory,
-                            shortcutVerb,
-                            out outcome);
+                        if (shellLink && TryResolveDirectLocalShortcutTarget(
+                            itemPath, targetPath, shortcutMetadata,
+                            out string target, out string? arguments, out string? verb))
+                        {
+                            return Win32Helper.OpenWithParametersLocally(
+                                ownerHwnd, target, arguments, launchDirectory, verb, out _);
+                        }
+
+                        return traversalFallbackPath is not null
+                            ? Win32Helper.OpenWithDefaultVerbLocally(ownerHwnd, traversalFallbackPath,
+                                Win32Helper.ResolveShellLaunchDirectory(traversalFallbackPath), out _)
+                            : ShellLaunchOutcome.RetryableFailure;
                     }
 
-                    if (outcome == ShellLaunchOutcome.Failed)
-                    {
-                        Win32Helper.OpenWithDefaultVerbLocally(
-                            ownerHwnd,
-                            pathToOpen,
-                            launchDirectory,
-                            out outcome);
-                    }
+                    // Repair a deleted "Start in" first: CShellLink ignores the
+                    // outer directory. Never retry the same direct target twice.
+                    var outcome = DispatchLocal(OpenDefault, OpenAlternate,
+                        preferAlternate: shellLink && HasBrokenShortcutWorkingDirectory(shortcutMetadata));
 
-                    if (outcome == ShellLaunchOutcome.Failed &&
-                        shellLink &&
-                        TryResolveDirectLocalShortcutTarget(
-                            itemPath,
-                            targetPath,
-                            shortcutMetadata,
-                            out string fallbackDirectTarget,
-                            out string? fallbackArguments,
-                            out string? fallbackVerb))
-                    {
-                        Win32Helper.OpenWithParametersLocally(
-                            ownerHwnd,
-                            fallbackDirectTarget,
-                            fallbackArguments,
-                            launchDirectory,
-                            fallbackVerb,
-                            out outcome);
-                    }
-
-                    if (outcome == ShellLaunchOutcome.Failed && traversalFallbackPath is not null)
-                    {
-                        Win32Helper.OpenWithDefaultVerbLocally(
-                            ownerHwnd,
-                            traversalFallbackPath,
-                            Win32Helper.ResolveShellLaunchDirectory(traversalFallbackPath),
-                            out outcome);
-                    }
-
-                    result = outcome != ShellLaunchOutcome.Failed
+                    result = outcome.Handled()
                         ? OpenItemResult.OpenedOrHandled
                         : OpenItemResult.Failed;
                 }
@@ -357,8 +318,11 @@ public sealed partial class FileService
                            "FileService.OpenItem.ShellDispatch",
                            $"kind={kind}"))
                 {
-                    bool opened = Win32Helper.OpenFile(ownerHwnd, pathToOpen);
-                    if (!opened && traversalFallbackPath is not null)
+                    bool mayRetry = false;
+                    bool opened = traversalFallbackPath is null
+                        ? Win32Helper.OpenFile(ownerHwnd, pathToOpen)
+                        : Win32Helper.OpenFileOrChooseApp(ownerHwnd, pathToOpen, out mayRetry);
+                    if (!opened && mayRetry && traversalFallbackPath is not null)
                     {
                         opened = Win32Helper.OpenFile(ownerHwnd, traversalFallbackPath);
                     }
@@ -387,6 +351,17 @@ public sealed partial class FileService
         }
 
         return result;
+    }
+
+    // A successful submission with a lost acknowledgement is not a refusal.
+    // This guard is shared by shell links, templates and physical path fallbacks.
+    internal static ShellLaunchOutcome DispatchLocal(
+        Func<ShellLaunchOutcome> openDefault, Func<ShellLaunchOutcome> openAlternate, bool preferAlternate)
+    {
+        var first = preferAlternate ? openAlternate : openDefault;
+        var fallback = preferAlternate ? openDefault : openAlternate;
+        var outcome = first();
+        return outcome == ShellLaunchOutcome.RetryableFailure ? fallback() : outcome;
     }
 
     /// <summary>

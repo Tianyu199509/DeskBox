@@ -287,9 +287,14 @@ public partial class SettingsViewModel
         : "Settings.Update.Download");
     public string UpdateFallbackActionText => _localizationService.T("Settings.Update.ManualDownload");
     public bool UpdateProgressIsIndeterminate => IsDownloadingUpdate && _updateTotalBytes is not > 0;
-    public string UpdateProgressText => CurrentDownloadHost is { } host
+    public string UpdateProgressText => IsStoreUpdateDelivery
+        ? FormatStoreUpdateProgress(UpdateProgressValue, UpdateProgressIsIndeterminate)
+        : CurrentDownloadHost is { } host
         ? $"{host} · {(_routeRestarted ? _localizationService.T("Settings.Update.RouteRestarted") + " · " : string.Empty)}{DownloadByteProgress}"
         : DownloadByteProgress;
+    internal static string FormatStoreUpdateProgress(double percent, bool indeterminate) =>
+        indeterminate ? string.Empty : $"{Math.Clamp(percent, 0, 100):0}%";
+
     private string DownloadByteProgress => _updateTotalBytes is > 0
         ? $"{FormatByteSize(_updateBytesReceived)} / {FormatByteSize(_updateTotalBytes.Value)} · {Math.Clamp(UpdateProgressValue, 0, 100):0}%"
         : FormatByteSize(_updateBytesReceived);
@@ -322,7 +327,9 @@ public partial class SettingsViewModel
             if (_lastUpdateDownloadFailed)
                 return _localizationService.T("Settings.Update.OneClick.Retry");
             if (_availableUpdateManifest is not null)
-                return _localizationService.Format("Settings.Update.OneClick.UpdateTo", _availableUpdateManifest.Version);
+                return IsStoreUpdateDelivery
+                    ? UpdateDownloadActionText
+                    : _localizationService.Format("Settings.Update.OneClick.UpdateTo", _availableUpdateManifest.Version);
             return _localizationService.T("Settings.Update.Check");
         }
     }

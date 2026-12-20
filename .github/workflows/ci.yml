@@ -170,6 +170,10 @@ jobs:
           path: artifacts/code-health.md
           if-no-files-found: ignore
 
+      - name: Verify retail file separation
+        shell: pwsh
+        run: .\scripts\Test-DeskBoxRetailContent.ps1
+
       - name: Verify release version consistency
         shell: pwsh
         run: .\scripts\Test-DeskBoxDirectReleaseConsistency.ps1

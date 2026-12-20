@@ -8,6 +8,25 @@ internal static class WidgetTrayAnimationPreparation
 {
     internal const int DefaultVisualCommitFallbackTimeoutMs = 160;
 
+    internal static bool NeedsColdFrame(long hiddenSince, long now, bool hibernated) =>
+        hibernated || (hiddenSince > 0 && now - hiddenSince >= 30_000);
+
+    internal static async Task WaitForColdFrameAsync()
+    {
+        var frame = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Rendered(object? sender, object args) => frame.TrySetResult();
+        Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += Rendered;
+        try
+        {
+            // A fully cloaked scene can stop rendering. Never block the reveal.
+            await Task.WhenAny(frame.Task, Task.Delay(80));
+        }
+        finally
+        {
+            Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= Rendered;
+        }
+    }
+
     public static bool ShouldDeferWindowReveal(
         bool deferRevealUntilAnimationReady,
         bool isTrayShowAnimationInFlight)

@@ -234,6 +234,7 @@ $fileEntries = @(
 $fileEntries | Set-Content -LiteralPath (Join-Path $OutputDirectory "package-files.txt") `
     -Encoding utf8
 
+& (Join-Path $PSScriptRoot 'Assert-DeskBoxRetailContent.ps1') -Paths $fileEntries
 $manifestPath = Join-Path $layoutDirectory "AppxManifest.xml"
 if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
     throw "The unpacked package does not contain AppxManifest.xml."

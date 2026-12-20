@@ -62,7 +62,9 @@ public static partial class IconHelper
         string? appId;
         try
         {
-            appId = await PackagedShortcutIdentity.TryGetAppUserModelIdAsync(path).ConfigureAwait(false);
+            var lookup = await PackagedShortcutIdentity.ReadAsync(path).ConfigureAwait(false);
+            if (!lookup.Completed) return deferred;
+            appId = lookup.AppId;
         }
         catch (Exception ex)
         {

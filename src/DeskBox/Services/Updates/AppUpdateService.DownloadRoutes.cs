@@ -45,6 +45,7 @@ public sealed partial class AppUpdateService
         List<Uri> routes = UpdateDownloadRoutes.ForInstaller(manifest, origin, _isChinaRegion(), CurrentInstallerArchitectureSuffix);
         var visited = new HashSet<Uri>();
         int automaticSwitches = 0;
+        bool retriedConnection = false;
         Uri route = origin;
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         await using var file = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None,
@@ -67,6 +68,7 @@ public sealed partial class AppUpdateService
             }
 
             AppUpdateDownloadResult failure;
+            bool interrupted = false;
             Uri? requested;
             try
             {
@@ -85,6 +87,16 @@ public sealed partial class AppUpdateService
             catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                // A header/body timeout is not caller cancellation. On a
+                // single route, resume verified bytes instead of forcing
+                // the user to restart the entire download. Never retry a
+                // bad certificate, response, redirect, hash or policy denial.
+                interrupted = !attempt.IsCancellationRequested &&
+                    ex is OperationCanceledException or HttpRequestException
+                    {
+                        HttpRequestError: HttpRequestError.ConnectionError or
+                            HttpRequestError.NameResolutionError or HttpRequestError.ResponseEnded
+                    };
                 failure = AppUpdateDownloadResult.Failed(AppUpdateDownloadFailureKind.Network, ex.Message);
             }
             finally
@@ -104,6 +116,13 @@ public sealed partial class AppUpdateService
             {
                 replacement = next;
                 automaticSwitches++;
+            }
+            if (replacement is null && interrupted && !retriedConnection && automaticSwitches == 0)
+            {
+                retriedConnection = true;
+                App.Log($"[Update] Retrying interrupted transfer from {route.Host}, offset={file.Length}");
+                await Task.Delay(350, cancellationToken).ConfigureAwait(false);
+                continue;
             }
             if (replacement is null) return failure;
             App.Log($"[Update] Switching download from {route.Host} to {replacement.Host}, offset={file.Length}, reason={(requested is null ? failure.FailureKind.ToString() : "manual")}");
@@ -201,7 +220,7 @@ public sealed partial class AppUpdateService
                 }
                 catch (IOException ex)
                 {
-                    throw new HttpRequestException("Installer connection interrupted.", ex);
+                    throw new HttpRequestException(HttpRequestError.ResponseEnded, "Installer connection interrupted.", ex);
                 }
                 readTimeout.CancelAfter(Timeout.InfiniteTimeSpan);
                 if (count == 0) break;
@@ -221,7 +240,7 @@ public sealed partial class AppUpdateService
                 if (total == file.Position) break;
             }
             if (total.HasValue && file.Position != total)
-                throw new HttpRequestException("Incomplete installer response.");
+                throw new HttpRequestException(HttpRequestError.ResponseEnded, "Incomplete installer response.");
         }
         finally
         {

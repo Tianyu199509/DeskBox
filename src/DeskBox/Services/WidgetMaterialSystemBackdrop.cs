@@ -48,6 +48,17 @@ internal sealed partial class SolidTintSystemBackdrop : SystemBackdrop, IDisposa
         _tintColor = tintColor;
     }
 
+    internal bool HasConnectedBrush
+    {
+        get
+        {
+            if (_isDisposed || _target is null || _brush is null) return false;
+            try { return _target.SystemBackdrop is not null; }
+            catch (NotImplementedException) { return true; }
+            catch (Exception) { return false; }
+        }
+    }
+
     internal Windows.UI.Color TintColor
     {
         get => _tintColor;

@@ -529,6 +529,9 @@ function Assert-StoreMsixUpload {
 
                         $msixZip = [System.IO.Compression.ZipArchive]::new($msixMemory, [System.IO.Compression.ZipArchiveMode]::Read, $true)
                         try {
+                            & (Join-Path $PSScriptRoot 'Assert-DeskBoxRetailContent.ps1') -Paths @(
+                                $msixZip.Entries | ForEach-Object { $_.FullName }
+                            )
                             $appxManifestEntry = $msixZip.GetEntry("AppxManifest.xml")
                             if ($null -eq $appxManifestEntry) {
                                 throw "Inner MSIX '$innerMsixName' is missing AppxManifest.xml."

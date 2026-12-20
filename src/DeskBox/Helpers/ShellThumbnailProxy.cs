@@ -21,7 +21,8 @@ internal static class ShellThumbnailProxy
     {
         Thumbnail,
         Icon,
-        IconWithOverlays
+        IconWithOverlays,
+        Webp
     }
 
     private readonly record struct BitmapPayloadInfo(
@@ -86,6 +87,7 @@ internal static class ShellThumbnailProxy
 
     internal sealed class ProxyHealth(string executablePath)
     {
+        internal string ExecutablePath => executablePath;
         private int _unavailable;
         private int _lastFailure;
         internal int LastFailure => Volatile.Read(ref _lastFailure);
@@ -257,7 +259,12 @@ internal static class ShellThumbnailProxy
         internal bool HasPending { get { lock (_gate) { return _visible.Count + _prefetch.Count > 0; } } }
     }
 
-    internal readonly record struct ExtractionResult(byte[]? Bytes, bool Transient = false, bool Deferred = false, bool ConfirmedNoThumbnail = false)
+    internal readonly record struct ExtractionResult(
+        byte[]? Bytes,
+        bool Transient = false,
+        bool Deferred = false,
+        bool ConfirmedNoThumbnail = false,
+        bool Restricted = false)
     {
         internal static ExtractionResult Busy => new(null, Transient: true, Deferred: true);
     }
@@ -304,6 +311,14 @@ internal static class ShellThumbnailProxy
 
     internal static Task<ExtractionResult> LoadThumbnailForDisplayAsync(string path, int requestedSize) =>
         ExtractAsync(path, requestedSize, ShellImageMode.Thumbnail);
+
+    // This command uses our private decoder, not an Explorer provider. Never
+    // consult or populate the Shell negative cache and never join an STA batch.
+    internal static Task<ExtractionResult> DecodeWebpAsync(string physicalPath, int size) =>
+        InstalledProxy.Unavailable
+            ? Task.FromResult(new ExtractionResult(null, Transient: true))
+            : ExtractViaSingleProcessAsync(InstalledProxy.ExecutablePath, physicalPath,
+                Math.Clamp(size, 24, 256), ShellImageMode.Webp);
 
     internal static async Task<ExtractionResult> TryLoadIconAsync(
         string path,
@@ -441,7 +456,9 @@ internal static class ShellThumbnailProxy
             RedirectStandardError = true,
             CreateNoWindow = true
         };
-        if (mode is ShellImageMode.Icon or ShellImageMode.IconWithOverlays)
+        if (mode == ShellImageMode.Webp)
+            startInfo.ArgumentList.Add("--webp");
+        else if (mode is ShellImageMode.Icon or ShellImageMode.IconWithOverlays)
         {
             startInfo.ArgumentList.Add(
                 mode == ShellImageMode.IconWithOverlays
@@ -475,8 +492,8 @@ internal static class ShellThumbnailProxy
             process.StandardOutput.BaseStream,
             MaximumPayloadBytes);
         Task<string> errorTask = process.StandardError.ReadToEndAsync();
-        using var timeoutSource = new CancellationTokenSource(
-            ExtractionTimeout);
+        var timeout = mode == ShellImageMode.Webp ? TimeSpan.FromSeconds(8) : ExtractionTimeout;
+        using var timeoutSource = new CancellationTokenSource(timeout);
         try
         {
             await process.WaitForExitAsync(timeoutSource.Token);
@@ -488,7 +505,7 @@ internal static class ShellThumbnailProxy
             await ObserveOutputAsync(outputTask, errorTask);
             App.Log(
                 $"[ShellThumbnailProxy] Extraction timed out " +
-                $"timeoutMs={ExtractionTimeout.TotalMilliseconds:0} " +
+                $"timeoutMs={timeout.TotalMilliseconds:0} " +
                 $"mode={mode} path={normalizedPath}");
             return new(null, Transient: true);
         }
@@ -516,6 +533,9 @@ internal static class ShellThumbnailProxy
             App.LogVerbose(
                 $"[ShellThumbnailProxy] Proxy exited {process.ExitCode} " +
                 $"mode={mode} path={normalizedPath} error={error.Trim()}");
+            if (mode == ShellImageMode.Webp)
+                return new(null, Transient: process.ExitCode is not (5 or 7),
+                    ConfirmedNoThumbnail: process.ExitCode == 5, Restricted: process.ExitCode == 7);
             return new(null, Transient: process.ExitCode != 4 && process.ExitCode != 5,
                 ConfirmedNoThumbnail: process.ExitCode == 5);
         }
@@ -724,7 +744,8 @@ internal static class ShellThumbnailProxy
     {
         ShellImageMode.Thumbnail => 0,
         ShellImageMode.Icon => 1,
-        _ => 2,
+        ShellImageMode.IconWithOverlays => 2,
+        _ => throw new ArgumentOutOfRangeException(nameof(mode)),
     };
 
     /// <summary>

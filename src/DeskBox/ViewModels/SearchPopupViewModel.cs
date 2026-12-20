@@ -376,7 +376,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             try
             {
                 var previousByKey = _recentContentItems
-                    .Where(existing => existing.Icon is not null || !existing.NeedsIcon)
+                    .Where(existing => !existing.IconResolved && !existing.NeedsIcon)
                     .GroupBy(Services.SearchResultRanker.GetIdentityKey, StringComparer.OrdinalIgnoreCase)
                     .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
 
@@ -384,6 +384,11 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
                 // History entries may still need .lnk reads. Only touch the live icons on the UI thread.
                 loadedItems = await Task.Run(() => BuildRecommendationItems(
                     engineItems.Concat(_historyService.RecentResults), token), token);
+                token.ThrowIfCancellationRequested();
+                // The old list remains visible until this refresh finishes. Path and
+                // AUMID identify a row, not a version of its artwork. Revalidate via
+                // the versioned icon cache, preserving only active retry cooldowns.
+                if (hadRecommendationCache) _fileMetaService.InvalidatePackageLogos();
                 foreach (var item in loadedItems)
                 {
                     if (previousByKey.TryGetValue(Services.SearchResultRanker.GetIdentityKey(item), out SearchResultItem? cached))

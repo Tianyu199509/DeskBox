@@ -215,7 +215,7 @@ public sealed class DeskBoxDataPathService
 
     internal void EnsureStoreDurableRootInitialized()
     {
-        if (IsDevelopmentRoot || !_isMicrosoftStore || IsConfiguredCustomRootUnavailable)
+        if (IsDevelopmentRoot || !_isMicrosoftStore || IsConfiguredCustomRootUnavailable || IsCustomUserDataRoot)
         {
             return;
         }

@@ -381,8 +381,14 @@ public sealed partial class WidgetManager
             {
                 if (shownWindows[index].IsTrayShowWindowCloaked)
                 {
-                    cloakedWindow = shownWindows[index];
-                    break;
+                    // The commit is shared. Prefer a cold participant so a
+                    // warm first window cannot skip the first-frame wait.
+                    cloakedWindow ??= shownWindows[index];
+                    if (shownWindows[index] is ContentWidgetWindow { NeedsColdTrayFrame: true } cold)
+                    {
+                        cloakedWindow = cold;
+                        break;
+                    }
                 }
             }
 

@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -16,32 +17,93 @@ internal static class IsolatedShellLaunch
 {
     private enum Operation : byte { Execute, ChooseApp, InvokeHandler }
 
+    // Distinguish "no request sent" (the caller may still use local Shell)
+    // from "accepted by the host, no reliable answer" (never replay).
+    internal const int UnknownResult = -1;
+    private const int InvalidParameter = 87; // terminal, unlike ERROR_FILENAME_EXCED_RANGE
+
+    // Match the native field() reader before starting the helper or allowing a
+    // local fallback. Size is measured in UTF-16 code units, including quotes
+    // and separators inserted when multiple dropped paths are combined.
+    private static bool IsValidRequest(string? file, string? verb, string? parameters, string? directory)
+    {
+        static bool Field(string? value) =>
+            value is null || (value.Length <= 32767 && !value.Contains('\0'));
+
+        return !string.IsNullOrEmpty(file) && Field(file) && Field(verb) && Field(parameters) && Field(directory);
+    }
+
+    internal static ShellLaunchOutcome Classify(int error) => error switch
+    {
+        0 => ShellLaunchOutcome.Launched,
+        1223 => ShellLaunchOutcome.UserCancelled,
+        // A missing target, invalid directory/name, untrusted mount point
+        // or missing association cannot have started the requested program.
+        2 or 3 or 15 or 53 or 67 or 123 or 161 or 206 or 267 or 448 or 1155 =>
+            ShellLaunchOutcome.RetryableFailure,
+        // Lost acknowledgement, ERROR_GEN_FAILURE, DDE failure, timeout
+        // and RPC transport errors can all follow a successful dispatch.
+        UnknownResult or 31 or 1156 or 1460 or (>= 1700 and <= 1799) =>
+            ShellLaunchOutcome.Unconfirmed,
+        // In particular, never work around a policy/permissions rejection.
+        _ => ShellLaunchOutcome.Failed
+    };
+
+    // A recipient may still be reading staged drag files after losing the
+    // acknowledgement. Keep their normal launch retention in that case.
+    internal static bool MayHaveLaunched(this ShellLaunchOutcome outcome) =>
+        outcome is ShellLaunchOutcome.Launched or ShellLaunchOutcome.Unconfirmed;
+
+    internal static bool Handled(this ShellLaunchOutcome outcome) =>
+        outcome.MayHaveLaunched() || outcome == ShellLaunchOutcome.UserCancelled;
+
+    internal static int Win32Error(int hr) =>
+        hr == 0 ? 0 : (uint)hr >> 16 == 0x8007 && (hr & 0xffff) != 0 ? hr & 0xffff : UnknownResult;
+
+    internal static ShellLaunchOutcome ExplorerFailure(ExplorerShellLaunchNativeCallResult? result)
+    {
+        const uint executePhase = 1u << 6;
+        if (result?.Failure == ExplorerShellLaunchNativeCallFailure.InvalidNativeResult)
+            return ShellLaunchOutcome.Unconfirmed;
+        if (result is null || (result.AttemptedPhases & executePhase) == 0)
+            return ShellLaunchOutcome.RetryableFailure;
+        return Classify(Win32Error(result.ExecuteHResult));
+    }
+
     internal static bool Execute(ref ElevatedLaunchNativeMethods.ShellExecuteInfo info, out int error)
     {
         // runas and callers requiring a process handle belong to Windows/UAC.
-        if (info.Mask == 0x100 && info.Show == 1 &&
-            !string.Equals(info.Verb, "runas", StringComparison.OrdinalIgnoreCase) &&
-            TryDispatch(Operation.Execute, info.OwnerWindow, info.FileName!, info.Verb,
-                info.Parameters, info.Directory, out error))
+        bool useHost = info.Mask == 0x100 && info.Show == 1 &&
+            !string.Equals(info.Verb, "runas", StringComparison.OrdinalIgnoreCase);
+        if (TryDispatch(Operation.Execute, info.OwnerWindow, info.FileName!, info.Verb,
+                info.Parameters, info.Directory, out error, useHost))
             return error == 0;
 
         bool result = ElevatedLaunchNativeMethods.ShellExecuteEx(ref info);
         error = result ? 0 : Marshal.GetLastWin32Error();
+        if (!result && error == 0) error = UnknownResult;
         return result;
     }
 
     internal static bool? ChooseApp(nint owner, string path) =>
         TryDispatch(Operation.ChooseApp, owner, path, null, null, null, out int error)
-            ? error is 0 or 1223 : null;
+            ? Classify(error).Handled() : null;
 
     internal static bool? InvokeHandler(string path, string name) =>
         !string.IsNullOrEmpty(name) && TryDispatch(Operation.InvokeHandler, 0, path, name,
-            Path.GetExtension(path), null, out int error) ? error is 0 or 1223 : null;
+            Path.GetExtension(path), null, out int error) ? Classify(error).Handled() : null;
 
     private static bool TryDispatch(Operation operation, nint owner, string file, string? verb,
-        string? parameters, string? directory, out int error)
+        string? parameters, string? directory, out int error, bool useHost = true)
     {
+        if (!IsValidRequest(file, verb, parameters, directory))
+        {
+            error = InvalidParameter;
+            return true; // rejected locally; never retry via Shell
+        }
+
         error = 0;
+        if (!useHost) return false;
         string host = Path.Combine(AppContext.BaseDirectory, ShellThumbnailProxy.ExecutableName);
         if (!File.Exists(host))
         {
@@ -49,12 +111,13 @@ internal static class IsolatedShellLaunch
             return false;
         }
 
-        var start = new ProcessStartInfo(host, "--shell-launch-v1")
+        var start = new ProcessStartInfo(host, "--shell-launch-v2")
         {
             UseShellExecute = false,
             CreateNoWindow = true,
             WorkingDirectory = AppContext.BaseDirectory,
             RedirectStandardInput = true,
+            RedirectStandardOutput = true,
             StandardInputEncoding = new UnicodeEncoding(false, false)
         };
         ProcessEnvironmentSyncService.Apply(start);
@@ -69,36 +132,68 @@ internal static class IsolatedShellLaunch
             return false;
         }
 
-        // Once submitted, never repeat a potentially successful action on lost
-        // acknowledgement. UAC and association prompts may stay open indefinitely.
+        // A missing or older binary, failed image load or COM initialization
+        // cannot have launched anything: the helper has not received a path.
+        using Stream input = process.StandardInput.BaseStream;
+        using Stream output = process.StandardOutput.BaseStream;
         try
         {
-            _ = Win32Helper.AllowSetForegroundWindow((uint)process.Id);
-            using (var input = process.StandardInput)
-            using (var writer = new BinaryWriter(input.BaseStream, Encoding.Unicode, leaveOpen: true))
+            byte[] ready = new byte[4];
+            output.ReadExactlyAsync(ready).AsTask().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            if (!ready.AsSpan().SequenceEqual("DBR2"u8)) return false;
+        }
+        catch (Exception ex) when (ex is IOException or TimeoutException or InvalidOperationException)
+        {
+            App.Log($"[ShellLaunch] No host handshake: {ex.GetType().Name} exit={ExitCode(process)}; using local Shell.");
+            return false;
+        }
+
+        _ = Win32Helper.AllowSetForegroundWindow((uint)process.Id);
+        int result = Exchange(input, output, (byte)operation, owner, file, verb, parameters, directory);
+        // Only the handler lookup has a documented pre-invocation rejection.
+        if (operation == Operation.InvokeHandler && result == 1) return false;
+        error = Win32Error(result);
+        if (error != 0)
+            App.Log($"[ShellLaunch] operation={operation} hr=0x{result:X8} exit={ExitCode(process)} outcome={Classify(error)}");
+        return true;
+    }
+
+    private static string ExitCode(Process process)
+    {
+        try { return process.HasExited ? $"0x{process.ExitCode:X8}" : "running"; }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException) { return "unknown"; }
+    }
+
+    internal static int Exchange(Stream input, Stream output, byte operation, nint owner, string file,
+        string? verb, string? parameters, string? directory)
+    {
+        // Reject malformed requests without emitting even a partial header.
+        if (operation > (byte)Operation.InvokeHandler || !IsValidRequest(file, verb, parameters, directory))
+            return unchecked((int)0x80070000) | InvalidParameter;
+
+        // Once a write starts we can no longer prove that the host did not
+        // receive the entire frame. Wait for its explicit result (not EOF
+        // or a process exit code). Never time out a UAC or picker dialog.
+        try
+        {
+            using (var writer = new BinaryWriter(input, Encoding.Unicode, leaveOpen: true))
             {
-                writer.Write((byte)operation);
+                writer.Write(operation);
                 writer.Write(owner.ToInt64());
                 WriteField(writer, file);
                 WriteField(writer, verb);
                 WriteField(writer, parameters);
                 WriteField(writer, directory);
             }
-            process.WaitForExit();
-            int result = process.ExitCode;
-            if (operation == Operation.InvokeHandler && result == 1) return false;
-            error = result switch
-            {
-                0 => 0,
-                _ when (uint)result >> 16 == 0x8007 => result & 0xffff,
-                _ => 31 // ERROR_GEN_FAILURE
-            };
+            Span<byte> reply = stackalloc byte[8];
+            output.ReadExactly(reply);
+            return reply[..4].SequenceEqual("DBA2"u8)
+                ? BinaryPrimitives.ReadInt32LittleEndian(reply[4..]) : UnknownResult;
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or Win32Exception)
         {
-            error = 31;
+            return UnknownResult;
         }
-        return true;
     }
 
     // Length-prefixed UTF-16, independent of console code page or quoting.

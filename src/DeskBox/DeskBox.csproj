@@ -458,6 +458,8 @@
     <Content Update="Assets\WeatherIcons\**\*.svg">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <Content Remove="Assets\WebP-NOTICES.txt" />
+    <Content Include="Assets\WebP-NOTICES.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Update="Assets\WeatherIcons\LICENSE-meteocons.txt">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
