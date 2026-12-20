@@ -466,18 +466,19 @@ public static partial class IconHelper
             if (DriveMediaInterop.HasUnhydratedCloudFileAttributes((uint)file.Attributes)) return default;
 
             bool isVideo = IsVideoFile(path);
-            var native = await TryLoadNativeThumbnailAsync(
-                dispatcher,
-                path,
-                decodePixelWidth,
-                isVideo
+            bool webp = WebpThumbnailDecoder.IsWebp(path);
+            Task<ThumbnailResult> GetNativeAsync() => TryLoadNativeThumbnailAsync(
+                dispatcher, path, decodePixelWidth, isVideo
                     ? Windows.Storage.FileProperties.ThumbnailMode.VideosView
                     : Windows.Storage.FileProperties.ThumbnailMode.PicturesView);
+            var native = webp
+                ? await WebpThumbnailDecoder.TryNativeAsync(GetNativeAsync)
+                : await GetNativeAsync();
             if (native.Image is not null) return native;
 
-            // Videos and non-whitelisted images never enter the WIC decoder.
-            var decoded = isVideo
-                ? new WicBuiltInThumbnailDecoder.DecodeResult(WicBuiltInThumbnailDecoder.DecodeStatus.Unsupported)
+            if (isVideo) return new(null, native.RetryAt);
+            var decoded = webp
+                ? await WebpThumbnailDecoder.DecodeAsync(path, decodePixelWidth)
                 : await WicBuiltInThumbnailDecoder.DecodeAsync(path, decodePixelWidth);
             if (decoded.Bytes is { Length: > 0 } bytes)
             {
@@ -485,7 +486,9 @@ public static partial class IconHelper
                 return new(image, image is null ? 0 : null);
             }
 
-            return new(null, MediaRetryAt(native.RetryAt.HasValue, decoded));
+            // The bundled WebP reader knows whether the file is incomplete,
+            // invalid or outside its limits. An earlier Shell error cannot override it.
+            return new(null, MediaRetryAt(!webp && native.RetryAt.HasValue, decoded));
         }
         catch (Exception ex)
         {
