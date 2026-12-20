@@ -5244,6 +5244,7 @@ public sealed partial class WidgetShell : UserControl
         WidgetTitleBarMetricsCalculator.ApplyActionButton(AddButton, metrics);
         WidgetTitleBarMetricsCalculator.ApplyActionButton(QuickSettingsButton, metrics);
         WidgetTitleBarMetricsCalculator.ApplyActionButton(MoreButton, metrics);
+        WidgetTitleBarMetricsCalculator.ApplyActionButton(NarrowActionsButton, metrics);
         WidgetTitleBarMetricsCalculator.ApplyActionButton(CloseButton, metrics);
         WidgetTitleBarMetricsCalculator.ApplyActionButton(CollapseButton, metrics);
         WidgetActionIconHelper.ApplyPairSize(PositionLockButtonIcon, PositionLockButtonFilledIcon, metrics);
@@ -5750,6 +5751,7 @@ public sealed partial class WidgetShell : UserControl
             RightActionButtons.IsHitTestVisible = false;
         }
 
+        ArrangeTitleIdentity();
         SetOverlayChromeVisible(_isPointerOverShell, animateButtons: false);
         ApplyActionButtonSurface(false);
         if (_isCompactRenderWarmupActive)

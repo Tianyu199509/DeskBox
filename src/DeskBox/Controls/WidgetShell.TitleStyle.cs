@@ -55,11 +55,39 @@ public sealed partial class WidgetShell
         OverlayTitleText.Opacity = CaptionOpacity;
     }
 
+    internal Button TitleOverflowButton => NarrowActionsButton;
+    internal bool HasNarrowActions => NarrowActionsButton.Visibility == Visibility.Visible;
+    internal FrameworkElement TitleActionAnchor(Button button) => HasNarrowActions ? NarrowActionsButton : button;
+
+    private void NarrowActionsButton_Click(object sender, RoutedEventArgs e) =>
+        MoreRequested?.Invoke(this, new WidgetMenuRequestedEventArgs(NarrowActionsButton, null));
+
+    internal void CollapseFromNarrowMenu() => CollapseRequested?.Invoke(this, new RoutedEventArgs());
+
+    // Compute from the configured buttons, not an ActualWidth which becomes
+    // zero while the strip is collapsed and would cause a resize loop.
+    private double ResolveTitleActionWidth(double width)
+    {
+        bool ordinary = _groupPresentation is null && TitleNavigationHost.Children.Count == 0 &&
+            ChromeMode is not (WidgetChromeMode.Overlay or WidgetChromeMode.Hidden);
+        bool visible = RightActionButtonsHost.Visibility == Visibility.Visible;
+        int count = HoverActionButtons.Visibility == Visibility.Visible
+            ? HoverActionButtons.Children.OfType<Button>().Count(child => child.Visibility == Visibility.Visible) : 0;
+        if (CollapseButton.Visibility == Visibility.Visible) count++;
+        double size = double.IsFinite(MoreButton.Width) ? MoreButton.Width : 28;
+        bool overflow = ordinary && visible && TitleActionLayout.NeedsNarrowActions(width, count, size, TitleText.FontSize);
+        NarrowActionsButton.Visibility = overflow && TitleEditorContent is null ? Visibility.Visible : Visibility.Collapsed;
+        RightActionButtons.Visibility = overflow ? Visibility.Collapsed : Visibility.Visible;
+        if (!visible) return 0;
+        if (!overflow) return RightActionButtonsHost.ActualWidth;
+        return HasNarrowActions ? size : 0;
+    }
+
     // The right column stays measured while its actions fade. Reserve the same
     // space opposite the buttons when possible, centering the text itself.
     private void ArrangeTitleIdentity()
     {
-        if (TitleIdentityHost is null || TitleText is null || TitleIcon is null) return;
+        if (TitleIdentityHost is null || TitleText is null || TitleIcon is null || NarrowActionsButton is null) return;
         // Navigation owns the title slot while inside a folder. Its icon stays at
         // the leading edge independently of the user's ordinary caption style.
         bool editing = TitleEditorContent is not null || TitleNavigationHost.Children.Count != 0;
@@ -69,16 +97,25 @@ public sealed partial class WidgetShell
             WidgetLayoutOptions.Right => HorizontalAlignment.Right,
             _ => HorizontalAlignment.Stretch
         };
-        double actions = RightActionButtonsHost.ActualWidth;
-        double icon = TitleIcon.Visibility == Visibility.Visible ? TitleIcon.ActualWidth + TitleIdentityHost.Spacing : 0;
-        double available = Math.Max(0, DefaultTitleBarContentHost.ActualWidth - actions);
+        double width = DefaultTitleBarContentHost.ActualWidth;
+        double actions = ResolveTitleActionWidth(width);
+        double available = Math.Max(0, width - actions);
+        bool omitIcon = width > 0 && available < 26 + 3 * TitleText.FontSize &&
+            _groupPresentation is null && TitleNavigationHost.Children.Count == 0;
+        TitleIcon.MaxWidth = omitIcon ? 0 : double.PositiveInfinity;
+        TitleIdentityHost.Spacing = omitIcon ? 0 : 8;
+        double icon = !omitIcon && TitleIcon.Visibility == Visibility.Visible
+            ? TitleIcon.ActualWidth + TitleIdentityHost.Spacing : 0;
         double offset = alignment == HorizontalAlignment.Center
             ? Math.Clamp(actions - icon + TitleBarGrid.Padding.Right - TitleBarGrid.Padding.Left,
                 -Math.Max(0, available - icon - 48), Math.Max(0, available - icon - 48))
             : 0;
         TitleIdentityHost.HorizontalAlignment = alignment;
         TitleIdentityHost.Margin = new Thickness(Math.Max(0, offset), 0, Math.Max(0, -offset), 0);
-        TitleText.MaxWidth = available > 0 ? Math.Max(0, available - Math.Abs(offset) - icon) : double.PositiveInfinity;
+        double captionWidth = width > 0 ? Math.Max(0, available - Math.Abs(offset) - icon) : double.PositiveInfinity;
+        TitleText.MaxWidth = captionWidth;
+        TitleEditorPresenter.MaxWidth = captionWidth;
+        if (TitleEditorContent is TextBox editor) editor.MaxWidth = Math.Min(220, captionWidth);
     }
 
     private void ApplyCompactGlyphMode()
@@ -101,4 +138,10 @@ public sealed partial class WidgetShell
         text.Opacity = _groupPresentation is not null && TitleIconMode == WidgetTitleIconModeNames.Hidden
             ? 1 : CaptionOpacity;
     }
+}
+
+internal static class TitleActionLayout
+{
+    internal static bool NeedsNarrowActions(double width, int count, double button, double font) =>
+        width > 0 && count > 1 && width < count * button + (count - 1) * 2 + 3 * font + 26;
 }
