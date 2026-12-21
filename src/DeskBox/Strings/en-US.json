@@ -1578,6 +1578,7 @@
   "Tray.UpdateAvailableWithVersion": "Update {0} available",
   "Tray.UpdateAvailableTitle": "DeskBox update available",
   "Tray.UpdateAvailableMessage": "Version {0} is available.",
+  "Tray.StartupElevationMismatch.Message": "DeskBox could not start with standard permissions. Drag and drop may be limited. Quit and reopen it from Start. If this keeps happening, switch to compatible startup in General.",
   "Tray.FullyElevatedNotice.Title": "Desktop is running with administrator privileges",
   "Tray.FullyElevatedNotice.Message": "Reordering, cross-widget, Desktop, and Explorer drags work directly; dropping onto third-party apps copies files for Ctrl+V. Click for details.",
   "Tray.UpdateOpenSettings": "Go to update",

@@ -45,6 +45,21 @@ public sealed class FileServiceOpenItemTests
         }
     }
 
+    [Theory]
+    [InlineData(@"C:\Tools\app.lnk", true)]
+    [InlineData(@"C:\Tools\folder.lnk", true)]
+    [InlineData(@"C:\Templates\Letter.dotx", false)]
+    [InlineData(@"C:\Tools\app.exe", false)]
+    public void ElevatedOrdinaryOpenDelegatesToExplorer(string path, bool shortcut)
+    {
+        foreach (bool packaged in new[] { false, true })
+        {
+            Assert.Equal(OpenItemDispatchMode.ShellDispatch,
+                FileService.SelectOpenDispatchMode(shortcut, ShortcutTargetKind.LocalFileSystem,
+                    path, isProcessElevated: true, isPackagedProcess: packaged));
+        }
+    }
+
     [Fact]
     public void SelectOpenDispatchMode_LocalShortcutsUseTheDefaultVerb()
     {

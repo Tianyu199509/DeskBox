@@ -1578,6 +1578,7 @@
   "Tray.UpdateAvailableWithVersion": "{0} güncellemesi hazır",
   "Tray.UpdateAvailableTitle": "DeskBox güncellemesi hazır",
   "Tray.UpdateAvailableMessage": "{0} sürümü yayımlandı.",
+  "Tray.StartupElevationMismatch.Message": "DeskBox standart izinlerle başlatılamadı. Sürükleyip bırakma kısıtlanabilir. Çıkıp Başlat menüsünden yeniden açın. Sorun sürerse genel ayarlarda uyumlu başlatmayı seçin.",
   "Tray.FullyElevatedNotice.Title": "Masaüstü yönetici yetkileriyle çalışıyor",
   "Tray.FullyElevatedNotice.Message": "Yeniden sıralama, paneller arası, Masaüstü ve Dosya Gezgini sürükleme işlemleri doğrudan çalışır; üçüncü taraf uygulamalara bırakıldığında dosyalar Ctrl+V ile yapıştırılmak üzere kopyalanır. Ayrıntılar için tıklayın.",
   "Tray.UpdateOpenSettings": "Güncellemeye git",

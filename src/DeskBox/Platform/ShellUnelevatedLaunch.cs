@@ -48,7 +48,7 @@ internal static class ShellUnelevatedLaunch
     private static extern bool GetTokenInformation(
         IntPtr tokenHandle,
         int tokenInformationClass,
-        IntPtr tokenInformation,
+        out int tokenIsElevated,
         int tokenInformationLength,
         out int returnLength);
 
@@ -57,12 +57,6 @@ internal static class ShellUnelevatedLaunch
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct TokenElevation
-    {
-        public int TokenIsElevated;
-    }
 
     public static bool IsCurrentProcessElevated()
     {
@@ -82,73 +76,74 @@ internal static class ShellUnelevatedLaunch
     /// cannot be probed (mid-restart, or no shell window exists). Callers
     /// pick their own conservative fallback for the null case.
     /// </summary>
-    public static bool? IsShellWindowElevated()
+    public static bool? IsShellWindowElevated() => ProbeShell(out _);
+
+    private static bool? ProbeShell(out int error)
     {
+        error = 0;
         IntPtr shellWindow = GetShellWindow();
         if (shellWindow == IntPtr.Zero)
-        {
             return null;
-        }
 
         _ = GetWindowThreadProcessId(shellWindow, out uint explorerProcessId);
         if (explorerProcessId == 0)
+            return null;
+
+        IntPtr process = OpenProcess(ProcessQueryLimitedInformation, false, explorerProcessId);
+        if (process == IntPtr.Zero)
         {
+            error = Marshal.GetLastWin32Error();
             return null;
         }
 
-        IntPtr processHandle = OpenProcess(
-            ProcessQueryLimitedInformation,
-            false,
-            explorerProcessId);
-        if (processHandle == IntPtr.Zero)
+        try { return ReadProcessElevation(process, out error); }
+        finally { CloseHandle(process); }
+    }
+
+    internal static bool? ReadProcessElevation(IntPtr process, out int error)
+    {
+        error = 0;
+        if (!OpenProcessToken(process, TokenQuery, out IntPtr token))
         {
+            error = Marshal.GetLastWin32Error();
             return null;
         }
 
         try
         {
-            if (!OpenProcessToken(processHandle, TokenQuery, out IntPtr tokenHandle))
+            // TOKEN_ELEVATION is one DWORD. A sizing call can fail with
+            // ERROR_BAD_LENGTH (24), even when the token is readable (#1979).
+            if (!GetTokenInformation(token, 20 /* TokenElevation */, out int elevated,
+                    sizeof(int), out int written))
             {
+                error = Marshal.GetLastWin32Error();
                 return null;
             }
 
-            try
-            {
-                if (!GetTokenInformation(
-                        tokenHandle,
-                        20 /* TokenElevation */,
-                        IntPtr.Zero,
-                        0,
-                        out int length) &&
-                    Marshal.GetLastWin32Error() != 122 /* ERROR_INSUFFICIENT_BUFFER */)
-                {
-                    return null;
-                }
-
-                IntPtr buffer = Marshal.AllocHGlobal(Math.Max(length, sizeof(int)));
-                try
-                {
-                    if (!GetTokenInformation(tokenHandle, 20, buffer, length, out _))
-                    {
-                        return null;
-                    }
-
-                    return Marshal.PtrToStructure<TokenElevation>(buffer).TokenIsElevated != 0;
-                }
-                finally
-                {
-                    Marshal.FreeHGlobal(buffer);
-                }
-            }
-            finally
-            {
-                CloseHandle(tokenHandle);
-            }
+            if (written == sizeof(int)) return elevated != 0;
+            error = 24;
+            return null;
         }
-        finally
+        finally { CloseHandle(token); }
+    }
+
+    // During logon Explorer's process may exist before its desktop HWND.
+    // Retry only read-only probes, never replay a dispatched launch.
+    internal static bool CanRelaunchThroughDesktop(bool waitForShell, Action<string> log)
+    {
+        int attempts = waitForShell ? 7 : 1;
+        for (int i = 0; i < attempts; i++)
         {
-            CloseHandle(processHandle);
+            if (i != 0) Thread.Sleep(200);
+            bool? elevated = ProbeShell(out int error);
+            if (elevated.HasValue || i == attempts - 1)
+            {
+                log($"[Elevation] Desktop probe attempts={i + 1} shellElevated={elevated?.ToString() ?? "unknown"} win32={error}");
+                return elevated == false;
+            }
         }
+
+        return false;
     }
 
     /// <summary>

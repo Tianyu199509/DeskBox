@@ -112,14 +112,14 @@ internal static unsafe partial class PackagedUnelevatedRelaunch
     /// <summary>
     /// Launches an executable or shell target at Explorer's Medium integrity via
     /// the desktop shell's <c>IShellDispatch2::ShellExecute</c> automation
-    /// object. Used as the secondary unelevated relaunch channel when parent-
-    /// process handle parenting is blocked on Direct installs.
+    /// object. A null verb preserves the target's default action.
     /// </summary>
     public static bool TryShellExecuteViaExplorer(
         string filePath,
         string? arguments,
         string? workingDirectory = null,
-        Action<string>? log = null)
+        Action<string>? log = null,
+        string? verb = "open")
     {
         if (string.IsNullOrWhiteSpace(filePath))
         {
@@ -130,19 +130,24 @@ internal static unsafe partial class PackagedUnelevatedRelaunch
             filePath.Trim(),
             arguments ?? string.Empty,
             workingDirectory ?? string.Empty,
-            log);
+            log, verb);
     }
 
     private static bool RunShellExecuteOnStaWorker(
         string target,
         string arguments,
         string workingDirectory,
-        Action<string>? log)
+        Action<string>? log,
+        string? verb = "open")
     {
         bool succeeded = false;
+        // Cancel only before dispatch. Never let a stalled COM lookup submit
+        // a new launch after the caller has already given up.
+        int pending = 1;
+        bool BeginDispatch() => Interlocked.Exchange(ref pending, 0) == 1;
         var worker = new Thread(() =>
         {
-            succeeded = ExecuteOnStaThread(target, arguments, workingDirectory, log);
+            succeeded = ExecuteOnStaThread(target, arguments, workingDirectory, log, verb, BeginDispatch);
         })
         {
             IsBackground = true,
@@ -152,7 +157,8 @@ internal static unsafe partial class PackagedUnelevatedRelaunch
         worker.Start();
         if (!worker.Join(TimeSpan.FromSeconds(5)))
         {
-            log?.Invoke("[PackagedUnelevatedRelaunch] Timed out waiting for Explorer COM activation");
+            bool cancelled = Interlocked.Exchange(ref pending, 0) == 1;
+            log?.Invoke($"[PackagedUnelevatedRelaunch] Explorer timeout beforeDispatch={cancelled}");
             return false;
         }
 
@@ -184,7 +190,9 @@ internal static unsafe partial class PackagedUnelevatedRelaunch
         string appsFolderTarget,
         string arguments,
         string workingDirectory,
-        Action<string>? log)
+        Action<string>? log,
+        string? verb,
+        Func<bool> beginDispatch)
     {
         int coInitHr = CoInitializeEx(0, CoInitApartmentThreaded);
         bool shouldUninit = coInitHr is 0 or 1;
@@ -249,7 +257,7 @@ internal static unsafe partial class PackagedUnelevatedRelaunch
             }
 
             _ = CoAllowSetForegroundWindow(shellDispatch, 0);
-            return InvokeShellExecute(shellDispatch, appsFolderTarget, arguments, workingDirectory, log);
+            return InvokeShellExecute(shellDispatch, appsFolderTarget, arguments, workingDirectory, log, verb, beginDispatch);
         }
         catch (Exception ex)
         {
@@ -327,7 +335,9 @@ internal static unsafe partial class PackagedUnelevatedRelaunch
         string file,
         string arguments,
         string workingDirectory,
-        Action<string>? log)
+        Action<string>? log,
+        string? verb,
+        Func<bool> beginDispatch)
     {
         if (!TryGetDispId(shellDispatch, "ShellExecute", out int dispId, log))
         {
@@ -337,10 +347,10 @@ internal static unsafe partial class PackagedUnelevatedRelaunch
         nint bstrFile = SysAllocString(file);
         nint bstrArgs = SysAllocString(arguments);
         nint bstrDir = SysAllocString(workingDirectory);
-        nint bstrVerb = SysAllocString("open");
+        nint bstrVerb = verb is null ? 0 : SysAllocString(verb);
         try
         {
-            if (bstrFile == 0 || bstrArgs == 0 || bstrDir == 0 || bstrVerb == 0)
+            if (bstrFile == 0 || bstrArgs == 0 || bstrDir == 0 || (verb is not null && bstrVerb == 0))
             {
                 return false;
             }
@@ -348,7 +358,7 @@ internal static unsafe partial class PackagedUnelevatedRelaunch
             // IDispatch::Invoke expects positional arguments in reverse order.
             NativeVariant* args = stackalloc NativeVariant[5];
             args[0] = new NativeVariant { Vt = VtI4, Data1 = SwShowNormal };
-            args[1] = new NativeVariant { Vt = VtBstr, Data1 = bstrVerb };
+            args[1] = verb is null ? default : new NativeVariant { Vt = VtBstr, Data1 = bstrVerb };
             args[2] = new NativeVariant { Vt = VtBstr, Data1 = bstrDir };
             args[3] = new NativeVariant { Vt = VtBstr, Data1 = bstrArgs };
             args[4] = new NativeVariant { Vt = VtBstr, Data1 = bstrFile };
@@ -376,6 +386,7 @@ internal static unsafe partial class PackagedUnelevatedRelaunch
                     nint,
                     int>)vtable[6];
                 Guid iidNull = IidNull;
+                if (!beginDispatch()) return false;
                 int hr = invoke(
                     shellDispatch,
                     dispId,
@@ -388,7 +399,7 @@ internal static unsafe partial class PackagedUnelevatedRelaunch
                     0);
                 if (hr < 0)
                 {
-                    log?.Invoke($"[PackagedUnelevatedRelaunch] ShellExecute('{file}') failed hr=0x{hr:X8}");
+                    log?.Invoke($"[PackagedUnelevatedRelaunch] ShellExecute failed hr=0x{hr:X8}");
                     return false;
                 }
 

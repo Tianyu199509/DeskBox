@@ -391,6 +391,10 @@ public sealed partial class FileService
         bool isPackagedProcess = false,
         bool isRedirectionTrustEnforced = false)
     {
+        // A normal click must never pass the elevated caller's token to
+        // the local STA proxy, even for a .lnk or template (#1979).
+        if (isProcessElevated) return OpenItemDispatchMode.ShellDispatch;
+
         if (TemplateDocumentVerbPolicy.IsTemplateDocument(pathToOpen))
         {
             return OpenItemDispatchMode.LocalDefaultVerb;
@@ -409,7 +413,6 @@ public sealed partial class FileService
         }
 
         if (!isShellLinkShortcut &&
-            !isProcessElevated &&
             !isPackagedProcess &&
             !isRedirectionTrustEnforced &&
             ShortcutTargetProbe.Classify(pathToOpen) == ShortcutTargetKind.LocalFileSystem &&

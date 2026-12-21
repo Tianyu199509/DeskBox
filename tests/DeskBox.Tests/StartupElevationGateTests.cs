@@ -6,6 +6,28 @@ namespace DeskBox.Tests;
 public sealed class StartupElevationGateTests
 {
     [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, null, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, null, true)]
+    [InlineData(true, true, false)]
+    public void OrdinaryLaunchRequiresExplorerWhenLocalWouldElevate(
+        bool caller, bool? shell, bool expected) =>
+        Assert.Equal(expected, IsolatedShellLaunch.RequiresDesktop(caller, shell));
+
+    [Fact]
+    public void TokenElevationProbe_ReadsTheFixedSizeTokenOfThisProcess()
+    {
+        // CI can run without a desktop. Exercise the same fixed-size
+        // TOKEN_ELEVATION query on the current process in that case too.
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        Assert.Equal((bool?)ShellUnelevatedLaunch.IsCurrentProcessElevated(),
+            ShellUnelevatedLaunch.ReadProcessElevation(process.Handle, out int error));
+        Assert.Equal(0, error);
+    }
+
+    [Theory]
     [InlineData(false, false, true)]   // UAC on, Explorer standard: relaunch works
     [InlineData(false, true, false)]   // UAC on but Explorer elevated: parent handover would stay elevated
     [InlineData(true, false, false)]   // UAC off: no reliable standard-user context to promise

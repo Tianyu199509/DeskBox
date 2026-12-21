@@ -469,12 +469,9 @@ public static class DragDropPermissionService
     public static StartupElevationAssessment AssessStartupElevation()
     {
         ProcessTokenSnapshot currentToken = GetCurrentProcessTokenSnapshot();
-        // The Explorer probe now runs for every launch, not just elevated
-        // ones: the ShellAboveApp direction (Medium app under an elevated
-        // desktop) decides the tray-degraded notice and the lifeline
-        // exemption. A failed probe reads as unelevated, so the worst case
-        // is offering the one-click relaunch whose own fallback re-routes
-        // through ShellExecute when Explorer is genuinely unavailable.
+        // The snapshot also informs tray and drag diagnostics. Relaunch
+        // verifies the actual shell HWND again rather than trusting a
+        // same-session Explorer process observed during logon.
         ProcessTokenSnapshot explorerToken = GetExplorerTokenSnapshot();
         UacPolicySnapshot uacPolicy = GetUacPolicySnapshot();
         bool isUacDisabled = uacPolicy.EnableLua == 0;
@@ -866,8 +863,12 @@ public static class DragDropPermissionService
     /// new instance's command line (or via the short-lived fallback marker when
     /// <c>shell:AppsFolder\&lt;AUMID&gt;</c> is used on Store builds).
     /// </summary>
-    public static bool TryRelaunchAsExplorerUser(string additionalArguments = "")
+    public static bool TryRelaunchAsExplorerUser(string additionalArguments = "") =>
+        TryRelaunchAsExplorerUser(additionalArguments, waitForShell: false);
+
+    internal static bool TryRelaunchAsExplorerUser(string additionalArguments, bool waitForShell)
     {
+        bool standardDesktop = ShellUnelevatedLaunch.CanRelaunchThroughDesktop(waitForShell, App.Log);
         if (AppDistributionService.Current.IsMicrosoftStore &&
             AppDistributionService.Current.TryGetPackagedAppUserModelId() is { Length: > 0 } aumid)
         {
@@ -875,7 +876,7 @@ public static class DragDropPermissionService
             // when Explorer is unelevated: launching the alias preserves package
             // identity AND passes command-line arguments cleanly, whereas
             // shell:AppsFolder\<AUMID> activation drops CLI arguments.
-            if (ShellUnelevatedLaunch.IsShellWindowElevated() == false)
+            if (standardDesktop)
             {
                 foreach (string aliasCandidate in GetPackagedExecutionAliasCandidates(aumid))
                 {
@@ -908,13 +909,14 @@ public static class DragDropPermissionService
         string exePath = GetCurrentExePath();
         if (!File.Exists(exePath))
         {
+            App.Log("[Elevation] Relaunch skipped: application path unavailable.");
             return false;
         }
 
         // Delegate ShellExecute to Explorer's hosted IShellDispatch2 object
         // whenever Explorer runs unelevated so the relaunched process runs
         // at Explorer's Medium integrity without PPID spoofing.
-        if (ShellUnelevatedLaunch.IsShellWindowElevated() == false &&
+        if (standardDesktop &&
             PackagedUnelevatedRelaunch.TryShellExecuteViaExplorer(
                 exePath,
                 additionalArguments,

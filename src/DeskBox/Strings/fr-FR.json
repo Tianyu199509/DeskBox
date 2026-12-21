@@ -1578,6 +1578,7 @@
   "Tray.UpdateAvailableWithVersion": "Mise à jour {0} disponible",
   "Tray.UpdateAvailableTitle": "Mise à jour de DeskBox disponible",
   "Tray.UpdateAvailableMessage": "La version {0} est disponible.",
+  "Tray.StartupElevationMismatch.Message": "DeskBox n’a pas pu démarrer avec les droits standard. Le glisser-déposer peut être limité. Quittez puis rouvrez DeskBox depuis le menu Démarrer. Si le problème persiste, choisissez le démarrage compatible dans Général.",
   "Tray.FullyElevatedNotice.Title": "Le bureau s’exécute avec des privilèges d’administrateur",
   "Tray.FullyElevatedNotice.Message": "Le tri, le glisser entre widgets et vers le Bureau/l’Explorateur fonctionnent directement ; vers une application tierce, les fichiers sont copiés pour Ctrl+V. Cliquez pour les détails.",
   "Tray.UpdateOpenSettings": "Aller à la mise à jour",
