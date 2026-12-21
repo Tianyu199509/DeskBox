@@ -66,11 +66,22 @@ begin
   LogDeskBoxImageOwners(Path);
 end;
 
+#ifdef DeskBoxHasShellExtension
+#include "DeskBox.ShellExtensionGuard.iss"
+#endif
+
 // Restart Manager and dependency setup may give a client time to reconnect.
-// Hold the write handle only until Inno starts replacing the first file.
+// Hold the write handle through extension staging until Inno replaces DeskBox.exe.
 <event('CurStepChanged')>
 procedure GuardDeskBoxReplacement(CurStep: TSetupStep);
 begin
+#ifdef DeskBoxHasShellExtension
+  if CurStep = ssPostInstall then
+  begin
+    ShellInstallCommitted := True;
+    CleanupRetiredShellExtensions(WizardDirValue);
+  end;
+#endif
   if CurStep <> ssInstall then
     Exit;
   InstallingDeskBoxImage := True;
@@ -81,16 +92,27 @@ begin
     if MsgBox(ExpandConstant('{cm:UpdateImageBusy}'), mbError, MB_RETRYCANCEL) <> IDRETRY then
       Abort;
   end;
+#ifdef DeskBoxHasShellExtension
+  while not PrepareShellExtension do
+  begin
+    Log('DeskBox shell extension unavailable before main image replacement.');
+    if WizardSilent then Abort;
+    if MsgBox(ExpandConstant('{cm:UpdateShellBusy}'), mbError, MB_RETRYCANCEL) <> IDRETRY then Abort;
+  end;
+#endif
 end;
 
 <event('DeinitializeSetup')>
 procedure ReleasePendingDeskBoxImage;
 begin
   ReleaseDeskBoxImage;
+#ifdef DeskBoxHasShellExtension
+  RestorePreviousShellExtension;
+#endif
 end;
 
 // Inno treats BeforeInstall exceptions as nonfatal. Fail destination expansion
-// instead if the main executable was skipped, before copying any other payload.
+// if the main executable was skipped, before copying the remaining payload.
 function VerifiedDeskBoxDir(Param: string): string;
 begin
   Result := ExpandConstant('{app}');

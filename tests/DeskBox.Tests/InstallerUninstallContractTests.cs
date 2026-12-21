@@ -378,7 +378,7 @@ public sealed class InstallerUninstallContractTests
         const string nativeSource =
             "Source: \"{#MyAppReleaseDir}\\deskbox_native.dll\"; DestDir: \"{app}\"; Flags: ignoreversion";
         const string nativeExclusions =
-            "Excludes: \"DeskBox.exe,DeskBox.Updater.*,DeskBox.ThumbnailProxy.exe,deskbox_native.dll,*.pdb,.mimosa\\*,*\\.mimosa\\*\"";
+            "Excludes: \"DeskBox.exe,DeskBox.Updater.*,DeskBox.ThumbnailProxy.exe,deskbox_native.dll,deskbox_shell_ext.dll,*.pdb,.mimosa\\*,*\\.mimosa\\*\"";
 
         Assert.Contains("-p:DeskBoxRustNative=true", retailPublish, StringComparison.Ordinal);
         Assert.Contains(nativeExclusions, x64, StringComparison.Ordinal);
@@ -754,6 +754,7 @@ public sealed class InstallerUninstallContractTests
         foreach (string lang in InstallerLanguages)
         {
             Assert.Contains(lang + ".UpdateManualRepair=", messages, StringComparison.Ordinal);
+            Assert.Contains(lang + ".UpdateShellBusy=", messages, StringComparison.Ordinal);
             Assert.Contains("MCP", Assert.Single(messages.Split('\n').Where(value =>
                 value.StartsWith(lang + ".UpdateImageBusy=", StringComparison.Ordinal))));
             string line = Assert.Single(messages.Split('\n').Where(value =>
@@ -771,6 +772,119 @@ public sealed class InstallerUninstallContractTests
         Assert.Contains("not IsX64Compatible", install);
         Assert.True(install.IndexOf("not IsX64Compatible", StringComparison.Ordinal) <
                     install.IndexOf("if IsDeskBoxUpdateRun then", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ShellExtension_IsStagedOnceBeforeTheMainImageForBothArchitectures()
+    {
+        foreach (string name in new[] { "DeskBox.iss", "DeskBox.arm64.iss" })
+        {
+            string source = ReadRepositoryFile($"installer/{name}");
+            Assert.Contains("#include \"DeskBox.CoreImages.iss\"", source, StringComparison.Ordinal);
+            string filter = Assert.Single(source.Split('\n').Where(l => l.StartsWith("CloseApplicationsFilter=")));
+            Assert.DoesNotContain("deskbox_shell_ext.dll", filter, StringComparison.OrdinalIgnoreCase);
+            string[] wildcards = source.Split('\n').Where(l => l.StartsWith("Source: \"{#MyAppReleaseDir}\\*\"")).ToArray();
+            Assert.Equal(2, wildcards.Length);
+            Assert.All(wildcards, l => Assert.Contains(",deskbox_shell_ext.dll,", l, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    [Fact]
+    public void DirectInstaller_ShellExtension_MappedUpgradeBusyRollbackAndRepair()
+    {
+        string? compiler = TryFindInnoSetupCompiler();
+        if (compiler is null)
+        {
+            Assert.False(Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true" &&
+                         Environment.GetEnvironmentVariable("RUNNER_ARCH") == "X64",
+                "The Windows CI job needs Inno Setup to run the shell extension upgrade probe.");
+            return;
+        }
+
+        string root = Directory.CreateTempSubdirectory("DeskBox-ShellGuard-").FullName;
+        try
+        {
+            string installer = Path.Combine(FindRepositoryRoot(), "installer");
+            string payload = Directory.CreateDirectory(Path.Combine(root, "payload")).FullName;
+            string target = Directory.CreateDirectory(Path.Combine(root, "target")).FullName;
+            string image = Path.Combine(target, "DeskBox.exe");
+            const string dll = "deskbox_shell_ext.dll";
+            string extension = Path.Combine(target, dll);
+            string stop = Path.Combine(root, "abort-before-copy");
+            string canary = Path.Combine(target, ".deskbox-shell-" + new string('0', 64) + "-0.retired");
+            File.WriteAllText(canary, "not a retired extension");
+            File.WriteAllText(image, "old app");
+            File.WriteAllText(extension, "old DLL");
+            File.WriteAllText(Path.Combine(payload, "DeskBox.exe"), "new app");
+            File.WriteAllText(Path.Combine(payload, dll), "new DLL");
+
+            string script = Path.Combine(root, "probe.iss");
+            File.WriteAllText(script, $$"""
+                #define MyAppReleaseDir "{{payload}}"
+                #define MyAppExeName "DeskBox.exe"
+                #define DeskBoxInstallerPeMachineHex "$8664"
+                [Setup]
+                AppName=DeskBoxShellGuardProbe
+                AppVersion=1
+                DefaultDirName={{target}}
+                UsePreviousAppDir=no
+                Uninstallable=no
+                PrivilegesRequired=lowest
+                CloseApplications=no
+                OutputDir={{root}}
+                OutputBaseFilename=probe
+                [CustomMessages]
+                UpdateImageBusy=Image busy
+                UpdateShellBusy=Extension busy
+                #include "{{installer}}\DeskBox.CoreImages.iss"
+                #include "{{installer}}\DeskBox.Installation.iss"
+                #include "{{installer}}\DeskBox.ImageGuard.iss"
+                [Code]
+                procedure CurStepChanged(CurStep: TSetupStep);
+                begin
+                  if (CurStep = ssInstall) and FileExists('{{stop}}') then Abort;
+                end;
+                """, System.Text.Encoding.UTF8);
+            RunProcessOrThrow(compiler, ["/Q", script]);
+            string exe = Path.Combine(root, "probe.exe");
+            string[] args = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"];
+
+            // An exclusive lock prevents even a rename. No other image may change.
+            using (File.Open(extension, FileMode.Open, FileAccess.Read, FileShare.Read))
+                Assert.NotEqual(0, RunProcess(exe, args).ExitCode);
+            Assert.Equal("old app", File.ReadAllText(image));
+            Assert.Equal("old DLL", File.ReadAllText(extension));
+
+            File.WriteAllText(stop, "");
+            string log = Path.Combine(root, "rollback.log");
+            Assert.NotEqual(0, RunProcess(exe, [.. args, $"/LOG={log}"]).ExitCode);
+            Assert.Contains("Restored previous DeskBox shell extension.", File.ReadAllText(log), StringComparison.Ordinal);
+            Assert.Equal("old DLL", File.ReadAllText(extension));
+            Assert.Equal("old app", File.ReadAllText(image));
+            File.Delete(stop);
+
+            // Keep an actual view of the old bytes while the installer promotes the new DLL.
+            using (var stream = File.Open(extension, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+            using (var map = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateFromFile(stream, null, 0,
+                       System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read, HandleInheritability.None, false))
+            using (var view = map.CreateViewAccessor(0, 0, System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read))
+            {
+                RunProcessOrThrow(exe, args);
+                Assert.Equal((byte)'o', view.ReadByte(0));
+                Assert.Equal("new DLL", File.ReadAllText(extension));
+                Assert.Equal("new app", File.ReadAllText(image));
+            }
+            // Repair should reuse a matching file even under a non-delete-sharing handle.
+            using (File.Open(extension, FileMode.Open, FileAccess.Read, FileShare.Read))
+                RunProcessOrThrow(exe, args);
+            Assert.Equal("new DLL", File.ReadAllText(extension));
+            Assert.Equal("not a retired extension", File.ReadAllText(canary));
+            Assert.Equal(canary, Assert.Single(Directory.GetFiles(target, "*.retired")));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     [Fact]

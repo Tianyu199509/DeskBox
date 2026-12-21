@@ -82,7 +82,9 @@ UsePreviousPrivileges=yes
 CloseApplications=force
 ; The short-lived thumbnail proxy batches can outlive a killed host when a
 ; shell handler hangs, so Restart Manager must cover it as well.
-CloseApplicationsFilter={#MyAppExeName},DeskBox.Settings.exe,DeskBox.ThumbnailProxy.exe,DeskBox.UIAccess.exe,deskbox_shell_ext.dll
+; Do not ask Restart Manager to terminate Explorer's COM surrogate.
+; DeskBox.CoreImages.iss handles mapped menu extensions separately.
+CloseApplicationsFilter={#MyAppExeName},DeskBox.Settings.exe,DeskBox.ThumbnailProxy.exe,DeskBox.UIAccess.exe
 RestartApplications=no
 SetupLogging=yes
 UninstallLogging=yes
@@ -302,18 +304,18 @@ Type: files; Name: "{app}\DeskBox.Settings.deps.json"
 Type: files; Name: "{app}\DeskBox.Settings.runtimeconfig.json"
 
 [Files]
-Source: "{#MyAppReleaseDir}\DeskBox.exe"; DestDir: "{app}"; Flags: ignoreversion; BeforeInstall: ReleaseDeskBoxImage
+#include "DeskBox.CoreImages.iss"
 #if DeskBoxBundledRuntime
 Source: "DeskBox.LegacyBundledRuntimeFiles.txt"; Flags: dontcopy
 Source: "{#MyAppReleaseDir}\DeskBox.InstallManifest.txt"; DestDir: "{tmp}"; DestName: "DeskBox.InstallManifest.current.txt"; Flags: ignoreversion deleteafterinstall
-Source: "{#MyAppReleaseDir}\*"; DestDir: "{code:VerifiedDeskBoxDir}"; Excludes: "DeskBox.exe,DeskBox.Updater.*,DeskBox.ThumbnailProxy.exe,deskbox_native.dll,*.pdb,DeskBox.InstallManifest.txt,.mimosa\*,*\.mimosa\*"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#MyAppReleaseDir}\*"; DestDir: "{code:VerifiedDeskBoxDir}"; Excludes: "DeskBox.exe,DeskBox.Updater.*,DeskBox.ThumbnailProxy.exe,deskbox_native.dll,deskbox_shell_ext.dll,*.pdb,DeskBox.InstallManifest.txt,.mimosa\*,*\.mimosa\*"; Flags: ignoreversion recursesubdirs createallsubdirs
 #if DeskBoxNativeAot
 Source: "{#MyAppReleaseDir}\deskbox_native.dll"; DestDir: "{app}"; Flags: ignoreversion
 #endif
 Source: "{#MyAppReleaseDir}\DeskBox.Updater.*"; DestDir: "{app}"; Excludes: "*.pdb"; Flags: ignoreversion
 Source: "{#MyAppReleaseDir}\DeskBox.InstallManifest.txt"; DestDir: "{app}"; Flags: ignoreversion; BeforeInstall: CleanupDeskBoxInstall
 #else
-Source: "{#MyAppReleaseDir}\*"; DestDir: "{code:VerifiedDeskBoxDir}"; Excludes: "DeskBox.exe,DeskBox.Updater.*,DeskBox.ThumbnailProxy.exe,deskbox_native.dll,*.pdb,.mimosa\*,*\.mimosa\*"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#MyAppReleaseDir}\*"; DestDir: "{code:VerifiedDeskBoxDir}"; Excludes: "DeskBox.exe,DeskBox.Updater.*,DeskBox.ThumbnailProxy.exe,deskbox_native.dll,deskbox_shell_ext.dll,*.pdb,.mimosa\*,*\.mimosa\*"; Flags: ignoreversion recursesubdirs createallsubdirs
 #if DeskBoxNativeAot
 Source: "{#MyAppReleaseDir}\deskbox_native.dll"; DestDir: "{app}"; Flags: ignoreversion
 #endif
