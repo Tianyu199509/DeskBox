@@ -1578,7 +1578,7 @@
   "Tray.UpdateAvailableWithVersion": "發現新版本 {0}",
   "Tray.UpdateAvailableTitle": "DeskBox 有新版本",
   "Tray.UpdateAvailableMessage": "新版本 {0} 已可用。",
-  "Tray.StartupElevationMismatch.Message": "DeskBox 未能以一般權限啟動，拖放功能可能受限。請結束後從開始功能表重新開啟。若持續發生，請在「一般」中改用相容啟動。",
+  "Tray.StartupElevationMismatch.Message": "DeskBox 未能以一般權限啟動，拖放功能可能受限。請結束後從開始功能表重新開啟，或點選通知查看拖放診斷。",
   "Tray.FullyElevatedNotice.Title": "桌面以系統管理員權限執行",
   "Tray.FullyElevatedNotice.Message": "格子內排序、跨格與拖到桌面/檔案總管均可直接使用；拖到第三方視窗時會自動複製以便 Ctrl+V 貼上。點擊查看詳情。",
   "Tray.UpdateOpenSettings": "前往更新",

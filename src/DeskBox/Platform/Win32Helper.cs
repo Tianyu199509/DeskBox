@@ -3909,7 +3909,7 @@ public static partial class Win32Helper
                 return outcome;
             }
 
-            App.Log($"[OpenFile] backend={backend} path='{path}'");
+            App.Log($"[OpenFile] requestedBackend={backend} path='{path}'");
             return ShellLaunchOutcome.Launched;
         }
         catch (Exception ex)

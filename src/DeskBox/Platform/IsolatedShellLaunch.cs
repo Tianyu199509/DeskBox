@@ -106,8 +106,8 @@ internal static class IsolatedShellLaunch
     {
         // A null result lets the caller invoke its STA-local COM handler.
         // There is no safe way to marshal that selection as a default verb.
-        if (RequiresDesktop()) return false;
-        if (string.IsNullOrEmpty(name)) return null;
+        if (string.IsNullOrEmpty(name))
+            return RequiresDesktop() ? false : null;
         return TryDispatch(Operation.InvokeHandler, 0, path, name, Path.GetExtension(path), null, out int error)
             ? Classify(error).Handled() : null;
     }

@@ -489,10 +489,10 @@ public static class DragDropPermissionService
     }
 
     /// <summary>
-    /// Stricter than Diagnose's NeedsRelaunch: the Explorer-parent relaunch
+    /// Stricter than Diagnose's NeedsRelaunch: the Explorer-hosted relaunch
     /// only produces an unelevated instance when Explorer itself runs
     /// unelevated (with UAC on). With UAC off — or an elevated Explorer —
-    /// the parent-process handover would spawn another elevated instance,
+    /// a shell handover would spawn another elevated instance,
     /// so the notice must explain instead of offering a restart.
     /// </summary>
     public static bool ComputeCanRelaunchUnelevated(bool isUacDisabled, bool isExplorerElevated)

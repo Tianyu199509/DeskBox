@@ -1578,7 +1578,7 @@
   "Tray.UpdateAvailableWithVersion": "আপডেট {0} উপলব্ধ",
   "Tray.UpdateAvailableTitle": "DeskBox আপডেট উপলব্ধ",
   "Tray.UpdateAvailableMessage": "সংস্করণ {0} উপলব্ধ।",
-  "Tray.StartupElevationMismatch.Message": "DeskBox সাধারণ অনুমতিতে চালু হতে পারেনি। টেনে আনা সীমিত হতে পারে। অ্যাপ বন্ধ করে স্টার্ট মেনু থেকে আবার খুলুন। সমস্যা চলতে থাকলে সাধারণ সেটিংসে সামঞ্জস্যপূর্ণ স্টার্টআপ বেছে নিন।",
+  "Tray.StartupElevationMismatch.Message": "DeskBox সাধারণ অনুমতিতে চালু হতে পারেনি। টেনে আনা সীমিত হতে পারে। অ্যাপ বন্ধ করে স্টার্ট মেনু থেকে আবার খুলুন।",
   "Tray.FullyElevatedNotice.Title": "ডেস্কটপ প্রশাসক সুবিধাসহ চলছে",
   "Tray.FullyElevatedNotice.Message": "উইজেটের ভেতর সাজানো, উইজেটের মধ্যে এবং ডেস্কটপ/এক্সপ্লোরারে ড্র্যাগ সরাসরি কাজ করে; তৃতীয় পক্ষের অ্যাপে ছাড়লে Ctrl+V-এর জন্য কপি হয়। বিস্তারিত দেখতে ক্লিক করুন।",
   "Tray.UpdateOpenSettings": "আপডেটে যান",

@@ -21,7 +21,11 @@ internal static class FileOpenWithMenuBuilder
         IReadOnlyList<CachedOpenWithAppDescriptor> apps;
         try
         {
-            apps = ShellOpenWithHelper.GetRecommendedAppDescriptors(item.Path);
+            // A specific handler would execute in a local STA or its
+            // asInvoker proxy. Keep the shell picker available instead.
+            apps = IsolatedShellLaunch.RequiresDesktop()
+                ? []
+                : ShellOpenWithHelper.GetRecommendedAppDescriptors(item.Path);
         }
         catch
         {

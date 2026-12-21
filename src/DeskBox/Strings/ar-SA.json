@@ -1578,7 +1578,7 @@
   "Tray.UpdateAvailableWithVersion": "التحديث {0} متاح",
   "Tray.UpdateAvailableTitle": "يتوفر تحديث DeskBox",
   "Tray.UpdateAvailableMessage": "الإصدار {0} متاح.",
-  "Tray.StartupElevationMismatch.Message": "تعذّر تشغيل DeskBox بالأذونات العادية. قد يتعذر السحب والإفلات. أغلق التطبيق وافتحه من قائمة ابدأ. إذا تكرر ذلك، اختر بدء التشغيل المتوافق في الإعدادات العامة.",
+  "Tray.StartupElevationMismatch.Message": "تعذّر تشغيل DeskBox بالأذونات العادية. قد يتعذر السحب والإفلات. أغلق التطبيق وافتحه من قائمة ابدأ.",
   "Tray.FullyElevatedNotice.Title": "سطح المكتب يعمل بامتيازات المسؤول",
   "Tray.FullyElevatedNotice.Message": "تعمل إعادة الترتيب والسحب بين الأدوات وإلى سطح المكتب ومستكشف الملفات مباشرةً؛ وعند الإفلات على تطبيق خارجي تُنسخ الملفات للصق عبر Ctrl+V. انقر للتفاصيل.",
   "Tray.UpdateOpenSettings": "الانتقال إلى التحديث",
