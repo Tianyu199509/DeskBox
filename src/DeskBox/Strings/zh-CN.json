@@ -1578,6 +1578,7 @@
   "Tray.UpdateAvailableWithVersion": "发现新版本 {0}",
   "Tray.UpdateAvailableTitle": "DeskBox 有新版本",
   "Tray.UpdateAvailableMessage": "新版本 {0} 已可用。",
+  "Tray.StartupElevationMismatch.Message": "DeskBox 未能以普通权限启动，拖放可能受限。请退出后从开始菜单重新打开，或点击此通知查看拖放诊断。",
   "Tray.FullyElevatedNotice.Title": "桌面以管理员权限运行",
   "Tray.FullyElevatedNotice.Message": "格子内排序、跨格与拖到桌面/资源管理器均可直接使用；拖到第三方窗口时会自动复制以便 Ctrl+V 粘贴。点击查看详情。",
   "Tray.UpdateOpenSettings": "去更新",

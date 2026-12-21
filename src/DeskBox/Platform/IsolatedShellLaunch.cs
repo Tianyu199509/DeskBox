@@ -70,6 +70,19 @@ internal static class IsolatedShellLaunch
         return Classify(Win32Error(result.ExecuteHResult));
     }
 
+    // An asInvoker helper inherits our token. Only a positively identified
+    // elevated desktop can safely share that token for an ordinary open.
+    internal static bool RequiresDesktop(bool elevated, bool? explorerElevated) =>
+        elevated && explorerElevated != true;
+
+    internal static bool RequiresDesktop()
+    {
+        // The process token is stable. Explorer can restart at another
+        // level, so consult its live token only for elevated callers.
+        bool elevated = DragDropPermissionService.IsCurrentProcessElevatedCached();
+        return elevated && RequiresDesktop(elevated, ShellUnelevatedLaunch.IsShellWindowElevated());
+    }
+
     internal static bool Execute(ref ElevatedLaunchNativeMethods.ShellExecuteInfo info, out int error)
     {
         // runas and callers requiring a process handle belong to Windows/UAC.
@@ -89,9 +102,15 @@ internal static class IsolatedShellLaunch
         TryDispatch(Operation.ChooseApp, owner, path, null, null, null, out int error)
             ? Classify(error).Handled() : null;
 
-    internal static bool? InvokeHandler(string path, string name) =>
-        !string.IsNullOrEmpty(name) && TryDispatch(Operation.InvokeHandler, 0, path, name,
-            Path.GetExtension(path), null, out int error) ? Classify(error).Handled() : null;
+    internal static bool? InvokeHandler(string path, string name)
+    {
+        // A null result lets the caller invoke its STA-local COM handler.
+        // There is no safe way to marshal that selection as a default verb.
+        if (string.IsNullOrEmpty(name))
+            return RequiresDesktop() ? false : null;
+        return TryDispatch(Operation.InvokeHandler, 0, path, name, Path.GetExtension(path), null, out int error)
+            ? Classify(error).Handled() : null;
+    }
 
     private static bool TryDispatch(Operation operation, nint owner, string file, string? verb,
         string? parameters, string? directory, out int error, bool useHost = true)
@@ -103,6 +122,22 @@ internal static class IsolatedShellLaunch
         }
 
         error = 0;
+        bool explicitAdmin = operation == Operation.Execute &&
+            string.Equals(verb, "runas", StringComparison.OrdinalIgnoreCase);
+        if (!explicitAdmin && RequiresDesktop())
+        {
+            // The ordinary open path normally reached Explorer already.
+            // Parameterized drops and direct local callers still arrive here.
+            // Never fall through to the local proxy, ShellExecuteEx or a local
+            // association handler, including on failure or uncertain dispatch.
+            bool opened = operation != Operation.InvokeHandler &&
+                PackagedUnelevatedRelaunch.TryShellExecuteViaExplorer(
+                    file, parameters, directory, App.Log,
+                    operation == Operation.ChooseApp ? "openas" : verb);
+            App.Log($"[ShellLaunch] Desktop-only operation={operation} accepted={opened}");
+            error = opened ? 0 : 5; // terminal: local fallback is denied
+            return true;
+        }
         if (!useHost) return false;
         string host = Path.Combine(AppContext.BaseDirectory, ShellThumbnailProxy.ExecutableName);
         if (!File.Exists(host))

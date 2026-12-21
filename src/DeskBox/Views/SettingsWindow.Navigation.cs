@@ -1811,6 +1811,11 @@ public sealed partial class SettingsWindow
             case "CloudBackupSettings":
                 OpenMaintenanceSubPage(MaintenanceSubPageKind.CloudBackup, animate: false);
                 break;
+            case "CompatibilityDiagnosticsSettings":
+                // About may already be selected when a startup warning is clicked.
+                OpenAboutDiagnosticsSubPage(animate: false);
+                ViewModel.RefreshDragDropPermissionDiagnostic();
+                break;
             case "About":
                 CloseAboutDiagnosticsSubPage(animate: false);
                 break;

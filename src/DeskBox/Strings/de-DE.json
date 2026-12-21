@@ -1578,6 +1578,7 @@
   "Tray.UpdateAvailableWithVersion": "Update {0} verfügbar",
   "Tray.UpdateAvailableTitle": "DeskBox-Update verfügbar",
   "Tray.UpdateAvailableMessage": "Version {0} ist verfügbar.",
+  "Tray.StartupElevationMismatch.Message": "DeskBox konnte nicht mit Standardrechten starten. Ziehen und Ablegen kann eingeschränkt sein. Beenden Sie DeskBox und öffnen Sie es über das Startmenü erneut.",
   "Tray.FullyElevatedNotice.Title": "Desktop läuft mit Administratorrechten",
   "Tray.FullyElevatedNotice.Message": "Sortieren, Ziehen zwischen Widgets sowie auf Desktop/Explorer funktionieren direkt; bei Drittanbieter-Apps wird für Strg+V kopiert. Für Details klicken.",
   "Tray.UpdateOpenSettings": "Zum Update gehen",

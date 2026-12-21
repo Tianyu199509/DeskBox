@@ -8,7 +8,7 @@ namespace DeskBox.Services;
 /// <summary>How <see cref="FileService.OpenItemAsync"/> dispatches an item.</summary>
 internal enum OpenItemDispatchMode
 {
-    /// <summary>The explorer-first explicit-"open" pipeline plain items use.</summary>
+    /// <summary>The Explorer-hosted default action, with a privilege-checked fallback.</summary>
     ShellDispatch,
 
     /// <summary>
@@ -366,7 +366,8 @@ public sealed partial class FileService
 
     /// <summary>
     /// Chooses how an item is dispatched. Two classes must use the Shell's
-    /// default verb — the desktop double-click dispatch, launched locally:
+    /// default verb. Only take the local fast path for ordinary callers;
+    /// elevated callers use Explorer with the verb omitted:
     ///
     /// - Template documents (feedback 366 / confirmed 81): their Shell class's
     ///   default verb is "New", which creates a copy of the template. An
@@ -391,6 +392,10 @@ public sealed partial class FileService
         bool isPackagedProcess = false,
         bool isRedirectionTrustEnforced = false)
     {
+        // A normal click must never pass the elevated caller's token to
+        // the local STA proxy, even for a .lnk or template (#1979).
+        if (isProcessElevated) return OpenItemDispatchMode.ShellDispatch;
+
         if (TemplateDocumentVerbPolicy.IsTemplateDocument(pathToOpen))
         {
             return OpenItemDispatchMode.LocalDefaultVerb;
@@ -409,7 +414,6 @@ public sealed partial class FileService
         }
 
         if (!isShellLinkShortcut &&
-            !isProcessElevated &&
             !isPackagedProcess &&
             !isRedirectionTrustEnforced &&
             ShortcutTargetProbe.Classify(pathToOpen) == ShortcutTargetKind.LocalFileSystem &&

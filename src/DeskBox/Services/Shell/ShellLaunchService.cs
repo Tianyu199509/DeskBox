@@ -93,6 +93,10 @@ public static class ShellLaunchService
                 throw new DirectoryNotFoundException(directory);
 
             // The selected directory is never part of Terminal's command line.
+            if (IsolatedShellLaunch.RequiresDesktop())
+                return PackagedUnelevatedRelaunch.TryShellExecuteViaExplorer(
+                    TerminalPath, "-d .", directory, App.Log, verb: null);
+
             var info = new ProcessStartInfo(TerminalPath) { WorkingDirectory = directory, UseShellExecute = false };
             info.ArgumentList.Add("-d");
             info.ArgumentList.Add(".");

@@ -1578,6 +1578,7 @@
   "Tray.UpdateAvailableWithVersion": "{0} にアップデート可能",
   "Tray.UpdateAvailableTitle": "DeskBox のアップデートが利用可能",
   "Tray.UpdateAvailableMessage": "バージョン {0} が利用可能です。",
+  "Tray.StartupElevationMismatch.Message": "DeskBox を標準権限で起動できなかったため、ドラッグ＆ドロップが制限される場合があります。終了してスタートから開き直してください。",
   "Tray.FullyElevatedNotice.Title": "デスクトップが管理者権限で実行中",
   "Tray.FullyElevatedNotice.Message": "ウィジェット内・ウィジェット間・デスクトップ/エクスプローラーへのドラッグはそのまま使え、他社製アプリへは Ctrl+V 用に自動コピーされます。クリックして詳細を表示。",
   "Tray.UpdateOpenSettings": "アップデートに移動",

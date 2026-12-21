@@ -1578,6 +1578,7 @@
   "Tray.UpdateAvailableWithVersion": "अपडेट {0} उपलब्ध है",
   "Tray.UpdateAvailableTitle": "डेस्कबॉक्स अपडेट उपलब्ध है",
   "Tray.UpdateAvailableMessage": "संस्करण {0} उपलब्ध है।",
+  "Tray.StartupElevationMismatch.Message": "DeskBox सामान्य अनुमतियों के साथ शुरू नहीं हुआ। खींचकर छोड़ने में समस्या आ सकती है। ऐप बंद करके स्टार्ट मेनू से फिर खोलें।",
   "Tray.FullyElevatedNotice.Title": "डेस्कटॉप व्यवस्थापक विशेषाधिकारों के साथ चल रहा है",
   "Tray.FullyElevatedNotice.Message": "विजेट के भीतर क्रम बदलना, विजेट के बीच तथा डेस्कटॉप/एक्सप्लोरर पर ड्रैग सीधे काम करता है; तृतीय-पक्ष ऐप पर छोड़ने से Ctrl+V हेतु कॉपी हो जाता है। विवरण के लिए क्लिक करें।",
   "Tray.UpdateOpenSettings": "अपडेट पर जाएँ",

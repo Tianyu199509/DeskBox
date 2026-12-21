@@ -1578,6 +1578,7 @@
   "Tray.UpdateAvailableWithVersion": "Доступно обновление {0}",
   "Tray.UpdateAvailableTitle": "Доступно обновление DeskBox",
   "Tray.UpdateAvailableMessage": "Доступна версия {0}.",
+  "Tray.StartupElevationMismatch.Message": "Не удалось запустить DeskBox с обычными правами. Перетаскивание может не работать. Закройте приложение и откройте его через меню «Пуск».",
   "Tray.FullyElevatedNotice.Title": "Рабочий стол работает с правами администратора",
   "Tray.FullyElevatedNotice.Message": "Сортировка и перетаскивание между виджетами, на рабочий стол и в Проводник работают напрямую; для сторонних окон файлы копируются под Ctrl+V. Нажмите для подробностей.",
   "Tray.UpdateOpenSettings": "Перейти к обновлению",

@@ -478,7 +478,7 @@ public partial class App : Application
         // the single-instance kernel objects and eliminates the blocking notice
         // window for accidental interactive or autostart elevation. If relaunch
         // fails, execution falls through to normal startup and OnLaunched still
-        // surfaces ElevationNoticeWindow as the honest fallback.
+        // warns via a desktop notification at logon or a window on manual launch.
         _startupElevationAssessment = DragDropPermissionService.AssessStartupElevation();
         if (_startupElevationAssessment.IsCurrentProcessElevated)
         {
@@ -509,7 +509,8 @@ public partial class App : Application
                         Environment.ProcessId,
                         includeStartupFlagWhenMissing: _processStartupLaunchDetected,
                         packagedProtocolUri);
-                    if (DragDropPermissionService.TryRelaunchAsExplorerUser(relaunchArguments))
+                    if (DragDropPermissionService.TryRelaunchAsExplorerUser(
+                            relaunchArguments, waitForShell: _processStartupLaunchDetected))
                     {
                         Log(
                             $"[Elevation] Pre-mutex launch relaunched unelevated " +
@@ -520,7 +521,7 @@ public partial class App : Application
                         Environment.Exit(0);
                     }
 
-                    Log("[Elevation] Pre-mutex unelevated relaunch failed; continuing elevated");
+                    Log("[Elevation] Pre-mutex unelevated relaunch failed; ordinary launches require Explorer.");
                 }
                 else
                 {
@@ -5380,6 +5381,15 @@ public partial class App : Application
         {
             if (IsStartupMode)
             {
+                // Do not steal focus at logon. Recheck a shell that may have
+                // finished starting since the pre-mutex assessment.
+                if (ShellUnelevatedLaunch.IsShellWindowElevated() != true)
+                {
+                    bool shown = ShowSettingsNotification(
+                        "Startup.ElevationNotice.Title", "Tray.StartupElevationMismatch.Message",
+                        TrayBalloonIconKind.Warning, "CompatibilityDiagnosticsSettings");
+                    Log($"[Elevation] Startup privilege warning shown={shown}");
+                }
                 return;
             }
 

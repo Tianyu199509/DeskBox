@@ -434,7 +434,7 @@ public sealed partial class DirectStartupService : IStartupService
         if (path is null) return null;
         Inspection view = Inspect(path);
         Log($"Startup migration inspection: task={view.TaskTarget} taskEnabled={view.Task?.Enabled} " +
-            $"lastTaskResult={view.Task?.LastResult:X8} lastTaskRunLocal={view.Task?.LastRunLocal:yyyy-MM-ddTHH:mm:ss} " +
+            $"runLevel={view.Task?.RunLevel} lastTaskResult={view.Task?.LastResult:X8} lastTaskRunLocal={view.Task?.LastRunLocal:yyyy-MM-ddTHH:mm:ss} " +
             $"legacy={view.LegacyTarget} run={view.RunTarget} shortcut={view.AnyShortcut} " +
             $"state={view.Status().State} readFailed={view.ReadFailed}");
         if (view.ReadFailed)

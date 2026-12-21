@@ -1578,6 +1578,7 @@
   "Tray.UpdateAvailableWithVersion": "Atualização {0} disponível",
   "Tray.UpdateAvailableTitle": "Atualização do DeskBox disponível",
   "Tray.UpdateAvailableMessage": "A versão {0} está disponível.",
+  "Tray.StartupElevationMismatch.Message": "O DeskBox não iniciou com permissões padrão. Arrastar e soltar pode falhar. Saia e abra o aplicativo pelo menu Iniciar.",
   "Tray.FullyElevatedNotice.Title": "A área de trabalho está sendo executada com privilégios de administrador",
   "Tray.FullyElevatedNotice.Message": "Reordenar e arrastar entre widgets, para a Área de Trabalho ou Explorador funciona diretamente; ao soltar em apps de terceiros, copia para Ctrl+V. Clique para detalhes.",
   "Tray.UpdateOpenSettings": "Ir para a atualização",
