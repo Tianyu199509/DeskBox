@@ -39,6 +39,13 @@ public sealed class FullyElevatedNoticeToastDeepLinkTests
         Assert.Contains("\"CompatibilityDiagnosticsSettings\"", toastCall, StringComparison.Ordinal);
         Assert.DoesNotContain("\"Maintenance\"", toastCall, StringComparison.Ordinal);
 
+        Assert.Contains("Tray.StartupElevationMismatch.Message", app, StringComparison.Ordinal);
+        int destination = navigation.IndexOf("case \"CompatibilityDiagnosticsSettings\":", StringComparison.Ordinal);
+        Assert.True(destination >= 0);
+        int end = navigation.IndexOf("break;", destination, StringComparison.Ordinal);
+        Assert.Contains("OpenAboutDiagnosticsSubPage(animate: false)", navigation[destination..end], StringComparison.Ordinal);
+        Assert.Contains("RefreshDragDropPermissionDiagnostic()", navigation[destination..end], StringComparison.Ordinal);
+
         // ...and that key must still resolve to About.
         Assert.Contains(
             "\"CompatibilityDiagnosticsSettings\" => \"About\",",
