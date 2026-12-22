@@ -211,8 +211,10 @@ public sealed class AdaptiveDisplayLayoutTests(ITestOutputHelper output)
         var large = Frame(Screen(1920, 1040));
         svc.Activate(s, large); svc.Activate(s, Frame(Screen(900, 1540, 1.25)));
         Assert.True(w.IsSizeLocked); Assert.True(w.Width <= 720);
+        Assert.Equal("DisplayLayout.LockReduced",svc.LayoutNoticeKey);
         Assert.Equal(1100, Entry(s, "a").Reference!.Width, 5);
         svc.Activate(s, large);
+        Assert.Null(svc.LayoutNoticeKey);
         Assert.Equal(1100, w.Width, 5);
     }
 

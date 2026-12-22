@@ -58,25 +58,108 @@ internal sealed partial class WidgetTopologyLayoutService
     {
         if (profile.Arrangements is not { Count: > 0 } frames || items.Count == 0) return null;
         string mode = AdaptiveMode(monitor);
+        double scale = NormalizeScale(monitor.DpiScale);
+        var (width, height) = EffectiveWorkArea(monitor);
         int best = 0;
+        double distance = double.PositiveInfinity;
         DisplayArrangement? chosen = null;
         foreach (var frame in frames)
         {
-            if (frame is null || !string.Equals(frame.Screen, monitor.StableId, StringComparison.OrdinalIgnoreCase) || frame.Members is not { Count: > 0 and <= 256 } ||
-                string.IsNullOrEmpty(frame.Mode)) continue;
+            if (frame is null || !string.Equals(frame.Screen, monitor.StableId, StringComparison.OrdinalIgnoreCase) ||
+                string.IsNullOrEmpty(frame.Mode) || frame.Members is not { Count: > 0 and <= 256 } ||
+                !ArrangementPlanner.Valid(frame, scale, checkPixels: false)) continue;
             int matches = items.Count(i => frame.Members.TryGetValue(i.Id, out var box) &&
                 box is not null && box.Capsule == i.Capsule);
             if (matches == 0) continue;
-            bool exact = frame.Mode == mode;
-            // A legacy exact edit or original reference on this mode outranks
-            // a newer edit on a different mode. Keep this decision frame-wide.
-            if (!exact && (items.Any(i => i.Tuned) ||
-                items.All(i => profile.Surfaces.GetValueOrDefault(i.Id)?.Reference?.DisplayMode == mode))) continue;
-            int score = (exact ? 1024 : 0) + matches;
-            if (score < best || !ArrangementPlanner.Valid(frame, NormalizeScale(monitor.DpiScale), checkPixels: false)) continue;
-            best = score;
+            if (frame.Mode == mode) return frame;
+            // Match the whole display in logical units. Creation order only
+            // breaks ties; a recent small-screen edit is not a new size limit.
+            double score = Distance(frame.Width, frame.Height);
+            if (matches < best || matches == best && score > distance) continue;
+            best = matches;
+            distance = score;
             chosen = frame;
         }
+        if (chosen is null || items.Any(i => i.Tuned) ||
+            items.All(i => profile.Surfaces.GetValueOrDefault(i.Id)?.Reference?.DisplayMode == mode)) return null;
+
+        // Before whole-screen history existed, an installation could have an
+        // authored large desktop but only one new (smaller) manual checkpoint.
+        // Reconstruct a complete original in memory. Never save the projection.
+        if (width > chosen.Width || height > chosen.Height)
+        {
+            var common = items.GroupBy(i => (i.FrameWidth, i.FrameHeight)).MaxBy(g => g.Count());
+            if (common is not null && common.Count() * 2 > items.Count)
+            {
+                var (w, h) = common.Key;
+                if ((w > chosen.Width || h > chosen.Height) && Distance(w, h) < distance &&
+                    OriginalArrangement(profile, monitor, items, chosen, w, h) is { } original)
+                    return original;
+            }
+        }
         return chosen;
+
+        double Distance(double w, double h) =>
+            Math.Abs(Math.Log(w / width)) + Math.Abs(Math.Log(h / height));
+    }
+
+    private static DisplayArrangement? OriginalArrangement(WidgetTopologyLayoutProfile profile,
+        WidgetTopologyMonitorProfile monitor, List<AdaptiveItem> items, DisplayArrangement recent,
+        double width, double height)
+    {
+        var members = new Dictionary<string, ArrangedSurface>(StringComparer.Ordinal);
+        string? mode = null;
+        foreach (var item in items)
+        {
+            if (!profile.Surfaces.TryGetValue(item.Id, out var layout)) return null;
+            if (item.FrameWidth != width || item.FrameHeight != height) continue;
+            string? key = layout.Reference?.DisplayMode;
+            if (key is not null && mode is not null && key != mode) return null;
+            mode ??= key;
+            var box = item.Source;
+            members[item.Id] = new(box.Left, box.Top, box.Right - box.Left, box.Bottom - box.Top,
+                item.Capsule, item.SnapEdges);
+        }
+
+        foreach (var item in items.Where(i => !members.ContainsKey(i.Id) && !i.Capsule))
+        {
+            var edits = profile.Surfaces[item.Id].FrameReferences;
+            if (edits is null) return null;
+            var entry = mode is null ? null : edits.GetValueOrDefault(mode);
+            entry ??= edits.GetValueOrDefault(WidgetFrameReferences.FrameKey(width, height));
+            if (entry is null && mode is null)
+            {
+                var compatible = edits.Values.Where(e => WidgetFrameReferences.IsUsable(e) &&
+                    WidgetFrameReferences.IsSameFrame(e, width, height)).Take(2).ToList();
+                if (compatible.Count == 1) entry = compatible[0];
+            }
+            if (entry is null || entry.CompactOnly || !WidgetFrameReferences.IsUsable(entry) ||
+                !WidgetFrameReferences.IsSameFrame(entry, width, height) || !IsCornerAnchor(entry.PositionAnchor)) return null;
+            var box = PlaceRect(entry, width, height);
+            members[item.Id] = new(box.Left, box.Top, entry.Width, entry.Height, false, entry.SnappedEdges ?? 0);
+        }
+        foreach (var item in items.Where(i => !members.ContainsKey(i.Id)))
+        {
+            // The only transferable information for a missing capsule is its
+            // attachment to an existing panel, never the old screen coordinates.
+            if (!item.Capsule || item.Pinned || !recent.Members.TryGetValue(item.Id, out var bar) ||
+                !bar.Capsule) return null;
+            ArrangedSurface? match = null;
+            foreach (var (id, panel) in members)
+            {
+                if (panel.Capsule || !recent.Members.TryGetValue(id, out var previous) || previous.Capsule ||
+                    Math.Abs(previous.X - bar.X) > 1) continue;
+                bool below = bar.Y >= previous.Y + previous.Height - .5;
+                double gap = below ? bar.Y - previous.Y - previous.Height : previous.Y - bar.Y - bar.Height;
+                if (gap is < -.5 or > 32) continue;
+                if (match is not null) return null;
+                match = bar with { X = panel.X, Y = below ? panel.Y + panel.Height + gap : panel.Y - gap - bar.Height };
+            }
+            if (match is null) return null;
+            members[item.Id] = match;
+        }
+        var original = new DisplayArrangement(monitor.StableId, mode ?? "original", width, height,
+            recent.Spacing, members);
+        return ArrangementPlanner.Valid(original, NormalizeScale(monitor.DpiScale)) ? original : null;
     }
 }

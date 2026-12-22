@@ -88,19 +88,21 @@ internal sealed partial class WidgetTopologyLayoutService
 public sealed partial class WidgetManager
 {
     private bool _pendingDisplayLayoutSave;
-    private bool _layoutLimitReported;
+    private string? _reportedLayoutNotice;
 
     private void ReportAdaptiveLayoutLimit()
     {
-        bool limited = _settingsService.Settings.WidgetLayout.AdaptiveDisplayLayout &&
-            _topologyLayoutService.HasLimitedSurfaces;
-        if (limited && !_layoutLimitReported)
+        string? key = _settingsService.Settings.WidgetLayout.AdaptiveDisplayLayout
+            ? _topologyLayoutService.LayoutNoticeKey : null;
+        if (key is not null && key != _reportedLayoutNotice)
         {
-            DesktopToastHudService.Shared.TryShow(new DesktopToastRequest(
-                "display-layout-limited", _localizationService.T("Settings.Displays.Adaptive.Limited"),
-                DesktopToastSeverity.Warning, DesktopToastPriority.ContextualGuide), _settingsService);
+            string message = _localizationService.T(key);
+            if (!string.IsNullOrWhiteSpace(message) && message != key)
+                DesktopToastHudService.Shared.TryShow(new DesktopToastRequest(
+                    "display-layout-limited", message,
+                    DesktopToastSeverity.Warning, DesktopToastPriority.ContextualGuide), _settingsService);
         }
-        _layoutLimitReported = limited;
+        _reportedLayoutNotice = key;
     }
 
     internal async Task ChangeAdaptiveLayoutAsync(string action, string display, string frame)

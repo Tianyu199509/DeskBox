@@ -21,10 +21,10 @@ public sealed class DisplayArrangementTests(ITestOutputHelper output)
             WorkAreaWidth = width, WorkAreaHeight = height, DpiScale = 1
         });
 
-    private static IEnumerable<(bool Edit, int W, int H, Dictionary<string, RectInt32> Rects)> Sequence()
+    private static IEnumerable<(bool Edit, int W, int H, Dictionary<string, RectInt32> Rects)> Sequence(string fixture = "sequence-1813.txt")
     {
         foreach (string row in File.ReadLines(TestPaths.FromRepository(
-            "tests/DeskBox.Tests/Fixtures/WorkspaceLayout/sequence-1813.txt")))
+            "tests/DeskBox.Tests/Fixtures/WorkspaceLayout/" + fixture)))
         {
             var cols = row.Split(' ');
             var rects = new Dictionary<string, RectInt32>();
@@ -253,5 +253,81 @@ public sealed class DisplayArrangementTests(ITestOutputHelper output)
             foreach (var (id, r) in home.Rects) Assert.Equal(r, current[id]);
         }
         Assert.Same(saved, Assert.Single(s.WidgetTopologyLayouts[s.ActiveWidgetTopologyKey!].Arrangements!));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RestoringWidthAfterTwoShortWindowsUsesTheOriginalHeightBudget(bool wholeDesktopSaved)
+    {
+        var data = Sequence("sequence-1902.txt").ToList();
+        var home = data[1];
+        var edit = data[0];
+        var s = Desktop(false);
+        var service = new WidgetTopologyLayoutService();
+        var normal = Frame(home.W,home.H);
+        var smaller = Frame(edit.W, edit.H);
+        Arrange(s,home.Rects);
+        service.Activate(s,normal);
+        var profile = s.WidgetTopologyLayouts[s.ActiveWidgetTopologyKey!];
+        if (wholeDesktopSaved)
+        {
+            service.CaptureSurface(s,s.Widgets.Single(w=>w.Id==Files),normal,10);
+        }
+        else
+        {
+            // Old installation. Six original surfaces on the big monitor,
+            // one separate group edit there, no explicit big-screen capsule position.
+            var group = profile.Surfaces["group-" + Files];
+            var key = WidgetTopologyLayoutService.AdaptiveMode(normal.Monitors[0]);
+            group.FrameReferences = new() { [key] = group.Reference!.Clone() };
+            group.Reference = new WidgetSurfaceLayoutReference { FrameWidth=1378,FrameHeight=826,
+                PositionAnchor=WidgetPositionAnchors.LeftTop, PositionMarginX=526,PositionMarginY=16,
+                Width=280,Height=400 };
+            profile.Surfaces[Capsule].Reference = new WidgetSurfaceLayoutReference { FrameWidth=1260,FrameHeight=796,
+                PositionAnchor=WidgetPositionAnchors.LeftTop, PositionMarginX=125,PositionMarginY=15,
+                Width=280,Height=400 };
+        }
+        service.Activate(s,smaller);
+        Arrange(s,edit.Rects);
+        service.CaptureSurface(s,s.Widgets.Single(w=>w.Id==Files),smaller,10);
+        service.CaptureSurface(s,s.Widgets.Single(w=>w.Id==Capsule),smaller);
+        var context = SettingsJsonContext.Default.AppSettings;
+        int notices=0, originalRestores=0;
+        foreach (var (isEdit,w,h,old) in data.Skip(1).Append(home))
+        {
+            if (w == 1920 && h == 891)
+            {
+                s=JsonSerializer.Deserialize(JsonSerializer.Serialize(s,context),context)!;
+                service=new WidgetTopologyLayoutService();
+            }
+            service.Activate(s,Frame(w,h));
+            var live=Windows(s,w,h);
+            Assert.Equal(8,live.Count);
+            Assert.True(WorkspaceLayout.Valid(live.Values.ToArray(),w,h));
+            if (service.HasLimitedSurfaces) notices++;
+            var clip=live["80F"];
+            int space=h-clip.Y-clip.Height;
+            output.WriteLine($"mode={w}x{h} bottom={space} warning={service.HasLimitedSurfaces} "+string.Join(" ",live.Select(t=>
+                $"{t.Key}:{t.Value.X},{t.Value.Y},{t.Value.Width},{t.Value.Height}")));
+            Assert.True(Linked(live[Files],live[Capsule]));
+            if (w == 1920 && h == 1040)
+            {
+                originalRestores++;
+                foreach(var (id,box) in home.Rects) Assert.Equal(box,live[id]);
+            }
+            if (w == 1578)
+                foreach(var (id,box) in edit.Rects) Assert.Equal(box,live[id]);
+            if (w == 1920 && h == 891)
+            {
+                Assert.Equal(218,h-old["80F"].Y-old["80F"].Height);
+                Assert.Equal(9,space);
+                Assert.Equal(9,h-live["242"].Y-live["242"].Height);
+                Assert.Equal(280,clip.Width);
+            }
+        }
+        Assert.Equal(3,originalRestores);
+        Assert.Equal(0,notices);
+        Assert.Equal(wholeDesktopSaved ? 2 : 1,s.WidgetTopologyLayouts[s.ActiveWidgetTopologyKey!].Arrangements!.Count);
     }
 }

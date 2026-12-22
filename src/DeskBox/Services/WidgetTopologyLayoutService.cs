@@ -1379,7 +1379,7 @@ internal sealed partial class WidgetTopologyLayoutService
             realized.Add((surfaceId, config, group, layout, isBorrowedFallback));
         }
 
-        HasLimitedSurfaces = false;
+        LayoutNoticeKey = null;
         if (settings.WidgetLayout.AdaptiveDisplayLayout)
             CoordinateDisplayLayouts(settings, realized, profile);
         else

@@ -149,7 +149,8 @@ internal sealed partial class WidgetTopologyLayoutService
         }
     }
 
-    internal bool HasLimitedSurfaces { get; private set; }
+    internal bool HasLimitedSurfaces => LayoutNoticeKey is not null;
+    internal string? LayoutNoticeKey { get; private set; }
 
     private void CoordinateDisplayLayouts(AppSettings settings,
         List<(string SurfaceId, WidgetConfig Config, WidgetGroupConfig? Group,
@@ -250,8 +251,11 @@ internal sealed partial class WidgetTopologyLayoutService
                     fit = AdaptiveDisplayPlan.Compute(inputs, width, height, scale, spacing, grow, out result);
                 }
                 DisplayLayoutTrace.Write($"stage=arrangement source={frame?.Mode ?? "legacy"} fit={fit} matched={frame?.Members.Count ?? 0} target={AdaptiveMode(monitor)}");
-                HasLimitedSurfaces |= fit is AdaptiveFit.Conflict or AdaptiveFit.Limited ||
-                    local.Any(i => i.Locked && (i.Preferred.Width > width || i.Preferred.Height > height));
+                if (!WorkspaceLayout.Valid(result, width, height))
+                    LayoutNoticeKey = "DisplayLayout.NoRoom";
+                else if (local.Where((item, i) => item.Locked && !item.Capsule &&
+                         (result[i].Width < item.Preferred.Width || result[i].Height < item.Preferred.Height)).Any())
+                    LayoutNoticeKey ??= "DisplayLayout.LockReduced";
                 if (fit is AdaptiveFit.Conflict or AdaptiveFit.Limited or AdaptiveFit.Reordered)
                     App.Log($"[DisplayTopology] Adaptive fit={fit} surfaces={result.Length} area={width}x{height}");
                 for (int i = 0; i < result.Length; i++)
@@ -278,7 +282,7 @@ internal sealed partial class WidgetTopologyLayoutService
                         Math.Min(preferred.Height, (int)Math.Round(96 * scale)));
                     if (locked || !AdaptiveDisplayPlan.TrySlot(smaller, occupied, width, height, 0, out var compact))
                     {
-                        HasLimitedSurfaces = true;
+                        LayoutNoticeKey = "DisplayLayout.NoRoom";
                         App.Log("[DisplayTopology] Borrowed surface does not fit available space");
                     }
                     else slot = compact;

@@ -54,8 +54,10 @@ internal static class AdaptiveDisplayPlan
 
         if (!x.Solve(result) || !y.Solve(result))
             return Pack(items, result, width, height, scale, snap);
-        if (items.Any(i => i.Preferred.Width > width || i.Preferred.Height > height))
+        if (items.Any(i => i.Locked && (i.Preferred.Width > width || i.Preferred.Height > height)))
             return AdaptiveFit.Limited;
+        if (items.Any(i => i.Preferred.Width > width || i.Preferred.Height > height))
+            return AdaptiveFit.Compressed;
         return repaired || x.Relaxed || y.Relaxed ? AdaptiveFit.Compressed : AdaptiveFit.Exact;
     }
 
