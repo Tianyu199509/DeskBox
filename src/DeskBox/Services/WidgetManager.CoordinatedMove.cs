@@ -154,7 +154,31 @@ public sealed partial class WidgetManager
             return false;
         }
 
+        if (hasMoved && _settingsService.Settings.WidgetLayout.AdaptiveDisplayLayout)
+        {
+            try
+            {
+                var screens = WidgetScreenCatalog.Capture();
+                var members = session.Entries.Select(e => e.Window.Config.Id).ToHashSet(StringComparer.Ordinal);
+                var reserved = CollectPlacementObstacles(screens, exclude: members);
+                var scene = new Display.WorkspaceLayout(session.WorkArea, reserved, 0, 1);
+                var adjusted = screens.Any(s => s.WorkArea.Equals(session.WorkArea))
+                    ? scene.SettleFormation(session.Entries.Select(e => e.StartBounds).ToArray(), session.LastAppliedDelta)
+                    : default;
+                if (!adjusted.Equals(session.LastAppliedDelta))
+                    UpdateCoordinatedMove(sourceWindowHandle, adjusted.X, adjusted.Y);
+            }
+            catch (Exception ex)
+            {
+                // A display may disappear between mouse-up and this final read.
+                // Participation cleanup must still run for every member.
+                hasMoved = false;
+                App.Log($"[CoordinatedMove] Interrupted before commit: {ex.GetType().Name}");
+                RequestDisplayTopologyRestoreAction?.Invoke("coordinated-move-interrupted");
+            }
+        }
         _coordinatedMoveSession = null;
+        bool completed = true;
         bool committedMove = hasMoved &&
             (session.LastAppliedDelta.X != 0 || session.LastAppliedDelta.Y != 0);
         foreach (CoordinatedMoveEntry entry in session.Entries)
@@ -167,6 +191,7 @@ public sealed partial class WidgetManager
             }
             catch (Exception ex)
             {
+                completed = false;
                 App.Log(
                     $"[CoordinatedMove] Complete failed hwnd=0x{entry.Window.WindowHandle.ToInt64():X}: " +
                     ex.Message);
@@ -179,6 +204,7 @@ public sealed partial class WidgetManager
                 session.Entries.Select(entry => entry.Window.Config),
                 notifySubscribers: false);
             RefreshCapsuleBarLayout();
+            if (completed) LearnCoordinatedMove(session);
         }
 
         App.Log(

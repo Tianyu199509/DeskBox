@@ -1216,6 +1216,31 @@ public abstract partial class WidgetWindowBase
         CommitPlacementToManager(expandedHostBounds, WidgetPlacementSource.Drag, forceExpanded: true);
     }
 
+    private bool TrySettleGesture(WidgetManager manager, bool compact, ref RectInt32 actual)
+    {
+        var minimum = compact ? new SizeInt32(actual.Width,actual.Height) :
+            GetPhysicalMinimumWindowSize(actual.X,actual.Y,actual.Width,actual.Height);
+        if (manager.ResolveGesture(Config, actual, compact, Config.IsSizeLocked, minimum, out var target))
+        {
+            if (BoundsEqual(target,actual)) return true;
+            MoveWindowWithoutPersisting(target);
+            actual = GetActualWindowBounds();
+            if (BoundsEqual(target,actual))
+            {
+                if (compact) _stableCompactBounds = actual;
+                return true;
+            }
+        }
+        // Never turn a rejected or failed move into the new reference.
+        var previous = GetTitleBarDragOriginBounds();
+        if (previous.Width > 0 && previous.Height > 0)
+        {
+            MoveWindowWithoutPersisting(previous);
+            if (compact) _stableCompactBounds = previous;
+        }
+        return false;
+    }
+
     private void CommitPlacementToManager(
         RectInt32 actual,
         WidgetPlacementSource source,
@@ -1228,6 +1253,9 @@ public abstract partial class WidgetWindowBase
             return;
         }
 
+        var initial = actual;
+        if (!forceExpanded && source == WidgetPlacementSource.Drag &&
+            !TrySettleGesture(manager, IsCompactBoundsStateActive, ref actual)) return;
         if (!forceExpanded && IsCompactBoundsStateActive)
         {
             CaptureCompactPlacement(actual, persist: false);
@@ -1240,7 +1268,8 @@ public abstract partial class WidgetWindowBase
             CollapseHostBoundsToContent(actual),
             actual,
             source,
-            snapEdges: source == WidgetPlacementSource.Drag ? app?.ResizeGuideOverlay.LastSpacingEdges : null);
+            snapEdges: source == WidgetPlacementSource.Drag ? app?.ResizeGuideOverlay.LastSpacingEdges : null,
+            plannedSize: initial.Width != actual.Width || initial.Height != actual.Height);
     }
 
     // ── Display change restoration ─────────────────────────────
@@ -1318,6 +1347,8 @@ public abstract partial class WidgetWindowBase
     public bool TryRestoreBoundsForDisplayTopology()
     {
         InvalidateStableCompactBounds();
+        if (SettingsService.Settings.WidgetShell.WidgetCapsuleArrangementMode != SettingsService.WidgetCapsuleArrangementBar)
+            _compactArrangementSizeOverride = null;
         bool restored = TryRestoreBoundsForCurrentTopology(
             allowHidden: true,
             updateConfig: false);

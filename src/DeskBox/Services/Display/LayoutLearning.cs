@@ -12,7 +12,13 @@ namespace DeskBox.Services.Display;
 internal sealed record LayoutExample(string Screen, string Unit, bool Compact, double X, double Y,
     double Width, double Height, bool Explicit = false)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? Formation { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? CreatedKind { get; init; }
+
     internal bool Valid => Screen is { Length: 24 } && Unit is { Length: 24 } &&
+        (Formation is null || Formation.Length is >= 2 and <= 64 && Formation.All(k => k is { Length: 24 })) &&
         X is >= 0 and <= 1 && Y is >= 0 and <= 1 && Width is > 0 and <= 1 && Height is > 0 and <= 1;
 }
 
@@ -110,7 +116,7 @@ internal sealed class LayoutLearning
     internal void Forget(string unit)
     {
         string hash = Key(unit);
-        if (State.Examples.RemoveAll(e => e.Unit == hash) != 0) Save();
+        if (State.Examples.RemoveAll(e => e.Unit == hash || e.Formation?.Contains(hash) == true) != 0) Save();
         _recent.Clear();
         _undo = null;
     }
@@ -118,7 +124,8 @@ internal sealed class LayoutLearning
     internal void Prune(IEnumerable<string> validIds)
     {
         var keep = validIds.Select(Key).ToHashSet(StringComparer.Ordinal);
-        if (State.Examples.RemoveAll(e => !keep.Contains(e.Unit)) > 0)
+        if (State.Examples.RemoveAll(e => e.Formation is { } members
+            ? members.Any(m => !keep.Contains(m)) : !keep.Contains(e.Unit)) > 0)
         {
             _undo = null;
             Save();
@@ -159,9 +166,50 @@ internal sealed class LayoutLearning
                 }
             }
         }
+        if (example.Formation is not null)
+        {
+            // A coordinated operation has a single vote, irrespective of the
+            // number of windows. Cap the extra membership metadata separately.
+            while (data.Examples.Count(e => e.Formation is not null) >= 16)
+                data.Examples.RemoveAt(data.Examples.FindIndex(e => e.Formation is not null));
+        }
         data.Examples.Add(example);
         if (data.Examples.Count > MaxExamples) data.Examples.RemoveAt(0);
         if (!explicitChange) Save();
+    }
+
+    internal void ObserveFormation(string screen, string mode, string[] units, RectInt32[] local, int w, int h)
+    {
+        if (units.Length is < 2 or > 64 || units.Length != local.Length || !WorkspaceLayout.Valid(local, w, h)) return;
+        var ids = units.Select(Key).Distinct().Order(StringComparer.Ordinal).ToArray();
+        if (ids.Length != units.Length) return;
+        var bounds = Union(local);
+        Observe(Sample(screen, string.Join("|", ids), false, bounds, w, h) with { Formation = ids }, mode, bounds);
+    }
+
+    private static RectInt32 Union(RectInt32[] positions)
+    {
+        int x = positions.Min(r => r.X), y = positions.Min(r => r.Y);
+        return new(x, y, positions.Max(r => r.X + r.Width) - x, positions.Max(r => r.Y + r.Height) - y);
+    }
+
+    private static bool Consistent(LayoutExample[] samples) =>
+        samples.Length >= 2 && samples.Max(s => s.X) - samples.Min(s => s.X) <= .14 &&
+        samples.Max(s => s.Y) - samples.Min(s => s.Y) <= .14;
+
+    internal RectInt32? CreationTarget(string screen, string mode, int kind, RectInt32 area, int width, int height)
+    {
+        if (Count == 0 || State.RejectedModes.Contains(Key(screen + "|" + mode))) return null;
+        string display = Key(screen);
+        // Require independent corrections to two distinct new widgets.
+        // Multiple drag ticks or resizes of the same widget never qualify.
+        var history = State.Examples.AsEnumerable().Reverse()
+            .Where(e => e.Screen == display && e.CreatedKind == kind && !e.Compact)
+            .DistinctBy(e => e.Unit).Take(3).ToArray();
+        if (!Consistent(history)) return null;
+        int x = (int)Math.Round(history.Average(e => e.X) * Math.Max(0, area.Width - width));
+        int y = (int)Math.Round(history.Average(e => e.Y) * Math.Max(0, area.Height - height));
+        return new RectInt32(area.X + x, area.Y + y, width, height);
     }
 
     internal void Confirm(string screen, string mode, IEnumerable<LayoutExample> entries)
@@ -278,6 +326,24 @@ internal sealed class LayoutLearning
         return f;
     }
 
+    private static bool PreservesStructure(RectInt32[] baseline, RectInt32[] candidate, bool[] known)
+    {
+        for (int i = 0; i < baseline.Length; i++)
+        {
+            if (!known[i] && !baseline[i].Equals(candidate[i])) return false;
+            for (int j = 0; j < i; j++)
+            {
+                var a = baseline[i]; var b = baseline[j];
+                var p = candidate[i]; var q = candidate[j];
+                if (Math.Abs(a.X - b.X) <= 1 && Math.Abs(p.X - q.X) > 1 ||
+                    Math.Abs(a.Y - b.Y) <= 1 && Math.Abs(p.Y - q.Y) > 1 ||
+                    Math.Abs(a.X + a.Width - b.X - b.Width) <= 1 && Math.Abs(p.X + p.Width - q.X - q.Width) > 1 ||
+                    Math.Abs(a.Y + a.Height - b.Y - b.Height) <= 1 && Math.Abs(p.Y + p.Height - q.Y - q.Height) > 1) return false;
+            }
+        }
+        return true;
+    }
+
     internal bool Rank(string screen, string mode, AdaptiveItem[] items, int w, int h, double scale,
         double? spacing, bool grow, ref RectInt32[] baseline)
     {
@@ -285,6 +351,35 @@ internal sealed class LayoutLearning
             State.RejectedModes.Contains(Key(screen + "|" + mode))) return false;
         string id = Key(screen);
         var keys = items.Select(i => Key(i.Id)).ToArray();
+        // Rigid translation is the only learned whole-layout transformation.
+        // Keep every physical extent, ordering and gap unchanged. A locked
+        // position or local tuning prevents translating the whole arrangement.
+        if (items.Length >= 2 && items.All(i => !i.Tuned && !i.Pinned) && WorkspaceLayout.Valid(baseline, w, h))
+        {
+            var formation = Key(string.Join("|", keys.Order(StringComparer.Ordinal)));
+            var moves = State.Examples.Where(e => e.Screen == id && e.Formation is not null &&
+                e.Unit == formation).TakeLast(3).ToArray();
+            if (Consistent(moves))
+            {
+                var envelope = Union(baseline);
+                int dx = (int)Math.Round((w - envelope.Width) * moves.Average(e => e.X)) - envelope.X;
+                int dy = (int)Math.Round((h - envelope.Height) * moves.Average(e => e.Y)) - envelope.Y;
+                var shifted = baseline.Select(r => new RectInt32(r.X + dx, r.Y + dy, r.Width, r.Height)).ToArray();
+                if ((Math.Abs(dx) > 2 || Math.Abs(dy) > 2) && WorkspaceLayout.Valid(shifted, w, h))
+                {
+                    double[] benefit = [Math.Abs(dx)/(double)w,Math.Abs(dy)/(double)h,0,0,0,
+                        -Math.Abs(dx)/(double)w-Math.Abs(dy)/(double)h];
+                    if (Score(State.Weights, benefit) > .12)
+                    {
+                        if (_recent.Count >= 16) _recent.Clear();
+                        _recent[id] = new(mode, benefit, baseline, shifted, keys);
+                        baseline = shifted;
+                        return true;
+                    }
+                }
+                return false;
+            }
+        }
         var goal = (RectInt32[])baseline.Clone();
         var known = new bool[items.Length];
         var candidates = (AdaptiveItem[])items.Clone();
@@ -292,12 +387,12 @@ internal sealed class LayoutLearning
         for (int i = 0; i < items.Length; ++i)
         {
             var item = items[i];
-            if (item.Pinned || item.Tuned) continue;
+            if (item.Pinned || item.Tuned || item.Capsule) continue;
             var history = State.Examples.Where(e => e.Screen == id && e.Unit == keys[i] && e.Compact == item.Capsule)
                 .TakeLast(8).ToArray();
             if (history.Length == 0) continue;
             var recent = history[^1];
-            if (history.Length < 2 && !recent.Explicit) continue;
+            if (!recent.Explicit && !Consistent(history.TakeLast(3).ToArray())) continue;
             // Give the newest correction more influence without immediately
             // throwing away all long-term preferences.
             double Mean(Func<LayoutExample, double> field) => .6 * field(recent) + .4 * history.Average(field);
@@ -339,6 +434,8 @@ internal sealed class LayoutLearning
             var fit = AdaptiveDisplayPlan.Compute(candidates, w, h, scale, spacing, grow, out var proposed);
             if (fit is AdaptiveFit.Conflict or AdaptiveFit.Limited or AdaptiveFit.Reordered ||
                 !Safe(items, baseline, proposed, w, h, spacing.HasValue ? (int)Math.Round(spacing.Value * scale) : null)) continue;
+            // A local preference cannot displace unedited neighbours or break a column.
+            if (!PreservesStructure(baseline, proposed, known)) continue;
             var cost = Features(proposed, baseline, goal, known, w, h);
             double value = Score(State.Weights, cost);
             if (value + .12 >= best) continue;

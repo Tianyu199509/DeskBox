@@ -10,6 +10,13 @@ internal enum LayoutEditIntent { Ignore, Correction, Local, SuggestReference }
 internal sealed partial class WidgetTopologyLayoutService
 {
     internal LayoutLearning Learning { get; set; } = new();
+    private readonly Dictionary<string, (string Screen, long At)> _newWidgets = new(StringComparer.Ordinal);
+
+    internal void WatchNew(WidgetConfig widget, WidgetScreenInfo display, long now)
+    {
+        if (_newWidgets.Count >= 128) _newWidgets.Remove(_newWidgets.MinBy(p => p.Value.At).Key);
+        _newWidgets[widget.Id] = (display.StableId, now);
+    }
     private readonly Dictionary<string, (string Mode, RectInt32 Preferred, RectInt32 Actual)> _automatic = [];
     private readonly HashSet<string> _edited = new(StringComparer.Ordinal);
     private readonly HashSet<string> _offered = new(StringComparer.Ordinal);
@@ -20,6 +27,7 @@ internal sealed partial class WidgetTopologyLayoutService
     {
         Learning.Clear();
         _automatic.Clear();
+        _newWidgets.Clear();
         _edited.Clear();
         _offered.Clear();
         _adaptiveUndo = null;
@@ -83,7 +91,15 @@ internal sealed partial class WidgetTopologyLayoutService
         var example = LayoutLearning.Sample(monitor.StableId, id, compact, bounds,
             screen.WorkArea.Width, screen.WorkArea.Height);
         if (!example.Valid) return LayoutEditIntent.Ignore;
-        if (options.LayoutLearningEnabled) Learning.Observe(example, mode, bounds);
+        if (options.LayoutLearningEnabled)
+        {
+            // Creation itself is never a positive example. Transfer only a
+            // deliberate correction on the original screen to future widgets.
+            if (!compact && group is null && _newWidgets.TryGetValue(config.Id, out var created) &&
+                created.Screen == screen.StableId && now - created.At is >= 0 and <= 300000)
+                example = example with { CreatedKind = (int)config.WidgetKind };
+            Learning.Observe(example, mode, bounds);
+        }
         if (_automatic.Remove(id, out var prior) && prior.Mode == mode &&
             !prior.Actual.Equals(prior.Preferred) &&
             Math.Abs(prior.Preferred.X - bounds.X) <= 6 && Math.Abs(prior.Preferred.Y - bounds.Y) <= 6 &&

@@ -232,6 +232,7 @@ internal sealed partial class WidgetTopologyLayoutService
                 layouts.Add(layout);
             }
 
+            needsPlan |= !WorkspaceLayout.Valid(local.Select(i => i.Preferred).ToArray(), width, height);
             DisplayLayoutTrace.Write($"stage=plan screen={DisplayLayoutTrace.Id(monitor.StableId)} required={needsPlan} count={local.Count} visitors={visitors.Count} capsules={capsules.Count} workPx={width},{height} scale={scale:0.####} gapDip={spacing}");
             if (needsPlan && local.Count > 0)
             {

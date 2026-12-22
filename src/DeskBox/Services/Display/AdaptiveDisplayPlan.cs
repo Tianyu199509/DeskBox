@@ -18,41 +18,45 @@ internal static class AdaptiveDisplayPlan
 
     internal static AdaptiveFit Compute(
         AdaptiveItem[] items, int width, int height, double scale, double? snap,
-        bool grow, out RectInt32[] result)
+        bool grow, out RectInt32[] result) =>
+        WorkspaceLayout.Restore(items, width, height, scale, snap, grow, out result);
+
+    internal static AdaptiveFit SolveAxes(AdaptiveItem[] items, int width, int height, double scale,
+        double? snap, bool grow, out RectInt32[] result)
     {
         result = items.Select(i => Clamp(i.Preferred, width, height)).ToArray();
         if (items.Length == 0) return AdaptiveFit.Exact;
-        if (items.Length > MaxComponent)
-            return Pack(items, result, width, height, scale, snap);
+        if (items.Length > MaxComponent) return Pack(items, result, width, height, scale, snap);
         var x = new Axis(items, width, scale, snap, grow, false);
         var y = new Axis(items, height, scale, snap, grow, true);
+        bool repaired = false;
         for (int i = 0; i < items.Length; i++)
             for (int j = i + 1; j < items.Length; j++)
             {
-                double dx = x.Gap(i, j), dy = y.Gap(i, j);
+                var a = items[i];
+                var b = items[j];
+                bool mixed = Math.Abs(a.FrameWidth - b.FrameWidth) > .5 || Math.Abs(a.FrameHeight - b.FrameHeight) > .5;
+                // Never derive ordering from ratios in unrelated reference frames.
+                double dx = mixed ? x.ProjectedGap(i, j) / (double)width : x.Gap(i, j);
+                double dy = mixed ? y.ProjectedGap(i, j) / (double)height : y.Gap(i, j);
                 if (dx < 0 && dy < 0)
                 {
-                    // A pair authored on the same frame may overlap intentionally.
-                    // Different frames have no common authored overlap. Preserve an
-                    // explicit tuning and move only its untuned neighbour.
-                    var a = items[i];
-                    var b = items[j];
-                    if (!a.Capsule && !b.Capsule && a.Tuned == b.Tuned && Math.Abs(a.FrameWidth - b.FrameWidth) < .5 &&
-                        Math.Abs(a.FrameHeight - b.FrameHeight) < .5) continue;
-                    if (!a.Capsule && !b.Capsule && !Intersects(result[i], result[j])) continue;
-                    (dx >= dy ? x : y).Separate(i, j, false);
+                    // Old overlaps are not evidence of deliberate stacking.
+                    var smaller = x.NormalizedIntrusion(i, j) < y.NormalizedIntrusion(i, j) ? x : y;
+                    smaller.Separate(i, j, false, true);
+                    repaired = true;
                     continue;
                 }
                 bool diagonal = dx >= 0 && dy >= 0;
-                if (dx >= 0 && (!diagonal || dx >= dy)) x.Separate(i, j, !diagonal);
-                else y.Separate(i, j, !diagonal);
+                var axis = dx >= 0 && (!diagonal || dx >= dy) ? x : y;
+                axis.Separate(i, j, !diagonal, mixed);
             }
 
         if (!x.Solve(result) || !y.Solve(result))
             return Pack(items, result, width, height, scale, snap);
         if (items.Any(i => i.Preferred.Width > width || i.Preferred.Height > height))
             return AdaptiveFit.Limited;
-        return x.Relaxed || y.Relaxed ? AdaptiveFit.Compressed : AdaptiveFit.Exact;
+        return repaired || x.Relaxed || y.Relaxed ? AdaptiveFit.Compressed : AdaptiveFit.Exact;
     }
 
     private static RectInt32 Clamp(RectInt32 r, int width, int height)
@@ -97,7 +101,21 @@ internal static class AdaptiveDisplayPlan
                     AddGap(R(i), 1, right, Attached(i, true, right));
                 for (int j = 0; j < i; ++j)
                 {
-                    if (Math.Abs(frame - Frame(j)) > .5) continue;
+                    if (Math.Abs(frame - Frame(j)) > .5)
+                    {
+                        // The capsule and its column may have been tuned in
+                        // different modes. Compare only their live edges.
+                        if (!_vertical && items[i].Capsule != items[j].Capsule &&
+                            items[i].Tuned != items[j].Tuned &&
+                            Math.Abs(Size(i) - Size(j)) <= Pixel(32) &&
+                            (Math.Abs(Start(i) - Start(j)) <= 1 ||
+                             Math.Abs(Start(i) + Size(i) - Start(j) - Size(j)) <= 1))
+                        {
+                            _aligned.Add(new(L(i), L(j), 0));
+                            _aligned.Add(new(R(i), R(j), 0));
+                        }
+                        continue;
+                    }
                     if (Math.Abs(_start[i] - _start[j]) * frame < .5)
                         _aligned.Add(new(L(i), L(j), 0));
                     if (Math.Abs(_end[i] - _end[j]) * frame < .5)
@@ -135,11 +153,33 @@ internal static class AdaptiveDisplayPlan
             return Math.Abs(gap) < .0000001 ? 0 : gap;
         }
 
-        internal void Separate(int i, int j, bool adjacent)
+        internal int ProjectedGap(int i, int j) =>
+            Math.Max(Start(i) - Start(j) - Size(j), Start(j) - Start(i) - Size(i));
+
+        internal double NormalizedIntrusion(int i, int j) =>
+            -ProjectedGap(i, j) / (double)Math.Max(1, Size(i) + Size(j));
+
+        internal void Separate(int i, int j, bool adjacent, bool projected)
         {
-            if (_start[i] > _start[j]) (i, j) = (j, i);
+            if (projected ? (long)Start(i) * 2 + Size(i) > (long)Start(j) * 2 + Size(j) : _start[i] > _start[j])
+                (i, j) = (j, i);
             _order.Add(new(R(i), L(j), 0));
-            if (!adjacent || Math.Abs(Frame(i) - Frame(j)) > .5) return;
+            if (!adjacent)
+            {
+                if (projected && ProjectedGap(i, j) < 0 && _snap is { } inset)
+                    _gaps.Add(new(R(i), L(j), Pixel(inset), false));
+                return;
+            }
+            if (projected)
+            {
+                // No historical gutter connects different source frames.
+                // Only enforce near contacts; unrelated diagonals are order only.
+                double d = ProjectedGap(i, j) / _scale;
+                if (_snap is { } gapDip && d < gapDip)
+                    _gaps.Add(new(R(i), L(j), Pixel(gapDip)));
+                return;
+            }
+            if (Math.Abs(Frame(i) - Frame(j)) > .5) return;
             double gap = (_start[j] - _end[i]) * Frame(i);
             AddGap(R(i), L(j), gap, Attached(i, true, gap) || Attached(j, false, gap));
         }
@@ -154,6 +194,14 @@ internal static class AdaptiveDisplayPlan
                 Relaxed = true;
                 limits = Constraints(true);
                 if (limits is null) return false;
+            }
+            // A conflicting saved pair needs room for the gap before a
+            // stale tuned height can consume every remaining pixel.
+            foreach (var link in _order)
+            {
+                int i = (link.A - 2) / 2, j = (link.B - 2) / 2;
+                if (_snap is { } snap && ProjectedGap(i, j) < 0)
+                    limits.AtMost(link.B, link.A, -Pixel(snap));
             }
             var priority = Enumerable.Range(0, _items.Length)
                 .OrderByDescending(i => _items[i].Tuned)
@@ -299,8 +347,7 @@ internal static class AdaptiveDisplayPlan
         }
     }
 
-    internal static bool Intersects(RectInt32 a, RectInt32 b) =>
-        a.X < b.X + b.Width && b.X < a.X + a.Width && a.Y < b.Y + b.Height && b.Y < a.Y + a.Height;
+    internal static bool Intersects(RectInt32 a, RectInt32 b) => WorkspaceLayout.Intersects(a, b);
 
     private static AdaptiveFit Pack(AdaptiveItem[] items, RectInt32[] output,
         int width, int height, double scale, double? snap)
@@ -367,8 +414,8 @@ internal static class AdaptiveDisplayPlan
                         long dx = x - preferredSlot.X, dy = y - preferredSlot.Y;
                         // Allow a tight local fit if the only full-gutter choice
                         // would send a capsule to another part of the display.
-                        long penalty = inset == 0 && gap > 0 ? 4L * (gap + 1) * (gap + 1) : 0;
-                        long distance = dx * dx + dy * dy + penalty;
+                        long penalty = inset == 0 && gap > 0 ? 2L * (gap + 1) : 0;
+                        long distance = (long)Math.Round(Math.Sqrt(dx * dx + dy * dy)) + penalty;
                         if (distance < best)
                         {
                             slot = new RectInt32(x, y, preferredSlot.Width, preferredSlot.Height);

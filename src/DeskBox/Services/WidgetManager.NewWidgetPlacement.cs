@@ -50,6 +50,7 @@ public sealed partial class WidgetManager
             WidgetScreenInfo display = FindDisplayByMaxIntersection(screens, planned);
             WidgetPositioningService.CaptureOnDisplay(config, planned, display);
             ApplyNewWidgetHome(config, display, isRemoteSession);
+            WatchNewPlacement(config, display, isRemoteSession);
             CommitInitialNewWidgetAuthority(config);
             return;
         }
@@ -92,6 +93,7 @@ public sealed partial class WidgetManager
 
         PlaceOnDisplay(config, target, screens);
         ApplyNewWidgetHome(config, target, isRemoteSession);
+        WatchNewPlacement(config, target, isRemoteSession);
         CommitInitialNewWidgetAuthority(config);
     }
 
@@ -156,8 +158,25 @@ public sealed partial class WidgetManager
         var preferred = saved ?? InitialFileWidgetPlacementPolicy.CalculateRightAlignedBounds(
             target.WorkArea, config.Width, config.Height, scale);
         int gap = (int)Math.Round(SettingsService.NormalizeWidgetSnapSpacing(settings.WidgetShell.WidgetSnapSpacing) * scale);
-        var bounds = WidgetPlacementPlanner.Place(target.WorkArea, preferred, obstacles,
-            gap, WidgetPositioningService.ToPhysicalPixels(32, scale), restore: saved.HasValue);
+        int title = WidgetPositioningService.ToPhysicalPixels(32, scale);
+        var workspace = new Display.WorkspaceLayout(target.WorkArea, obstacles, gap, title);
+        RectInt32 bounds;
+        if (saved.HasValue)
+        {
+            if (!workspace.TryCommit(preferred, config.IsSizeLocked, (int)Math.Round(140 * scale),
+                (int)Math.Round(96 * scale), out bounds))
+                bounds = WidgetPlacementPlanner.Place(target.WorkArea, preferred, obstacles, gap, title, restore: true);
+        }
+        else if (workspace.TryCreate(1, preferred, out var batch,
+            LearnedCreationTarget(target, config.WidgetKind, preferred.Width, preferred.Height)))
+            bounds = batch[0];
+        else
+        {
+            // A singleton must remain accessible even on a totally full screen.
+            // This is a temporary landing, not a successful organization plan.
+            DisplayLayoutTrace.Write($"stage=noFreeSlot kind={config.WidgetKind}");
+            bounds = WidgetPlacementPlanner.Place(target.WorkArea, preferred, obstacles, gap, title);
+        }
         bool moved = !saved.HasValue || !bounds.Equals(saved.Value);
         if (moved)
         {

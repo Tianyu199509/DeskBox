@@ -36,7 +36,8 @@ public sealed partial class WidgetManager
         Windows.Graphics.RectInt32 hostBounds,
         WidgetPlacementSource source,
         bool captureIntent = true,
-        int? snapEdges = null)
+        int? snapEdges = null,
+        bool plannedSize = false)
     {
         ArgumentNullException.ThrowIfNull(config);
 
@@ -66,7 +67,7 @@ public sealed partial class WidgetManager
         // placements skip this — the window already captured the capsule.
         if (captureIntent)
         {
-            bool isPureMove = source is
+            bool isPureMove = !plannedSize && source is
                 WidgetPlacementSource.Drag or
                 WidgetPlacementSource.CoordinatedMove or
                 WidgetPlacementSource.MenuMove or

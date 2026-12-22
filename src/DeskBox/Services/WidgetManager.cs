@@ -1045,6 +1045,9 @@ public sealed partial class WidgetManager
 
         PlacePendingInitialWidgets();
         EnsureManagedStorageRootWatcherStarted();
+        if (!hideWidgetsAtStartup &&
+            !VerifyRestingWindows(GetLoadedDesktopWindows(), _settingsService.Settings, 0))
+            RequestDisplayTopologyRestoreAction?.Invoke("startup-layout-conflict");
 
         if (configs.Count > 0 && hideWidgetsAtStartup)
         {
@@ -1888,6 +1891,16 @@ public sealed partial class WidgetManager
         {
             DisplayLayoutTrace.Write($"stage=superseded gen={generation} editChanged={placement != _placementGeneration}");
             return false;
+        }
+        if (allRestored && !VerifyRestingWindows(windows, _settingsService.Settings, generation))
+        {
+            allRestored = false;
+            if (_lastWorkspaceRepair != generation)
+            {
+                _lastWorkspaceRepair = generation;
+                _settingsService.MutateGraphUnderLock(() =>
+                    _topologyLayoutService.RecalibrateCurrentTopology(_settingsService.Settings));
+            }
         }
         DisplayLayoutTrace.Write($"stage=restoreEnd gen={generation} success={allRestored} pendingSave={_pendingDisplayLayoutSave}");
         if (allRestored && _pendingDisplayLayoutSave)

@@ -33,8 +33,10 @@ public abstract partial class WidgetWindowBase
         IsApplyingBounds = true;
         if (IsCompactBoundsStateActive)
         {
+            // Group translation owns the preview origin only. Size overrides
+            // are exclusively owned by the bar and must never follow a free
+            // capsule to the next display mode.
             _stableCompactBounds = bounds;
-            _compactArrangementSizeOverride = new SizeInt32(bounds.Width, bounds.Height);
         }
     }
 
