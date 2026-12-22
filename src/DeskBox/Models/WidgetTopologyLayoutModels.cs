@@ -166,5 +166,27 @@ public sealed class WidgetSurfaceLayoutReference
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? AuthoredAtUtc { get; set; }
 
-    internal WidgetSurfaceLayoutReference Clone() => (WidgetSurfaceLayoutReference)MemberwiseClone();
+    // Optional v1 metadata. The topology and the original frame format remain
+    // readable by previous releases. No monitor serials in the mode signature.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DisplayMode { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? InitialSnapSpacing { get; set; }
+
+    // Left/right/top/bottom are bits 0..3. Null means provenance unknown.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? SnappedEdges { get; set; }
+
+    // Resetting one exact display mode must not delete a legacy DIP tuning
+    // shared with another resolution. This list is bounded like FrameReferences.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? AutomaticModes { get; set; }
+
+    internal WidgetSurfaceLayoutReference Clone()
+    {
+        var copy = (WidgetSurfaceLayoutReference)MemberwiseClone();
+        if (AutomaticModes is not null) copy.AutomaticModes = [.. AutomaticModes];
+        return copy;
+    }
 }

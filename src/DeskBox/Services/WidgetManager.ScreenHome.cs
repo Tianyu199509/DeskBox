@@ -35,7 +35,8 @@ public sealed partial class WidgetManager
         Windows.Graphics.RectInt32 contentBounds,
         Windows.Graphics.RectInt32 hostBounds,
         WidgetPlacementSource source,
-        bool captureIntent = true)
+        bool captureIntent = true,
+        int? snapEdges = null)
     {
         ArgumentNullException.ThrowIfNull(config);
 
@@ -124,7 +125,7 @@ public sealed partial class WidgetManager
 
         // 4. The active profile entry becomes authoritative (after the home
         // update so the captured entry reflects the final intent).
-        MarkSurfaceEntryAuthoritative(config, authoredAtUtc: config.LastUserPlacementUtc);
+        MarkSurfaceEntryAuthoritative(config, authoredAtUtc: config.LastUserPlacementUtc, snapEdges: snapEdges);
 
         // 5. Capsule display fields are derived from the surface (spec 4.4).
         if (config.CompactPlacement is { } placement)
@@ -226,7 +227,8 @@ public sealed partial class WidgetManager
         WidgetConfig config,
         string? stableIdOverride = null,
         string? deviceNameOverride = null,
-        DateTimeOffset? authoredAtUtc = null)
+        DateTimeOffset? authoredAtUtc = null,
+        int? snapEdges = null)
     {
         // Deep review R15 (F2 audit): the capture + promote below mutates
         // the topology dictionary and entry fields on the shared graph —
@@ -247,7 +249,7 @@ public sealed partial class WidgetManager
             // (no-op when the topology key is transiently mismatched), then
             // promote it. Capture never promotes on its own (spec 4.2), so the
             // promotion has to happen here.
-            if (!_topologyLayoutService.CaptureCurrentSurface(settings, config))
+            if (!_topologyLayoutService.CaptureCurrentSurface(settings, config, snapEdges))
             {
                 // The live display set already changed. Promoting the old
                 // entry here would apply the new placement to the wrong set.

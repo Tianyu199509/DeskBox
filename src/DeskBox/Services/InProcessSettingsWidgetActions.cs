@@ -170,6 +170,12 @@ public sealed class InProcessSettingsWidgetActions : ISettingsWidgetActions
 
     private Task ApplyLayoutPreferencesOnUi(Contracts.LayoutPreferencesChange change)
     {
+        if (change.DisplayLayoutAction is { } action)
+        {
+            return _widgetManager is { } manager && change.DisplayId is { } display && change.ExpectedFrame is { } frame
+                ? manager.ChangeAdaptiveLayoutAsync(action, display, frame)
+                : Task.FromException(new InvalidOperationException("Missing active display"));
+        }
         // Same graph-lock gate as ApplyGroupPresentationOnUi (病 A).
         _settingsService.MutateGraphUnderLock(() =>
         {
@@ -187,6 +193,9 @@ public sealed class InProcessSettingsWidgetActions : ISettingsWidgetActions
             {
                 _settingsService.Settings.WidgetDisplayDisconnectBehavior = change.DisconnectBehavior;
             }
+
+            if (change.AdaptiveDisplayLayout is bool enabled)
+                _settingsService.Settings.WidgetLayout.AdaptiveDisplayLayout = enabled;
 
             if (change.DisplayScalingMode is not null)
             {

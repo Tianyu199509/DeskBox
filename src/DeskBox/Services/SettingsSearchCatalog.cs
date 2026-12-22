@@ -97,6 +97,8 @@ internal static class SettingsSearchCatalog
         new("AppearanceDetail", "Settings.FileScrollBar.Title", "Settings.FileScrollBar.Description"),
         new("Displays", "Settings.Displays.NewWidgets.Header", "Settings.Displays.NewWidgets.Description"),
         new("Displays", "Settings.Displays.PolicyExpander.Title", "Settings.Displays.PolicyExpander.Description"),
+        new("Displays", "Settings.Displays.Adaptive.Title", "Settings.Displays.Adaptive.Description"),
+        new("Displays", "Settings.Displays.Adaptive.Current", null),
         new("Displays", "Settings.Displays.ScalingMode.Header", "Settings.Displays.ScalingMode.Description"),
         new("Displays", "Settings.Displays.Disconnect.Header", "Settings.Displays.Disconnect.Description"),
         new("Displays", "Settings.Displays.Recalibrate", "Settings.Displays.Recalibrate.Description"),

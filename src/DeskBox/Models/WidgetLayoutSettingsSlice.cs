@@ -98,6 +98,9 @@ public sealed class WidgetLayoutSettingsSlice
     /// </summary>
     public string WidgetDisplayScalingMode { get; set; } = "FixedSize";
 
+    // Missing on older installations: explicit opt-in, no layout migration on load.
+    public bool AdaptiveDisplayLayout { get; set; }
+
     /// <summary>
     /// Replaces every member with <paramref name="other"/>'s values. The
     /// layout store keeps this slice as the live object for the session
@@ -124,5 +127,6 @@ public sealed class WidgetLayoutSettingsSlice
         WidgetNewPlacementTarget = other.WidgetNewPlacementTarget;
         WidgetDisplayDisconnectBehavior = other.WidgetDisplayDisconnectBehavior;
         WidgetDisplayScalingMode = other.WidgetDisplayScalingMode;
+        AdaptiveDisplayLayout = other.AdaptiveDisplayLayout;
     }
 }

@@ -1221,7 +1221,8 @@ public abstract partial class WidgetWindowBase
         WidgetPlacementSource source,
         bool forceExpanded)
     {
-        WidgetManager? manager = App.Current?.WidgetManager;
+        var app = App.Current;
+        WidgetManager? manager = app?.WidgetManager;
         if (manager is null)
         {
             return;
@@ -1238,7 +1239,8 @@ public abstract partial class WidgetWindowBase
             Config,
             CollapseHostBoundsToContent(actual),
             actual,
-            source);
+            source,
+            snapEdges: source == WidgetPlacementSource.Drag ? app?.ResizeGuideOverlay.LastSpacingEdges : null);
     }
 
     // ── Display change restoration ─────────────────────────────
@@ -1281,6 +1283,17 @@ public abstract partial class WidgetWindowBase
             bounds.Height,
             persist: false,
             updateConfig: updateConfig && !placementFellBack);
+        if (!updateConfig && SettingsService.Settings.WidgetLayout.AdaptiveDisplayLayout &&
+            !IsClosing && !IsCompactBoundsStateActive && !IsBoundsTransitionActive)
+        {
+            var applied = GetActualWindowBounds();
+            // DPI messages may still be settling. Let the coordinator retry,
+            // never promote this transient window geometry to a manual edit.
+            return Math.Abs((long)applied.X - bounds.X) <= 1 &&
+                Math.Abs((long)applied.Y - bounds.Y) <= 1 &&
+                Math.Abs((long)applied.Width - bounds.Width) <= 1 &&
+                Math.Abs((long)applied.Height - bounds.Height) <= 1;
+        }
         return true;
     }
 

@@ -396,6 +396,7 @@ public sealed partial class DisplaySettingsSection : UserControl
         string summary = FormatWithMiddleDots(borrowed > 0
                 ? "Settings.Displays.ScreenSummaryWithBorrowed" : "Settings.Displays.ScreenSummary",
             screen.PhysicalSizeText, Math.Round(screen.EffectiveDpiScale * 100), here, borrowed);
+        UpdateAdaptiveTools();
         SelectedScreenCard.Header = title;
         SelectedScreenCard.Description = summary;
         AutomationProperties.SetName(SelectedScreenCard, title);
@@ -617,6 +618,9 @@ public sealed partial class DisplaySettingsSection : UserControl
         NewPlacementCombo.SelectedIndex = selectedIndex;
 
         // 屏幕尺寸或缩放变化时: fixed size / proportional elastic scale.
+        AdaptiveToggle.IsOn = settings.WidgetLayout.AdaptiveDisplayLayout;
+        AdaptiveToggle.IsEnabled = _widgetActions.IsHostAvailable;
+        UpdateAdaptiveTools();
         ScalingModeCombo.Items.Clear();
         ScalingModeCombo.Items.Add(new ComboBoxItem
         {
@@ -705,6 +709,77 @@ public sealed partial class DisplaySettingsSection : UserControl
             DefaultBoundScreenId: defaultBoundScreenId));
         // Rebuilding the selector inside SelectionChanged can reenter the handler.
         ScheduleRefresh();
+    }
+
+    private string? _adaptiveUndoFrame;
+    private bool _adaptiveBusy;
+
+    private void UpdateAdaptiveTools()
+    {
+        var screen = _selectedScreen;
+        AdaptiveTools.Visibility = AdaptiveToggle.IsOn && screen is not null ? Visibility.Visible : Visibility.Collapsed;
+        AdaptiveTools.IsEnabled = !_adaptiveBusy && _widgetActions.IsHostAvailable;
+        if (screen is null) return;
+        AdaptiveTools.Description = ScreenTitle(screen) + " · " + screen.PhysicalSizeText;
+        UndoAdaptive.Visibility = _adaptiveUndoFrame == screen.StableId + WidgetTopologyLayoutService.AdaptiveMode(screen)
+            ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async void AdaptiveToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_isRefreshing || _adaptiveBusy || !IsLoaded || _widgetActions is null) return;
+        _adaptiveBusy = true;
+        AdaptiveToggle.IsEnabled = AdaptiveTools.IsEnabled = false;
+        try
+        {
+            bool enabled = AdaptiveToggle.IsOn;
+            await _widgetActions.ApplyLayoutPreferences(new LayoutPreferencesChange(AdaptiveDisplayLayout: enabled));
+            global::DeskBox.App.Current.SettingsService.Settings.WidgetLayout.AdaptiveDisplayLayout = enabled;
+            _adaptiveUndoFrame = null;
+            _ = await _widgetActions.RecalibrateDisplayLayoutAsync();
+        }
+        catch (Exception ex)
+        {
+            global::DeskBox.App.Log($"[Displays] Adaptive mode failed: {ex.Message}");
+            ShowStatus(InfoBarSeverity.Error, T("Settings.Displays.Recalibrate.Failed"), string.Empty);
+        }
+        finally { _adaptiveBusy = false; Refresh(); }
+    }
+
+    private async void AdaptiveAction_Click(object sender, RoutedEventArgs args)
+    {
+        if (_adaptiveBusy || _selectedScreen is not { } screen || sender is not Button { Tag: string action }) return;
+        string frame = WidgetTopologyLayoutService.AdaptiveMode(screen);
+        _adaptiveBusy = true;
+        AdaptiveToggle.IsEnabled = AdaptiveTools.IsEnabled = false;
+        try
+        {
+            if (action != "undo")
+            {
+                string key = "Settings.Displays.Adaptive." + (action == "reset" ? "Reset" : "Reference");
+                var dialog = new ContentDialog
+                {
+                    Title = T(key),
+                    Content = ScreenTitle(screen) + " · " + screen.PhysicalSizeText + "\n" + T(key + "Hint"),
+                    PrimaryButtonText = T(key),
+                    CloseButtonText = T("Common.Cancel"),
+                    XamlRoot = XamlRoot,
+                    RequestedTheme = NeutralInteractionBrush.ResolveEffectiveElementTheme(this)
+                };
+                if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+            }
+            await _widgetActions.ApplyLayoutPreferences(new LayoutPreferencesChange(
+                DisplayLayoutAction: action, DisplayId: screen.StableId, ExpectedFrame: frame));
+            _adaptiveUndoFrame = action == "undo" ? null : screen.StableId + frame;
+            ShowStatus(InfoBarSeverity.Success, T(action == "undo" ? "Common.Undone" : "Settings.Displays.Adaptive.Done"), string.Empty);
+        }
+        catch (Exception ex)
+        {
+            global::DeskBox.App.Log($"[Displays] Layout action failed: {ex.Message}");
+            if (action == "undo") _adaptiveUndoFrame = null;
+            ShowStatus(InfoBarSeverity.Warning, T("Settings.Displays.Adaptive.Stale"), string.Empty);
+        }
+        finally { _adaptiveBusy = false; Refresh(); }
     }
 
     private void ScalingModeCombo_SelectionChanged(

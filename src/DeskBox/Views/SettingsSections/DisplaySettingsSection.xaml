@@ -117,6 +117,26 @@
             <toolkit:SettingsExpander.Items>
                 <toolkit:SettingsCard
                     HorizontalContentAlignment="Right"
+                    svc:Localized.HeaderKey="Settings.Displays.Adaptive.Title"
+                    svc:Localized.DescriptionKey="Settings.Displays.Adaptive.Description">
+                    <ToggleSwitch x:Name="AdaptiveToggle" Toggled="AdaptiveToggle_Toggled"
+                                  OffContent="" OnContent=""
+                                  svc:Localized.AutomationNameKey="Settings.Displays.Adaptive.Title" />
+                </toolkit:SettingsCard>
+                <toolkit:SettingsCard x:Name="AdaptiveTools"
+                    HorizontalContentAlignment="Right" Visibility="Collapsed"
+                    svc:Localized.HeaderKey="Settings.Displays.Adaptive.Current">
+                    <StackPanel Spacing="6" HorizontalAlignment="Right">
+                        <Button Style="{StaticResource ActionButtonStyle}" Tag="reset"
+                            Click="AdaptiveAction_Click" svc:Localized.Key="Settings.Displays.Adaptive.Reset" />
+                        <Button Style="{StaticResource ActionButtonStyle}" Tag="reference"
+                            Click="AdaptiveAction_Click" svc:Localized.Key="Settings.Displays.Adaptive.Reference" />
+                        <Button x:Name="UndoAdaptive" Style="{StaticResource ActionButtonStyle}" Tag="undo"
+                            Click="AdaptiveAction_Click" svc:Localized.Key="Common.Undo" Visibility="Collapsed" />
+                    </StackPanel>
+                </toolkit:SettingsCard>
+                <toolkit:SettingsCard
+                    HorizontalContentAlignment="Right"
                     svc:Localized.DescriptionKey="Settings.Displays.ScalingMode.Description"
                     svc:Localized.HeaderKey="Settings.Displays.ScalingMode.Header">
                     <ComboBox

@@ -79,6 +79,12 @@ public sealed class ResizeGuideOverlayService
     /// unchanged and no highlights are shown.
     /// </summary>
     public bool IsSnapEnabled { get; set; } = true;
+
+    // The placement commit runs after guide teardown. Keep only the final
+    // gesture's edge bits, never a window reference or stale screen rectangle.
+    internal int LastSpacingEdges { get; private set; }
+    private static int SpacingBit(WidgetSnapMatch? match) =>
+        match is { UsesSpacing: true } m ? 1 << (int)m.SourceEdge : 0;
     internal bool ResizeXMatched { get; private set; }
     internal bool ResizeYMatched { get; private set; }
 
@@ -97,6 +103,7 @@ public sealed class ResizeGuideOverlayService
     public void BeginResize(IntPtr resizingWidgetHwnd, FrameworkElement resizingWidgetRoot)
     {
         ReleaseSessionPooledHighlights();
+        LastSpacingEdges = 0;
         _resizeScale = 0;
         _resizeMonitor = default;
         _resizingWidgetHwnd = resizingWidgetHwnd;
@@ -126,6 +133,7 @@ public sealed class ResizeGuideOverlayService
         int? minimumHeight = null,
         bool bypass = false)
     {
+        LastSpacingEdges = 0;
         ResizeXMatched = ResizeYMatched = false;
         if (!IsActive || !IsSnapEnabled || bypass)
         {
@@ -223,6 +231,7 @@ public sealed class ResizeGuideOverlayService
         // ── Update highlights ────────────────────────────────────────────
 
         _desiredHighlightsScratch.Clear();
+        LastSpacingEdges = SpacingBit(horizontalMatch) | SpacingBit(verticalMatch);
         ResizeXMatched = horizontalMatch.HasValue;
         ResizeYMatched = verticalMatch.HasValue;
         // A corner resize can snap on both axes — highlight both.
@@ -805,6 +814,7 @@ public sealed class ResizeGuideOverlayService
     /// </summary>
     public void BeginDrag(IntPtr draggingWidgetHwnd, FrameworkElement draggingWidgetRoot)
     {
+        LastSpacingEdges = 0;
         ReleaseSessionPooledHighlights();
         _draggingWidgetHwnd = draggingWidgetHwnd;
         _draggingWidgetRoot = draggingWidgetRoot;
@@ -828,6 +838,7 @@ public sealed class ResizeGuideOverlayService
     /// </summary>
     public RectInt32 UpdateGuidesAndSnapForDrag(RectInt32 proposedBounds, bool suspendSnap = false)
     {
+        LastSpacingEdges = 0;
         if (suspendSnap && IsDragActive)
         {
             // A merge target is engaged: edge snapping would drag the window
@@ -877,6 +888,7 @@ public sealed class ResizeGuideOverlayService
             _sessionSnapReleaseThresholdPhysical,
             _currentDragHorizontalMatch,
             _currentDragVerticalMatch);
+        LastSpacingEdges = SpacingBit(result.HorizontalMatch) | SpacingBit(result.VerticalMatch);
         _currentDragHorizontalMatch = result.HorizontalMatch;
         _currentDragVerticalMatch = result.VerticalMatch;
 

@@ -69,13 +69,14 @@ internal sealed partial class WidgetTopologyLayoutService
         return true;
     }
 
-    public bool CaptureCurrentSurface(AppSettings settings, WidgetConfig member) =>
-        CaptureSurface(settings, member, CaptureCurrentTopology());
+    public bool CaptureCurrentSurface(AppSettings settings, WidgetConfig member, int? snapEdges = null) =>
+        CaptureSurface(settings, member, CaptureCurrentTopology(), snapEdges);
 
     internal bool CaptureSurface(
         AppSettings settings,
         WidgetConfig member,
-        WidgetDisplayTopologySnapshot topology)
+        WidgetDisplayTopologySnapshot topology,
+        int? snapEdges = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(member);
@@ -111,7 +112,8 @@ internal sealed partial class WidgetTopologyLayoutService
                 plans,
                 IsFixedContentSurface(settings, member, group),
                 IsSizeLockedSurface(member, group),
-                userAuthored: true);
+                userAuthored: true, adaptive: settings.WidgetLayout.AdaptiveDisplayLayout,
+                snapEdges: snapEdges, spacing: settings.WidgetShell.WidgetSnapSpacing);
         }
         else
         {
@@ -122,7 +124,8 @@ internal sealed partial class WidgetTopologyLayoutService
                 plans,
                 IsFixedContentSurface(settings, member, null),
                 IsSizeLockedSurface(member, null),
-                userAuthored: true);
+                userAuthored: true, adaptive: settings.WidgetLayout.AdaptiveDisplayLayout,
+                snapEdges: snapEdges, spacing: settings.WidgetShell.WidgetSnapSpacing);
         }
 
         return true;
@@ -135,11 +138,26 @@ internal sealed partial class WidgetTopologyLayoutService
         IReadOnlyDictionary<DisplayPlanKey, ElasticDisplayPlan> plans,
         bool fixedContent,
         bool sizeLocked,
-        bool userAuthored = false)
+        bool userAuthored = false,
+        bool adaptive = false,
+        int? snapEdges = null,
+        double spacing = SettingsService.DefaultWidgetSnapSpacing)
     {
         captured = PreserveAuthority(existing, captured);
         captured.FrameReferences = WidgetFrameReferences.Clone(existing?.FrameReferences);
-        if (existing?.Reference is { } reference && ProjectionMatches(existing, captured))
+        // An exact-mode edit must still be editable after the user turns
+        // automatic coordination off. Never shadow it with a legacy DIP key.
+        if ((adaptive || existing?.Reference?.DisplayMode is not null || existing?.FrameReferences?.Keys.Any(
+                key => key.StartsWith("v1/", StringComparison.Ordinal)) == true) && userAuthored &&
+            ResolveRealizationMonitor(captured, monitors) is { } destination &&
+            captured.Reference is { } edited)
+        {
+            CaptureAdaptiveEdit(existing, captured, edited, destination, snapEdges, spacing);
+            return captured;
+        }
+
+        if (existing?.Reference is { } reference && (ProjectionMatches(existing, captured) ||
+            (!userAuthored && (adaptive || reference.DisplayMode is not null))))
         {
             captured.Reference = reference.Clone();
             return captured;
@@ -1199,7 +1217,8 @@ internal sealed partial class WidgetTopologyLayoutService
                     profile.Monitors,
                     plans,
                     IsFixedContentSurface(settings, config, group),
-                    IsSizeLockedSurface(config, group));
+                    IsSizeLockedSurface(config, group),
+                    adaptive: settings.WidgetLayout.AdaptiveDisplayLayout);
                 if (!hasAnyPriorProfileEntry &&
                     IsCapturedOnIntendedMonitor(config, group, captured, profile))
                 {
@@ -1212,6 +1231,13 @@ internal sealed partial class WidgetTopologyLayoutService
                 }
             }
 
+            if (settings.WidgetLayout.AdaptiveDisplayLayout && captured.Reference is { } original &&
+                ResolveRealizationMonitor(captured, profile.Monitors) is { } home &&
+                WidgetFrameReferences.IsSameFrame(original, EffectiveWorkArea(home).Width, EffectiveWorkArea(home).Height))
+            {
+                original.DisplayMode ??= AdaptiveMode(home);
+                original.InitialSnapSpacing ??= SettingsService.NormalizeWidgetSnapSpacing(settings.WidgetShell.WidgetSnapSpacing);
+            }
             profile.Surfaces[surfaceId] = captured;
         }
 
@@ -1258,16 +1284,21 @@ internal sealed partial class WidgetTopologyLayoutService
         double frameHeight) =>
         new(monitor, (long)Math.Round(frameWidth), (long)Math.Round(frameHeight));
 
-    private static void ApplyProfile(
+    private void ApplyProfile(
         AppSettings settings,
         WidgetTopologyLayoutProfile profile,
-        WidgetTopologyLayoutProfile? sourceProfile = null)
+        WidgetTopologyLayoutProfile? sourceProfile = null,
+        WidgetTopologyMonitorProfile? selectedMonitor = null)
     {
         List<(string SurfaceId, WidgetConfig Config, WidgetGroupConfig? Group)> surfaces = [];
         foreach (WidgetGroupConfig group in settings.WidgetGroups)
         {
             WidgetConfig? representative = settings.Widgets.FirstOrDefault(widget =>
-                group.MemberIds.Contains(widget.Id, StringComparer.Ordinal));
+                !widget.IsDisabled && widget.Id == group.ActiveMemberId &&
+                group.MemberIds.Contains(widget.Id, StringComparer.Ordinal))
+                ?? settings.Widgets.FirstOrDefault(widget => !widget.IsDisabled &&
+                    group.MemberIds.Contains(widget.Id, StringComparer.Ordinal))
+                ?? settings.Widgets.FirstOrDefault(widget => group.MemberIds.Contains(widget.Id, StringComparer.Ordinal));
             surfaces.Add((
                 ResolveGroupSurfaceId(group),
                 representative ?? new WidgetConfig { Id = group.MemberIds.FirstOrDefault() ?? group.SurfaceId },
@@ -1280,6 +1311,12 @@ internal sealed partial class WidgetTopologyLayoutService
         surfaces.AddRange(settings.Widgets
             .Where(widget => !groupedMemberIds.Contains(widget.Id))
             .Select(widget => (widget.Id, widget, (WidgetGroupConfig?)null)));
+
+        if (selectedMonitor is not null)
+        {
+            surfaces.RemoveAll(item => !profile.Surfaces.TryGetValue(item.SurfaceId, out var entry) ||
+                ResolveRealizationMonitor(entry, profile.Monitors) != selectedMonitor);
+        }
 
         // Activation re-resolves each surface's entry against its intent
         // (spec 5.3): an entry whose screen no longer matches the surface's
@@ -1312,7 +1349,11 @@ internal sealed partial class WidgetTopologyLayoutService
             realized.Add((surfaceId, config, group, layout, isBorrowedFallback));
         }
 
-        AvoidBorrowedFallbackCollisions(realized, profile.Monitors);
+        HasLimitedSurfaces = false;
+        if (settings.WidgetLayout.AdaptiveDisplayLayout)
+            CoordinateDisplayLayouts(settings, realized, profile.Monitors);
+        else
+            AvoidBorrowedFallbackCollisions(realized, profile.Monitors);
 
         foreach ((string surfaceId, WidgetConfig config, WidgetGroupConfig? group, WidgetSurfaceLayoutProfile layout, _) in realized)
         {
@@ -1823,10 +1864,24 @@ internal sealed partial class WidgetTopologyLayoutService
         WidgetTopologyMonitorProfile monitor)
     {
         (double frameWidth, double frameHeight) = EffectiveWorkArea(monitor);
-        return WidgetFrameReferences.Resolve(entry, frameWidth, frameHeight) is { } tuned &&
-            IsCornerAnchor(tuned.PositionAnchor)
-                ? tuned
-                : null;
+        if (entry.FrameReferences is not { Count: > 0 } map) return null;
+        string mode = AdaptiveMode(monitor);
+        if (map.TryGetValue(mode, out var exact) && WidgetFrameReferences.IsUsable(exact) &&
+            WidgetFrameReferences.IsSameFrame(exact, frameWidth, frameHeight) &&
+            IsCornerAnchor(exact.PositionAnchor)) return exact;
+        if (entry.Reference?.AutomaticModes?.Contains(mode, StringComparer.Ordinal) == true) return null;
+        if (WidgetFrameReferences.Resolve(entry, frameWidth, frameHeight) is { } tuned &&
+            IsCornerAnchor(tuned.PositionAnchor)) return tuned;
+        if (entry.Reference?.DisplayMode == mode || entry.Reference is { DisplayMode: null } original &&
+            WidgetFrameReferences.IsSameFrame(original, frameWidth, frameHeight)) return null;
+        // Taskbar insets can change independently of resolution. Reuse the
+        // best matching edit as a projection source, never create a new edit.
+        string prefix = mode[..(mode.IndexOf('/', 3) + 1)];
+        return map.Where(pair => pair.Key.StartsWith(prefix, StringComparison.Ordinal) &&
+                WidgetFrameReferences.IsUsable(pair.Value) && IsCornerAnchor(pair.Value.PositionAnchor))
+            .OrderByDescending(pair => pair.Value.AuthoredAtUtc)
+            .ThenBy(pair => pair.Key, StringComparer.Ordinal)
+            .Select(pair => pair.Value).FirstOrDefault();
     }
 
     private static WidgetSurfaceLayoutReference? UsableAuthoredReference(
@@ -2213,12 +2268,12 @@ internal sealed partial class WidgetTopologyLayoutService
         }
 
         double scale = NormalizeScale(monitor.DpiScale);
-        int width = Math.Max(1, (int)Math.Round(Math.Max(WidgetElasticLayout.AbsoluteMinWidgetSizeDips, entry.Width) * scale));
-        int height = Math.Max(1, (int)Math.Round(Math.Max(WidgetElasticLayout.AbsoluteMinWidgetSizeDips, entry.Height) * scale));
+        int width = WidgetPositioningService.ToPhysicalPixels(Math.Max(WidgetElasticLayout.AbsoluteMinWidgetSizeDips, entry.Width), scale);
+        int height = WidgetPositioningService.ToPhysicalPixels(Math.Max(WidgetElasticLayout.AbsoluteMinWidgetSizeDips, entry.Height), scale);
         bool anchorRight = entry.PositionAnchor is WidgetPositionAnchors.RightTop or WidgetPositionAnchors.RightBottom;
         bool anchorBottom = entry.PositionAnchor is WidgetPositionAnchors.LeftBottom or WidgetPositionAnchors.RightBottom;
-        int marginX = Math.Max(0, (int)Math.Round(Math.Max(0, entry.PositionMarginX) * scale));
-        int marginY = Math.Max(0, (int)Math.Round(Math.Max(0, entry.PositionMarginY) * scale));
+        int marginX = WidgetPositioningService.ToPhysicalMargin(entry.PositionMarginX, scale);
+        int marginY = WidgetPositioningService.ToPhysicalMargin(entry.PositionMarginY, scale);
         entry.X = anchorRight
             ? monitor.WorkAreaX + monitor.WorkAreaWidth - width - marginX
             : monitor.WorkAreaX + marginX;

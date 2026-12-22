@@ -1835,6 +1835,9 @@ public sealed partial class WidgetManager
         }
 
         bool allRestored = true;
+        string signature = DisplayAreaWatcherService.CaptureCurrentSignature();
+        if (signature.Length == 0) return false;
+        long placement = _placementGeneration;
         IReadOnlyList<IDesktopWidgetWindow> windows = GetLoadedDesktopWindows();
         foreach (IDesktopWidgetWindow window in windows)
         {
@@ -1848,10 +1851,7 @@ public sealed partial class WidgetManager
             {
                 activated = _topologyLayoutService.ActivateCurrentTopology(_settingsService.Settings);
             });
-            if (activated)
-            {
-                _settingsService.SaveDebounced(notifySubscribers: false);
-            }
+            _pendingDisplayLayoutSave |= activated;
 
             foreach (IDesktopWidgetWindow window in windows)
             {
@@ -1875,6 +1875,15 @@ public sealed partial class WidgetManager
         }
 
         await Task.Yield();
+        if (placement != _placementGeneration || _sessionManager.IsInteractionActive ||
+            signature != DisplayAreaWatcherService.CaptureCurrentSignature())
+            return false;
+        if (allRestored && _pendingDisplayLayoutSave)
+        {
+            _pendingDisplayLayoutSave = false;
+            _settingsService.SaveDebounced(notifySubscribers: false);
+            ReportAdaptiveLayoutLimit();
+        }
         QueueIdleWidgetZOrderNormalization("display-topology-restored");
         // 289: topology/DPI churn is a known leak window for the pinned
         // group's owner-band bedding; verify it once the positions settle.

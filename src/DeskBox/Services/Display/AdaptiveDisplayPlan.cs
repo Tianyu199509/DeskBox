@@ -1,0 +1,355 @@
+using Windows.Graphics;
+
+namespace DeskBox.Services.Display;
+
+// Everything in this file is monitor-local physical pixels. Source is normalized
+// to the target area only for ordering. Gaps come from the authored DIP frame.
+internal readonly record struct AdaptiveItem(
+    string Id, ElasticRect Source, double FrameWidth, double FrameHeight,
+    RectInt32 Preferred, bool Locked, bool Pinned, bool Tuned, bool FixedContent,
+    double? InitialSpacing, int SnapEdges, int MinimumWidth, int MinimumHeight);
+
+internal enum AdaptiveFit { Exact, Compressed, Reordered, Limited, Conflict }
+
+internal static class AdaptiveDisplayPlan
+{
+    // Bound closure work even for imported configurations with thousands of items.
+    internal const int MaxComponent = 64;
+
+    internal static AdaptiveFit Compute(
+        AdaptiveItem[] items, int width, int height, double scale, double? snap,
+        bool grow, out RectInt32[] result)
+    {
+        result = items.Select(i => Clamp(i.Preferred, width, height)).ToArray();
+        if (items.Length == 0) return AdaptiveFit.Exact;
+        if (items.Length > MaxComponent)
+            return Pack(items, result, width, height, scale, snap);
+        var x = new Axis(items, width, scale, snap, grow, false);
+        var y = new Axis(items, height, scale, snap, grow, true);
+        for (int i = 0; i < items.Length; i++)
+            for (int j = i + 1; j < items.Length; j++)
+            {
+                double dx = x.Gap(i, j), dy = y.Gap(i, j);
+            if (dx < 0 && dy < 0)
+            {
+                // A pair authored on the same frame may overlap intentionally.
+                // Different frames have no common authored overlap. Preserve an
+                // explicit tuning and move only its untuned neighbour.
+                var a = items[i];
+                var b = items[j];
+                if (a.Tuned == b.Tuned && Math.Abs(a.FrameWidth - b.FrameWidth) < .5 &&
+                    Math.Abs(a.FrameHeight - b.FrameHeight) < .5) continue;
+                if (!Intersects(result[i], result[j])) continue;
+                (dx >= dy ? x : y).Separate(i, j, false);
+                continue;
+            }
+                bool diagonal = dx >= 0 && dy >= 0;
+                if (dx >= 0 && (!diagonal || dx >= dy)) x.Separate(i, j, !diagonal);
+                else y.Separate(i, j, !diagonal);
+            }
+
+        if (!x.Solve(result) || !y.Solve(result))
+            return Pack(items, result, width, height, scale, snap);
+        if (items.Any(i => i.Preferred.Width > width || i.Preferred.Height > height))
+            return AdaptiveFit.Limited;
+        return x.Relaxed || y.Relaxed ? AdaptiveFit.Compressed : AdaptiveFit.Exact;
+    }
+
+    private static RectInt32 Clamp(RectInt32 r, int width, int height)
+    {
+        int w = Math.Clamp(r.Width, 1, width), h = Math.Clamp(r.Height, 1, height);
+        return new(Math.Clamp(r.X, 0, width - w), Math.Clamp(r.Y, 0, height - h), w, h);
+    }
+
+    private readonly record struct Distance(int A, int B, int Value, bool FollowsSnap = false);
+    private sealed class Axis
+    {
+        private readonly AdaptiveItem[] _items;
+        private readonly int _limit;
+        private readonly double _scale;
+        private readonly double? _snap;
+        private readonly bool _vertical, _grow;
+        private readonly List<Distance> _order = [], _aligned = [], _gaps = [];
+        private readonly double[] _start, _end;
+        internal bool Relaxed { get; private set; }
+
+        internal Axis(AdaptiveItem[] items, int limit, double scale, double? snap, bool grow, bool vertical)
+        {
+            _items = items;
+            _limit = limit;
+            _scale = scale;
+            _snap = snap;
+            _vertical = vertical;
+            _grow = grow;
+            _start = new double[items.Length];
+            _end = new double[items.Length];
+            for (int i = 0; i < items.Length; ++i)
+            {
+                var r = items[i].Source;
+                double frame = Frame(i);
+                _start[i] = (vertical ? r.Top : r.Left) / frame;
+                _end[i] = (vertical ? r.Bottom : r.Right) / frame;
+                double left = _start[i] * frame, right = frame * (1 - _end[i]);
+                // A fixed-size layout opens up in the middle when the screen grows.
+                if (grow || limit <= Pixel(frame) || left <= right)
+                    AddGap(0, L(i), left, Attached(i, false, left));
+                if (grow || limit <= Pixel(frame) || right < left)
+                    AddGap(R(i), 1, right, Attached(i, true, right));
+                for (int j = 0; j < i; ++j)
+                {
+                    if (Math.Abs(frame - Frame(j)) > .5) continue;
+                    if (Math.Abs(_start[i] - _start[j]) * frame < .5)
+                        _aligned.Add(new(L(i), L(j), 0));
+                    if (Math.Abs(_end[i] - _end[j]) * frame < .5)
+                        _aligned.Add(new(R(i), R(j), 0));
+                }
+            }
+        }
+
+        private static int L(int i) => 2 + 2 * i;
+        private static int R(int i) => 3 + 2 * i;
+        private double Frame(int i) => _vertical ? _items[i].FrameHeight : _items[i].FrameWidth;
+        // Normalizing two endpoints then subtracting can turn a half-pixel
+        // (e.g. 5 DIP at 150%) into 7.49999999999. Match the snap overlay.
+        private int Pixel(double d) => (int)Math.Round(Math.Round(d * _scale, 8));
+        private int Start(int i) => _vertical ? _items[i].Preferred.Y : _items[i].Preferred.X;
+        private int Size(int i) => Math.Clamp(_vertical ? _items[i].Preferred.Height : _items[i].Preferred.Width, 1, _limit);
+        private bool Attached(int i, bool far, double gap)
+        {
+            var item = _items[i];
+            int bit = (_vertical ? 4 : 1) * (far ? 2 : 1);
+            return (item.SnapEdges & bit) != 0 && item.InitialSpacing is double spacing &&
+                Math.Abs(gap - spacing) <= 1.01;
+        }
+
+        private void AddGap(int a, int b, double d, bool attached)
+        {
+            if (d < -.5 || d > WidgetElasticLayout.SpacingThresholdDips + .01) return;
+            bool follows = attached && _snap.HasValue;
+            _gaps.Add(new(a, b, Pixel(Math.Max(0, follows ? _snap!.Value : d)), follows));
+        }
+
+        internal double Gap(int i, int j)
+        {
+            double gap = Math.Max(_start[j] - _end[i], _start[i] - _end[j]);
+            return Math.Abs(gap) < .0000001 ? 0 : gap;
+        }
+
+        internal void Separate(int i, int j, bool adjacent)
+        {
+            if (_start[i] > _start[j]) (i, j) = (j, i);
+            _order.Add(new(R(i), L(j), 0));
+            if (!adjacent || Math.Abs(Frame(i) - Frame(j)) > .5) return;
+            double gap = (_start[j] - _end[i]) * Frame(i);
+            AddGap(R(i), L(j), gap, Attached(i, true, gap) || Attached(j, false, gap));
+        }
+
+        internal bool Solve(RectInt32[] output)
+        {
+            // Prefer fitting the content before relaxing the minimum. The only
+            // exception to a size lock is a panel larger than this work area.
+            var limits = Constraints(false);
+            if (limits is null)
+            {
+                Relaxed = true;
+                limits = Constraints(true);
+                if (limits is null) return false;
+            }
+            var priority = Enumerable.Range(0, _items.Length)
+                .OrderByDescending(i => _items[i].Tuned)
+                .ThenByDescending(i => _items[i].Pinned)
+                .ThenByDescending(i => _items[i].Locked).ToArray();
+            foreach (int i in priority)
+            {
+                if (_items[i].Tuned)
+                {
+                    limits.Prefer(L(i), R(i), Size(i));
+                    limits.Prefer(0, L(i), Start(i));
+                }
+                else if (_items[i].Pinned) limits.Prefer(0, L(i), Start(i));
+            }
+            foreach (var link in _aligned) Relaxed |= !limits.TryEqual(link.A, link.B, 0);
+            // Find the largest common gutter that fits rather than spending
+            // all the slack on whichever widget happens to enumerate first.
+            int requested = _gaps.Where(g => g.FollowsSnap).Select(g => g.Value).DefaultIfEmpty(0).Max();
+            int allowed = requested;
+            // On a larger fixed-size screen a continuous row cannot keep both
+            // outside margins AND its internal gaps. Release the outside anchor,
+            // not every internal gutter. On shrink still share the shortfall.
+            bool keepEdges = _grow || TestGaps(limits, requested, true);
+            if (requested > 0 && !TestGaps(limits, requested, keepEdges))
+            {
+                int low = 0, high = requested;
+                while (low < high)
+                {
+                    int mid = (low + high + 1) / 2;
+                    if (TestGaps(limits, mid, keepEdges)) low = mid;
+                    else high = mid - 1;
+                }
+                allowed = low;
+                Relaxed = true;
+            }
+            foreach (var link in _gaps.OrderBy(g => !keepEdges && (g.A == 0 || g.B == 1)).ThenBy(g => g.FollowsSnap))
+                Relaxed |= !limits.TryEqual(link.A, link.B, link.FollowsSnap ? allowed : link.Value);
+            foreach (int i in priority)
+            {
+                // On shrink a flexible panel can yield to a locked neighbour.
+                // Preserve its opposite edge where possible.
+                int start = Start(i), end = start + Size(i);
+                if (_items[i].Locked || !_grow && _limit > Pixel(Frame(i)))
+                    limits.Prefer(L(i), R(i), Size(i));
+                if (start > _limit - end)
+                {
+                    limits.Prefer(0, R(i), end);
+                    limits.Prefer(0, L(i), start);
+                }
+                else
+                {
+                    limits.Prefer(0, L(i), start);
+                    limits.Prefer(0, R(i), end);
+                }
+            }
+            for (int i = 0; i < output.Length; i++)
+            {
+                int start = limits.Position(L(i)), size = limits.Position(R(i)) - start;
+                if (_vertical) { output[i].Y = start; output[i].Height = size; }
+                else { output[i].X = start; output[i].Width = size; }
+            }
+            return true;
+        }
+
+        private bool TestGaps(Bounds bounds, int pixels, bool includeEdges)
+        {
+            var trial = bounds.Copy();
+            foreach (var link in _gaps)
+            {
+                if (!includeEdges && (link.A == 0 || link.B == 1)) continue;
+                if (!trial.TryEqual(link.A, link.B, link.FollowsSnap ? pixels : link.Value)) return false;
+            }
+            return true;
+        }
+
+        private Bounds? Constraints(bool compact)
+        {
+            var b = new Bounds(2 + _items.Length * 2);
+            b.TryEqual(0, 1, _limit);
+            for (int i = 0; i < _items.Length; i++)
+            {
+                var item = _items[i];
+                int natural = Pixel((_end[i] - _start[i]) * Frame(i));
+                int max = item.Locked ? Size(i) :
+                    !_grow ? natural : item.FixedContent ? (int)Math.Round(1.5 * natural) : _limit;
+                max = Math.Clamp(max, 1, _limit);
+                int min = item.Locked ? max : Math.Clamp(compact ? Pixel(50) :
+                    (_vertical ? item.MinimumHeight : item.MinimumWidth), 1, max);
+                if (!b.AtMost(L(i), 0, 0) || !b.AtMost(1, R(i), 0) ||
+                    !b.AtMost(L(i), R(i), max) || !b.AtMost(R(i), L(i), -min)) return null;
+            }
+            foreach (var link in _order)
+                if (!b.AtMost(link.B, link.A, 0)) return null;
+            return b;
+        }
+    }
+
+    // d[a,b] is the tightest upper bound on position[b] - position[a].
+    // Closure after adding one edge only needs paths through that edge.
+    // Integer limits keep shared edges identical even under fractional DPI.
+    private sealed class Bounds
+    {
+        private const int Infinity = 1 << 27;
+        private readonly int[] _d;
+        private readonly int _n;
+        internal Bounds(int n)
+        {
+            _n = n;
+            _d = new int[n * n];
+            Array.Fill(_d, Infinity);
+            for (int i = 0; i < n; i++) _d[i * n + i] = 0;
+        }
+
+        private Bounds(Bounds b) { _n = b._n; _d = (int[])b._d.Clone(); }
+        internal Bounds Copy() => new(this);
+        internal int Position(int index) => _d[index];
+        internal bool TryEqual(int a, int b, int value) =>
+            value <= _d[a * _n + b] && -value <= _d[b * _n + a] &&
+            AtMost(a, b, value) && AtMost(b, a, -value);
+        internal void Prefer(int a, int b, int value) =>
+            TryEqual(a, b, Math.Clamp(value, -_d[b * _n + a], _d[a * _n + b]));
+
+        internal bool AtMost(int a, int b, int value)
+        {
+            if (_d[a * _n + b] <= value) return true;
+            if (_d[b * _n + a] < -value) return false;
+            for (int i = 0; i < _n; i++)
+            {
+                int offset = i * _n;
+                if (_d[offset + a] == Infinity) continue;
+                int cost = _d[offset + a] + value;
+                if (cost >= _d[offset + b]) continue;
+                for (int j = 0; j < _n; j++)
+                {
+                    int next = _d[b * _n + j];
+                    if (next != Infinity && cost + next < _d[offset + j])
+                        _d[offset + j] = cost + next;
+                }
+            }
+            return true;
+        }
+    }
+
+    internal static bool Intersects(RectInt32 a, RectInt32 b) =>
+        a.X < b.X + b.Width && b.X < a.X + a.Width && a.Y < b.Y + b.Height && b.Y < a.Y + a.Height;
+
+    private static AdaptiveFit Pack(AdaptiveItem[] items, RectInt32[] output,
+        int width, int height, double scale, double? snap)
+    {
+        for (int i = 0; i < items.Length; i++)
+            output[i] = Clamp(items[i].Preferred, width, height);
+        if (items.Length > 256) return AdaptiveFit.Conflict;
+        var order = Enumerable.Range(0, items.Length).OrderByDescending(i => items[i].Locked)
+            .ThenByDescending(i => items[i].Tuned || items[i].Pinned)
+            .ThenBy(i => output[i].Y).ThenBy(i => output[i].X).ToArray();
+        var placed = new List<RectInt32>();
+        for (int pass = 0; pass < 3; pass++)
+        {
+            placed.Clear();
+            int gap = pass == 0 ? (int)Math.Round((snap ?? 0) * scale) : 0;
+            foreach (int i in order)
+            {
+                var r = Clamp(items[i].Preferred, width, height);
+                if (pass != 0 && !items[i].Locked)
+                {
+                    r.Width = Math.Min(r.Width, pass == 1 ? items[i].MinimumWidth : (int)Math.Round(50 * scale));
+                    r.Height = Math.Min(r.Height, pass == 1 ? items[i].MinimumHeight : (int)Math.Round(50 * scale));
+                }
+                if (!TrySlot(r, placed, width, height, gap, out var slot)) break;
+                output[i] = slot;
+                placed.Add(slot);
+            }
+            if (placed.Count == items.Length) return AdaptiveFit.Reordered;
+        }
+        for (int i = 0; i < items.Length; i++) output[i] = Clamp(items[i].Preferred, width, height);
+        return AdaptiveFit.Conflict;
+    }
+
+    internal static bool TrySlot(RectInt32 preferred, List<RectInt32> taken, int width, int height, int gap, out RectInt32 slot)
+    {
+        slot = Clamp(preferred, width, height);
+        var trial = slot;
+        if (!taken.Any(r => Intersects(r, trial))) return true;
+        long best = long.MaxValue;
+        foreach (int y in taken.Select(r => r.Y + r.Height + gap).Append(0).Append(trial.Y).Distinct())
+        {
+            if (y + trial.Height > height) continue;
+            trial.Y = y;
+            trial.X = 0;
+            foreach (var r in taken.OrderBy(r => r.X))
+                if (Intersects(trial, r)) trial.X = r.X + r.Width + gap;
+            if (trial.X + trial.Width > width) continue;
+            long dx = trial.X - preferred.X, dy = trial.Y - preferred.Y;
+            long distance = dx * dx + dy * dy;
+            if (distance < best) { slot = trial; best = distance; }
+        }
+        return best != long.MaxValue;
+    }
+}

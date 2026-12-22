@@ -243,6 +243,7 @@ public sealed partial class WidgetManager
         });
 
         RepositionAllLoadedWindows();
+        ReportAdaptiveLayoutLimit();
         await Task.Yield();
         ApplyDisconnectCollapsePolicy(
             DeskBox.Platform.Win32Helper.GetMonitorWorkAreaInfos()

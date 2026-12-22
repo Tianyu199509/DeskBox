@@ -4750,13 +4750,15 @@ public abstract partial class WidgetWindowBase
         // Resize keeps its specialized anchor capture above; this commit only
         // updates the surface home / entry authority (usually a no-op for
         // home since a resize rarely crosses displays).
-        var manager = App.Current?.WidgetManager;
+        var app = App.Current;
+        var manager = app?.WidgetManager;
         manager?.CommitUserPlacement(
             Config,
             CollapseHostBoundsToContent(bounds),
             bounds,
             WidgetPlacementSource.Resize,
-            captureIntent: false);
+            captureIntent: false,
+            snapEdges: app?.ResizeGuideOverlay.LastSpacingEdges);
         manager?.RefreshCapsuleBarLayout();
     }
 

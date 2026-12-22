@@ -734,6 +734,12 @@ public sealed class AppSettings
         set => WidgetLayout.WidgetDisplayScalingMode = value;
     }
 
+    public bool AdaptiveDisplayLayout
+    {
+        get => WidgetLayout.AdaptiveDisplayLayout;
+        set => WidgetLayout.AdaptiveDisplayLayout = value;
+    }
+
     /// <inheritdoc cref="WidgetLayoutSettingsSlice.WidgetGroups"/>
     public List<WidgetGroupConfig> WidgetGroups { get => WidgetLayout.WidgetGroups; set => WidgetLayout.WidgetGroups = value; }
 

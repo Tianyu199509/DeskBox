@@ -415,6 +415,7 @@ public const int DefaultSearchMaxResults = 100;
                 [nameof(AppSettings.WidgetNewPlacementTarget)] = DefaultPreferencePreservationReason.UserChoice,
                 [nameof(AppSettings.WidgetDisplayDisconnectBehavior)] = DefaultPreferencePreservationReason.UserChoice,
                 [nameof(AppSettings.WidgetDisplayScalingMode)] = DefaultPreferencePreservationReason.UserChoice,
+                [nameof(AppSettings.AdaptiveDisplayLayout)] = DefaultPreferencePreservationReason.UserChoice,
                 [nameof(AppSettings.WidgetCapsuleBarOrder)] = DefaultPreferencePreservationReason.UserData,
                 [nameof(AppSettings.WidgetCapsuleFreePlacements)] = DefaultPreferencePreservationReason.UserData,
                 [nameof(AppSettings.DeletedWidgetIds)] = DefaultPreferencePreservationReason.UserData,
@@ -1001,6 +1002,8 @@ settings.FocusClickedWidgetOnRaise = false;
                     LastLoadRecoveryState == SettingsLoadRecoveryState.DefaultsAfterFailure;
                 if (LastLoadRecoveryState == SettingsLoadRecoveryState.DefaultsForMissingFile)
                 {
+                    _settings.WidgetLayout.AdaptiveDisplayLayout = true;
+                    changed = true;
                     if (_settings.HasResolvedInitialFileWidgetSetup)
                     {
                         _settings.HasResolvedInitialFileWidgetSetup = false;
