@@ -1293,12 +1293,13 @@ internal sealed partial class WidgetTopologyLayoutService
         List<(string SurfaceId, WidgetConfig Config, WidgetGroupConfig? Group)> surfaces = [];
         foreach (WidgetGroupConfig group in settings.WidgetGroups)
         {
-            WidgetConfig? representative = settings.Widgets.FirstOrDefault(widget =>
+            var widgets = settings.WidgetLayout.Widgets;
+            WidgetConfig? representative = widgets.FirstOrDefault(widget =>
                 !widget.IsDisabled && widget.Id == group.ActiveMemberId &&
                 group.MemberIds.Contains(widget.Id, StringComparer.Ordinal))
-                ?? settings.Widgets.FirstOrDefault(widget => !widget.IsDisabled &&
+                ?? widgets.FirstOrDefault(widget => !widget.IsDisabled &&
                     group.MemberIds.Contains(widget.Id, StringComparer.Ordinal))
-                ?? settings.Widgets.FirstOrDefault(widget => group.MemberIds.Contains(widget.Id, StringComparer.Ordinal));
+                ?? widgets.FirstOrDefault(widget => group.MemberIds.Contains(widget.Id, StringComparer.Ordinal));
             surfaces.Add((
                 ResolveGroupSurfaceId(group),
                 representative ?? new WidgetConfig { Id = group.MemberIds.FirstOrDefault() ?? group.SurfaceId },
