@@ -71,7 +71,7 @@ public sealed partial class ContentWidgetWindow
             int left = IsPositionLocked ? current.X : Math.Clamp(current.X, area.X, area.X + area.Width - width);
             int top = IsPositionLocked ? current.Y : Math.Clamp(current.Y, area.Y, area.Y + area.Height - height);
             ApplyWindowBounds(left, top, width, height, persist: false, updateConfig: false);
-            PersistCompletedWidgetResize(GetActualWindowBounds());
+            PersistCompletedWidgetResize(GetActualWindowBounds(), current.Height, vertical: height != current.Height);
             flyout.Hide();
         };
         panel.Children.Add(columns);

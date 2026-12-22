@@ -535,4 +535,60 @@ public sealed class AdaptiveDisplayLayoutTests(ITestOutputHelper output)
         Assert.Equal(944, panel.X, 5);
         Assert.Equal(479, panel.Y, 5);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UserHeightSurvivesCompressionWidthOnlyChangesAndRestart(bool elastic)
+    {
+        var s = Setup(Box("above", 20,20,300,150), Box("middle",20,175,300,230),
+            Box("below",20,410,300,385));
+        s.WidgetDisplayScalingMode = elastic ? "ElasticScale" : "FixedSize";
+        var service = new WidgetTopologyLayoutService();
+        var home = Frame(Screen(1000,800));
+        var tiny = Frame(Screen(920,400));
+        service.Activate(s,home);
+        service.CaptureSurface(s,s.Widgets[1],home,0,resizedHeight:true);
+        Assert.Equal(230,Entry(s,"middle").ManualHeightDips);
+
+        service.Activate(s,tiny);
+        Assert.InRange(s.Widgets[1].Height,96,229);
+        s.Widgets[1].Width = 270;
+        service.CaptureSurface(s,s.Widgets[1],tiny,2,resizedHeight:false);
+        var context = SettingsJsonContext.Default.AppSettings;
+        s = JsonSerializer.Deserialize(JsonSerializer.Serialize(s,context),context)!;
+        service = new WidgetTopologyLayoutService();
+        Assert.Equal(230,Entry(s,"middle").ManualHeightDips);
+        var tall = Frame(Screen(1050,900));
+        service.Activate(s,tall);
+        Assert.Equal(230, s.Widgets[1].Height,5);
+        Assert.Equal(5, s.Widgets[2].Y-s.Widgets[1].Y-s.Widgets[1].Height,5);
+
+        // A deliberate vertical resize without a snap replaces the old target.
+        double delta = s.Widgets[1].Height - 206;
+        s.Widgets[1].Height = 206;
+        s.Widgets[2].Y -= delta;
+        s.Widgets[2].PositionMarginY -= delta;
+        s.Widgets[2].Height += delta;
+        service.CaptureSurface(s,s.Widgets[1],tall,0,resizedHeight:true);
+        service.Activate(s,home);
+        Assert.Equal(206, s.Widgets[1].Height,5);
+        Assert.Equal(206,Entry(s,"middle").ManualHeightDips);
+        Assert.Equal(5, s.Widgets[2].Y-s.Widgets[1].Y-s.Widgets[1].Height,5);
+        service.Activate(s,Frame(Screen(2400,2100,2)));
+        var rect = WidgetPositioningService.ResolveOnWorkArea(s.Widgets[1],new(0,0,2400,2100),2,out _);
+        Assert.Equal(412, rect.Height);
+        Assert.Equal(206,Entry(s,"middle").ManualHeightDips);
+    }
+
+    [Fact]
+    public void HeightPreferenceDoesNotResizeTheFirstLastFloatingOrLockedPanels()
+    {
+        AdaptiveItem Item(string id, int x, int y, int h) => new(id,
+            new(x,y,x+180,y+h),1000,800,new(x,y,180,h),false,false,false,false,5,0,140,96,ManualHeight:320);
+        AdaptiveItem[] column=[Item("top",10,20,150),Item("middle",10,175,170) with {Locked=true},
+            Item("bottom",10,350,445) with { WorkAreaEdges=8 },Item("free",600,200,200)];
+        AdaptiveDisplayPlan.Compute(column,1000,800,1,5,false,out var result);
+        for(int i=0;i<column.Length;i++) Assert.Equal(column[i].Preferred,result[i]);
+    }
 }

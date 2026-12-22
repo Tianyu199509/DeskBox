@@ -74,14 +74,16 @@ internal sealed partial class WidgetTopologyLayoutService
         return true;
     }
 
-    public bool CaptureCurrentSurface(AppSettings settings, WidgetConfig member, int? snapEdges = null) =>
-        CaptureSurface(settings, member, CaptureCurrentTopology(), snapEdges);
+    public bool CaptureCurrentSurface(AppSettings settings, WidgetConfig member, int? snapEdges = null,
+        bool? resizedHeight = null) =>
+        CaptureSurface(settings, member, CaptureCurrentTopology(), snapEdges, resizedHeight);
 
     internal bool CaptureSurface(
         AppSettings settings,
         WidgetConfig member,
         WidgetDisplayTopologySnapshot topology,
-        int? snapEdges = null)
+        int? snapEdges = null,
+        bool? resizedHeight = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(member);
@@ -140,7 +142,16 @@ internal sealed partial class WidgetTopologyLayoutService
         }
 
         if (profile.Surfaces.TryGetValue(traceId, out var committed))
+        {
+            if (resizedHeight.HasValue)
+            {
+                bool sameScreen = prior is not null && string.Equals(prior.PositionMonitorStableId,
+                    committed.PositionMonitorStableId, StringComparison.OrdinalIgnoreCase);
+                committed.ManualHeightDips = resizedHeight.Value ? committed.Height :
+                    sameScreen ? ManualHeight(profile, traceId, prior!) : 0;
+            }
             TraceEntry("captured", traceId, member, group, committed, monitors, false);
+        }
         if (committed is not null && settings.WidgetLayout.AdaptiveDisplayLayout &&
             HaveSameProjectionMetadata(profile.Monitors, monitors) &&
             ResolveRealizationMonitor(committed, profile.Monitors) is { } display)
@@ -162,6 +173,9 @@ internal sealed partial class WidgetTopologyLayoutService
     {
         captured = PreserveAuthority(existing, captured);
         captured.FrameReferences = WidgetFrameReferences.Clone(existing?.FrameReferences);
+        if (existing is not null && string.Equals(existing.PositionMonitorStableId,
+            captured.PositionMonitorStableId, StringComparison.OrdinalIgnoreCase))
+            captured.ManualHeightDips = existing.ManualHeightDips;
         // An exact-mode edit must still be editable after the user turns
         // automatic coordination off. Never shadow it with a legacy DIP key.
         if ((adaptive || existing?.Reference?.DisplayMode is not null || existing?.FrameReferences?.Keys.Any(
@@ -2804,6 +2818,7 @@ internal sealed partial class WidgetTopologyLayoutService
             CompactPlacement = CloneCompactPlacement(source.CompactPlacement),
             CompactWidth = source.CompactWidth,
             Reference = source.Reference?.Clone(),
+            ManualHeightDips = source.ManualHeightDips,
             FrameReferences = WidgetFrameReferences.Clone(source.FrameReferences)
         };
 

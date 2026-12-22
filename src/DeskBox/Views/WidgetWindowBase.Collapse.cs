@@ -4661,7 +4661,11 @@ public abstract partial class WidgetWindowBase
             Math.Max(1, (int)Math.Round(maximumWidth * scale)));
     }
 
-    protected void PersistCompletedWidgetResize(RectInt32 bounds)
+    protected void PersistCompletedWidgetResize(RectInt32 bounds) =>
+        PersistCompletedWidgetResize(bounds, InitialWindowSize.Height,
+            ResizeDirection.Contains("Top") || ResizeDirection.Contains("Bottom"));
+
+    protected void PersistCompletedWidgetResize(RectInt32 bounds, int initialHeight, bool vertical)
     {
         if (_isDisplayTopologyTransitionActive)
         {
@@ -4760,7 +4764,8 @@ public abstract partial class WidgetWindowBase
             bounds,
             WidgetPlacementSource.Resize,
             captureIntent: false,
-            snapEdges: app?.ResizeGuideOverlay.LastSpacingEdges);
+            snapEdges: app?.ResizeGuideOverlay.LastSpacingEdges,
+            resizedHeight: vertical && initialHeight > 0 && bounds.Height != initialHeight);
         manager?.RefreshCapsuleBarLayout();
     }
 

@@ -403,4 +403,91 @@ public sealed class DisplayArrangementTests(ITestOutputHelper output)
         Assert.Equal(9,old);
         Assert.Equal(total,both);
     }
+
+    private static (AppSettings Settings, WidgetTopologyLayoutService Service) PriorEdgeEdits(bool elastic)
+    {
+        var s = Desktop(elastic);
+        var service = new WidgetTopologyLayoutService();
+        var home = Sequence().First();
+        Arrange(s, home.Rects);
+        var screen = Frame(home.W, home.H);
+        service.Activate(s, screen);
+        SeedLegacyDesktop(s.WidgetTopologyLayouts[s.ActiveWidgetTopologyKey!],screen);
+        foreach (var checkpoint in Sequence("sequence-1902.txt").Take(1)
+                     .Concat(Sequence("sequence-1925.txt").Where(c => c.Edit)))
+        {
+            var target = Frame(checkpoint.W, checkpoint.H);
+            service.Activate(s, target);
+            Arrange(s, checkpoint.Rects);
+            string[] edits = checkpoint.W == 1578 ? [Files, Capsule] : ["242","80F"];
+            foreach (var id in edits)
+                service.CaptureSurface(s,s.Widgets.Single(w=>w.Id == id),target, id == Capsule ? null : id == Files ? 10 : 8);
+        }
+        return (s,service);
+    }
+
+    [Fact]
+    public void MiddleHeightUsesLastResizeAcrossTheRecordedSessionAndBothScreenshots()
+    {
+        var (s, service) = PriorEdgeEdits(false);
+        var context = SettingsJsonContext.Default.AppSettings;
+        int before = 0, count = 0, stable = 0, previouslyStable = 0;
+        bool edited = false;
+        foreach (var (edit,w,h,boxes) in Sequence("sequence-1952.txt"))
+        {
+            var screen = Frame(w,h);
+            if (edit)
+            {
+                // Actual order at 19:52:15–20. The bottom group moved its
+                // top edge first. The middle panel was resized twice.
+                var bottom = s.Widgets.Single(v => v.Id == "242");
+                var music = s.Widgets.Single(v => v.Id == "7D1");
+                Arrange(s, new() { ["242"] = boxes["242"] });
+                service.CaptureSurface(s,bottom,screen,0);
+                var interim = boxes["7D1"]; interim.Height = 129;
+                Arrange(s, new() { ["7D1"] = interim });
+                service.CaptureSurface(s,music,screen,0);
+                Arrange(s, new() { ["7D1"] = boxes["7D1"] });
+                service.CaptureSurface(s,music,screen,8);
+                s = JsonSerializer.Deserialize(JsonSerializer.Serialize(s,context),context)!;
+                service = new WidgetTopologyLayoutService();
+                edited = true;
+                continue;
+            }
+            service.Activate(s,screen);
+            if (!edited) { before++; continue; }
+            var actual = Windows(s,w,h);
+            var mid = actual["7D1"];
+            var top = actual["A77"];
+            var low = actual["242"];
+            count++;
+            if (boxes["7D1"].Height == 256) previouslyStable++;
+            if (mid.Height == 256) stable++;
+            output.WriteLine($"middle {count} {w}x{h} old={boxes["7D1"].Height} actual={mid.Height} " +
+                string.Join(" ",actual.Select(t=>$"{t.Key}:{t.Value.X},{t.Value.Y},{t.Value.Width},{t.Value.Height}")));
+            Assert.True(WorkspaceLayout.Valid(actual.Values.ToArray(),w,h));
+            Assert.Equal(5, mid.Y - top.Y - top.Height);
+            Assert.Equal(5, low.Y - mid.Y - mid.Height);
+            Assert.Equal(5, h - low.Y - low.Height);
+            Assert.Equal(5, h - actual["80F"].Y - actual["80F"].Height);
+            Assert.Equal(boxes["A77"], top);
+            foreach (string id in new[] { Note, "1A7", "80F" }) Assert.Equal(boxes[id],actual[id]);
+        }
+        Assert.Equal(7,before);
+        Assert.Equal(8,count);
+        Assert.Equal(4,previouslyStable);
+        Assert.Equal(count,stable);
+        // 1128x922 comes from the screenshot taken after export.
+        foreach (int w in new[] {1128,1338,1596,1128})
+        {
+            int h = w == 1338 ? 780 : 882;
+            service.Activate(s, Frame(w,h));
+            var positions = Windows(s,w,h);
+            output.WriteLine($"screenshot {w}x{h} " + string.Join(" ", positions.Select(t =>
+                $"{t.Key}:{t.Value.X},{t.Value.Y},{t.Value.Width},{t.Value.Height}")));
+            Assert.Equal(256, positions["7D1"].Height);
+            Assert.Equal(378, positions["242"].Y);
+            Assert.True(WorkspaceLayout.Valid(positions.Values.ToArray(),w,h));
+        }
+    }
 }

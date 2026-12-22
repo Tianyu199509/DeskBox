@@ -6,6 +6,33 @@ namespace DeskBox.Services;
 
 internal sealed partial class WidgetTopologyLayoutService
 {
+    private static double ManualHeight(WidgetTopologyLayoutProfile profile, string id, WidgetSurfaceLayoutProfile entry)
+    {
+        if (entry.ManualHeightDips is { } height) return height is > 0 and <= 100000 ? height : 0;
+        // Older builds recorded the final vertical snap but did not distinguish
+        // resize from move. Only recover an edit corroborated by the matching
+        // screen checkpoint. Never take an arbitrary projected neighbour's size.
+        if (profile.Arrangements is not { Count: > 0 } frames) return 0;
+        WidgetSurfaceLayoutReference? latest = null;
+        Consider(entry.Reference);
+        if (entry.FrameReferences is { } history)
+            foreach (var candidate in history.Values) Consider(candidate);
+        if (latest is not { DisplayMode: { } mode, SnappedEdges: { } edges } || (edges & 12) == 0)
+            return 0;
+        var frame = frames.LastOrDefault(f => f?.Mode == mode && string.Equals(f.Screen,
+            entry.PositionMonitorStableId, StringComparison.OrdinalIgnoreCase));
+        if (frame?.Members?.GetValueOrDefault(id) is not { Capsule: false } saved ||
+            saved.Height is not (> 0 and <= 100000) || Math.Abs(saved.Height - latest.Height) > .5) return 0;
+        return saved.Height;
+
+        void Consider(WidgetSurfaceLayoutReference? candidate)
+        {
+            if (candidate is not { CompactOnly: false, AuthoredAtUtc: { } at } ||
+                !WidgetFrameReferences.IsUsable(candidate)) return;
+            if (latest is null || at > latest.AuthoredAtUtc) latest = candidate;
+        }
+    }
+
     // Only a committed gesture records a screen. Activate, recalibration, borrowed
     // placements and window readback never write these frames.
     private static void CaptureArrangement(AppSettings settings, WidgetTopologyLayoutProfile profile,

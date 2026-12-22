@@ -80,7 +80,7 @@ internal static class ArrangementPlanner
 
         var slots = projected.Select(p => p.Preferred).ToArray();
         var fit = AdaptiveFit.Exact;
-        if (!sameFrame || changedGap || projected.Any(p => p.WorkAreaEdges != 0) ||
+        if (!sameFrame || changedGap || projected.Any(p => p.WorkAreaEdges != 0 || p.ManualHeight > 0) ||
             !WorkspaceLayout.Valid(slots, width, height))
             fit = AdaptiveDisplayPlan.Compute(projected, width, height, scale, snap, grow, out slots);
 

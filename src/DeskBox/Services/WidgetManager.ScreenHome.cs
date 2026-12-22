@@ -37,7 +37,8 @@ public sealed partial class WidgetManager
         WidgetPlacementSource source,
         bool captureIntent = true,
         int? snapEdges = null,
-        bool plannedSize = false)
+        bool plannedSize = false,
+        bool resizedHeight = false)
     {
         ArgumentNullException.ThrowIfNull(config);
 
@@ -126,8 +127,9 @@ public sealed partial class WidgetManager
 
         // 4. The active profile entry becomes authoritative (after the home
         // update so the captured entry reflects the final intent).
-        MarkSurfaceEntryAuthoritative(config, authoredAtUtc: config.LastUserPlacementUtc, snapEdges: snapEdges);
-        DisplayLayoutTrace.Write($"stage=userPlacement widget={DisplayLayoutTrace.Id(config.Id)} source={source} captureExpanded={captureIntent} contentPx={DisplayLayoutTrace.Rect(contentBounds)} hostPx={DisplayLayoutTrace.Rect(hostBounds)} snapEdges={snapEdges}");
+        MarkSurfaceEntryAuthoritative(config, authoredAtUtc: config.LastUserPlacementUtc, snapEdges: snapEdges,
+            resizedHeight: source == WidgetPlacementSource.Resize && resizedHeight);
+        DisplayLayoutTrace.Write($"stage=userPlacement widget={DisplayLayoutTrace.Id(config.Id)} source={source} captureExpanded={captureIntent} contentPx={DisplayLayoutTrace.Rect(contentBounds)} hostPx={DisplayLayoutTrace.Rect(hostBounds)} snapEdges={snapEdges} resizedHeight={resizedHeight}");
 
         // 5. Capsule display fields are derived from the surface (spec 4.4).
         if (config.CompactPlacement is { } placement)
@@ -230,7 +232,8 @@ public sealed partial class WidgetManager
         string? stableIdOverride = null,
         string? deviceNameOverride = null,
         DateTimeOffset? authoredAtUtc = null,
-        int? snapEdges = null)
+        int? snapEdges = null,
+        bool? resizedHeight = null)
     {
         // Deep review R15 (F2 audit): the capture + promote below mutates
         // the topology dictionary and entry fields on the shared graph —
@@ -251,7 +254,7 @@ public sealed partial class WidgetManager
             // (no-op when the topology key is transiently mismatched), then
             // promote it. Capture never promotes on its own (spec 4.2), so the
             // promotion has to happen here.
-            if (!_topologyLayoutService.CaptureCurrentSurface(settings, config, snapEdges))
+            if (!_topologyLayoutService.CaptureCurrentSurface(settings, config, snapEdges, resizedHeight))
             {
                 // The live display set already changed. Promoting the old
                 // entry here would apply the new placement to the wrong set.

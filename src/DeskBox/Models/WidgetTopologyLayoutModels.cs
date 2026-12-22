@@ -145,6 +145,11 @@ public sealed class WidgetSurfaceLayoutProfile
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, WidgetSurfaceLayoutReference>? FrameReferences { get; set; }
+
+    // Per surface, per topology. Null allows recovery from earlier versions.
+    // Zero means the gesture was tracked but no vertical resize has been made.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? ManualHeightDips { get; set; }
 }
 
 /// <summary>Placement in DIP against the effective work area (frame) it was authored on.</summary>

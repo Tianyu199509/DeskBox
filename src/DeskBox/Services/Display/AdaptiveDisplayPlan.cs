@@ -7,7 +7,8 @@ namespace DeskBox.Services.Display;
 internal readonly record struct AdaptiveItem(
     string Id, ElasticRect Source, double FrameWidth, double FrameHeight,
     RectInt32 Preferred, bool Locked, bool Pinned, bool Tuned, bool FixedContent,
-    double? InitialSpacing, int SnapEdges, int MinimumWidth, int MinimumHeight, bool Capsule = false, int WorkAreaEdges = 0);
+    double? InitialSpacing, int SnapEdges, int MinimumWidth, int MinimumHeight, bool Capsule = false, int WorkAreaEdges = 0,
+    int ManualHeight = 0);
 
 internal enum AdaptiveFit { Exact, Compressed, Reordered, Limited, Conflict }
 
@@ -78,6 +79,9 @@ internal static class AdaptiveDisplayPlan
         private readonly List<Distance> _order = [], _aligned = [], _gaps = [];
         private readonly List<Distance> _screen = [];
         private readonly double[] _start, _end;
+        private readonly byte[]? _verticalNeighbours;
+        private bool PreferHeight(int i) => _verticalNeighbours?[i] == 3 &&
+            _items[i].ManualHeight > 0 && !_items[i].Locked && !_items[i].Capsule;
         internal bool Relaxed { get; private set; }
 
         internal Axis(AdaptiveItem[] items, int limit, double scale, double? snap, bool grow, bool vertical)
@@ -87,6 +91,8 @@ internal static class AdaptiveDisplayPlan
             _scale = scale;
             _snap = snap;
             _vertical = vertical;
+            if (vertical && items.Any(t => t.ManualHeight > 0))
+                _verticalNeighbours = new byte[items.Length];
             _grow = grow;
             _start = new double[items.Length];
             _end = new double[items.Length];
@@ -181,6 +187,18 @@ internal static class AdaptiveDisplayPlan
                     _gaps.Add(new(R(i), L(j), Pixel(inset), false));
                 return;
             }
+            // Use only vertical neighbours that overlap horizontally and have
+            // a real shared gutter. A floating panel or the last row of a
+            // column must remain free to follow the screen edge.
+            if (_verticalNeighbours is not null)
+            {
+                double distance = projected ? ProjectedGap(i, j) / _scale : (_start[j] - _end[i]) * Frame(i);
+                if (distance is >= -.5 and <= WidgetElasticLayout.SpacingThresholdDips)
+                {
+                    _verticalNeighbours[i] |= 2;
+                    _verticalNeighbours[j] |= 1;
+                }
+            }
             if (projected)
             {
                 // No historical gutter connects different source frames.
@@ -220,7 +238,7 @@ internal static class AdaptiveDisplayPlan
                 .ThenByDescending(i => _items[i].Locked).ToArray();
             foreach (int i in priority)
             {
-                if (_items[i].Tuned && !HasDock(i))
+                if (_items[i].Tuned && !HasDock(i) && !PreferHeight(i))
                 {
                     limits.Prefer(L(i), R(i), Size(i));
                     limits.Prefer(0, L(i), Start(i));
@@ -262,6 +280,13 @@ internal static class AdaptiveDisplayPlan
                          .ThenBy(g => !keepEdges && (_vertical ? g.B == 1 : g.A == 0))
                          .ThenBy(g => g.FollowsSnap))
                 Relaxed |= !limits.TryEqual(link.A, link.B, link.FollowsSnap ? allowed : link.Value);
+            // Locks, order, margins and spacing are already constrained.
+            // Reserve the last hand-resized middle height before the bottom
+            // panel consumes the remainder. Prefer clamps to the feasible
+            // interval and never changes the saved DIP value.
+            if (_verticalNeighbours is not null)
+                foreach (int i in priority)
+                    if (PreferHeight(i)) limits.Prefer(L(i), R(i), _items[i].ManualHeight);
             foreach (int i in priority)
             {
                 // On shrink a flexible panel can yield to a locked neighbour.
@@ -316,6 +341,7 @@ internal static class AdaptiveDisplayPlan
                 // beyond the saved fixed-size extent on this axis.
                 int max = item.Locked ? Size(i) : HasDock(i) ? _limit :
                     !_grow ? natural : item.FixedContent ? (int)Math.Round(1.5 * natural) : _limit;
+                if (PreferHeight(i)) max = Math.Max(max, item.ManualHeight);
                 max = Math.Clamp(max, 1, _limit);
                 int min = item.Locked ? max : Math.Clamp(compact ? Pixel(50) :
                     (_vertical ? item.MinimumHeight : item.MinimumWidth), 1, max);
