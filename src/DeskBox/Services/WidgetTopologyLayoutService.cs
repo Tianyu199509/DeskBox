@@ -155,7 +155,7 @@ internal sealed partial class WidgetTopologyLayoutService
         if (committed is not null && settings.WidgetLayout.AdaptiveDisplayLayout &&
             HaveSameProjectionMetadata(profile.Monitors, monitors) &&
             ResolveRealizationMonitor(committed, profile.Monitors) is { } display)
-            CaptureArrangement(settings, profile, display, traceId, snapEdges);
+            CaptureArrangement(settings, profile, display, traceId, snapEdges, resizedHeight == true);
         return true;
     }
 
@@ -2740,6 +2740,9 @@ internal sealed partial class WidgetTopologyLayoutService
         bool changed = false;
         foreach (WidgetTopologyLayoutProfile profile in settings.WidgetTopologyLayouts.Values)
         {
+            if (profile.ColumnHeights is { } columns)
+                changed |= columns.RemoveAll(column => !ColumnHeightPlanner.Usable(column) ||
+                    column.Members.Any(m => !validSurfaceIds.Contains(m.Id))) > 0;
             if (profile.Arrangements is { } frames)
             {
                 changed |= frames.RemoveAll(frame => frame?.Members is not { Count: > 0 }) > 0;

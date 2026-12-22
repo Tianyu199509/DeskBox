@@ -6,6 +6,45 @@ namespace DeskBox.Services;
 
 internal sealed partial class WidgetTopologyLayoutService
 {
+    private static void RememberColumn(WidgetTopologyLayoutProfile profile, ColumnHeightReference column)
+    {
+        if (!ColumnHeightPlanner.Usable(column)) return;
+        var ids = column.Members.Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
+        var saved = profile.ColumnHeights ??= [];
+        saved.RemoveAll(c => !ColumnHeightPlanner.Usable(c) ||
+            c.Members.Any(m => ids.Contains(m.Id)));
+        saved.Add(column);
+    }
+
+    private static List<ColumnHeightReference> ColumnReferences(WidgetTopologyLayoutProfile profile, string screen)
+    {
+        var result = profile.ColumnHeights?.Where(c => ColumnHeightPlanner.Usable(c) &&
+            string.Equals(c.Screen, screen, StringComparison.OrdinalIgnoreCase)).ToList() ?? [];
+        if (profile.Arrangements is not { Count: > 0 } frames) return result;
+
+        // Older builds stored a single DIP height. Use it only to locate a
+        // complete manual checkpoint, never to constrain a new screen directly.
+        var seen = result.SelectMany(c => c.Members.Select(m => m.Id)).ToHashSet(StringComparer.Ordinal);
+        foreach (var frame in frames.AsEnumerable().Reverse())
+        {
+            if (frame is null || !string.Equals(frame.Screen, screen, StringComparison.OrdinalIgnoreCase) ||
+                frame.Members is not { Count: >= 3 and <= 256 } ||
+                !ArrangementPlanner.Valid(frame, 1, checkPixels: false)) continue;
+            foreach (var (id, box) in frame.Members)
+            {
+                if (seen.Contains(id) || box.Capsule || !profile.Surfaces.TryGetValue(id, out var entry)) continue;
+                double edited = ManualHeight(profile, id, entry);
+                if (edited <= 0 || Math.Abs(box.Height - edited) > .5 ||
+                    ColumnHeightPlanner.Capture(frame, id) is not { } candidate ||
+                    candidate.Members[0].Id == id || candidate.Members[^1].Id == id ||
+                    candidate.Members.Any(m => seen.Contains(m.Id))) continue;
+                result.Add(candidate);
+                foreach (var member in candidate.Members) seen.Add(member.Id);
+            }
+        }
+        return result;
+    }
+
     private static double ManualHeight(WidgetTopologyLayoutProfile profile, string id, WidgetSurfaceLayoutProfile entry)
     {
         if (entry.ManualHeightDips is { } height) return height is > 0 and <= 100000 ? height : 0;
@@ -36,7 +75,7 @@ internal sealed partial class WidgetTopologyLayoutService
     // Only a committed gesture records a screen. Activate, recalibration, borrowed
     // placements and window readback never write these frames.
     private static void CaptureArrangement(AppSettings settings, WidgetTopologyLayoutProfile profile,
-        WidgetTopologyMonitorProfile monitor, string editedId, int? edges)
+        WidgetTopologyMonitorProfile monitor, string editedId, int? edges, bool resizedHeight = false)
     {
         if (string.IsNullOrEmpty(monitor.StableId) ||
             DisplayPlacementResolver.IsDegenerateIdentity(monitor.StableId)) return;
@@ -72,6 +111,12 @@ internal sealed partial class WidgetTopologyLayoutService
             return;
         }
 
+        // Keep an older, verified column even if this edit only changes
+        // width or replaces the last whole-screen checkpoint containing it.
+        foreach (var recovered in ColumnReferences(profile, monitor.StableId))
+            if (profile.ColumnHeights?.Contains(recovered) != true) RememberColumn(profile, recovered);
+        if (resizedHeight && ColumnHeightPlanner.Capture(frame, editedId) is { } column)
+            RememberColumn(profile, column);
         frames = profile.Arrangements ??= [];
         frames.RemoveAll(f => f is null || f.Screen == monitor.StableId && f.Mode == mode);
         frames.Add(frame);

@@ -22,7 +22,15 @@ public sealed class WidgetTopologyLayoutProfile
     // Additive v2 data. Legacy per-surface references remain readable by previous builds.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<DisplayArrangement>? Arrangements { get; set; }
+
+    // Relative heights are shared across modes on one display. Positions and
+    // gaps continue to belong to their existing mode-specific records.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<ColumnHeightReference>? ColumnHeights { get; set; }
 }
+
+public sealed record ColumnHeightReference(string Screen, ColumnHeightMember[] Members);
+public sealed record ColumnHeightMember(string Id, double Height, bool Capsule);
 
 /// <summary>A single authored frame. Coordinates are local work-area DIPs.</summary>
 public sealed record DisplayArrangement(string Screen, string Mode, double Width, double Height,

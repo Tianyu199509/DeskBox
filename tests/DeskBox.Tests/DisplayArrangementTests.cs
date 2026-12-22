@@ -427,10 +427,12 @@ public sealed class DisplayArrangementTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void MiddleHeightUsesLastResizeAcrossTheRecordedSessionAndBothScreenshots()
+    public void MiddleResizeEstablishesSharesAcrossRecordedSessionAndBothScreenshots()
     {
         var (s, service) = PriorEdgeEdits(false);
         var context = SettingsJsonContext.Default.AppSettings;
+        // 96 / 256 / 499. The upper file grid is already at its minimum.
+        static int MusicHeight(int h) => (int)Math.Round(Math.Min((h-31)*256d/851, (h-31-96)*256d/755));
         int before = 0, count = 0, stable = 0, previouslyStable = 0;
         bool edited = false;
         foreach (var (edit,w,h,boxes) in Sequence("sequence-1952.txt"))
@@ -462,7 +464,7 @@ public sealed class DisplayArrangementTests(ITestOutputHelper output)
             var low = actual["242"];
             count++;
             if (boxes["7D1"].Height == 256) previouslyStable++;
-            if (mid.Height == 256) stable++;
+            if (Math.Abs(mid.Height - MusicHeight(h)) <= 1) stable++;
             output.WriteLine($"middle {count} {w}x{h} old={boxes["7D1"].Height} actual={mid.Height} " +
                 string.Join(" ",actual.Select(t=>$"{t.Key}:{t.Value.X},{t.Value.Y},{t.Value.Width},{t.Value.Height}")));
             Assert.True(WorkspaceLayout.Valid(actual.Values.ToArray(),w,h));
@@ -470,7 +472,8 @@ public sealed class DisplayArrangementTests(ITestOutputHelper output)
             Assert.Equal(5, low.Y - mid.Y - mid.Height);
             Assert.Equal(5, h - low.Y - low.Height);
             Assert.Equal(5, h - actual["80F"].Y - actual["80F"].Height);
-            Assert.Equal(boxes["A77"], top);
+            Assert.Equal(boxes["A77"].Y,top.Y);
+            Assert.InRange(top.Height,96,h);
             foreach (string id in new[] { Note, "1A7", "80F" }) Assert.Equal(boxes[id],actual[id]);
         }
         Assert.Equal(7,before);
@@ -485,9 +488,85 @@ public sealed class DisplayArrangementTests(ITestOutputHelper output)
             var positions = Windows(s,w,h);
             output.WriteLine($"screenshot {w}x{h} " + string.Join(" ", positions.Select(t =>
                 $"{t.Key}:{t.Value.X},{t.Value.Y},{t.Value.Width},{t.Value.Height}")));
-            Assert.Equal(256, positions["7D1"].Height);
-            Assert.Equal(378, positions["242"].Y);
+            Assert.Equal(MusicHeight(h), positions["7D1"].Height);
+            Assert.Equal(positions["7D1"].Y + positions["7D1"].Height + 5, positions["242"].Y);
             Assert.True(WorkspaceLayout.Valid(positions.Values.ToArray(),w,h));
+        }
+    }
+
+    [Fact]
+    public void ColumnRatiosFromTheTwoManualEditsSurviveTheEntireRecordedSequence()
+    {
+        var (s,service) = PriorEdgeEdits(false);
+        var prior = Sequence("sequence-1952.txt").Single(c => c.Edit);
+        var origin = Frame(prior.W,prior.H);
+        service.Activate(s,origin);
+        Arrange(s, prior.Rects);
+        service.CaptureSurface(s,s.Widgets.Single(w=>w.Id=="242"),origin,0,resizedHeight:true);
+        service.CaptureSurface(s,s.Widgets.Single(w=>w.Id=="7D1"),origin,8,resizedHeight:true);
+
+        var data = Sequence("sequence-2229.txt").ToList();
+        int count = 0, good = 0;
+        string[] ids = ["A77", "7D1", "242"];
+        int[] weights = [96,256,499];
+        var context = SettingsJsonContext.Default.AppSettings;
+        foreach (var (edit,w,h,boxes) in data)
+        {
+            var target = Frame(w,h);
+            if (edit)
+            {
+                weights = ids.Select(id=>boxes[id].Height).ToArray();
+                // The last two gestures resize a shared seam. Recreate the
+                // complete hand-edited state, never the subsequent output.
+                Arrange(s,boxes);
+                foreach (string id in w == 1920 ? new[]{"242","A77","7D1"} : new[]{"7D1","A77"})
+                    service.CaptureSurface(s,s.Widgets.Single(a=>a.Id==id),target,
+                        id=="7D1"?4:id=="A77"?8:0,resizedHeight:true);
+                if (w == 1920)
+                    s.WidgetTopologyLayouts[s.ActiveWidgetTopologyKey!].ColumnHeights = null; // upgrade from 439c1b57
+                s=JsonSerializer.Deserialize(JsonSerializer.Serialize(s,context),context)!;
+                service=new WidgetTopologyLayoutService();
+                continue;
+            }
+            service.Activate(s,target);
+            var actual=Windows(s,w,h);
+            var a=actual["A77"]; var b=actual["7D1"]; var c=actual["242"];
+            Assert.True(WorkspaceLayout.Valid(actual.Values.ToArray(),w,h));
+            Assert.Equal(5,b.Y-a.Y-a.Height);
+            Assert.Equal(5,c.Y-b.Y-b.Height);
+            Assert.Equal(5,h-c.Y-c.Height);
+            int available=h-a.Y-15;
+            double factor=available/(double)weights.Sum();
+            // The earlier hand-edited frame used the minimum height for
+            // the top file grid. Once it hits 96, split the remainder.
+            double expectedTop=Math.Max(96,weights[0]*factor);
+            double expectedMiddle=(available-expectedTop)*weights[1]/(weights[1]+weights[2]);
+            double[] expected=[expectedTop,expectedMiddle,available-expectedTop-expectedMiddle];
+            bool matched=ids.Select((id,i)=>Math.Abs(actual[id].Height-expected[i])<=1).All(x=>x);
+            if (matched)good++;
+            Assert.True(matched, $"Incorrect distribution at {w} x {h}");
+            foreach (var (id, box) in boxes)
+                if (!ids.Contains(id)) Assert.Equal(box, actual[id]);
+            Assert.Equal(boxes["A77"].Y,a.Y);
+            Assert.Equal(boxes["242"].X,c.X);
+            Assert.Equal(boxes["7D1"].Width,b.Width);
+            count++;
+            output.WriteLine($"ratio {count} {w}x{h} match={matched} "+string.Join(" ",actual.Select(t=>
+                $"{t.Key}:{t.Value.X},{t.Value.Y},{t.Value.Width},{t.Value.Height}")));
+        }
+        Assert.Equal(18,count);
+        output.WriteLine($"complete column replay within one pixel {good}/{count}");
+        foreach (var (w,h) in new[]{(1366,860),(1328,766),(1920,1040),(1366,860)})
+        {
+            service.Activate(s,Frame(w,h));
+            var result=Windows(s,w,h);
+            output.WriteLine($"photo {w}x{h} "+string.Join(" ",result.Select(t=>
+                $"{t.Key}:{t.Value.X},{t.Value.Y},{t.Value.Width},{t.Value.Height}")));
+            Assert.True(WorkspaceLayout.Valid(result.Values.ToArray(),w,h));
+            Assert.Equal(16,result["A77"].Y);
+            int available=h-31;
+            for (int i=0;i<3;i++)
+                Assert.InRange(Math.Abs(available*weights[i]/(double)weights.Sum()-result[ids[i]].Height),0,1);
         }
     }
 }

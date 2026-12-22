@@ -225,19 +225,19 @@ internal sealed partial class WidgetTopologyLayoutService
                 };
                 int mask = reference.SnappedEdges is >= 0 and <= 15 ? reference.SnappedEdges.Value : 0;
                 int contact = WorkAreaEdges(layout, shell, item.Config, isCompact, spacing);
-                double manualHeight = locked || isCompact ? 0 : ManualHeight(profile, item.SurfaceId, layout);
-                int heightGoal = manualHeight > 0 ? WidgetPositioningService.ToPhysicalPixels(manualHeight, scale) : 0;
-                needsPlan |= heightGoal > 0 || contact != 0 || !WidgetFrameReferences.IsSameFrame(reference, width / scale, height / scale)
+                needsPlan |= contact != 0 || !WidgetFrameReferences.IsSameFrame(reference, width / scale, height / scale)
                     || mask != 0 && spacing.HasValue && reference.InitialSnapSpacing != spacing
                     || rect.X < 0 || rect.Y < 0 || rect.X + rect.Width > width || rect.Y + rect.Height > height;
                 local.Add(new(item.SurfaceId, source, reference.FrameWidth, reference.FrameHeight,
                     rect, locked, item.Group?.IsPositionLocked ?? item.Config.IsPositionLocked,
                     usesTuning, IsFixedContentSurface(settings, item.Config, item.Group), reference.InitialSnapSpacing, mask,
-                    (int)Math.Round(minW * scale), (int)Math.Round(minH * scale), isCompact, contact, heightGoal));
+                    (int)Math.Round(minW * scale), (int)Math.Round(minH * scale), isCompact, contact));
                 layouts.Add(layout);
             }
 
             var frame = SelectArrangement(profile, monitor, local);
+            var columns = ColumnReferences(profile, monitor.StableId);
+            needsPlan |= columns.Count != 0;
             var inputs = local.ToArray();
             needsPlan |= frame is not null || RestoreLegacyColumns(inputs, layouts, width, height, scale);
             needsPlan |= !WorkspaceLayout.Valid(local.Select(i => i.Preferred).ToArray(), width, height);
@@ -253,6 +253,9 @@ internal sealed partial class WidgetTopologyLayoutService
                     AlignAdjacentCapsules(inputs, layouts, scale, spacing);
                     fit = AdaptiveDisplayPlan.Compute(inputs, width, height, scale, spacing, grow, out result);
                 }
+                if (columns.Count > 0 && fit != AdaptiveFit.Conflict &&
+                    WorkspaceLayout.Valid(result, width, height))
+                    ColumnHeightPlanner.Apply(columns, inputs, result, width, height, scale);
                 DisplayLayoutTrace.Write($"stage=arrangement source={frame?.Mode ?? "legacy"} fit={fit} matched={frame?.Members.Count ?? 0} target={AdaptiveMode(monitor)}");
                 if (!WorkspaceLayout.Valid(result, width, height))
                     LayoutNoticeKey = "DisplayLayout.NoRoom";
@@ -269,7 +272,7 @@ internal sealed partial class WidgetTopologyLayoutService
                     else if (!result[i].Equals(Physical(layouts[i])) ||
                         (!item.Locked && !item.Tuned && (item.FrameWidth * scale > width || item.FrameHeight * scale > height)))
                         Place(layouts[i], result[i], item.Locked || item.Tuned);
-                    DisplayLayoutTrace.Write($"stage=solve unit={DisplayLayoutTrace.Id(item.Id)} fit={fit} inputLocalPx={DisplayLayoutTrace.Rect(item.Preferred)} resultLocalPx={DisplayLayoutTrace.Rect(result[i])} minimumPx={item.MinimumWidth},{item.MinimumHeight} pinned={item.Pinned} tuned={item.Tuned} fixedContent={item.FixedContent} snapEdges={item.SnapEdges} workEdges={item.WorkAreaEdges} manualHeightPx={item.ManualHeight} capsule={item.Capsule}");
+                    DisplayLayoutTrace.Write($"stage=solve unit={DisplayLayoutTrace.Id(item.Id)} fit={fit} inputLocalPx={DisplayLayoutTrace.Rect(item.Preferred)} resultLocalPx={DisplayLayoutTrace.Rect(result[i])} minimumPx={item.MinimumWidth},{item.MinimumHeight} pinned={item.Pinned} tuned={item.Tuned} fixedContent={item.FixedContent} snapEdges={item.SnapEdges} workEdges={item.WorkAreaEdges} capsule={item.Capsule}");
                     occupied.Add(result[i]);
                 }
             }

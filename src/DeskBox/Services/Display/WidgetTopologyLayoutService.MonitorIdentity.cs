@@ -90,6 +90,12 @@ internal sealed partial class WidgetTopologyLayoutService
 
                 moves[key] = next;
                 profile.Monitors = projected;
+                if (profile.ColumnHeights is { } columns)
+                {
+                    for (int i = 0; i < columns.Count; i++)
+                        if (columns[i] is { Screen.Length: > 0 } c && matches.Replace(c.Screen) is { } updated)
+                            columns[i] = c with { Screen = updated };
+                }
                 if (profile.Arrangements is { } frames)
                 {
                     for (int i = 0; i < frames.Count; i++)
