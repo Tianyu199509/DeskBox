@@ -68,13 +68,12 @@ public sealed class WidgetLayoutStoreTests : IDisposable
     // ── Three-domain ownership contract ────────────────────────────────
 
     [Fact]
-    public void SettingsWireKeys_AreExactlyTheElevenLayoutMembers()
+    public void SettingsWireKeys_AreExactlyTheDeviceLayoutMembers()
     {
         // The strip set IS the migration surface: a member added to the slice
         // without a conscious ownership decision fails here, and a facade key
         // renamed without updating the slice fails here too.
-        // widgetGroupSwitchAnimationStyle is the 15th member: the group
-        // member-switch transition style, a device-domain group default.
+        // Stack navigation settings belong to this device, just like the other group defaults.
         string[] expected =
         [
             "featureWidgetEnabledStates",
@@ -93,6 +92,7 @@ public sealed class WidgetLayoutStoreTests : IDisposable
             "widgetGroupWheelSwitchEnabled",
             "widgetGroupHoverSwitchEnabled",
             "widgetGroupSwitchAnimationStyle",
+            "widgetGroupStackOptions",
             "deletedWidgetIds",
         ];
 
@@ -120,7 +120,7 @@ public sealed class WidgetLayoutStoreTests : IDisposable
         // it lands in the file AND the settings strip set automatically, so
         // this pins the count.
         Assert.Equal(
-            17,
+            18,
             typeof(WidgetLayoutSettingsSlice).GetProperties(
                 System.Reflection.BindingFlags.Instance |
                 System.Reflection.BindingFlags.Public).Length);

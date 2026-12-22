@@ -79,6 +79,11 @@ public sealed class InProcessSettingsWidgetActions : ISettingsWidgetActions
                     group.NavigationStyle = change.NavigationStyle;
                 }
 
+                if (change.StackOptions is { } options)
+                {
+                    group.StackOptions = options;
+                }
+
                 if (change.TitleDisplayMode is not null)
                 {
                     group.TitleDisplayMode = change.TitleDisplayMode;
@@ -149,6 +154,11 @@ public sealed class InProcessSettingsWidgetActions : ISettingsWidgetActions
             if (change.SwitchAnimationStyle is not null)
             {
                 _settingsService.Settings.WidgetGroupSwitchAnimationStyle = change.SwitchAnimationStyle;
+            }
+
+            if (change.StackOptions is { } options)
+            {
+                _settingsService.Settings.WidgetLayout.WidgetGroupStackOptions = options;
             }
 
             if (change.GroupsEnabled is not null)
@@ -618,7 +628,12 @@ public sealed class InProcessSettingsWidgetActions : ISettingsWidgetActions
     public Task<(int MovedCount, WidgetMoveAllUndoToken Token)> MoveAllWidgetSurfacesToDisplayAsync(
         string displayStableId) =>
         _widgetManager is { } manager
-            ? DeskBox.Platform.UiDispatch.RunAsync(() => manager.MoveAllWidgetSurfacesToDisplayAsync(displayStableId))
+            ? DeskBox.Platform.UiDispatch.RunAsync(() =>
+            {
+                if (WidgetScreenCatalog.TryFindScreen(WidgetScreenCatalog.Capture(),displayStableId) is null)
+                    throw new InvalidOperationException("Target display disconnected");
+                return manager.MoveAllWidgetSurfacesToDisplayAsync(displayStableId);
+            })
             : Task.FromResult((0, new WidgetMoveAllUndoToken()));
 
     public Task<bool> UndoMoveAllWidgetSurfacesAsync(WidgetMoveAllUndoToken token) =>
@@ -630,6 +645,11 @@ public sealed class InProcessSettingsWidgetActions : ISettingsWidgetActions
         _widgetManager is { } manager
             ? DeskBox.Platform.UiDispatch.RunAsync(manager.RecalibrateDisplayLayoutAsync)
             : Task.FromResult(0);
+
+    public Task<DisplayRuleState> DisplayRuleAsync(DisplayRuleChange change) =>
+        _widgetManager is { } manager
+            ? DeskBox.Platform.UiDispatch.RunAsync(() => manager.DisplayRuleAsync(change))
+            : Task.FromException<DisplayRuleState>(new InvalidOperationException("Display host unavailable"));
 
     public Task ApplyScreenBindingAsync(
         string widgetId,

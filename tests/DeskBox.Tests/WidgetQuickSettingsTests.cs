@@ -122,11 +122,12 @@ public sealed class WidgetQuickSettingsTests
     }
 
     [Fact]
-    public void GroupSettingsHaveFourNativeChoicesAndNoTabReplica()
+    public void GroupSettingsHaveFourBaseAndFourConditionalStackChoices()
     {
         string source = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Services/WidgetGroupMenuBuilder.cs"));
         string body = source[source.IndexOf("internal static Flyout CreateSettings(", StringComparison.Ordinal)..];
-        Assert.Equal(4, body.Split("panel.AddChoice<", StringSplitOptions.None).Length - 1);
+        Assert.Equal(8, body.Split("panel.AddChoice<", StringSplitOptions.None).Length - 1);
+        Assert.Equal(4, body.Split("visible: IsStack", StringSplitOptions.None).Length - 1);
         Assert.DoesNotContain("ToggleMenuFlyoutItem", body);
         Assert.DoesNotContain("TabView", body);
         Assert.Contains("GetWidgetGroupPresentation(id)?.GroupId == groupId", body);

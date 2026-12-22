@@ -1651,6 +1651,7 @@ public partial class App : Application
                 {
                     WidgetManager.EndRemovalGraceByUserAction = EndDisplayRemovalGraceByUserAction;
                     WidgetManager.NotifyScreenHomeChangedAction = NotifyScreenHomeChanged;
+                    WidgetManager.OpenDisplayRecovery = () => ShowSettings("Displays");
                     WidgetManager.RequestDisplayTopologyRestoreAction = RequestDisplayTopologyRestore;
                     WidgetManager.EnsureXamlLoopLifelineAction = EnsureXamlLoopLifelineIfNoOtherWindows;
                     WidgetManager.SessionManager.InteractionActiveChanged += () =>
@@ -2313,6 +2314,7 @@ public partial class App : Application
             // Invalidate the desktop icon view cache since work areas may have changed
             WidgetLayerService.InvalidateDesktopIconViewCache();
 
+            UiDispatcherQueue.TryEnqueue(() => WidgetManager?.SuspendDisconnectedWindows());
             RequestDisplayTopologyRestore("display-area-watcher");
             // Monitor handles and work areas changed: cached occlusion state
             // keyed by HMONITOR is stale, so re-derive it from a live snapshot.

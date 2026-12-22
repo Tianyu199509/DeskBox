@@ -671,6 +671,7 @@ public abstract partial class WidgetWindowBase
         }
 
         OnDragEnd(hasMoved);
+        if (hasMoved) _stackManager?.NotifyStackPlacementChanged();
         RestoreBackdropAfterInteraction();
         QueueBackdropRefresh();
         App.Current?.WidgetManager?.RestoreTemporarilyRaisedWidgetsToDesktopLayer(
@@ -920,6 +921,7 @@ public abstract partial class WidgetWindowBase
         ResizeDirection = string.Empty;
         EndWidgetBoundsInteraction();
         OnResizeEnd();
+        _stackManager?.NotifyStackPlacementChanged();
         EndInteractiveResizePerformanceSession();
         DisplayChangeWatcher?.ResumeRestore();
         RestoreBackdropAfterInteraction();

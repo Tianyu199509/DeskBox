@@ -26,7 +26,10 @@ internal static class LayoutParticipation
         w.Metadata?.TryGetValue("custom.parkedByUser", out var parked) == true &&
         string.Equals(parked, "true", StringComparison.OrdinalIgnoreCase);
 
-    internal static string? Excluded(AppSettings settings, WidgetConfig w, WidgetRegistry? registry = null)
+    internal static string? Excluded(AppSettings settings, WidgetConfig w, WidgetRegistry? registry = null) =>
+        InactiveReason(settings, w, registry) ?? (ScreenPresence.Hidden(settings, w) ? "display-offline" : null);
+
+    internal static string? InactiveReason(AppSettings settings, WidgetConfig w, WidgetRegistry? registry = null)
     {
         if (settings.WidgetLayout.DeletedWidgetIds.Contains(w.Id)) return "deleted";
         if (Parked(w)) return "parked";

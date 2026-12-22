@@ -98,6 +98,9 @@ public sealed partial class WidgetManager
         string? previousHome = config.ScreenBindingMode == WidgetScreenBindingMode.Pinned
             ? config.BoundScreenId
             : null;
+        var displayUndo = config.OnlyOnBoundScreen && source == WidgetPlacementSource.Drag &&
+            !string.Equals(previousHome, display.StableId, StringComparison.OrdinalIgnoreCase)
+                ? CaptureDisplayUndo(config.Id) : null;
         ApplyHomeUpdate(config, display, screens);
 
         // Compact/capsule-source commits skipped the anchor capture above, so
@@ -148,6 +151,7 @@ public sealed partial class WidgetManager
             App.Log(
                 $"[ScreenHome] surface={config.Id} from={previousHome ?? "-"} " +
                 $"to={config.BoundScreenId ?? "-"} source={source}");
+            if (displayUndo is not null) OfferDisplayUndo(displayUndo);
             // Only a real home change alters what the settings preview and
             // widget rows display; anchor-only commits raise nothing.
             NotifyScreenHomeChangedAction?.Invoke();

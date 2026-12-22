@@ -45,6 +45,7 @@ internal sealed partial class WidgetTopologyLayoutService
             return false;
         }
 
+        ScreenPresence.Observe(settings, topology.Monitors.Select(m => m.StableId));
         if (!string.Equals(settings.WidgetLayout.ActiveWidgetTopologyKey, topology.Key, StringComparison.Ordinal) ||
             !settings.WidgetLayout.WidgetTopologyLayouts.TryGetValue(topology.Key, out WidgetTopologyLayoutProfile? targetProfile))
         {
@@ -373,6 +374,8 @@ internal sealed partial class WidgetTopologyLayoutService
             CaptureAllSurfaces(settings, sourceProfile);
         }
 
+        // Snapshot the outgoing display set before excluding newly absent hosts.
+        ScreenPresence.Observe(settings, topology.Monitors.Select(m => m.StableId));
         if (!settings.WidgetTopologyLayouts.TryGetValue(topology.Key, out WidgetTopologyLayoutProfile? targetProfile))
         {
             WidgetTopologyLayoutProfile? compatibleProfile = FindCompatibleProfile(
@@ -1394,6 +1397,7 @@ internal sealed partial class WidgetTopologyLayoutService
         }
 
         LayoutNoticeKey = null;
+        CrowdedVisitors.Clear();
         if (settings.WidgetLayout.AdaptiveDisplayLayout)
             CoordinateDisplayLayouts(settings, realized, profile);
         else
@@ -2825,7 +2829,7 @@ internal sealed partial class WidgetTopologyLayoutService
             FrameReferences = WidgetFrameReferences.Clone(source.FrameReferences)
         };
 
-    private static WidgetCompactPlacement? CloneCompactPlacement(WidgetCompactPlacement? source) =>
+    internal static WidgetCompactPlacement? CloneCompactPlacement(WidgetCompactPlacement? source) =>
         source is null
             ? null
             : new WidgetCompactPlacement

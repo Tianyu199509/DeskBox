@@ -72,6 +72,8 @@ public sealed partial class GroupNavigationSettingsViewModel : ObservableObject
             }
 
             OnPropertyChanged(nameof(IsDefaultHoverSwitchApplicable));
+            OnPropertyChanged(nameof(IsDotStack));
+            OnPropertyChanged(nameof(HasTitle));
             if (_isSyncingPresentation)
             {
                 return;
@@ -95,7 +97,8 @@ public sealed partial class GroupNavigationSettingsViewModel : ObservableObject
             [
                 WidgetGroupNavigationStyles.Tabs,
                 WidgetGroupNavigationStyles.EqualTabs,
-                WidgetGroupNavigationStyles.Stack
+                WidgetGroupNavigationStyles.Stack,
+                WidgetGroupNavigationStyles.DotStack
             ];
             _cachedNavigationStyleNames ??= values
                 .Select(value => _localize(NavigationKeyPrefix + "Navigation." + value))
@@ -177,6 +180,64 @@ public sealed partial class GroupNavigationSettingsViewModel : ObservableObject
             {
                 PresentationUserChanged?.Invoke();
             }
+        }
+    }
+
+    public bool IsDotStack => DefaultNavigationStyle == WidgetGroupNavigationStyles.DotStack;
+    public bool HasTitle => !IsDotStack;
+    private WidgetStackOptions _stackOptions;
+
+    public bool StackOutside
+    {
+        get => _stackOptions.Outside == true;
+        set => UpdateStackOptions(_stackOptions with { Outside = value });
+    }
+
+    public IReadOnlyList<SettingsOption> StackSideOptions => new SettingsOption[]
+    {
+        new("Right", _localize("Settings.WidgetGroupStack.Side.Right")),
+        new("Left", _localize("Settings.WidgetGroupStack.Side.Left"))
+    };
+
+    public string StackSide
+    {
+        get => _stackOptions.Left == true ? "Left" : "Right";
+        set
+        {
+            if (value is "Left" or "Right")
+            {
+                UpdateStackOptions(_stackOptions with { Left = value == "Left" });
+            }
+        }
+    }
+
+    public bool StackAutoHide
+    {
+        get => _stackOptions.AutoHide == true;
+        set => UpdateStackOptions(_stackOptions with { AutoHide = value });
+    }
+
+    public bool StackSmartWheel
+    {
+        get => _stackOptions.SmartWheel == true;
+        set => UpdateStackOptions(_stackOptions with { SmartWheel = value });
+    }
+
+    private void UpdateStackOptions(WidgetStackOptions value)
+    {
+        if (_stackOptions == value)
+        {
+            return;
+        }
+
+        _stackOptions = value;
+        OnPropertyChanged(nameof(StackOutside));
+        OnPropertyChanged(nameof(StackSide));
+        OnPropertyChanged(nameof(StackAutoHide));
+        OnPropertyChanged(nameof(StackSmartWheel));
+        if (!_isSyncingPresentation && _settings.SetStackOptions(value))
+        {
+            PresentationUserChanged?.Invoke();
         }
     }
 
@@ -297,11 +358,14 @@ public sealed partial class GroupNavigationSettingsViewModel : ObservableObject
             DefaultTitleDisplayMode = WidgetGroupTitleDisplayModes.Normalize(
                 snapshot.DefaultTitleDisplayMode,
                 allowFollowDefault: false);
+            UpdateStackOptions(snapshot.StackOptions.Resolve(default));
             WheelSwitchEnabled = snapshot.WheelSwitchEnabled;
             HoverSwitchEnabled = snapshot.HoverSwitchEnabled;
             DefaultSwitchAnimationStyle = WidgetGroupSwitchAnimationStyles.Normalize(
                 snapshot.SwitchAnimationStyle);
             OnPropertyChanged(nameof(IsDefaultHoverSwitchApplicable));
+            OnPropertyChanged(nameof(IsDotStack));
+            OnPropertyChanged(nameof(HasTitle));
         }
         finally
         {
@@ -325,6 +389,7 @@ public sealed partial class GroupNavigationSettingsViewModel : ObservableObject
         try
         {
             OnPropertyChanged(nameof(AvailableNavigationStyleOptions));
+            OnPropertyChanged(nameof(StackSideOptions));
             OnPropertyChanged(nameof(AvailableTitleDisplayModeOptions));
             OnPropertyChanged(nameof(AvailableSwitchAnimationOptions));
             DefaultNavigationStyle = prevNav;

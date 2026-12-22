@@ -1643,6 +1643,7 @@ public sealed partial class WidgetManager
             .Where(widget => widget.WidgetKind == WidgetKind.File &&
                              !widget.IsDisabled &&
                              !IsDeleted(widget.Id) &&
+                             !ScreenPresence.Hidden(_settingsService.Settings,widget) &&
                              TryGetFileWidgetFolderPath(widget, out _))
             .Select(widget =>
             {

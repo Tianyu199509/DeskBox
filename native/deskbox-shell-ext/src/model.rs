@@ -107,6 +107,7 @@ pub struct ShellMenuState {
     /// boundary — the state file is user-writable and the host re-checks every
     /// command it receives.
     pub suppress_file_operations: bool,
+    pub hidden_display_widgets: Option<String>,
     pub instance_scope: String,
     pub pipe_name: Option<String>,
     pub activation_event_name: Option<String>,
@@ -123,6 +124,7 @@ impl ShellMenuState {
             channel: None,
             enabled: true,
             suppress_file_operations: false,
+            hidden_display_widgets: None,
             instance_scope: PRODUCTION_INSTANCE_SCOPE.to_string(),
             pipe_name: None,
             activation_event_name: None,
@@ -246,6 +248,11 @@ impl ShellMenuState {
             channel,
             enabled,
             suppress_file_operations,
+            hidden_display_widgets: root
+                .get("hiddenDisplayWidgets")
+                .and_then(JsonValue::as_str)
+                .filter(|text| !text.trim().is_empty() && text.len() < 512)
+                .map(str::to_owned),
             instance_scope,
             pipe_name,
             activation_event_name,
@@ -337,6 +344,7 @@ pub enum BackgroundSubCommandSpec {
     OrganizeDesktopNow { title: String },
     CreateManagedWidget { title: String },
     ToggleAllWidgets { title: String },
+    DisplayRecovery { title: String },
     Separator,
     MapCurrentFolderAsWidget { folder_path: String, title: String },
     OpenSettings { title: String },
@@ -347,21 +355,29 @@ pub fn build_background_subcommand_specs(
     location: &BackgroundLocation,
 ) -> Vec<BackgroundSubCommandSpec> {
     match location {
-        BackgroundLocation::Desktop => vec![
-            BackgroundSubCommandSpec::CreateManagedWidget {
-                title: state.strings.create_managed_widget.clone(),
-            },
-            BackgroundSubCommandSpec::OrganizeDesktopNow {
-                title: state.strings.organize_desktop_now.clone(),
-            },
-            BackgroundSubCommandSpec::ToggleAllWidgets {
-                title: state.strings.toggle_all_widgets.clone(),
-            },
-            BackgroundSubCommandSpec::Separator,
-            BackgroundSubCommandSpec::OpenSettings {
+        BackgroundLocation::Desktop => {
+            let mut entries = vec![
+                BackgroundSubCommandSpec::CreateManagedWidget {
+                    title: state.strings.create_managed_widget.clone(),
+                },
+                BackgroundSubCommandSpec::OrganizeDesktopNow {
+                    title: state.strings.organize_desktop_now.clone(),
+                },
+                BackgroundSubCommandSpec::ToggleAllWidgets {
+                    title: state.strings.toggle_all_widgets.clone(),
+                },
+            ];
+            if let Some(title) = &state.hidden_display_widgets {
+                entries.push(BackgroundSubCommandSpec::DisplayRecovery {
+                    title: title.clone(),
+                });
+            }
+            entries.push(BackgroundSubCommandSpec::Separator);
+            entries.push(BackgroundSubCommandSpec::OpenSettings {
                 title: state.strings.open_settings.clone(),
-            },
-        ],
+            });
+            entries
+        }
         BackgroundLocation::Folder(folder_path) => {
             let mut specs = Vec::with_capacity(2);
             if !state.suppress_file_operations {
@@ -466,9 +482,7 @@ pub fn paths_equal_ci(left: &str, right: &str) -> bool {
 }
 
 pub fn is_safe_scope_token(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 32
-        && value.bytes().all(|b| b.is_ascii_hexdigit())
+    !value.is_empty() && value.len() <= 32 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 pub fn is_safe_pipe_name(value: &str) -> bool {
@@ -546,8 +560,7 @@ mod tests {
     #[test]
     fn builds_desktop_and_folder_background_menus() {
         let state = ShellMenuState::default_for_lang(0x0804);
-        let desktop_specs =
-            build_background_subcommand_specs(&state, &BackgroundLocation::Desktop);
+        let desktop_specs = build_background_subcommand_specs(&state, &BackgroundLocation::Desktop);
         assert_eq!(desktop_specs.len(), 5);
         assert_eq!(
             desktop_specs[0],
@@ -617,8 +630,7 @@ mod tests {
         );
 
         // The desktop background menu has no file-moving entry, so it is unchanged.
-        let desktop_specs =
-            build_background_subcommand_specs(&state, &BackgroundLocation::Desktop);
+        let desktop_specs = build_background_subcommand_specs(&state, &BackgroundLocation::Desktop);
         assert_eq!(desktop_specs.len(), 5);
     }
 
@@ -633,7 +645,9 @@ mod tests {
             })
         );
 
-        assert!(is_pure_filesystem_folder_attrs(ATTR_FILESYSTEM | ATTR_FOLDER));
+        assert!(is_pure_filesystem_folder_attrs(
+            ATTR_FILESYSTEM | ATTR_FOLDER
+        ));
         assert!(!is_pure_filesystem_folder_attrs(
             ATTR_FILESYSTEM | ATTR_FOLDER | ATTR_STREAM
         ));
@@ -662,7 +676,10 @@ mod tests {
             Some("w-42")
         );
         let paths = parsed.get("paths").and_then(JsonValue::as_array).unwrap();
-        assert_eq!(paths[0].as_str(), Some("C:\\Users\\Alice\\Desktop\\Report.pdf"));
+        assert_eq!(
+            paths[0].as_str(),
+            Some("C:\\Users\\Alice\\Desktop\\Report.pdf")
+        );
     }
 
     #[test]
@@ -694,5 +711,25 @@ mod tests {
                 title: "Design && Docs && Specs".to_string(),
             }
         );
+    }
+    #[test]
+    fn recovery_is_conditional_and_only_on_desktop() {
+        let parse = |text: &str| ShellMenuState::from_json_str(text, 0x409).unwrap();
+        let has = |state: &ShellMenuState, location: &BackgroundLocation| {
+            build_background_subcommand_specs(state, location)
+                .iter()
+                .any(|e| matches!(e, BackgroundSubCommandSpec::DisplayRecovery { .. }))
+        };
+        let state = parse(r#"{"hiddenDisplayWidgets":"View hidden widgets (2)"}"#);
+        assert!(has(&state, &BackgroundLocation::Desktop));
+        assert!(!has(
+            &state,
+            &BackgroundLocation::Folder("sample".to_string())
+        ));
+        assert!(!has(&parse("{}"), &BackgroundLocation::Desktop));
+        assert!(!has(
+            &parse(r#"{"hiddenDisplayWidgets":false}"#),
+            &BackgroundLocation::Desktop
+        ));
     }
 }

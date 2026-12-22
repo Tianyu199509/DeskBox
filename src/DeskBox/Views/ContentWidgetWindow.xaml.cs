@@ -253,7 +253,7 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
         {
             double titleHeight = Math.Max(0, ContentWidgetShell.ActualTitleBarHeight);
             resizeContent.BeginInteractiveResize(
-                Math.Max(1, RootGrid.ActualWidth),
+                Math.Max(1, RootGrid.ActualWidth - ContentWidgetShell.StackReservedWidth),
                 Math.Max(1, RootGrid.ActualHeight - titleHeight));
         }
     }
@@ -1219,6 +1219,7 @@ private bool PrepareTrayShowAnimationCore(bool restoreBoundsForCurrentTopology)
         bool persistVisibility = true,
         bool deferRevealUntilAnimationReady = false)
     {
+        if (!CanRevealOnDisplay()) return;
         ReconcileStaleExpandedWidgetLayerLease();
         ShowWithoutActivation(persistVisibility);
         TrayAnimation.PrepareHiddenState();
@@ -1235,6 +1236,7 @@ private bool PrepareTrayShowAnimationCore(bool restoreBoundsForCurrentTopology)
         bool persistVisibility = true,
         bool deferRevealUntilAnimationReady = false)
     {
+        if (!CanRevealOnDisplay()) return;
         ReconcileStaleExpandedWidgetLayerLease();
         ShowWithoutActivation(persistVisibility);
         TrayAnimation.PrepareHiddenState();
@@ -1268,6 +1270,7 @@ private bool PrepareTrayShowAnimationCore(bool restoreBoundsForCurrentTopology)
 
     public void RevealPreparedTrayShow()
     {
+        if (!CanRevealOnDisplay()) return;
         NeedsColdTrayFrame = false;
         TrayAnimation.RevealWindowForTrayShow();
     }
@@ -1419,7 +1422,7 @@ IsHideAnimationRunning = true;
 
     public void ActivateRaisedFromTrayBatch()
     {
-        if (!Visible)
+        if (!Visible || !CanRevealOnDisplay())
         {
             return;
         }
@@ -1439,7 +1442,7 @@ IsHideAnimationRunning = true;
 
     public void EnsureRaisedFromTrayTopMost()
     {
-        if (!Visible)
+        if (!Visible || !CanRevealOnDisplay())
         {
             return;
         }
@@ -1532,7 +1535,13 @@ IsHideAnimationRunning = true;
         }
     }
 
-    public void HideWindow()
+    private bool CanRevealOnDisplay() => !ScreenPresence.Hidden(SettingsService.Settings, _config);
+
+    public void HideWindow() => HideWindowCore(false);
+
+    internal void HideForDisconnectedDisplay() => HideWindowCore(true);
+
+    private void HideWindowCore(bool keepIntent)
     {
         if (IsClosing || _hideInProgress)
         {
@@ -1565,7 +1574,7 @@ IsHideAnimationRunning = true;
             _autoRestoreTimer?.Stop();
             CancelPendingDesktopLayerRestore();
             RecordHideStage("visibility", started);
-            UpdatePersistedVisibility(isVisible: false, persistVisibility: true);
+            if (!keepIntent) UpdatePersistedVisibility(isVisible: false, persistVisibility: true);
             FinishWindowHide(started, releaseBackdrop: true);
         }
         finally

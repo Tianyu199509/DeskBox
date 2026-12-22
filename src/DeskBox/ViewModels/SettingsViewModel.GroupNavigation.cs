@@ -187,6 +187,7 @@ public partial class SettingsViewModel
         bool changed =
             group.NavigationStyle != WidgetGroupNavigationStyles.FollowDefault ||
             group.TitleDisplayMode != WidgetGroupTitleDisplayModes.FollowDefault ||
+            group.StackOptions != default ||
             group.WheelSwitchEnabled is not null ||
             group.HoverSwitchEnabled is not null ||
             WidgetCollapseBehaviorNames.Normalize(
@@ -203,6 +204,7 @@ public partial class SettingsViewModel
         group.NavigationStyle = WidgetGroupNavigationStyles.FollowDefault;
         group.TitleDisplayMode = WidgetGroupTitleDisplayModes.FollowDefault;
         group.WheelSwitchEnabled = null;
+        group.StackOptions = default;
         group.HoverSwitchEnabled = null;
         group.CollapseBehavior = WidgetCollapseBehaviorNames.System;
         group.ChromeMode = WidgetChromeModeNames.Standard;
@@ -242,7 +244,8 @@ public partial class SettingsViewModel
             ToTriState(group.HoverSwitchEnabled),
             group.CollapseBehavior,
             group.ChromeMode,
-            group.Name));
+            group.Name,
+            group.StackOptions));
     }
 
     private static GroupPresentationTriState ToTriState(bool? value) =>
@@ -290,6 +293,7 @@ public partial class SettingsViewModel
         bool hasOverrides =
             configuredNavigation != WidgetGroupNavigationStyles.FollowDefault ||
             configuredTitleMode != WidgetGroupTitleDisplayModes.FollowDefault ||
+            group.StackOptions != default ||
             group.WheelSwitchEnabled is not null ||
             group.HoverSwitchEnabled is not null ||
             configuredCollapse != WidgetCollapseBehavior.System ||
@@ -364,7 +368,8 @@ public partial class SettingsViewModel
                     CurrentGroupDefaultNavigationStyle()))),
             new(WidgetGroupNavigationStyles.Tabs, T("Settings.WidgetGroupNavigation.Tabs")),
             new(WidgetGroupNavigationStyles.EqualTabs, T("Settings.WidgetGroupNavigation.EqualTabs")),
-            new(WidgetGroupNavigationStyles.Stack, T("Settings.WidgetGroupNavigation.Stack"))
+            new(WidgetGroupNavigationStyles.Stack, T("Settings.WidgetGroupNavigation.Stack")),
+            new(WidgetGroupNavigationStyles.DotStack, T("Settings.WidgetGroupNavigation.DotStack"))
         ]);
 
     private IReadOnlyList<SettingsOption> CreateGroupTitleOptions() =>
@@ -461,6 +466,7 @@ public partial class SettingsViewModel
                 T("Settings.WidgetGroupNavigation.Tabs"),
             WidgetGroupNavigationStyles.EqualTabs =>
                 T("Settings.WidgetGroupNavigation.EqualTabs"),
+            WidgetGroupNavigationStyles.DotStack => T("Settings.WidgetGroupNavigation.DotStack"),
             WidgetGroupNavigationStyles.Stack =>
                 T("Settings.WidgetGroupNavigation.Stack"),
             _ => T("Settings.WidgetGroupNavigation.Stack")

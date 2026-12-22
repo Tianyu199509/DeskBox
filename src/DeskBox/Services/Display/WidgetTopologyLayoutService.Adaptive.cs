@@ -149,6 +149,7 @@ internal sealed partial class WidgetTopologyLayoutService
         }
     }
 
+    internal HashSet<string> CrowdedVisitors { get; } = new(StringComparer.Ordinal);
     internal bool HasLimitedSurfaces => LayoutNoticeKey is not null;
     internal string? LayoutNoticeKey { get; private set; }
 
@@ -283,6 +284,28 @@ internal sealed partial class WidgetTopologyLayoutService
                 if (!AdaptiveDisplayPlan.TrySlot(preferred, occupied, width, height,
                     (int)Math.Round((spacing ?? 0) * scale), out var slot))
                 {
+                    if (!capsules.Contains(id))
+                    {
+                        // Keep the original expanded size for reconnection. Only
+                        // the temporary visitor can yield its space, not local panels.
+                        var visitor = cohort.First(s => s.SurfaceId == id);
+                        if (ScreenPresence.RestrictedHome(settings,visitor.Config) is null)
+                        {
+                            CrowdedVisitors.Add(id);
+                            var compactHeight = WidgetCompactBoundsCalculator.ResolveLogicalHeight(
+                                shell.WidgetCompactContentMode, visitor.Config.WidgetKind,
+                                WidgetCompactBoundsCalculator.EffectiveHeight(shell));
+                            var bar = new RectInt32(preferred.X, preferred.Y, preferred.Width,
+                                WidgetPositioningService.ToPhysicalPixels(compactHeight,scale));
+                            if (AdaptiveDisplayPlan.TrySlot(bar, occupied,width,height,
+                                (int)Math.Round((spacing ?? 0)*scale),out var free))
+                            {
+                                PlaceCompact(layout,free,bar,id);
+                                occupied.Add(free);
+                                continue;
+                            }
+                        }
+                    }
                     var smaller = new RectInt32(preferred.X, preferred.Y,
                         Math.Min(preferred.Width, (int)Math.Round(140 * scale)),
                         Math.Min(preferred.Height, (int)Math.Round(96 * scale)));

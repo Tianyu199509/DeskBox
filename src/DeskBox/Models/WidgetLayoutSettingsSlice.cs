@@ -55,6 +55,8 @@ public sealed class WidgetLayoutSettingsSlice
     /// </summary>
     public bool WidgetGroupWheelSwitchEnabled { get; set; } = true;
 
+    public WidgetStackOptions WidgetGroupStackOptions { get; set; }
+
     /// <summary>
     /// Enables delayed pointer-hover activation for flat group title tabs.
     /// Individual groups may override this default.
@@ -119,6 +121,7 @@ public sealed class WidgetLayoutSettingsSlice
         WidgetGroupsEnabled = other.WidgetGroupsEnabled;
         WidgetGroupDefaultNavigationStyle = other.WidgetGroupDefaultNavigationStyle;
         WidgetGroupDefaultTitleDisplayMode = other.WidgetGroupDefaultTitleDisplayMode;
+        WidgetGroupStackOptions = other.WidgetGroupStackOptions;
         WidgetGroupWheelSwitchEnabled = other.WidgetGroupWheelSwitchEnabled;
         WidgetGroupHoverSwitchEnabled = other.WidgetGroupHoverSwitchEnabled;
         WidgetGroupSwitchAnimationStyle = other.WidgetGroupSwitchAnimationStyle;

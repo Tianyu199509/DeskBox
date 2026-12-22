@@ -98,6 +98,11 @@ public sealed class WidgetConfig
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? BoundScreenId { get; set; }
 
+    // A display preference. Disconnecting never disables the widget or
+    // persists an override of the user's visible/collapsed state.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool OnlyOnBoundScreen { get; set; }
+
     /// <summary>Friendly name of the bound display captured at bind time; shown when the display is offline (the stable id itself is a machine path).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? BoundScreenLabel { get; set; }

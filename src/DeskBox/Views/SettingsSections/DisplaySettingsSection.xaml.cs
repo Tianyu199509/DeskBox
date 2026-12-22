@@ -19,13 +19,11 @@ namespace DeskBox.Views.SettingsSections;
 /// </summary>
 public sealed partial class DisplaySettingsSection : UserControl
 {
-    private const string FilterTagAll = "all";
-    private const string FilterTagSelected = "selected";
-    private const string FilterTagBorrowed = "borrowed";
-
     private IReadOnlyList<WidgetScreenInfo> _screens = [];
     private WidgetScreenInfo? _selectedScreen;
-    private string _widgetFilterTag = FilterTagAll;
+    private bool _displayBusy;
+    private int _readVersion;
+    private HashSet<string> _temporary = new(StringComparer.Ordinal);
     private bool _isRefreshing;
     private ISettingsWidgetActions _widgetActions = null!;
     private ISettingsAppActions _appActions = null!;
@@ -86,6 +84,7 @@ public sealed partial class DisplaySettingsSection : UserControl
         SettingsWindow.ApplyNoticeMessageTypography(DisplaysStatusInfo);
         _appActions.DisplayTopologyChanged += OnExternalDisplayTopologyChanged;
         _appActions.ScreenHomeChanged += OnExternalScreenHomeChanged;
+        _ = ReadPresenceAsync();
         Refresh();
     }
 
@@ -93,6 +92,7 @@ public sealed partial class DisplaySettingsSection : UserControl
     {
         _appActions.DisplayTopologyChanged -= OnExternalDisplayTopologyChanged;
         _appActions.ScreenHomeChanged -= OnExternalScreenHomeChanged;
+        _readVersion++;
         _refreshDebounce?.Stop();
     }
 
@@ -102,10 +102,14 @@ public sealed partial class DisplaySettingsSection : UserControl
         // monitors (a primary switch fires several signature flips); the
         // debounce also skips the transient mid-states whose rasterization
         // scale mismatch crashed the XAML layout pass.
-        ScheduleRefresh();
+        OnExternalScreenHomeChanged();
     }
 
-    private void OnExternalScreenHomeChanged() => ScheduleRefresh();
+    private void OnExternalScreenHomeChanged()
+    {
+        ScheduleRefresh();
+        _ = ReadPresenceAsync();
+    }
 
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _refreshDebounce;
 
@@ -158,15 +162,23 @@ public sealed partial class DisplaySettingsSection : UserControl
             DisplayPreviewCanvas.Height = _screens.Count == 1 ? 180 : 222;
 
             List<WidgetSurfaceRow> surfaces = EnumerateSurfaces();
-            bool showMultiDisplayControls = _screens.Count >= 2 || HasOfflineDisplayBindings(surfaces);
-            PolicyExpander.Visibility = showMultiDisplayControls ? Visibility.Visible : Visibility.Collapsed;
+            bool showMultiDisplayControls = _screens.Count >= 2 || HasOfflineDisplayBindings(surfaces) || surfaces.Any(Offline);
+            IdentifyMonitorsButton.Visibility = PreviewHint.Visibility;
+            LegacyLayout.Title = T("DisplayScope.Legacy");
+            LegacyLayout.IsOpen = !DisplaySettings.WidgetLayout.AdaptiveDisplayLayout;
+            EnableAdaptive.IsEnabled = EnableAuto.IsEnabled = !_displayBusy && _widgetActions.IsHostAvailable;
+            LegacyDisconnect.Title = T("DisplayScope.OldCollapse");
+            LegacyDisconnect.IsOpen = showMultiDisplayControls &&
+                DisplaySettings.WidgetLayout.WidgetDisplayDisconnectBehavior == SettingsService.WidgetDisplayDisconnectCollapseToCapsule;
+            NewWidgetsCard.Visibility = showMultiDisplayControls ? Visibility.Visible : Visibility.Collapsed;
+            NewPlacementCombo.IsEnabled = _widgetActions.IsHostAvailable && !_displayBusy;
             WidgetListPanel.Visibility = showMultiDisplayControls ? Visibility.Visible : Visibility.Collapsed;
 
-            _previewSurfaces = surfaces;
+            _previewSurfaces = surfaces.Where(r => !Blocked(r)).ToList();
             RenderDisplays();
             UpdateScreenDetailCard(surfaces);
             RefreshPlacementCombos();
-            RefreshWidgetFilterCombo(surfaces);
+
             RefreshWidgetCards(surfaces);
         }
         catch (Exception ex)
@@ -268,12 +280,14 @@ public sealed partial class DisplaySettingsSection : UserControl
                     CornerRadius = new CornerRadius(5)
                 };
                 button.Click += ScreenCard_Click;
+                button.KeyDown += ScreenKeyDown;
                 canvas.Children.Add(button);
             }
 
             // Reuse the button so a selection does not discard keyboard focus.
             var item = (Button)canvas.Children[i];
             item.Tag = screen;
+            item.IsTabStop = _screens.Count > 1;
             item.Width = tile.Width;
             item.Height = tile.Height;
             Canvas.SetLeft(item, tile.X);
@@ -293,7 +307,7 @@ public sealed partial class DisplaySettingsSection : UserControl
             DrawWidgetPositions(face, tile, fg.Color, allHidden);
             face.Children.Add(new TextBlock
             {
-                Text = screen.Number.ToString(), Foreground = fg,
+                Text = screen.Number.ToString() + (selected && _screens.Count > 1 ? "  ✓" : string.Empty), Foreground = fg,
                 FontSize = Math.Max(1, Math.Min(27, Math.Min(tile.Height, tile.Width) * .36)),
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
             });
@@ -350,6 +364,25 @@ public sealed partial class DisplaySettingsSection : UserControl
         (byte)Math.Round(source.G + (overlay.G - source.G) * amount),
         (byte)Math.Round(source.B + (overlay.B - source.B) * amount));
 
+    private void ScreenKeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs args)
+    {
+        if (sender is not Button button || _screens.Count < 2) return;
+        int delta = args.Key switch
+        {
+            Windows.System.VirtualKey.Left or Windows.System.VirtualKey.Up => -1,
+            Windows.System.VirtualKey.Right or Windows.System.VirtualKey.Down => 1,
+            _ => 0
+        };
+        if (delta == 0) return;
+        int next = (DisplayPreviewCanvas.Children.IndexOf(button) + _screens.Count + delta) % _screens.Count;
+        if (DisplayPreviewCanvas.Children[next] is Button target)
+        {
+            args.Handled = true;
+            ScreenCard_Click(target,args);
+            target.Focus(FocusState.Keyboard);
+        }
+    }
+
     private void ScreenCard_Click(object sender, RoutedEventArgs e)
     {
         if (_isRefreshing || sender is not Button { Tag: WidgetScreenInfo screen }) return;
@@ -360,8 +393,7 @@ public sealed partial class DisplaySettingsSection : UserControl
         {
             RenderDisplays();
             UpdateScreenDetailCard(_previewSurfaces);
-            RefreshWidgetFilterCombo(_previewSurfaces);
-            if (_widgetFilterTag == FilterTagSelected) RefreshWidgetCards(_previewSurfaces);
+            RefreshWidgetCards(EnumerateSurfaces());
         }
         finally
         {
@@ -378,10 +410,13 @@ public sealed partial class DisplaySettingsSection : UserControl
         }
 
         SelectedScreenCard.Visibility = Visibility.Visible;
-        MoveAllWidgetsButton.Visibility = _screens.Count > 1 && surfaces.Count > 0
-            ? Visibility.Visible : Visibility.Collapsed;
-        int here = surfaces.Count(row => OnScreen(row, screen));
-        int borrowed = surfaces.Count(row => row.IsBorrowedFallback && OnScreen(row, screen));
+        int here = surfaces.Count(row => !Blocked(row) && OnScreen(row, screen));
+        MoveAllCommand.Text = Format("DisplayScope.MoveAll",screen.Number);
+        MoveAllWidgetsButton.IsEnabled = !_displayBusy && _widgetActions.IsHostAvailable;
+        MoveAllWidgetsButton.Visibility = _screens.Count > 1 && surfaces.Any(r => !Blocked(r) &&
+            (r.Mode != WidgetScreenBindingMode.Pinned || r.BoundScreenId != screen.StableId))
+                ? Visibility.Visible : Visibility.Collapsed;
+        int borrowed = surfaces.Count(row => !Blocked(row) && row.IsBorrowedFallback && OnScreen(row, screen));
         string title = ScreenTitle(screen);
         string summary = FormatWithMiddleDots(borrowed > 0
                 ? "Settings.Displays.ScreenSummaryWithBorrowed" : "Settings.Displays.ScreenSummary",
@@ -404,7 +439,7 @@ public sealed partial class DisplaySettingsSection : UserControl
 
         // Confirm dialog (spec 6.3/6.4): counts how many widgets sit on other
         // displays right now.
-        List<WidgetSurfaceRow> surfaces = EnumerateSurfaces();
+        List<WidgetSurfaceRow> surfaces = EnumerateSurfaces().Where(x => !Blocked(x)).ToList();
         int elsewhere = surfaces.Count(surface =>
             surface.ActualScreen is { } actual
                 ? !string.Equals(
@@ -424,11 +459,14 @@ public sealed partial class DisplaySettingsSection : UserControl
                 : Format("Settings.Displays.MoveAll.ConfirmBody", surfaces.Count, elsewhere),
             PrimaryButtonText = T("Settings.Displays.MoveAll.ConfirmButton"),
             CloseButtonText = T("Common.Cancel"),
-            DefaultButton = ContentDialogButton.Primary,
+            DefaultButton = ContentDialogButton.Close,
             XamlRoot = XamlRoot,
             RequestedTheme = NeutralInteractionBrush.ResolveEffectiveElementTheme(this)
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        int follow = surfaces.Count(x=>x.Mode == WidgetScreenBindingMode.FollowPrimary);
+        if (follow > 0) dialog.Content = dialog.Content + "\n" + Format("DisplayScope.StopFollowing",follow);
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary ||
+            WidgetScreenCatalog.TryFindScreen(WidgetScreenCatalog.Capture(),screen.StableId) is null)
         {
             return;
         }
@@ -488,7 +526,6 @@ public sealed partial class DisplaySettingsSection : UserControl
                 Refresh();
             }
         };
-        DisplaysStatusInfo.ActionButton = undoButton;
         // token.Persisted=false: the batch's single physical save failed.
         // Every binding already applied in memory and the undo token is
         // valid, so the undo button stays, but the InfoBar downgrades to an
@@ -499,6 +536,8 @@ public sealed partial class DisplaySettingsSection : UserControl
                 ? Format("Settings.Displays.MoveAll.Done", moved, displayNumber)
                 : T("Settings.Displays.MoveAll.Failed"),
             string.Empty);
+        DisplaysStatusInfo.ActionButton = undoButton;
+        DisplaysStatusInfo.StartBringIntoView();
     }
 
     private void IdentifyButton_Click(object sender, RoutedEventArgs e)
@@ -577,34 +616,12 @@ public sealed partial class DisplaySettingsSection : UserControl
 
         NewPlacementCombo.SelectedIndex = selectedIndex;
 
-        AdaptiveToggle.IsOn = settings.WidgetLayout.AdaptiveDisplayLayout;
-        AdaptiveToggle.IsEnabled = !_adaptiveBusy && _widgetActions.IsHostAvailable;
-
-        // 显示器断开时: move / collapse.
-        DisconnectBehaviorCombo.Items.Clear();
-        DisconnectBehaviorCombo.Items.Add(new ComboBoxItem
-        {
-            Content = T("Settings.Displays.Disconnect.Move"),
-            Tag = SettingsService.WidgetDisplayDisconnectMoveToRemaining
-        });
-        DisconnectBehaviorCombo.Items.Add(new ComboBoxItem
-        {
-            Content = T("Settings.Displays.Disconnect.Collapse"),
-            Tag = SettingsService.WidgetDisplayDisconnectCollapseToCapsule
-        });
-        DisconnectBehaviorCombo.SelectedIndex = string.Equals(
-            SettingsService.NormalizeWidgetDisplayDisconnectBehavior(
-                settings.WidgetLayout.WidgetDisplayDisconnectBehavior),
-            SettingsService.WidgetDisplayDisconnectCollapseToCapsule,
-            StringComparison.Ordinal)
-            ? 1
-            : 0;
-        // _isRefreshing stays held: only the outer Refresh() releases it, so
-        // deferred SelectionChanged events from these rebuilds cannot trigger
-        // re-entrant page rebuilds during layout.
+        NewWidgetsCard.Description = selectedIndex == NewPlacementCombo.Items.Count - 1 &&
+            NewPlacementCombo.SelectedItem is ComboBoxItem { IsEnabled: false }
+            ? T("DisplayScope.DefaultOffline") : T("Settings.Displays.NewWidgets.Description");
     }
 
-    private void NewPlacementCombo_SelectionChanged(
+    private async void NewPlacementCombo_SelectionChanged(
         object sender,
         SelectionChangedEventArgs e)
     {
@@ -615,10 +632,9 @@ public sealed partial class DisplaySettingsSection : UserControl
             return;
         }
 
-        var service = global::DeskBox.App.Current.SettingsService;
         string newPlacementTarget;
         string? defaultBoundScreenId = null;
-        bool setDefaultBoundScreenId = false;
+
         if (tag is SettingsService.WidgetNewPlacementCursorDisplay or
             SettingsService.WidgetNewPlacementMainDisplay)
         {
@@ -628,378 +644,20 @@ public sealed partial class DisplaySettingsSection : UserControl
         {
             newPlacementTarget = SettingsService.WidgetNewPlacementSpecificDisplay;
             defaultBoundScreenId = tag;
-            setDefaultBoundScreenId = true;
+
         }
 
-        service.Settings.WidgetLayout.WidgetNewPlacementTarget = newPlacementTarget;
-        // Mirror the pre-split behavior exactly: the bound screen id only
-        // changes when the specific-display mode is chosen; cursor/main
-        // leave the previous value (the payload's null = untouched matches
-        // this on the main-process side).
-        if (setDefaultBoundScreenId)
-        {
-            service.Settings.WidgetLayout.WidgetDefaultBoundScreenId = defaultBoundScreenId;
-        }
-
-        // The layout domain never rides snapshots: the preference write
-        // travels as its own command and the response merges the
-        // authoritative slice (batch R2).
-        _ = _widgetActions.ApplyLayoutPreferences(new LayoutPreferencesChange(
-            NewPlacementTarget: newPlacementTarget,
-            DefaultBoundScreenId: defaultBoundScreenId));
-        // Rebuilding the selector inside SelectionChanged can reenter the handler.
-        ScheduleRefresh();
-    }
-
-    private bool _adaptiveBusy;
-
-    private async void AdaptiveToggle_Toggled(object sender, RoutedEventArgs e)
-    {
-        if (_isRefreshing || _adaptiveBusy || !IsLoaded || _widgetActions is null) return;
-        _adaptiveBusy = true;
-        AdaptiveToggle.IsEnabled = false;
+        if (_displayBusy || !_widgetActions.IsHostAvailable) return;
+        _displayBusy = true;
+        NewPlacementCombo.IsEnabled = false;
         try
         {
-            bool enabled = AdaptiveToggle.IsOn;
-            await _widgetActions.ApplyLayoutPreferences(new LayoutPreferencesChange(AdaptiveDisplayLayout: enabled));
-            DisplaySettings.WidgetLayout.AdaptiveDisplayLayout = enabled;
-            _ = await _widgetActions.RecalibrateDisplayLayoutAsync();
+            await _widgetActions.ApplyLayoutPreferences(new LayoutPreferencesChange(
+                NewPlacementTarget: newPlacementTarget, DefaultBoundScreenId: defaultBoundScreenId));
         }
-        catch (Exception ex)
-        {
-            global::DeskBox.App.Log($"[Displays] Adaptive mode failed: {ex.Message}");
-            ShowStatus(InfoBarSeverity.Error, T("Settings.Displays.Recalibrate.Failed"), string.Empty);
-        }
-        finally { _adaptiveBusy = false; Refresh(); }
+        catch (Exception) { ShowStatus(InfoBarSeverity.Error,T("Common.Failed"),string.Empty); }
+        finally { _displayBusy = false; ScheduleRefresh(); }
     }
-
-    private void DisconnectBehaviorCombo_SelectionChanged(
-        object sender,
-        SelectionChangedEventArgs e)
-    {
-        if (_isRefreshing ||
-            DisconnectBehaviorCombo.SelectedItem is not ComboBoxItem { Tag: string tag })
-        {
-            return;
-        }
-
-        var service = global::DeskBox.App.Current.SettingsService;
-        string normalizedDisconnect =
-            SettingsService.NormalizeWidgetDisplayDisconnectBehavior(tag);
-        service.Settings.WidgetLayout.WidgetDisplayDisconnectBehavior = normalizedDisconnect;
-        _ = _widgetActions.ApplyLayoutPreferences(new LayoutPreferencesChange(
-            DisconnectBehavior: normalizedDisconnect));
-    }
-
-    // ── Widget rows with filter & inline "show on" combos ──────
-
-    private void RefreshWidgetFilterCombo(IReadOnlyList<WidgetSurfaceRow> surfaces)
-    {
-        _isRefreshing = true;
-        WidgetFilterCombo.Items.Clear();
-
-        WidgetFilterCombo.Items.Add(new ComboBoxItem
-        {
-            Content = FormatWithMiddleDots("Settings.Displays.Filter.All", surfaces.Count),
-            Tag = FilterTagAll
-        });
-
-        if (_selectedScreen is { } selected && _screens.Count > 1)
-        {
-            int onSelected = surfaces.Count(surface =>
-                surface.ActualScreen is { } actual &&
-                string.Equals(actual.StableId, selected.StableId, StringComparison.OrdinalIgnoreCase));
-            WidgetFilterCombo.Items.Add(new ComboBoxItem
-            {
-                Content = FormatWithMiddleDots("Settings.Displays.Filter.SelectedScreen", selected.Number, onSelected),
-                Tag = FilterTagSelected
-            });
-        }
-
-        int borrowedCount = surfaces.Count(surface => surface.IsBorrowedFallback);
-        if (borrowedCount > 0)
-        {
-            WidgetFilterCombo.Items.Add(new ComboBoxItem
-            {
-                Content = FormatWithMiddleDots("Settings.Displays.Filter.Borrowed", borrowedCount),
-                Tag = FilterTagBorrowed
-            });
-        }
-
-        int selectedFilterIndex = 0;
-        for (int i = 0; i < WidgetFilterCombo.Items.Count; i++)
-        {
-            if (WidgetFilterCombo.Items[i] is ComboBoxItem { Tag: string itemTag } &&
-                string.Equals(itemTag, _widgetFilterTag, StringComparison.Ordinal))
-            {
-                selectedFilterIndex = i;
-                break;
-            }
-        }
-
-        if (selectedFilterIndex == 0)
-        {
-            _widgetFilterTag = FilterTagAll;
-        }
-
-        WidgetFilterCombo.SelectedIndex = selectedFilterIndex;
-        WidgetFilterCombo.Visibility = WidgetFilterCombo.Items.Count > 1
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-    }
-
-    private void WidgetFilterCombo_SelectionChanged(
-        object sender,
-        SelectionChangedEventArgs e)
-    {
-        if (_isRefreshing ||
-            WidgetFilterCombo.SelectedItem is not ComboBoxItem { Tag: string tag })
-        {
-            return;
-        }
-
-        _widgetFilterTag = tag;
-        ScheduleRefresh();
-    }
-
-    private void RefreshWidgetCards(IReadOnlyList<WidgetSurfaceRow> surfaces)
-    {
-        WidgetBindingCards.Children.Clear();
-        foreach (WidgetSurfaceRow surface in FilterSurfaces(surfaces))
-        {
-            WidgetBindingCards.Children.Add(CreateWidgetRow(surface));
-        }
-
-        if (WidgetBindingCards.Children.Count == 0)
-        {
-            var emptyText = new TextBlock
-            {
-                Text = T("Settings.Displays.Widgets.Empty"),
-                Margin = new Thickness(8, 12, 8, 4)
-            };
-            if (Resources.TryGetValue("SettingDescriptionTextStyle", out object? styleObj) &&
-                styleObj is Style descriptionStyle)
-            {
-                emptyText.Style = descriptionStyle;
-            }
-
-            if (Helpers.NeutralInteractionBrush.ResolveThemedResource(
-                    "TextFillColorSecondaryBrush",
-                    this) is Brush secondaryBrush)
-            {
-                emptyText.Foreground = secondaryBrush;
-            }
-
-            WidgetBindingCards.Children.Add(emptyText);
-        }
-    }
-
-    private IEnumerable<WidgetSurfaceRow> FilterSurfaces(IReadOnlyList<WidgetSurfaceRow> surfaces)
-    {
-        if (string.Equals(_widgetFilterTag, FilterTagBorrowed, StringComparison.Ordinal))
-        {
-            return surfaces.Where(surface => surface.IsBorrowedFallback);
-        }
-
-        if (string.Equals(_widgetFilterTag, FilterTagSelected, StringComparison.Ordinal) &&
-            _selectedScreen is { } selected)
-        {
-            return surfaces.Where(surface =>
-                surface.ActualScreen is { } actual &&
-                string.Equals(actual.StableId, selected.StableId, StringComparison.OrdinalIgnoreCase));
-        }
-
-        return surfaces;
-    }
-
-    private double ResolveControlMinWidth() =>
-        Resources.TryGetValue("SettingsControlMinWidth", out object? rawWidth) && rawWidth is double minWidth
-            ? minWidth
-            : 176d;
-
-    private double ResolveControlMaxWidth() =>
-        Resources.TryGetValue("SettingsControlMaxWidth", out object? rawWidth) && rawWidth is double maxWidth
-            ? maxWidth
-            : 260d;
-
-    private FrameworkElement CreateWidgetRow(WidgetSurfaceRow surface)
-    {
-        var combo = new ComboBox
-        {
-            MinWidth = ResolveControlMinWidth(),
-            MaxWidth = ResolveControlMaxWidth(),
-            Tag = surface.ApplyWidgetId
-        };
-        _isRefreshing = true;
-        int selectedIndex = surface.Mode == WidgetScreenBindingMode.FollowPrimary ? 0 : -1;
-        combo.Items.Add(new ComboBoxItem
-        {
-            Content = T("Widget.ScreenBinding.FollowPrimary"),
-            Tag = "follow"
-        });
-        foreach (WidgetScreenInfo screen in _screens)
-        {
-            string label = Format(
-                "Widget.ScreenBinding.MonitorFormat",
-                screen.Number,
-                screen.DisplayName);
-            if (screen.IsPrimary)
-            {
-                label += T("Widget.ScreenBinding.PrimarySuffix");
-            }
-
-            combo.Items.Add(new ComboBoxItem { Content = label, Tag = screen.StableId });
-            if (surface.Mode == WidgetScreenBindingMode.Pinned &&
-                string.Equals(
-                    surface.BoundScreenId?.Trim(),
-                    screen.StableId.Trim(),
-                    StringComparison.OrdinalIgnoreCase))
-            {
-                selectedIndex = combo.Items.Count - 1;
-            }
-        }
-
-        if (surface.Mode == WidgetScreenBindingMode.Unbound)
-        {
-            // Showing the current screen as a selected item would prevent
-            // the user from explicitly pinning the widget to that screen.
-            string unbound = T("Settings.Displays.Unbound");
-            combo.PlaceholderText = surface.ActualScreen is { } current
-                ? Format("Settings.Displays.Number", current.Number) + " · " + unbound
-                : unbound;
-        }
-        else if (selectedIndex < 0)
-        {
-            // Pinned to a monitor that is not attached right now: the combo
-            // item stays compact ("DELL U2720Q · 未连接"); the explanatory
-            // "returns when reconnected" sentence lives in the row
-            // description instead of bloating the dropdown.
-            string homeLabel = OfflineHomeDisplayName(surface.BoundScreenLabel);
-            const string labelToken = "\uE000";
-            var offline = new ComboBoxItem
-            {
-                Content = NormalizeParentheticalToMiddleDot(
-                    Format("Widget.ScreenBinding.HomeOfflineCompact", labelToken))
-                    .Replace(labelToken, homeLabel, StringComparison.Ordinal),
-                IsEnabled = false,
-                Tag = "offline"
-            };
-            combo.Items.Add(offline);
-            selectedIndex = combo.Items.Count - 1;
-        }
-
-        combo.SelectedIndex = selectedIndex;
-        AutomationProperties.SetName(combo, surface.DisplayName);
-        // SelectionChanged is wired only after the initial selection, and
-        // _isRefreshing stays held for the same reason as the placement
-        // combos: the outer Refresh() is the single release point.
-        combo.SelectionChanged += WidgetBindingCombo_SelectionChanged;
-
-        string description = BuildRowDescription(surface);
-        return new SettingsCard
-        {
-            HeaderIcon = new FontIcon { Glyph = string.IsNullOrWhiteSpace(surface.MembersText) ? "\uE8FD" : "\uF246" },
-            Header = surface.DisplayName,
-            Description = string.IsNullOrWhiteSpace(description) ? null! : description,
-            HorizontalContentAlignment = HorizontalAlignment.Right,
-            Content = combo
-        };
-    }
-
-    private void WidgetBindingCombo_SelectionChanged(
-        object sender,
-        SelectionChangedEventArgs e)
-    {
-        if (_isRefreshing ||
-            sender is not ComboBox { SelectedItem: ComboBoxItem { Tag: string tag } } combo ||
-            !_widgetActions.IsHostAvailable)
-        {
-            return;
-        }
-
-        string widgetId = (combo.Tag as string)!;
-        (WidgetScreenBindingMode mode, string? boundId) = string.Equals(tag, "follow", StringComparison.Ordinal)
-            ? (WidgetScreenBindingMode.FollowPrimary, null)
-            : (WidgetScreenBindingMode.Pinned, tag);
-
-        _ = ApplyBindingAndRefreshAsync(widgetId, mode, boundId);
-    }
-
-    private async Task ApplyBindingAndRefreshAsync(
-        string widgetId,
-        WidgetScreenBindingMode mode,
-        string? boundId)
-    {
-        try
-        {
-            await _widgetActions.ApplyScreenBindingAsync(widgetId, mode, boundId);
-        }
-        catch (Exception ex)
-        {
-            global::DeskBox.App.Log($"[Displays] Apply binding failed: {ex}");
-        }
-
-        Refresh();
-    }
-
-    private string BuildRowDescription(WidgetSurfaceRow surface)
-    {
-        var parts = new List<string>(4);
-        string bindingSummary = BuildBindingSummary(surface);
-        if (!string.IsNullOrWhiteSpace(bindingSummary))
-        {
-            parts.Add(bindingSummary);
-        }
-
-        if (surface.IsBorrowedFallback && surface.ActualScreen is { } borrowedOn)
-        {
-            parts.Add(Format("Settings.Displays.Widgets.BorrowedOnFormat", borrowedOn.Number));
-        }
-
-        if (surface.IsSizeLocked)
-        {
-            parts.Add(T("Settings.Displays.Widgets.SizeLockedSuffix"));
-        }
-
-        if (!string.IsNullOrWhiteSpace(surface.MembersText))
-        {
-            parts.Add(surface.MembersText);
-        }
-
-        return string.Join(" · ", parts);
-    }
-
-    private string BuildBindingSummary(WidgetSurfaceRow surface)
-    {
-        // Connected FollowPrimary / Pinned monitor bindings are already shown
-        // directly in the row's right-hand ComboBox; only surface offline home
-        // status notes here so the left description never repeats the combo.
-        if (surface.Mode != WidgetScreenBindingMode.Pinned ||
-            WidgetScreenCatalog.TryFindScreen(_screens, surface.BoundScreenId) is not null)
-        {
-            return string.Empty;
-        }
-
-        if (!string.IsNullOrWhiteSpace(surface.BoundScreenLabel))
-        {
-            const string labelToken = "\uE000";
-            return NormalizeParentheticalToMiddleDot(
-                Format("Widget.ScreenBinding.HomeOffline", labelToken))
-                .Replace(labelToken, surface.BoundScreenLabel, StringComparison.Ordinal);
-        }
-
-        return NormalizeParentheticalToMiddleDot(T("Widget.ScreenBinding.HomeOfflineUnnamed"));
-    }
-
-    /// <summary>
-    /// Compact display name for a detached home: the friendly label captured
-    /// at bind time, or the generic "原显示器" fallback — never the raw
-    /// stable id, never a full sentence (that belongs to the description).
-    /// </summary>
-    private static string OfflineHomeDisplayName(string? storedLabel) =>
-        string.IsNullOrWhiteSpace(storedLabel)
-            ? T("Widget.ScreenBinding.HomeOfflineFallbackName")
-            : storedLabel;
 
     private static string FormatWithMiddleDots(string key, params object[] values) =>
         NormalizeParentheticalToMiddleDot(Format(key, values));
@@ -1039,7 +697,7 @@ public sealed partial class DisplaySettingsSection : UserControl
             global::DeskBox.App.Current.SettingsService.Settings,
             _screens,
             count => FormatWithMiddleDots("Settings.Displays.GroupHeader", count),
-            names => Format("Settings.Displays.GroupMembers", names));
+            names => Format("Settings.Displays.GroupMembers", names), includeDisconnected: true);
 
     private void ShowStatus(InfoBarSeverity severity, string title, string message)
     {
@@ -1052,9 +710,9 @@ public sealed partial class DisplaySettingsSection : UserControl
         DisplaysStatusInfo.IsOpen = true;
     }
 
-    private static string T(string key) =>
-        global::DeskBox.App.Current.LocalizationService.T(key);
+    private static LocalizationService DisplayStrings => global::DeskBox.App.Current.LocalizationService;
+    private static string T(string key) => DisplayStrings.T(key);
 
     private static string Format(string key, params object[] values) =>
-        global::DeskBox.App.Current.LocalizationService.Format(key, values);
+        DisplayStrings.Format(key, values);
 }

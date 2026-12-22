@@ -17,7 +17,8 @@ public readonly record struct WidgetContentTransitionProfile(
     public static WidgetContentTransitionProfile Create(
         bool animationsEnabled,
         bool directional,
-        WidgetGroupSwitchAnimationEffect effect = WidgetGroupSwitchAnimationEffect.Vertical)
+        WidgetGroupSwitchAnimationEffect effect = WidgetGroupSwitchAnimationEffect.Vertical,
+        double viewportHeight = 0)
     {
         if (!animationsEnabled ||
             effect == WidgetGroupSwitchAnimationEffect.Suppress)
@@ -32,6 +33,13 @@ public readonly record struct WidgetContentTransitionProfile(
                 0,
                 UsesMotion: false,
                 Effect: WidgetGroupSwitchAnimationEffect.Vertical);
+        }
+
+        if (effect == WidgetGroupSwitchAnimationEffect.StackPage && directional &&
+            double.IsFinite(viewportHeight) && viewportHeight > 0)
+        {
+            // Both pages travel together inside the clipped content viewport.
+            return new(220, 220, 0, 220, viewportHeight, 1, 1, true, effect);
         }
 
         bool slides = effect is WidgetGroupSwitchAnimationEffect.Vertical

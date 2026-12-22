@@ -28,5 +28,6 @@ public static class ShellContextMenuConstants
     public const string ActionOrganizeDesktop = "organize_desktop";
     public const string ActionCreateManagedWidget = "create_managed_widget";
     public const string ActionToggleWidgets = "toggle_widgets";
+    public const string ActionDisplayRecovery = "display_recovery";
     public const string ActionOpenSettings = "open_settings";
 }

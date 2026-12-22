@@ -26,7 +26,6 @@ public sealed class ToggleSwitchAccessibleNameContractTests
         { "src/DeskBox/Views/SettingsSections/FileWidgetSettingsSection.xaml", 11 },
         { "src/DeskBox/Views/SettingsSections/DesktopOrganizationSettingsSection.xaml", 3 },
         { "src/DeskBox/Views/SettingsSections/CapsuleModeSettingsSection.xaml", 1 },
-        { "src/DeskBox/Views/SettingsSections/DisplaySettingsSection.xaml", 1 },
         { "src/DeskBox/Controls/WidgetContents/TodoWidgetContent.xaml", 1 },
         { "src/DeskBox/Views/OnboardingWindow.xaml", 9 },
     };

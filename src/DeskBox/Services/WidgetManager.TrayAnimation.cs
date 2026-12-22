@@ -72,6 +72,7 @@ public sealed partial class WidgetManager
             return false;
         }
 
+        if (creation is null) OnRequestedDisplayReveal();
         var now = DateTime.UtcNow;
         bool preserveSourceForeground =
             WidgetLayerService.UsesQuickRevealMode() &&
@@ -250,7 +251,7 @@ public sealed partial class WidgetManager
             return null;
         }
 
-        if (config.IsDisabled)
+        if (config.IsDisabled || ScreenPresence.Hidden(_settingsService.Settings,config))
         {
             App.LogVerbose($"[TrayBatch] Prepare skipped reason=disabled widget={FormatWidget(config)}");
             return null;

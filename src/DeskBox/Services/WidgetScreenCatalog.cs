@@ -102,15 +102,17 @@ public static class WidgetScreenCatalog
             return null;
         }
 
-        foreach (WidgetScreenInfo screen in screens)
+        // Match ScreenPresence.Observe. A duplicated device identity is not
+        // a safe destination, even if the first screen happens to be primary.
+        WidgetScreenInfo? found = null;
+        foreach (var screen in screens)
         {
-            if (string.Equals(screen.StableId.Trim(), stableId!.Trim(), StringComparison.OrdinalIgnoreCase))
-            {
-                return screen;
-            }
+            if (!string.Equals(screen.StableId.Trim(), stableId!.Trim(), StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (found is not null) return null;
+            found = screen;
         }
-
-        return null;
+        return found;
     }
 
     /// <summary>

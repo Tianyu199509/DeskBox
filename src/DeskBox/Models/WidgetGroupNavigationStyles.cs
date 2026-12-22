@@ -6,6 +6,7 @@ public static class WidgetGroupNavigationStyles
     public const string Tabs = "Tabs";
     public const string EqualTabs = "EqualTabs";
     public const string Stack = "Stack";
+    public const string DotStack = "DotStack";
     private const string LegacyAuto = "Auto";
 
     public static bool UsesTabStrip(string? value) =>
@@ -22,6 +23,7 @@ public static class WidgetGroupNavigationStyles
             Tabs => Tabs,
             EqualTabs => EqualTabs,
             Stack => Stack,
+            DotStack => DotStack,
             // "Auto" was the pre-Tabs name for the stacked look — keep its
             // meaning, it is not an invalid value.
             LegacyAuto => Stack,

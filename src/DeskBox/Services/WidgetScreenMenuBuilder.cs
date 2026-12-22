@@ -1,24 +1,23 @@
 using DeskBox.Models;
+using DeskBox.Platform;
 using Microsoft.UI.Xaml.Controls;
 
 namespace DeskBox.Services;
 
 /// <summary>
-/// Builds the per-widget "移到显示器" submenu (spec 6.1): a radio group over
-/// the online displays with the check on the widget's ACTUAL display, a
-/// "始终在主显示器" toggle, and — for fallback placements — a disabled row
-/// naming the disconnected home display. Hidden entirely on single-display
-/// systems; null must never reach Items.Add.
+/// Shared display picker. Selection describes the saved destination, even when offline.
 /// </summary>
 internal static class WidgetScreenMenuBuilder
 {
     public static MenuFlyoutSubItem? TryCreate(
         LocalizationService localizationService,
         WidgetConfig config,
-        Action<WidgetScreenBindingMode, string?> applyBinding)
+        Action<WidgetScreenBindingMode, string?> applyBinding, Action<bool, string?>? setOnly = null)
     {
         IReadOnlyList<WidgetScreenInfo> screens = WidgetScreenCatalog.Capture();
-        if (screens.Count <= 1)
+        if (screens.Count <= 1 && !config.OnlyOnBoundScreen &&
+            (config.ScreenBindingMode != WidgetScreenBindingMode.Pinned ||
+             WidgetScreenCatalog.TryFindScreen(screens, config.BoundScreenId) is not null))
         {
             return null;
         }
@@ -29,7 +28,14 @@ internal static class WidgetScreenMenuBuilder
             Icon = new FontIcon { Glyph = "\uE7F4" }
         };
 
-        WidgetScreenInfo? actual = ResolveActualDisplay(config, screens);
+        Populate(menu.Items, localizationService, config, screens, applyBinding, setOnly);
+        return menu;
+    }
+
+    internal static void Populate(IList<MenuFlyoutItemBase> entries, LocalizationService localizationService,
+        WidgetConfig config, IReadOnlyList<WidgetScreenInfo> screens,
+        Action<WidgetScreenBindingMode, string?> applyBinding, Action<bool, string?>? setOnly)
+    {
         WidgetScreenInfo? home = config.ScreenBindingMode == WidgetScreenBindingMode.Pinned
             ? WidgetScreenCatalog.TryFindScreen(screens, config.BoundScreenId)
             : null;
@@ -51,13 +57,13 @@ internal static class WidgetScreenMenuBuilder
             applyBinding(mode, boundId);
         }
 
+        string groupName = "widget-screen-home-" + config.Id;
+        entries.Add(CreateRadioItem(groupName, localizationService.T("Widget.ScreenBinding.FollowPrimary"),
+            config.ScreenBindingMode == WidgetScreenBindingMode.FollowPrimary,
+            () => ApplyIfChanged(WidgetScreenBindingMode.FollowPrimary, null)));
         foreach (WidgetScreenInfo screen in screens)
         {
-            // Follow-primary surfaces have no pinned home, so no radio is
-            // checked — the toggle below carries the selection instead.
-            bool isActual = config.ScreenBindingMode == WidgetScreenBindingMode.Pinned &&
-                actual is not null &&
-                string.Equals(actual.StableId, screen.StableId, StringComparison.OrdinalIgnoreCase);
+            bool isActual = ReferenceEquals(screen, home);
             string text = localizationService.Format(
                 "Widget.ScreenBinding.MonitorFormat",
                 screen.Number,
@@ -68,36 +74,13 @@ internal static class WidgetScreenMenuBuilder
             }
 
             string stableId = screen.StableId;
-            menu.Items.Add(CreateRadioItem(
-                text,
+            var option = CreateRadioItem(
+                groupName, text,
                 isActual,
-                () => ApplyIfChanged(WidgetScreenBindingMode.Pinned, stableId)));
+                () => ApplyIfChanged(WidgetScreenBindingMode.Pinned, stableId));
+            option.IsEnabled = WidgetScreenCatalog.TryFindScreen(screens, stableId) is not null;
+            entries.Add(option);
         }
-
-        menu.Items.Add(new MenuFlyoutSeparator());
-
-        var followPrimary = new ToggleMenuFlyoutItem
-        {
-            Text = localizationService.T("Widget.ScreenBinding.FollowPrimary"),
-            Icon = new FontIcon { Glyph = "\uE718" },
-            IsChecked = config.ScreenBindingMode == WidgetScreenBindingMode.FollowPrimary
-        };
-        followPrimary.Click += (_, _) =>
-        {
-            if (followPrimary.IsChecked)
-            {
-                ApplyIfChanged(WidgetScreenBindingMode.FollowPrimary, null);
-            }
-            else
-            {
-                // Turning the toggle off keeps the widget where it is: home
-                // becomes the current actual display (spec 5.10).
-                ApplyIfChanged(
-                    WidgetScreenBindingMode.Pinned,
-                    actual?.StableId ?? home?.StableId);
-            }
-        };
-        menu.Items.Add(followPrimary);
 
         // Fallback placement: name the disconnected home display compactly
         // ("DELL U2720Q（未连接）") — menu rows must stay short; the full
@@ -115,10 +98,25 @@ internal static class WidgetScreenMenuBuilder
                     labelText),
                 IsEnabled = false
             };
-            menu.Items.Add(offline);
+            entries.Add(offline);
         }
 
-        return menu;
+        if (setOnly is not null && (config.OnlyOnBoundScreen ||
+            config.ScreenBindingMode == WidgetScreenBindingMode.Pinned && home is not null &&
+            Win32Helper.GetSystemMetrics(Win32Helper.SM_REMOTESESSION) == 0))
+        {
+            entries.Add(new MenuFlyoutSeparator());
+            var expected = config.BoundScreenId;
+            var item = new ToggleMenuFlyoutItem
+            {
+                Text = localizationService.T(config.OnlyOnBoundScreen && home is null
+                    ? "DisplayScope.LimitOffline" : "DisplayScope.Only"),
+                IsChecked = config.OnlyOnBoundScreen
+            };
+            ToolTipService.SetToolTip(item,localizationService.T("DisplayScope.Explain"));
+            item.Click += (_, _) => setOnly(item.IsChecked,expected);
+            entries.Add(item);
+        }
     }
 
     internal static WidgetScreenInfo? ResolveActualDisplay(
@@ -140,14 +138,14 @@ internal static class WidgetScreenMenuBuilder
     }
 
     private static RadioMenuFlyoutItem CreateRadioItem(
-        string text,
+        string groupName, string text,
         bool isChecked,
         Action apply)
     {
         var item = new RadioMenuFlyoutItem
         {
             Text = text,
-            GroupName = "widget-screen-home",
+            GroupName = groupName,
             IsChecked = isChecked
         };
         item.Click += (_, _) => apply();

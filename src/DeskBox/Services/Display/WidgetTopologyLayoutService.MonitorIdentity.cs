@@ -145,7 +145,7 @@ internal sealed partial class WidgetTopologyLayoutService
         foreach (var widget in layout.Widgets)
         {
             (widget.BoundScreenId, widget.ScreenBindingMode, widget.BoundScreenLabel) =
-                matches.ResolveHome(widget.BoundScreenId, widget.ScreenBindingMode, widget.BoundScreenLabel);
+                matches.ResolveHome(widget.BoundScreenId, widget.ScreenBindingMode, widget.BoundScreenLabel, widget.OnlyOnBoundScreen);
             widget.DisconnectCollapsedForScreenId = matches.ResolveBinding(widget.DisconnectCollapsedForScreenId);
             widget.PositionMonitorStableId = matches.Replace(widget.PositionMonitorStableId);
             widget.LastUserPlacementTopologyKey = ReKey(widget.LastUserPlacementTopologyKey);
@@ -155,7 +155,7 @@ internal sealed partial class WidgetTopologyLayoutService
         foreach (var group in layout.WidgetGroups)
         {
             (group.BoundScreenId, group.ScreenBindingMode, group.BoundScreenLabel) =
-                matches.ResolveHome(group.BoundScreenId, group.ScreenBindingMode, group.BoundScreenLabel);
+                matches.ResolveHome(group.BoundScreenId, group.ScreenBindingMode, group.BoundScreenLabel, group.OnlyOnBoundScreen);
             group.DisconnectCollapsedForScreenId = matches.ResolveBinding(group.DisconnectCollapsedForScreenId);
             group.PositionMonitorStableId = matches.Replace(group.PositionMonitorStableId);
             group.LastUserPlacementTopologyKey = ReKey(group.LastUserPlacementTopologyKey);
