@@ -740,6 +740,18 @@ public sealed class AppSettings
         set => WidgetLayout.AdaptiveDisplayLayout = value;
     }
 
+    public bool LayoutLearningEnabled
+    {
+        get => WidgetLayout.LayoutLearningEnabled;
+        set => WidgetLayout.LayoutLearningEnabled = value;
+    }
+
+    public bool LayoutReferenceSuggestions
+    {
+        get => WidgetLayout.LayoutReferenceSuggestions;
+        set => WidgetLayout.LayoutReferenceSuggestions = value;
+    }
+
     /// <inheritdoc cref="WidgetLayoutSettingsSlice.WidgetGroups"/>
     public List<WidgetGroupConfig> WidgetGroups { get => WidgetLayout.WidgetGroups; set => WidgetLayout.WidgetGroups = value; }
 

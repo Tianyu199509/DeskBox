@@ -42,6 +42,9 @@ internal sealed partial class WidgetTopologyLayoutService
         if (ProjectionMatches(existing, captured) &&
             existing.PositionMarginX == captured.PositionMarginX && existing.PositionMarginY == captured.PositionMarginY &&
             existing.Width == captured.Width && existing.Height == captured.Height &&
+            existing.CompactWidth == captured.CompactWidth &&
+            existing.CompactPlacement?.PositionMarginX == captured.CompactPlacement?.PositionMarginX &&
+            existing.CompactPlacement?.PositionMarginY == captured.CompactPlacement?.PositionMarginY &&
             (edges is null || prior.SnappedEdges == edges))
         {
             captured.Reference = original.Clone();
@@ -49,18 +52,29 @@ internal sealed partial class WidgetTopologyLayoutService
         }
         if (edges is null && existing.Width == captured.Width && existing.Height == captured.Height &&
             existing.PositionAnchor == captured.PositionAnchor && existing.PositionMarginX == captured.PositionMarginX &&
-            existing.PositionMarginY == captured.PositionMarginY && captured.CompactPlacement is not null)
+            existing.PositionMarginY == captured.PositionMarginY && captured.CompactPlacement is { } compact)
         {
-            // A capsule-only move must not replace the projected expanded layout.
-            edited = prior.Clone();
-            edited.CompactPositionAnchor = captured.CompactPlacement?.PositionAnchor;
-            edited.CompactPositionMarginX = captured.CompactPlacement?.PositionMarginX;
-            edited.CompactPositionMarginY = captured.CompactPlacement?.PositionMarginY;
-            if (ReferenceEquals(prior, original))
+            // A capsule-only edit is an overlay on the current physical mode,
+            // never an inversion of the expanded panel into the shared reference.
+            bool referenceFrame = WidgetFrameReferences.IsSameFrame(original, edited.FrameWidth, edited.FrameHeight) &&
+                (original.DisplayMode is null || original.DisplayMode == mode);
+            if (referenceFrame || !ReferenceEquals(prior, original) &&
+                WidgetFrameReferences.IsSameFrame(prior, edited.FrameWidth, edited.FrameHeight))
             {
-                captured.Reference = edited;
-                return;
+                edited = (referenceFrame ? original : prior).Clone();
             }
+            else edited.CompactOnly = true;
+            edited.CompactPositionAnchor = compact.PositionAnchor;
+            edited.CompactPositionMarginX = compact.PositionMarginX;
+            edited.CompactPositionMarginY = compact.PositionMarginY;
+            edited.CompactWidthDips = captured.CompactWidth ?? 0;
+            if (!referenceFrame && original.CompactWidthDips is null)
+            {
+                original = original.Clone();
+                original.CompactWidthDips = existing.CompactWidth ?? 0;
+            }
+            edited.DisplayMode = mode;
+            edited.AuthoredAtUtc = DateTimeOffset.UtcNow;
         }
 
         if (WidgetFrameReferences.IsSameFrame(original, edited.FrameWidth, edited.FrameHeight) &&
@@ -75,6 +89,66 @@ internal sealed partial class WidgetTopologyLayoutService
         WidgetFrameReferences.Trim(captured.FrameReferences);
     }
 
+    private static bool IsInCapsuleBar(WidgetShellSettingsSlice shell) =>
+        SettingsService.NormalizeWidgetCapsuleArrangementMode(shell.WidgetCapsuleArrangementMode) ==
+        SettingsService.WidgetCapsuleArrangementBar;
+
+    private static WidgetSurfaceLayoutReference CompactReference(WidgetShellSettingsSlice shell,
+        WidgetConfig config, WidgetSurfaceLayoutProfile layout, WidgetSurfaceLayoutReference source)
+    {
+        var r = source.Clone();
+        var mode = WidgetCompactPrivacyPolicy.ResolveContentMode(shell.WidgetCompactContentMode,
+            shell.WidgetCompactHideSensitiveContent, config.WidgetKind);
+        bool aligned = shell.WidgetCompactWidthMode == SettingsService.WidgetCompactWidthModeAligned;
+        r.Width = WidgetCompactBoundsCalculator.ResolveLogicalWidth(mode, config.WidgetKind,
+            aligned ? source.Width : source.CompactWidthDips == 0 ? null : source.CompactWidthDips ?? layout.CompactWidth,
+            clampCustomWidth: !aligned);
+        r.Height = WidgetCompactBoundsCalculator.ResolveLogicalHeight(shell.WidgetCompactContentMode,
+            config.WidgetKind, WidgetCompactBoundsCalculator.EffectiveHeight(shell));
+        if (IsCornerAnchor(source.CompactPositionAnchor))
+        {
+            r.PositionAnchor = source.CompactPositionAnchor;
+            r.PositionMarginX = source.CompactPositionMarginX ?? source.PositionMarginX;
+            r.PositionMarginY = source.CompactPositionMarginY ?? source.PositionMarginY;
+        }
+        return r;
+    }
+
+    // A tuned neighbour can have a different source frame. Reconstruct
+    // adjacency in the shared authored frame, then transfer it to the live
+    // frame. Otherwise a lone capsule follows a separate elastic plan.
+    private static void AlignAdjacentCapsules(AdaptiveItem[] items,
+        List<WidgetSurfaceLayoutProfile> layouts, double scale, double? spacing)
+    {
+        for (int i = 0; i < items.Length; ++i)
+        {
+            var item = items[i];
+            if (!item.Capsule || item.Tuned || item.Pinned) continue;
+            var source = item.Source;
+            double nearest = WidgetElasticLayout.SpacingThresholdDips;
+            var preferred = item.Preferred;
+            for (int j = 0; j < items.Length; ++j)
+            {
+                if (!items[j].Tuned || items[j].Capsule ||
+                    layouts[j].Reference is not { } other ||
+                    !WidgetFrameReferences.IsSameFrame(other, item.FrameWidth, item.FrameHeight)) continue;
+                var panel = PlaceRect(other, item.FrameWidth, item.FrameHeight);
+                double gap = panel.Top - source.Bottom;
+                bool top = gap >= -1;
+                if (!top) gap = source.Top - panel.Bottom;
+                if (gap < -1 || gap > nearest ||
+                    (Math.Abs(panel.Left - source.Left) > 1 && Math.Abs(panel.Right - source.Right) > 1)) continue;
+                var peer = items[j].Preferred;
+                int pixels = (int)Math.Round(Math.Max(0, spacing.HasValue && item.InitialSpacing is { } initial &&
+                    Math.Abs(gap - initial) <= 1 ? spacing.Value : gap) * scale);
+                preferred.X = Math.Abs(panel.Left - source.Left) <= 1 ? peer.X : peer.X + peer.Width - preferred.Width;
+                preferred.Y = top ? peer.Y - preferred.Height - pixels : peer.Y + peer.Height + pixels;
+                nearest = gap;
+            }
+            items[i] = item with { Preferred = preferred };
+        }
+    }
+
     internal bool HasLimitedSurfaces { get; private set; }
 
     private void CoordinateDisplayLayouts(AppSettings settings,
@@ -86,7 +160,7 @@ internal sealed partial class WidgetTopologyLayoutService
         double? spacing = settings.WidgetShell.ResizeSnapEnabled
             ? SettingsService.NormalizeWidgetSnapSpacing(settings.WidgetShell.WidgetSnapSpacing) : null;
 
-        foreach (var cohort in surfaces.Where(i => !i.Config.IsDisabled)
+        foreach (var cohort in surfaces.Where(i => LayoutParticipation.Occupies(settings, i.Config))
                      .GroupBy(i => ResolveRealizationMonitor(i.Layout, monitors)))
         {
             if (cohort.Key is not { } monitor || monitor.WorkAreaWidth <= 0 || monitor.WorkAreaHeight <= 0) continue;
@@ -95,17 +169,17 @@ internal sealed partial class WidgetTopologyLayoutService
             var local = new List<AdaptiveItem>();
             var layouts = new List<WidgetSurfaceLayoutProfile>();
             var occupied = new List<RectInt32>();
-            var borrowed = new List<(WidgetSurfaceLayoutProfile Layout, bool Locked)>();
+            var shell = settings.WidgetShell;
+            var capsules = new HashSet<string>(StringComparer.Ordinal);
+            var visitors = new List<(string Id, WidgetSurfaceLayoutProfile Layout, RectInt32 Preferred, bool Locked)>();
             bool needsPlan = false;
             foreach (var item in cohort.OrderBy(i => i.SurfaceId, StringComparer.Ordinal))
             {
                 var layout = item.Layout;
-                if (item.IsBorrowedFallback)
-                {
-                    borrowed.Add((layout, IsSizeLockedSurface(item.Config, item.Group)));
-                    continue;
-                }
                 var rect = Physical(layout);
+                var tuned = FrameTuningFor(layout, monitor);
+                bool isCompact = LayoutParticipation.Compact(shell, item.Config, item.Group);
+                if (isCompact && IsInCapsuleBar(shell)) continue;
                 if (!WidgetFrameReferences.IsUsable(layout.Reference) || !IsCornerAnchor(layout.Reference!.PositionAnchor))
                 {
                     occupied.Add(rect);
@@ -113,24 +187,34 @@ internal sealed partial class WidgetTopologyLayoutService
                 }
 
                 var reference = layout.Reference!;
-                var tuned = FrameTuningFor(layout, monitor);
-                var source = PlaceRect(reference, reference.FrameWidth, reference.FrameHeight);
-                if (tuned is not null && WidgetFrameReferences.IsSameFrame(tuned, width / scale, height / scale))
-                {
-                    // Explicit edits may swap the order of neighbours. Re-evaluate
-                    // their edges against the destination, not the pre-drag order.
-                    reference = tuned;
-                    source = PlaceRect(tuned, tuned.FrameWidth, tuned.FrameHeight);
-                }
+                bool usesTuning = tuned is not null && (isCompact || !tuned.CompactOnly) &&
+                    WidgetFrameReferences.IsSameFrame(tuned, width / scale, height / scale);
+                if (usesTuning) reference = tuned!;
                 bool locked = IsSizeLockedSurface(item.Config, item.Group);
-                if (locked)
+                if (isCompact)
                 {
-                    rect.Width = WidgetPositioningService.ToPhysicalPixels((tuned ?? reference).Width, scale);
-                    rect.Height = WidgetPositioningService.ToPhysicalPixels((tuned ?? reference).Height, scale);
+                    reference = CompactReference(shell, item.Config, layout, reference);
+                    var live = CompactReference(shell, item.Config, layout,
+                        DeriveReference(layout, monitor) ?? reference);
+                    var bounds = PlaceRect(live, width / scale, height / scale);
+                    rect = new RectInt32((int)Math.Round(bounds.Left * scale), (int)Math.Round(bounds.Top * scale),
+                        Math.Max(1, (int)Math.Round(live.Width * scale)), Math.Max(1, (int)Math.Round(live.Height * scale)));
+                    capsules.Add(item.SurfaceId);
+                    locked = true;
                 }
-                var fixedContent = IsFixedContentSurface(settings, item.Config, item.Group);
-                var kind = item.Config.WidgetKind;
-                var (minW, minH) = kind switch
+                else if (locked)
+                {
+                    rect.Width = WidgetPositioningService.ToPhysicalPixels(reference.Width, scale);
+                    rect.Height = WidgetPositioningService.ToPhysicalPixels(reference.Height, scale);
+                }
+
+                if (item.IsBorrowedFallback)
+                {
+                    visitors.Add((item.SurfaceId, layout, rect, locked));
+                    continue;
+                }
+                var source = PlaceRect(reference, reference.FrameWidth, reference.FrameHeight);
+                var (minW, minH) = item.Config.WidgetKind switch
                 {
                     WidgetKind.Weather or WidgetKind.Glance => (176, 116),
                     WidgetKind.Music or WidgetKind.SystemMonitor => (160, 84),
@@ -143,37 +227,44 @@ internal sealed partial class WidgetTopologyLayoutService
                     || rect.X < 0 || rect.Y < 0 || rect.X + rect.Width > width || rect.Y + rect.Height > height;
                 local.Add(new(item.SurfaceId, source, reference.FrameWidth, reference.FrameHeight,
                     rect, locked, item.Group?.IsPositionLocked ?? item.Config.IsPositionLocked,
-                    tuned is not null, fixedContent, reference.InitialSnapSpacing, mask,
-                    (int)Math.Round(minW * scale), (int)Math.Round(minH * scale)));
+                    usesTuning, IsFixedContentSurface(settings, item.Config, item.Group), reference.InitialSnapSpacing, mask,
+                    (int)Math.Round(minW * scale), (int)Math.Round(minH * scale), isCompact));
                 layouts.Add(layout);
             }
 
-            // Identity frames retain the user's exact sub-pixel margins and intentional overlaps.
-            DisplayLayoutTrace.Write($"stage=plan screen={DisplayLayoutTrace.Id(monitor.StableId)} required={needsPlan} count={local.Count} visitors={borrowed.Count} workPx={width},{height} scale={scale:0.####} gapDip={spacing}");
+            DisplayLayoutTrace.Write($"stage=plan screen={DisplayLayoutTrace.Id(monitor.StableId)} required={needsPlan} count={local.Count} visitors={visitors.Count} capsules={capsules.Count} workPx={width},{height} scale={scale:0.####} gapDip={spacing}");
             if (needsPlan && local.Count > 0)
             {
-                var fit = AdaptiveDisplayPlan.Compute(local.ToArray(), width, height, scale, spacing, grow, out var result);
+                var inputs = local.ToArray();
+                AlignAdjacentCapsules(inputs, layouts, scale, spacing);
+                var fit = AdaptiveDisplayPlan.Compute(inputs, width, height, scale, spacing, grow, out var result);
+                bool learned = settings.WidgetLayout.LayoutLearningEnabled &&
+                    fit is AdaptiveFit.Exact or AdaptiveFit.Compressed &&
+                    !DisplayPlacementResolver.IsDegenerateIdentity(monitor.StableId) &&
+                    Learning.Rank(monitor.StableId, AdaptiveMode(monitor), inputs, width, height, scale,
+                        spacing, grow, ref result);
+                DisplayLayoutTrace.Write($"stage=ranking enabled={settings.WidgetLayout.LayoutLearningEnabled} applied={learned} fit={fit}");
+                TrackAutomaticPositions(monitor, inputs, result);
                 HasLimitedSurfaces |= fit is AdaptiveFit.Conflict or AdaptiveFit.Limited ||
                     local.Any(i => i.Locked && (i.Preferred.Width > width || i.Preferred.Height > height));
                 if (fit is AdaptiveFit.Conflict or AdaptiveFit.Limited or AdaptiveFit.Reordered)
                     App.Log($"[DisplayTopology] Adaptive fit={fit} surfaces={result.Length} area={width}x{height}");
                 for (int i = 0; i < result.Length; i++)
                 {
-                    if (!result[i].Equals(Physical(layouts[i])) ||
-                        (!local[i].Locked && !local[i].Tuned &&
-                         (local[i].FrameWidth * scale > width || local[i].FrameHeight * scale > height)))
-                        Place(layouts[i], result[i], local[i].Locked || local[i].Tuned);
                     var item = local[i];
-                    DisplayLayoutTrace.Write($"stage=solve unit={DisplayLayoutTrace.Id(item.Id)} fit={fit} inputLocalPx={DisplayLayoutTrace.Rect(item.Preferred)} resultLocalPx={DisplayLayoutTrace.Rect(result[i])} minimumPx={item.MinimumWidth},{item.MinimumHeight} pinned={item.Pinned} tuned={item.Tuned} fixedContent={item.FixedContent} snapEdges={item.SnapEdges}");
+                    if (item.Capsule)
+                        PlaceCompact(layouts[i], result[i], item.Preferred, item.Id);
+                    else if (!result[i].Equals(Physical(layouts[i])) ||
+                        (!item.Locked && !item.Tuned && (item.FrameWidth * scale > width || item.FrameHeight * scale > height)))
+                        Place(layouts[i], result[i], item.Locked || item.Tuned);
+                    DisplayLayoutTrace.Write($"stage=solve unit={DisplayLayoutTrace.Id(item.Id)} fit={fit} inputLocalPx={DisplayLayoutTrace.Rect(item.Preferred)} resultLocalPx={DisplayLayoutTrace.Rect(result[i])} minimumPx={item.MinimumWidth},{item.MinimumHeight} pinned={item.Pinned} tuned={item.Tuned} fixedContent={item.FixedContent} snapEdges={item.SnapEdges} capsule={item.Capsule}");
                     occupied.Add(result[i]);
                 }
             }
             else occupied.AddRange(local.Select(i => i.Preferred));
 
-            // Visitors may use free space, never evict or resize a home surface.
-            foreach (var (layout, locked) in borrowed)
+            foreach (var (id, layout, preferred, locked) in visitors)
             {
-                var preferred = Physical(layout);
                 if (!AdaptiveDisplayPlan.TrySlot(preferred, occupied, width, height,
                     (int)Math.Round((spacing ?? 0) * scale), out var slot))
                 {
@@ -187,68 +278,27 @@ internal sealed partial class WidgetTopologyLayoutService
                     }
                     else slot = compact;
                 }
-                if (!slot.Equals(preferred)) Place(layout, slot);
+                if (capsules.Contains(id)) PlaceCompact(layout, slot, preferred, id);
+                else if (!slot.Equals(preferred)) Place(layout, slot);
                 occupied.Add(slot);
             }
 
-            // Free capsules have their own authored anchor. The bar is one
-            // arrangement and is restored by the existing bar coordinator.
-            var shell = settings.WidgetShell;
-            if (needsPlan && shell.WidgetCapsuleArrangementMode != SettingsService.WidgetCapsuleArrangementBar)
+            void PlaceCompact(WidgetSurfaceLayoutProfile layout, RectInt32 slot, RectInt32 preferred, string id)
             {
-                var free = new List<(string Id, WidgetCompactPlacement Position, RectInt32 Bounds)>();
-                var resting = new List<RectInt32>();
-                var restingIds = new List<string>();
-                foreach (var item in cohort.OrderBy(i => i.IsBorrowedFallback).ThenBy(i => i.SurfaceId, StringComparer.Ordinal))
+                DisplayLayoutTrace.Write($"stage=capsule unit={DisplayLayoutTrace.Id(id)} joint=true preferredLocalPx={DisplayLayoutTrace.Rect(preferred)} chosenLocalPx={DisplayLayoutTrace.Rect(slot)}");
+                if (layout.CompactPlacement is not { } c)
                 {
-                    var layout = item.Layout;
-                    var behavior = WidgetCollapseBehaviorNames.Resolve(item.Config, shell.WidgetCollapseBehavior);
-                    if (layout.CompactPlacement is not { } compact ||
-                        !(behavior == WidgetCollapseBehavior.Smart ||
-                          behavior == WidgetCollapseBehavior.Click && (item.Group?.IsCollapsed ?? item.Config.IsCollapsed)))
-                    {
-                        resting.Add(Physical(layout));
-                        restingIds.Add(item.SurfaceId);
-                        continue;
-                    }
-                    var proxy = new WidgetConfig { Id = item.Config.Id, WidgetKind = item.Config.WidgetKind };
-                    ApplyToWidget(proxy, layout);
-                    var area = new RectInt32(monitor.WorkAreaX, monitor.WorkAreaY, width, height);
-                    var panel = Physical(layout);
-                    panel.X += area.X;
-                    panel.Y += area.Y;
-                    var capsule = WidgetCompactBoundsCalculator.Resolve(proxy, panel, scale,
-                        WidgetCompactPrivacyPolicy.ResolveContentMode(shell.WidgetCompactContentMode,
-                            shell.WidgetCompactHideSensitiveContent, proxy.WidgetKind),
-                        alignToExpandedWidth: shell.WidgetCompactWidthMode == SettingsService.WidgetCompactWidthModeAligned,
-                        compactHeight: WidgetCompactBoundsCalculator.EffectiveHeight(shell),
-                        heightContentMode: shell.WidgetCompactContentMode, resolvedWorkArea: area);
-                    capsule.X -= area.X;
-                    capsule.Y -= area.Y;
-                    free.Add((item.SurfaceId, compact, capsule));
+                    // A derived capsule with no independent anchor follows its
+                    // panel. Do not manufacture a persistent compact placement.
+                    layout.PositionMarginX = (IsFarAnchorX(layout.PositionAnchor) ? width - slot.X - slot.Width : slot.X) / scale;
+                    layout.PositionMarginY = (IsFarAnchorY(layout.PositionAnchor) ? height - slot.Y - slot.Height : slot.Y) / scale;
+                    RealizeEntryPhysicalCache(layout, monitors);
+                    return;
                 }
-                foreach (var (id, position, bounds) in free)
-                {
-                    int gap = (int)Math.Round((spacing ?? 0) * scale);
-                    bool found = AdaptiveDisplayPlan.TrySlot(bounds, resting, width, height, gap, out var slot);
-                    if (!found) HasLimitedSurfaces = true;
-                    DisplayLayoutTrace.Write($"stage=capsule unit={DisplayLayoutTrace.Id(id)} preferredLocalPx={DisplayLayoutTrace.Rect(bounds)} chosenLocalPx={DisplayLayoutTrace.Rect(slot)} gapPx={gap} found={found} dx={slot.X-bounds.X} dy={slot.Y-bounds.Y}");
-                    if (!slot.Equals(bounds) || !found)
-                    {
-                        for (int j = 0; j < resting.Count; j++)
-                            if (DisplayLayoutTrace.Overlap(bounds, resting[j]) is { } overlap)
-                                DisplayLayoutTrace.Write($"stage=blocked unit={DisplayLayoutTrace.Id(id)} other={DisplayLayoutTrace.Id(restingIds[j])} otherLocalPx={DisplayLayoutTrace.Rect(resting[j])} overlapLocalPx={DisplayLayoutTrace.Rect(overlap)}");
-                    }
-                    if (!slot.Equals(bounds))
-                    {
-                        position.PositionMarginX = (IsFarAnchorX(position.PositionAnchor) ? width - slot.X - slot.Width : slot.X) / scale;
-                        position.PositionMarginY = (IsFarAnchorY(position.PositionAnchor) ? height - slot.Y - slot.Height : slot.Y) / scale;
-                        position.X = monitor.WorkAreaX + slot.X;
-                        position.Y = monitor.WorkAreaY + slot.Y;
-                    }
-                    resting.Add(slot);
-                    restingIds.Add(id);
-                }
+                c.PositionMarginX = (IsFarAnchorX(c.PositionAnchor) ? width - slot.X - slot.Width : slot.X) / scale;
+                c.PositionMarginY = (IsFarAnchorY(c.PositionAnchor) ? height - slot.Y - slot.Height : slot.Y) / scale;
+                c.X = monitor.WorkAreaX + slot.X;
+                c.Y = monitor.WorkAreaY + slot.Y;
             }
 
             RectInt32 Physical(WidgetSurfaceLayoutProfile layout) => new(

@@ -1211,6 +1211,10 @@ internal sealed partial class WidgetTopologyLayoutService
             : BuildDisplayPlans(settings, profile);
         foreach ((string surfaceId, WidgetConfig config, WidgetGroupConfig? group) in EnumerateSurfaces(settings))
         {
+            // Keep parked records untouched. RemoveStaleSurfaces intentionally
+            // enumerates all configs, even when there is no runtime surface.
+            if (!initialAuthoritative && profile.Surfaces.ContainsKey(surfaceId) &&
+                !LayoutParticipation.Occupies(settings, config)) continue;
             bool hasAnyPriorProfileEntry = settings.WidgetLayout.WidgetTopologyLayouts.Values
                 .Any(existingProfile => existingProfile.Surfaces.ContainsKey(surfaceId));
             WidgetSurfaceLayoutProfile captured = group is null
@@ -1306,17 +1310,8 @@ internal sealed partial class WidgetTopologyLayoutService
         List<(string SurfaceId, WidgetConfig Config, WidgetGroupConfig? Group)> surfaces = [];
         foreach (WidgetGroupConfig group in settings.WidgetGroups)
         {
-            var widgets = settings.WidgetLayout.Widgets;
-            WidgetConfig? representative = widgets.FirstOrDefault(widget =>
-                !widget.IsDisabled && widget.Id == group.ActiveMemberId &&
-                group.MemberIds.Contains(widget.Id, StringComparer.Ordinal))
-                ?? widgets.FirstOrDefault(widget => !widget.IsDisabled &&
-                    group.MemberIds.Contains(widget.Id, StringComparer.Ordinal))
-                ?? widgets.FirstOrDefault(widget => group.MemberIds.Contains(widget.Id, StringComparer.Ordinal));
-            surfaces.Add((
-                ResolveGroupSurfaceId(group),
-                representative ?? new WidgetConfig { Id = group.MemberIds.FirstOrDefault() ?? group.SurfaceId },
-                group));
+            if (LayoutParticipation.Member(settings, group) is { } representative)
+                surfaces.Add((ResolveGroupSurfaceId(group), representative, group));
         }
 
         HashSet<string> groupedMemberIds = settings.WidgetGroups
@@ -1326,6 +1321,14 @@ internal sealed partial class WidgetTopologyLayoutService
             .Where(widget => !groupedMemberIds.Contains(widget.Id))
             .Select(widget => (widget.Id, widget, (WidgetGroupConfig?)null)));
 
+        surfaces.RemoveAll(item =>
+        {
+            if (LayoutParticipation.Occupies(settings, item.Config)) return false;
+            var reason = LayoutParticipation.Excluded(settings, item.Config) ?? "pending-placement";
+            DisplayLayoutTrace.Write($"stage=excluded unit={DisplayLayoutTrace.Id(item.SurfaceId)} kind={item.Config.WidgetKind} reason={reason}");
+            return true;
+        });
+        DisplayLayoutTrace.Write($"stage=participation configs={settings.WidgetLayout.Widgets.Count} active={surfaces.Count} groups={settings.WidgetLayout.WidgetGroups.Count}");
         if (selectedMonitor is not null)
         {
             surfaces.RemoveAll(item => !profile.Surfaces.TryGetValue(item.SurfaceId, out var entry) ||
@@ -1638,7 +1641,23 @@ internal sealed partial class WidgetTopologyLayoutService
                 : IsFixedContentSurface(settings, config, group)
                     ? WidgetElasticLayout.FixedContentMaxGrowScale
                     : double.PositiveInfinity;
-            list.Add((reference, !config.IsDisabled, maxGrowScale));
+            bool occupies = LayoutParticipation.Occupies(settings, config);
+            if (occupies && settings.WidgetLayout.AdaptiveDisplayLayout &&
+                LayoutParticipation.Compact(settings.WidgetShell, config, group))
+            {
+                if (IsInCapsuleBar(settings.WidgetShell))
+                {
+                    // The existing bar arranger owns the members as a unit.
+                    occupies = false;
+                }
+                else
+                {
+                    var compact = CompactReference(settings.WidgetShell, config, entry, reference);
+                    reference = compact;
+                    maxGrowScale = 1;
+                }
+            }
+            list.Add((reference, occupies, maxGrowScale));
         }
 
         // Keyed by (monitor instance, reference frame WxH): native surfaces whose
@@ -1726,6 +1745,8 @@ internal sealed partial class WidgetTopologyLayoutService
                 maxGrow,
                 plan.AdaptiveMinimumHeight,
                 sizeLocked);
+            if (reference.CompactWidthDips is { } recordedWidth)
+                realized.CompactWidth = recordedWidth > 0 ? recordedWidth : null;
             if (realized.CompactPlacement is { } compact &&
                 reference.CompactPositionAnchor is { } compactAnchor &&
                 reference.CompactPositionMarginX is { } compactMarginX &&
@@ -1737,6 +1758,15 @@ internal sealed partial class WidgetTopologyLayoutService
             }
         }
 
+        if (ResolveRealizationMonitor(entry, monitors) is { } live &&
+            FrameTuningFor(entry, live) is { CompactOnly: true } edit &&
+            realized.CompactPlacement is { } capsule)
+        {
+            capsule.PositionAnchor = edit.CompactPositionAnchor;
+            capsule.PositionMarginX = edit.CompactPositionMarginX ?? capsule.PositionMarginX;
+            capsule.PositionMarginY = edit.CompactPositionMarginY ?? capsule.PositionMarginY;
+            if (edit.CompactWidthDips is { } tunedWidth) realized.CompactWidth = tunedWidth > 0 ? tunedWidth : null;
+        }
         RealizeEntryPhysicalCache(realized, monitors);
         return realized;
     }
@@ -1873,7 +1903,8 @@ internal sealed partial class WidgetTopologyLayoutService
     private static WidgetSurfaceLayoutReference? UsableReference(
         WidgetSurfaceLayoutProfile entry,
         WidgetTopologyMonitorProfile monitor) =>
-        FrameTuningFor(entry, monitor) ?? UsableAuthoredReference(entry, monitor);
+        FrameTuningFor(entry, monitor) is { CompactOnly: false } frame
+            ? frame : UsableAuthoredReference(entry, monitor);
 
     private static WidgetSurfaceLayoutReference? FrameTuningFor(
         WidgetSurfaceLayoutProfile entry,
@@ -1990,7 +2021,7 @@ internal sealed partial class WidgetTopologyLayoutService
         }
 
         List<WidgetConfig> members = settings.WidgetLayout.Widgets
-            .Where(widget => !widget.IsDisabled && group.MemberIds.Contains(widget.Id, StringComparer.Ordinal))
+            .Where(widget => group.MemberIds.Contains(widget.Id, StringComparer.Ordinal) && LayoutParticipation.Available(settings, widget))
             .ToList();
         return members.Count > 0 && members.All(member => IsFixedContentKind(member.WidgetKind));
     }
@@ -2191,9 +2222,10 @@ internal sealed partial class WidgetTopologyLayoutService
                 groupedMemberIds.Add(memberId);
             }
 
-            WidgetConfig? active = settings.Widgets.FirstOrDefault(widget =>
-                string.Equals(widget.Id, group.ActiveMemberId, StringComparison.Ordinal)) ??
-                settings.Widgets.FirstOrDefault(widget => group.MemberIds.Contains(widget.Id, StringComparer.Ordinal));
+            // A disabled group is still a persistent surface. Prefer an eligible
+            // representative for projection but retain its original data either way.
+            WidgetConfig? active = LayoutParticipation.Member(settings, group) ??
+                settings.WidgetLayout.Widgets.FirstOrDefault(widget => group.MemberIds.Contains(widget.Id, StringComparer.Ordinal));
             if (active is not null)
             {
                 yield return (ResolveGroupSurfaceId(group), active, group);
@@ -2674,11 +2706,12 @@ internal sealed partial class WidgetTopologyLayoutService
         return changed;
     }
 
-    private static bool RemoveStaleSurfaces(AppSettings settings)
+    private bool RemoveStaleSurfaces(AppSettings settings)
     {
         HashSet<string> validSurfaceIds = EnumerateSurfaces(settings)
             .Select(surface => surface.SurfaceId)
             .ToHashSet(StringComparer.Ordinal);
+        if (settings.WidgetLayout.LayoutLearningEnabled) Learning.Prune(validSurfaceIds);
         bool changed = false;
         foreach (WidgetTopologyLayoutProfile profile in settings.WidgetTopologyLayouts.Values)
         {

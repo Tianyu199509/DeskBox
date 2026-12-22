@@ -894,11 +894,7 @@ public sealed partial class WidgetManager
         List<WidgetConfig> activeConfigs = configs
             .Where(config => !IsCustomWidgetParkedByUser(config))
             .ToList();
-        if (activeConfigs.Count == 0 && reveal)
-        {
-            configs[0].Metadata.Remove(CustomParkedByUserMetadataKey);
-            activeConfigs.Add(configs[0]);
-        }
+        // A master switch never overrides a deliberate per-instance opt-out.
 
         foreach (WidgetConfig parkedConfig in configs.Except(activeConfigs))
         {
@@ -1562,11 +1558,7 @@ public sealed partial class WidgetManager
         List<WidgetConfig> activeConfigs = configs
             .Where(config => !IsCustomWidgetParkedByUser(config))
             .ToList();
-        if (activeConfigs.Count == 0 && reveal)
-        {
-            configs[0].Metadata.Remove(CustomParkedByUserMetadataKey);
-            activeConfigs.Add(configs[0]);
-        }
+        // An empty enabled list is valid: users may park every AI widget.
 
         foreach (WidgetConfig parkedConfig in configs.Except(activeConfigs))
         {
@@ -2505,7 +2497,21 @@ public sealed partial class WidgetManager
             await updateLock.WaitAsync();
             try
             {
-                await handler.SetEnabledAsync(enabled, reveal);
+                var changing = _settingsService.Settings.WidgetLayout.Widgets.Where(w => w.WidgetKind == kind).ToArray();
+                foreach (var widget in changing)
+                {
+                    if (enabled) LayoutParticipation.Retry(widget);
+                    else LayoutParticipation.Closing(widget, true);
+                }
+                try
+                {
+                    await handler.SetEnabledAsync(enabled, reveal);
+                }
+                finally
+                {
+                    if (!enabled)
+                        foreach (var widget in changing) LayoutParticipation.Closing(widget, false);
+                }
             }
             finally
             {

@@ -550,9 +550,11 @@ public sealed partial class DisplaySettingsSection : UserControl
 
     // ── 新格子出现在 / 屏幕缩放 / 显示器断开时 (spec 6.3) ────────
 
+    private AppSettings DisplaySettings => global::DeskBox.App.Current.SettingsService.Settings;
+
     private void RefreshPlacementCombos()
     {
-        var settings = global::DeskBox.App.Current.SettingsService.Settings;
+        var settings = DisplaySettings;
         _isRefreshing = true;
 
         // 新格子出现在: cursor / main / per-display (+ offline "specific"
@@ -618,7 +620,14 @@ public sealed partial class DisplaySettingsSection : UserControl
         NewPlacementCombo.SelectedIndex = selectedIndex;
 
         // 屏幕尺寸或缩放变化时: fixed size / proportional elastic scale.
+        LearnToggle.IsOn = settings.WidgetLayout.LayoutLearningEnabled;
+        SuggestToggle.IsOn = settings.WidgetLayout.LayoutReferenceSuggestions;
         AdaptiveToggle.IsOn = settings.WidgetLayout.AdaptiveDisplayLayout;
+        if (AdaptiveToggle.IsOn && SuggestToggle.IsOn && !_initialPolicyShown)
+        {
+            PolicyExpander.IsExpanded = true;
+            _initialPolicyShown = true;
+        }
         AdaptiveToggle.IsEnabled = _widgetActions.IsHostAvailable;
         UpdateAdaptiveTools();
         ScalingModeCombo.Items.Clear();
@@ -711,6 +720,7 @@ public sealed partial class DisplaySettingsSection : UserControl
         ScheduleRefresh();
     }
 
+    private bool _initialPolicyShown;
     private string? _adaptiveUndoFrame;
     private bool _adaptiveBusy;
 
@@ -719,6 +729,9 @@ public sealed partial class DisplaySettingsSection : UserControl
         var screen = _selectedScreen;
         AdaptiveTools.Visibility = AdaptiveToggle.IsOn && screen is not null ? Visibility.Visible : Visibility.Collapsed;
         AdaptiveTools.IsEnabled = !_adaptiveBusy && _widgetActions.IsHostAvailable;
+        LearnCard.IsEnabled = SuggestCard.IsEnabled = AdaptiveTools.IsEnabled && AdaptiveToggle.IsOn;
+        ClearLearning.IsEnabled = AdaptiveTools.IsEnabled && screen is not null;
+        RememberLayout.Visibility = BasicLayout.Visibility = LearnToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
         if (screen is null) return;
         AdaptiveTools.Description = ScreenTitle(screen) + " · " + screen.PhysicalSizeText;
         UndoAdaptive.Visibility = _adaptiveUndoFrame == screen.StableId + WidgetTopologyLayoutService.AdaptiveMode(screen)
@@ -734,7 +747,7 @@ public sealed partial class DisplaySettingsSection : UserControl
         {
             bool enabled = AdaptiveToggle.IsOn;
             await _widgetActions.ApplyLayoutPreferences(new LayoutPreferencesChange(AdaptiveDisplayLayout: enabled));
-            global::DeskBox.App.Current.SettingsService.Settings.WidgetLayout.AdaptiveDisplayLayout = enabled;
+            DisplaySettings.WidgetLayout.AdaptiveDisplayLayout = enabled;
             _adaptiveUndoFrame = null;
             _ = await _widgetActions.RecalibrateDisplayLayoutAsync();
         }
@@ -756,21 +769,35 @@ public sealed partial class DisplaySettingsSection : UserControl
         {
             if (action != "undo")
             {
-                string key = "Settings.Displays.Adaptive." + (action == "reset" ? "Reset" : "Reference");
+                string key = action switch
+                {
+                    "clear-learning" => "Settings.Displays.Learn.Clear",
+                    "basic" => "Settings.Displays.Learn.Basic",
+                    "remember" => "Settings.Displays.Learn.Remember",
+                    "reset" => "Settings.Displays.Adaptive.Reset",
+                    _ => "Settings.Displays.Adaptive.Reference"
+                };
                 var dialog = new ContentDialog
                 {
                     Title = T(key),
-                    Content = ScreenTitle(screen) + " · " + screen.PhysicalSizeText + "\n" + T(key + "Hint"),
+                    Content = LayoutActionPreview(action, screen, T(key + "Hint")),
                     PrimaryButtonText = T(key),
                     CloseButtonText = T("Common.Cancel"),
                     XamlRoot = XamlRoot,
                     RequestedTheme = NeutralInteractionBrush.ResolveEffectiveElementTheme(this)
                 };
-                if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+                if (action == "reference" && SuggestToggle.IsOn)
+                {
+                    dialog.SecondaryButtonText = T("Settings.Displays.Learn.NoPrompt");
+                    dialog.CloseButtonText = T("Settings.Displays.Learn.OnlyHere");
+                }
+                var result = await dialog.ShowAsync();
+                if (result == ContentDialogResult.Secondary) await SetLearningOptionAsync(false, false);
+                if (result != ContentDialogResult.Primary) return;
             }
             await _widgetActions.ApplyLayoutPreferences(new LayoutPreferencesChange(
                 DisplayLayoutAction: action, DisplayId: screen.StableId, ExpectedFrame: frame));
-            _adaptiveUndoFrame = action == "undo" ? null : screen.StableId + frame;
+            _adaptiveUndoFrame = action is "undo" or "clear-learning" ? null : screen.StableId + frame;
             ShowStatus(InfoBarSeverity.Success, T(action == "undo" ? "Common.Undone" : "Settings.Displays.Adaptive.Done"), string.Empty);
         }
         catch (Exception ex)

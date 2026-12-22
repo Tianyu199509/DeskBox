@@ -50,7 +50,9 @@ public sealed record LayoutPreferencesChange(
     bool? AdaptiveDisplayLayout = null,
     string? DisplayLayoutAction = null,
     string? DisplayId = null,
-    string? ExpectedFrame = null);
+    string? ExpectedFrame = null,
+    bool? LayoutLearningEnabled = null,
+    bool? LayoutReferenceSuggestions = null);
 
 /// <summary>The capsule-override reset scopes the settings page offers.</summary>
 public enum CapsuleOverrideResetScope

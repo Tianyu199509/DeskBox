@@ -494,9 +494,7 @@ public sealed partial class WidgetManager
             StringComparer.Ordinal);
         foreach (WidgetConfig widget in settings.Widgets)
         {
-            if (widget.IsDisabled ||
-                settings.DeletedWidgetIds.Contains(widget.Id) ||
-                grouped.Contains(widget.Id))
+            if (grouped.Contains(widget.Id) || !LayoutParticipation.Occupies(settings, widget))
             {
                 continue;
             }
@@ -506,8 +504,7 @@ public sealed partial class WidgetManager
 
         foreach (WidgetGroupConfig group in settings.WidgetGroups)
         {
-            WidgetConfig? representative = settings.Widgets.FirstOrDefault(widget =>
-                group.MemberIds.Contains(widget.Id, StringComparer.Ordinal));
+            WidgetConfig? representative = LayoutParticipation.Member(settings, group);
             if (representative is not null)
             {
                 yield return (group.SurfaceId, representative, group);

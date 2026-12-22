@@ -166,6 +166,12 @@ public sealed class WidgetSurfaceLayoutReference
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? AuthoredAtUtc { get; set; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CompactOnly { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? CompactWidthDips { get; set; }
+
     // Optional v1 metadata. The topology and the original frame format remain
     // readable by previous releases. No monitor serials in the mode signature.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

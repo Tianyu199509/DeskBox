@@ -178,6 +178,12 @@ public sealed partial class WidgetManager
         }
         if (saved.HasValue && moved)
         {
+            // Temporary displacement on re-enable must not replace an earlier
+            // hand-authored home. A subsequent user drag goes through normal commit.
+            var layout = settings.WidgetLayout;
+            if (layout.AdaptiveDisplayLayout && layout.ActiveWidgetTopologyKey is { } key &&
+                layout.WidgetTopologyLayouts.TryGetValue(key, out var profile) &&
+                profile.Surfaces.GetValueOrDefault(config.Id)?.Reference is not null) return;
             CommitInitialNewWidgetAuthority(config);
             MarkSurfaceEntryAuthoritative(config, authoredAtUtc: config.LastUserPlacementUtc);
         }

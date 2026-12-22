@@ -7,7 +7,7 @@ namespace DeskBox.Services.Display;
 internal readonly record struct AdaptiveItem(
     string Id, ElasticRect Source, double FrameWidth, double FrameHeight,
     RectInt32 Preferred, bool Locked, bool Pinned, bool Tuned, bool FixedContent,
-    double? InitialSpacing, int SnapEdges, int MinimumWidth, int MinimumHeight);
+    double? InitialSpacing, int SnapEdges, int MinimumWidth, int MinimumHeight, bool Capsule = false);
 
 internal enum AdaptiveFit { Exact, Compressed, Reordered, Limited, Conflict }
 
@@ -30,19 +30,19 @@ internal static class AdaptiveDisplayPlan
             for (int j = i + 1; j < items.Length; j++)
             {
                 double dx = x.Gap(i, j), dy = y.Gap(i, j);
-            if (dx < 0 && dy < 0)
-            {
-                // A pair authored on the same frame may overlap intentionally.
-                // Different frames have no common authored overlap. Preserve an
-                // explicit tuning and move only its untuned neighbour.
-                var a = items[i];
-                var b = items[j];
-                if (a.Tuned == b.Tuned && Math.Abs(a.FrameWidth - b.FrameWidth) < .5 &&
-                    Math.Abs(a.FrameHeight - b.FrameHeight) < .5) continue;
-                if (!Intersects(result[i], result[j])) continue;
-                (dx >= dy ? x : y).Separate(i, j, false);
-                continue;
-            }
+                if (dx < 0 && dy < 0)
+                {
+                    // A pair authored on the same frame may overlap intentionally.
+                    // Different frames have no common authored overlap. Preserve an
+                    // explicit tuning and move only its untuned neighbour.
+                    var a = items[i];
+                    var b = items[j];
+                    if (!a.Capsule && !b.Capsule && a.Tuned == b.Tuned && Math.Abs(a.FrameWidth - b.FrameWidth) < .5 &&
+                        Math.Abs(a.FrameHeight - b.FrameHeight) < .5) continue;
+                    if (!a.Capsule && !b.Capsule && !Intersects(result[i], result[j])) continue;
+                    (dx >= dy ? x : y).Separate(i, j, false);
+                    continue;
+                }
                 bool diagonal = dx >= 0 && dy >= 0;
                 if (dx >= 0 && (!diagonal || dx >= dy)) x.Separate(i, j, !diagonal);
                 else y.Separate(i, j, !diagonal);
@@ -189,7 +189,9 @@ internal static class AdaptiveDisplayPlan
                 allowed = low;
                 Relaxed = true;
             }
-            foreach (var link in _gaps.OrderBy(g => !keepEdges && (g.A == 0 || g.B == 1)).ThenBy(g => g.FollowsSnap))
+            foreach (var link in _gaps.OrderBy(g => !keepEdges && (g.A == 0 || g.B == 1))
+                         .ThenBy(g => !keepEdges && (_vertical ? g.B == 1 : g.A == 0))
+                         .ThenBy(g => g.FollowsSnap))
                 Relaxed |= !limits.TryEqual(link.A, link.B, link.FollowsSnap ? allowed : link.Value);
             foreach (int i in priority)
             {
@@ -335,20 +337,48 @@ internal static class AdaptiveDisplayPlan
     internal static bool TrySlot(RectInt32 preferred, List<RectInt32> taken, int width, int height, int gap, out RectInt32 slot)
     {
         slot = Clamp(preferred, width, height);
-        var trial = slot;
-        if (!taken.Any(r => Intersects(r, trial))) return true;
+        var preferredSlot = slot;
+        if (!taken.Any(r => Intersects(r, preferredSlot))) return true;
+        // A free interval's nearest point is either the original coordinate or
+        // an obstacle boundary. Search both sides before considering another row.
         long best = long.MaxValue;
-        foreach (int y in taken.Select(r => r.Y + r.Height + gap).Append(0).Append(trial.Y).Distinct())
+        var sorted = taken.OrderBy(r => r.X).ToArray();
+        foreach (int inset in gap > 0 ? new[] { gap, 0 } : new[] { 0 })
         {
-            if (y + trial.Height > height) continue;
-            trial.Y = y;
-            trial.X = 0;
-            foreach (var r in taken.OrderBy(r => r.X))
-                if (Intersects(trial, r)) trial.X = r.X + r.Width + gap;
-            if (trial.X + trial.Width > width) continue;
-            long dx = trial.X - preferred.X, dy = trial.Y - preferred.Y;
-            long distance = dx * dx + dy * dy;
-            if (distance < best) { slot = trial; best = distance; }
+            var rows = new HashSet<int> { 0, height - slot.Height, preferredSlot.Y };
+            foreach (var r in sorted)
+            {
+                rows.Add(r.Y - slot.Height - inset);
+                rows.Add(r.Y + r.Height + inset);
+            }
+            foreach (int y in rows.Order())
+            {
+                if (y < 0 || y + slot.Height > height) continue;
+                int left = 0;
+                for (int i = 0; i <= sorted.Length; ++i)
+                {
+                    bool last = i == sorted.Length;
+                    var r = last ? default : sorted[i];
+                    if (!last && (r.Y >= y + slot.Height + inset || r.Y + r.Height + inset <= y)) continue;
+                    int right = (last ? width : r.X - inset) - slot.Width;
+                    if (right >= left)
+                    {
+                        int x = Math.Clamp(preferredSlot.X, left, right);
+                        long dx = x - preferredSlot.X, dy = y - preferredSlot.Y;
+                        // Allow a tight local fit if the only full-gutter choice
+                        // would send a capsule to another part of the display.
+                        long penalty = inset == 0 && gap > 0 ? 4L * (gap + 1) * (gap + 1) : 0;
+                        long distance = dx * dx + dy * dy + penalty;
+                        if (distance < best)
+                        {
+                            slot = new RectInt32(x, y, preferredSlot.Width, preferredSlot.Height);
+                            best = distance;
+                        }
+                    }
+                    if (!last) left = Math.Max(left, r.X + r.Width + inset);
+                    if (left + slot.Width > width) break;
+                }
+            }
         }
         return best != long.MaxValue;
     }

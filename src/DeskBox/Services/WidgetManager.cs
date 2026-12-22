@@ -187,6 +187,7 @@ public sealed partial class WidgetManager
     /// commits, context-menu moves, move-all / undo).
     /// </summary>
     internal Action? NotifyScreenHomeChangedAction { get; set; }
+    internal Action? OpenDisplayPreferences { get; set; }
     internal Action<string>? RequestDisplayTopologyRestoreAction { get; set; }
     internal Action? EnsureXamlLoopLifelineAction { get; set; }
     internal Func<ClipboardHistoryService?>? ClipboardHistoryServiceProvider { get; set; }
@@ -604,6 +605,7 @@ public sealed partial class WidgetManager
         IQuickCaptureSettings? quickCaptureSettings = null)
     {
         _settingsService = settingsService;
+        _topologyLayoutService.Learning = new Display.LayoutLearning(settingsService.DataDirectoryPath);
         _fileSessionRegistration = new(_fileWidgets,
             session => session.Host, session => session.Content);
         _contentWindowRegistration = new(_contentWidgets, _widgetWindowHandles,
@@ -1009,6 +1011,7 @@ public sealed partial class WidgetManager
             },
             (config, ex) =>
             {
+                LayoutParticipation.CreationFailed(config);
                 App.Log($"[WidgetManager] Failed to restore widget '{config.Name}' ({config.Id}): {ex}");
             });
 
@@ -2382,6 +2385,7 @@ public sealed partial class WidgetManager
         InteractionBreadcrumbRecorder.Record("widget-remove", "commit");
         _settingsService.RemoveWidgetImmediate(widgetId);
         _topologyLayoutService.RemoveSurface(_settingsService.Settings, widgetId);
+        _topologyLayoutService.Learning.Forget(widgetId);
         ClearWidgetGroupTransientState(widgetId);
         if (config is not null && FeatureWidgetSettings.IsFeatureWidget(config.WidgetKind))
         {
@@ -2751,10 +2755,9 @@ public sealed partial class WidgetManager
 
     private bool IsSessionCandidate(WidgetConfig widget)
     {
-        return !widget.IsDisabled &&
-               !IsDeleted(widget.Id) &&
-               WidgetGroupSettings.IsActiveMember(_settingsService.Settings, widget.Id) &&
-               _widgetRegistry.IsAvailableForSession(widget, _settingsService.Settings);
+        return !IsDeleted(widget.Id) &&
+               LayoutParticipation.Available(_settingsService.Settings, widget, _widgetRegistry) &&
+               WidgetGroupSettings.IsActiveMember(_settingsService.Settings, widget.Id);
     }
 
     private static bool CanCreateWidgetWindowOnCurrentThread()
