@@ -126,6 +126,7 @@ public sealed partial class WidgetManager
         // 4. The active profile entry becomes authoritative (after the home
         // update so the captured entry reflects the final intent).
         MarkSurfaceEntryAuthoritative(config, authoredAtUtc: config.LastUserPlacementUtc, snapEdges: snapEdges);
+        DisplayLayoutTrace.Write($"stage=userPlacement widget={DisplayLayoutTrace.Id(config.Id)} source={source} captureExpanded={captureIntent} contentPx={DisplayLayoutTrace.Rect(contentBounds)} hostPx={DisplayLayoutTrace.Rect(hostBounds)} snapEdges={snapEdges}");
 
         // 5. Capsule display fields are derived from the surface (spec 4.4).
         if (config.CompactPlacement is { } placement)

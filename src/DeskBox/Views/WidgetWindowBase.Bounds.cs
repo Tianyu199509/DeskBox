@@ -1264,6 +1264,8 @@ public abstract partial class WidgetWindowBase
 
         var bounds = ResolveWidgetBoundsForCurrentState(out bool placementFellBack);
         RectInt32 actual = GetActualWindowBounds();
+        if (!updateConfig)
+            DisplayLayoutTrace.Write($"stage=resolve widget={DisplayLayoutTrace.Id(Config.Id)} kind={Config.WidgetKind} compact={IsCompactBoundsStateActive} fallback={placementFellBack} requestedPx={DisplayLayoutTrace.Rect(bounds)} beforePx={DisplayLayoutTrace.Rect(actual)}");
         if (actual.X == bounds.X &&
             actual.Y == bounds.Y &&
             actual.Width == bounds.Width &&

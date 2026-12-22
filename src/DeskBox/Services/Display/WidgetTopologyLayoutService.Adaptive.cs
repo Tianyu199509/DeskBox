@@ -149,6 +149,7 @@ internal sealed partial class WidgetTopologyLayoutService
             }
 
             // Identity frames retain the user's exact sub-pixel margins and intentional overlaps.
+            DisplayLayoutTrace.Write($"stage=plan screen={DisplayLayoutTrace.Id(monitor.StableId)} required={needsPlan} count={local.Count} visitors={borrowed.Count} workPx={width},{height} scale={scale:0.####} gapDip={spacing}");
             if (needsPlan && local.Count > 0)
             {
                 var fit = AdaptiveDisplayPlan.Compute(local.ToArray(), width, height, scale, spacing, grow, out var result);
@@ -162,6 +163,8 @@ internal sealed partial class WidgetTopologyLayoutService
                         (!local[i].Locked && !local[i].Tuned &&
                          (local[i].FrameWidth * scale > width || local[i].FrameHeight * scale > height)))
                         Place(layouts[i], result[i], local[i].Locked || local[i].Tuned);
+                    var item = local[i];
+                    DisplayLayoutTrace.Write($"stage=solve unit={DisplayLayoutTrace.Id(item.Id)} fit={fit} inputLocalPx={DisplayLayoutTrace.Rect(item.Preferred)} resultLocalPx={DisplayLayoutTrace.Rect(result[i])} minimumPx={item.MinimumWidth},{item.MinimumHeight} pinned={item.Pinned} tuned={item.Tuned} fixedContent={item.FixedContent} snapEdges={item.SnapEdges}");
                     occupied.Add(result[i]);
                 }
             }
@@ -193,8 +196,9 @@ internal sealed partial class WidgetTopologyLayoutService
             var shell = settings.WidgetShell;
             if (needsPlan && shell.WidgetCapsuleArrangementMode != SettingsService.WidgetCapsuleArrangementBar)
             {
-                var free = new List<(WidgetCompactPlacement Position, RectInt32 Bounds)>();
+                var free = new List<(string Id, WidgetCompactPlacement Position, RectInt32 Bounds)>();
                 var resting = new List<RectInt32>();
+                var restingIds = new List<string>();
                 foreach (var item in cohort.OrderBy(i => i.IsBorrowedFallback).ThenBy(i => i.SurfaceId, StringComparer.Ordinal))
                 {
                     var layout = item.Layout;
@@ -204,6 +208,7 @@ internal sealed partial class WidgetTopologyLayoutService
                           behavior == WidgetCollapseBehavior.Click && (item.Group?.IsCollapsed ?? item.Config.IsCollapsed)))
                     {
                         resting.Add(Physical(layout));
+                        restingIds.Add(item.SurfaceId);
                         continue;
                     }
                     var proxy = new WidgetConfig { Id = item.Config.Id, WidgetKind = item.Config.WidgetKind };
@@ -220,12 +225,20 @@ internal sealed partial class WidgetTopologyLayoutService
                         heightContentMode: shell.WidgetCompactContentMode, resolvedWorkArea: area);
                     capsule.X -= area.X;
                     capsule.Y -= area.Y;
-                    free.Add((compact, capsule));
+                    free.Add((item.SurfaceId, compact, capsule));
                 }
-                foreach (var (position, bounds) in free)
+                foreach (var (id, position, bounds) in free)
                 {
-                    if (!AdaptiveDisplayPlan.TrySlot(bounds, resting, width, height,
-                        (int)Math.Round((spacing ?? 0) * scale), out var slot)) HasLimitedSurfaces = true;
+                    int gap = (int)Math.Round((spacing ?? 0) * scale);
+                    bool found = AdaptiveDisplayPlan.TrySlot(bounds, resting, width, height, gap, out var slot);
+                    if (!found) HasLimitedSurfaces = true;
+                    DisplayLayoutTrace.Write($"stage=capsule unit={DisplayLayoutTrace.Id(id)} preferredLocalPx={DisplayLayoutTrace.Rect(bounds)} chosenLocalPx={DisplayLayoutTrace.Rect(slot)} gapPx={gap} found={found} dx={slot.X-bounds.X} dy={slot.Y-bounds.Y}");
+                    if (!slot.Equals(bounds) || !found)
+                    {
+                        for (int j = 0; j < resting.Count; j++)
+                            if (DisplayLayoutTrace.Overlap(bounds, resting[j]) is { } overlap)
+                                DisplayLayoutTrace.Write($"stage=blocked unit={DisplayLayoutTrace.Id(id)} other={DisplayLayoutTrace.Id(restingIds[j])} otherLocalPx={DisplayLayoutTrace.Rect(resting[j])} overlapLocalPx={DisplayLayoutTrace.Rect(overlap)}");
+                    }
                     if (!slot.Equals(bounds))
                     {
                         position.PositionMarginX = (IsFarAnchorX(position.PositionAnchor) ? width - slot.X - slot.Width : slot.X) / scale;
@@ -234,6 +247,7 @@ internal sealed partial class WidgetTopologyLayoutService
                         position.Y = monitor.WorkAreaY + slot.Y;
                     }
                     resting.Add(slot);
+                    restingIds.Add(id);
                 }
             }
 

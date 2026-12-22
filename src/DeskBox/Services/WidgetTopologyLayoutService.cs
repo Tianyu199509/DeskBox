@@ -22,13 +22,18 @@ internal sealed partial class WidgetTopologyLayoutService
     {
         ArgumentNullException.ThrowIfNull(settings);
         WidgetDisplayTopologySnapshot topology = CaptureCurrentTopology();
-        return Activate(settings, topology);
+        DisplayLayoutTrace.Monitors(topology);
+        bool changed = Activate(settings, topology);
+        DisplayLayoutTrace.Write($"stage=activate changed={changed} selectedTopology={DisplayLayoutTrace.Id(settings.WidgetLayout.ActiveWidgetTopologyKey)}");
+        return changed;
     }
 
     public bool RecalibrateCurrentTopology(AppSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
         WidgetDisplayTopologySnapshot topology = CaptureCurrentTopology();
+        DisplayLayoutTrace.Begin("recalibrate", settings);
+        DisplayLayoutTrace.Monitors(topology);
         return Recalibrate(settings, topology);
     }
 
@@ -80,6 +85,8 @@ internal sealed partial class WidgetTopologyLayoutService
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(member);
+        DisplayLayoutTrace.Begin("capture", settings);
+        DisplayLayoutTrace.Monitors(topology);
 
         if (!topology.CanPersist ||
             !string.Equals(settings.ActiveWidgetTopologyKey, topology.Key, StringComparison.Ordinal) ||
@@ -88,6 +95,7 @@ internal sealed partial class WidgetTopologyLayoutService
             // A native DPI/display message can arrive before the coalesced
             // topology transaction. Never write current HWND geometry into the
             // profile that belongs to the previous topology.
+            DisplayLayoutTrace.Write($"stage=captureSkipped widget={DisplayLayoutTrace.Id(member.Id)}");
             return false;
         }
 
@@ -102,6 +110,9 @@ internal sealed partial class WidgetTopologyLayoutService
         PromoteProvisionalProfile(topology.Key);
         Dictionary<DisplayPlanKey, ElasticDisplayPlan> plans = BuildDisplayPlans(settings, profile, monitors);
         WidgetGroupConfig? group = WidgetGroupSettings.FindByMember(settings, member.Id);
+        string traceId = group is null ? member.Id : ResolveGroupSurfaceId(group);
+        if (profile.Surfaces.TryGetValue(traceId, out var prior))
+            TraceEntry("priorEdit", traceId, member, group, prior, monitors, false);
         if (group is not null)
         {
             string surfaceId = ResolveGroupSurfaceId(group);
@@ -128,6 +139,8 @@ internal sealed partial class WidgetTopologyLayoutService
                 snapEdges: snapEdges, spacing: settings.WidgetShell.WidgetSnapSpacing);
         }
 
+        if (profile.Surfaces.TryGetValue(traceId, out var committed))
+            TraceEntry("captured", traceId, member, group, committed, monitors, false);
         return true;
     }
 
@@ -1347,6 +1360,7 @@ internal sealed partial class WidgetTopologyLayoutService
                 layout.IsAuthoritative != true &&
                 (IsBorrowedFallbackSurface(config, group, profile) ||
                  HasOfflineAuthoritativeOrigin(settings, surfaceId, profile));
+            TraceEntry("projection", surfaceId, config, group, layout, profile.Monitors, isBorrowedFallback);
             realized.Add((surfaceId, config, group, layout, isBorrowedFallback));
         }
 
@@ -1356,8 +1370,9 @@ internal sealed partial class WidgetTopologyLayoutService
         else
             AvoidBorrowedFallbackCollisions(realized, profile.Monitors);
 
-        foreach ((string surfaceId, WidgetConfig config, WidgetGroupConfig? group, WidgetSurfaceLayoutProfile layout, _) in realized)
+        foreach ((string surfaceId, WidgetConfig config, WidgetGroupConfig? group, WidgetSurfaceLayoutProfile layout, bool borrowed) in realized)
         {
+            TraceEntry("planned", surfaceId, config, group, layout, profile.Monitors, borrowed);
             profile.Surfaces[surfaceId] = layout;
             if (group is null)
             {

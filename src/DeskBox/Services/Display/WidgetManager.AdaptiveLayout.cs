@@ -13,6 +13,8 @@ internal sealed partial class WidgetTopologyLayoutService
         WidgetDisplayTopologySnapshot? snapshot = null)
     {
         var topology = snapshot ?? CaptureCurrentTopology();
+        DisplayLayoutTrace.Begin("layoutAction", settings);
+        DisplayLayoutTrace.Monitors(topology);
         if (!settings.WidgetLayout.AdaptiveDisplayLayout || !topology.CanPersist ||
             topology.Key != settings.WidgetLayout.ActiveWidgetTopologyKey ||
             !settings.WidgetLayout.WidgetTopologyLayouts.TryGetValue(topology.Key, out var profile) ||
@@ -23,6 +25,7 @@ internal sealed partial class WidgetTopologyLayoutService
             StringComparison.OrdinalIgnoreCase) && AdaptiveMode(m) == frame).ToList();
         if (matches.Count != 1) return false;
         var target = matches[0];
+        DisplayLayoutTrace.Write($"stage=action action={action} screen={DisplayLayoutTrace.Id(target.StableId)}");
         var entries = new Dictionary<string, WidgetSurfaceLayoutProfile>(StringComparer.Ordinal);
         foreach (var (id, config, group) in EnumerateSurfaces(settings))
         {

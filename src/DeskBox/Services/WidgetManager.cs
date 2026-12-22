@@ -932,6 +932,7 @@ public sealed partial class WidgetManager
         // graph under the same lock, and an ungated write lands on an
         // orphaned slice (R15-2 gated one of four write sites; these are the
         // remaining three).
+        DisplayLayoutTrace.Begin("startup", _settingsService.Settings);
         string startupTopologySignature = DisplayAreaWatcherService.CaptureCurrentSignature();
         bool activated = false;
         _settingsService.MutateGraphUnderLock(() =>
@@ -1823,12 +1824,14 @@ public sealed partial class WidgetManager
     public async Task<bool> RestoreWidgetPositionsAsync(long generation, string reasons)
     {
         using var perfScope = PerformanceLogger.Measure("WidgetManager.RestoreWidgetPositions");
+        DisplayLayoutTrace.Begin("restore", _settingsService.Settings, generation);
         App.Log(
             $"[WidgetManager] Restoring widget positions for current display topology " +
             $"generation={generation} reasons={reasons}");
 
         if (_sessionManager.IsInteractionActive)
         {
+            DisplayLayoutTrace.Write($"stage=deferred gen={generation} interaction=true");
             App.LogVerbose(
                 $"[WidgetManager] Deferring topology generation={generation}; widget interaction is active");
             return false;
@@ -1839,6 +1842,7 @@ public sealed partial class WidgetManager
         if (signature.Length == 0) return false;
         long placement = _placementGeneration;
         IReadOnlyList<IDesktopWidgetWindow> windows = GetLoadedDesktopWindows();
+        DisplayLayoutTrace.Windows("before", windows, generation);
         foreach (IDesktopWidgetWindow window in windows)
         {
             window.BeginDisplayTopologyTransition(generation);
@@ -1875,9 +1879,14 @@ public sealed partial class WidgetManager
         }
 
         await Task.Yield();
+        DisplayLayoutTrace.Windows("after", windows, generation);
         if (placement != _placementGeneration || _sessionManager.IsInteractionActive ||
             signature != DisplayAreaWatcherService.CaptureCurrentSignature())
+        {
+            DisplayLayoutTrace.Write($"stage=superseded gen={generation} editChanged={placement != _placementGeneration}");
             return false;
+        }
+        DisplayLayoutTrace.Write($"stage=restoreEnd gen={generation} success={allRestored} pendingSave={_pendingDisplayLayoutSave}");
         if (allRestored && _pendingDisplayLayoutSave)
         {
             _pendingDisplayLayoutSave = false;
