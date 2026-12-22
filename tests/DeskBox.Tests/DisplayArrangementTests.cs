@@ -255,6 +255,21 @@ public sealed class DisplayArrangementTests(ITestOutputHelper output)
         Assert.Same(saved, Assert.Single(s.WidgetTopologyLayouts[s.ActiveWidgetTopologyKey!].Arrangements!));
     }
 
+    private static void SeedLegacyDesktop(WidgetTopologyLayoutProfile profile, WidgetDisplayTopologySnapshot normal)
+    {
+        // Old installation. Six original surfaces on the big monitor,
+        // one separate group edit there, no explicit big-screen capsule position.
+        var group = profile.Surfaces["group-" + Files];
+        var key = WidgetTopologyLayoutService.AdaptiveMode(normal.Monitors[0]);
+        group.FrameReferences = new() { [key] = group.Reference!.Clone() };
+        group.Reference = new WidgetSurfaceLayoutReference { FrameWidth=1378,FrameHeight=826,
+            PositionAnchor=WidgetPositionAnchors.LeftTop, PositionMarginX=526,PositionMarginY=16,
+            Width=280,Height=400 };
+        profile.Surfaces[Capsule].Reference = new WidgetSurfaceLayoutReference { FrameWidth=1260,FrameHeight=796,
+            PositionAnchor=WidgetPositionAnchors.LeftTop, PositionMarginX=125,PositionMarginY=15,
+            Width=280,Height=400 };
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -276,17 +291,7 @@ public sealed class DisplayArrangementTests(ITestOutputHelper output)
         }
         else
         {
-            // Old installation. Six original surfaces on the big monitor,
-            // one separate group edit there, no explicit big-screen capsule position.
-            var group = profile.Surfaces["group-" + Files];
-            var key = WidgetTopologyLayoutService.AdaptiveMode(normal.Monitors[0]);
-            group.FrameReferences = new() { [key] = group.Reference!.Clone() };
-            group.Reference = new WidgetSurfaceLayoutReference { FrameWidth=1378,FrameHeight=826,
-                PositionAnchor=WidgetPositionAnchors.LeftTop, PositionMarginX=526,PositionMarginY=16,
-                Width=280,Height=400 };
-            profile.Surfaces[Capsule].Reference = new WidgetSurfaceLayoutReference { FrameWidth=1260,FrameHeight=796,
-                PositionAnchor=WidgetPositionAnchors.LeftTop, PositionMarginX=125,PositionMarginY=15,
-                Width=280,Height=400 };
+            SeedLegacyDesktop(profile,normal);
         }
         service.Activate(s,smaller);
         Arrange(s,edit.Rects);
@@ -329,5 +334,73 @@ public sealed class DisplayArrangementTests(ITestOutputHelper output)
         Assert.Equal(3,originalRestores);
         Assert.Equal(0,notices);
         Assert.Equal(wholeDesktopSaved ? 2 : 1,s.WidgetTopologyLayouts[s.ActiveWidgetTopologyKey!].Arrangements!.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BothBottomEdgesStaySnappedThroughTwentyThreeRecordedSwitches(bool elastic)
+    {
+        var s = Desktop(elastic);
+        var service = new WidgetTopologyLayoutService();
+        var home = Sequence().First();
+        Arrange(s, home.Rects);
+        service.Activate(s, Frame(home.W, home.H));
+        SeedLegacyDesktop(s.WidgetTopologyLayouts[s.ActiveWidgetTopologyKey!],Frame(home.W, home.H));
+        // The previous session left a whole-screen memory at 1578x682,
+        // with a manual 9px bottom margin, before the two new edits.
+        var prior = Sequence("sequence-1902.txt").First();
+        var earlier = Frame(prior.W, prior.H);
+        service.Activate(s, earlier);
+        Arrange(s, prior.Rects);
+        service.CaptureSurface(s, s.Widgets.Single(w => w.Id == Files), earlier, 10);
+        service.CaptureSurface(s, s.Widgets.Single(w => w.Id == Capsule), earlier);
+        int total = 0, old = 0, both = 0;
+        var context = SettingsJsonContext.Default.AppSettings;
+        foreach (var (edit, width, height, boxes) in Sequence("sequence-1925.txt"))
+        {
+            var screen = Frame(width, height);
+            var file = s.Widgets.Single(w => w.Id == Capsule);
+            WidgetCollapseBehaviorNames.SetOverride(file, boxes[Capsule].Height == 52
+                ? WidgetCollapseBehavior.Smart : WidgetCollapseBehavior.Click);
+            file.IsCollapsed = false;
+            service.Activate(s, screen);
+            if (edit)
+            {
+                Arrange(s, boxes);
+                foreach (string id in new[] { "242", "80F" })
+                {
+                    var member = s.Widgets.Single(w => w.Id == id);
+                    Assert.True(service.CaptureSurface(s, member, screen));
+                    Assert.True(service.CaptureSurface(s, member, screen, 8));
+                }
+                s = JsonSerializer.Deserialize(JsonSerializer.Serialize(s, context), context)!;
+                service = new WidgetTopologyLayoutService();
+                continue;
+            }
+
+            var live = Windows(s, width, height);
+            int Bottom(RectInt32 r) => height - r.Y - r.Height;
+            if (Bottom(boxes["242"]) == 5 && Bottom(boxes["80F"]) == 5) old++;
+            if (Bottom(live["242"]) == 5 && Bottom(live["80F"]) == 5) both++;
+            output.WriteLine($"edge {++total} {width}x{height} old={Bottom(boxes["80F"])} actual={Bottom(live["80F"])},{Bottom(live["242"])} " +
+                string.Join(" ",live.Select(t=>$"{t.Key}:{t.Value.X},{t.Value.Y},{t.Value.Width},{t.Value.Height}")));
+            Assert.Equal(8, live.Count);
+            Assert.True(WorkspaceLayout.Valid(live.Values.ToArray(), width, height));
+            if (width == home.W)
+            {
+                Assert.Equal(home.Rects[Files],live[Files]);
+                Assert.Equal(home.Rects[Capsule],live[Capsule]);
+            }
+            // A 626px workspace cannot accommodate the 280px capsule,
+            // two column minima (176,160), both 5px gaps AND the extra 8px.
+            if (width > 626) Assert.Equal(8, width - live["242"].X - live["242"].Width);
+            Assert.Equal(5, live["80F"].Y - live["1A7"].Y - live["1A7"].Height);
+            Assert.Equal(5, live["242"].Y - live["7D1"].Y - live["7D1"].Height);
+        }
+        output.WriteLine($"edge summary logged={old}/{total} aligned={both}/{total}");
+        Assert.Equal(23,total);
+        Assert.Equal(9,old);
+        Assert.Equal(total,both);
     }
 }

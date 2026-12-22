@@ -80,7 +80,8 @@ internal static class ArrangementPlanner
 
         var slots = projected.Select(p => p.Preferred).ToArray();
         var fit = AdaptiveFit.Exact;
-        if (!sameFrame || changedGap || !WorkspaceLayout.Valid(slots, width, height))
+        if (!sameFrame || changedGap || projected.Any(p => p.WorkAreaEdges != 0) ||
+            !WorkspaceLayout.Valid(slots, width, height))
             fit = AdaptiveDisplayPlan.Compute(projected, width, height, scale, snap, grow, out slots);
 
         // A newly enabled surface or a changed collapse state must not supply

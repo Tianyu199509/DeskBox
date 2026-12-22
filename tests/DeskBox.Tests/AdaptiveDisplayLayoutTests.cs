@@ -468,4 +468,71 @@ public sealed class AdaptiveDisplayLayoutTests(ITestOutputHelper output)
         timings.Sort();
         output.WriteLine($"240 mixed DPI fixtures P95 {timings[228]:F3} ms");
     }
+
+    [Theory]
+    [InlineData(false, 1.0)]
+    [InlineData(true, 1.25)]
+    [InlineData(false, 1.5)]
+    [InlineData(true, 2.0)]
+    public void WorkAreaContactsSurviveAllFourSidesSpacingChangesAndNegativeOrigins(bool elastic, double scale)
+    {
+        var panel = Box("panel-wide", 5, 5, 990, 690);
+        var s = Setup(panel);
+        s.WidgetDisplayScalingMode = elastic ? "ElasticScale" : "FixedSize";
+        var service = new WidgetTopologyLayoutService();
+        var original = Frame(Screen(1000, 700));
+        service.Activate(s, original);
+        // Geometry alone should suffice even without an overlay event mask.
+        service.CaptureSurface(s, panel, original, 0);
+        var monitor = Screen(1850, 1320, scale, x: -1850, y: -80);
+        monitor.WorkAreaY += 40;
+        monitor.WorkAreaHeight -= 40;
+        var target = Frame(monitor);
+        foreach (int spacing in new[] { 5, 12, 0, 5 })
+        {
+            s.WidgetSnapSpacing = spacing;
+            service.Recalibrate(s, target);
+            var area = new RectInt32(monitor.WorkAreaX,monitor.WorkAreaY,monitor.WorkAreaWidth,monitor.WorkAreaHeight);
+            var actual = WidgetPositioningService.ResolveOnWorkArea(panel, area, scale, out _);
+            int gap = (int)Math.Round(spacing * scale);
+            Assert.Equal(new RectInt32(area.X + gap, area.Y + gap, area.Width - 2 * gap, area.Height - 2 * gap), actual);
+        }
+        service.Activate(s, original);
+        Assert.Equal(990, panel.Width, 5);
+        Assert.Equal(690, panel.Height, 5);
+    }
+
+    [Fact]
+    public void WorkAreaContactsRespectSizeLocksAndStopAfterDeliberateUnsnap()
+    {
+        var panel = Box("locked", 695, 280, 300, 415);
+        panel.IsSizeLocked = true;
+        var s = Setup(panel);
+        var service = new WidgetTopologyLayoutService();
+        var original = Frame(Screen(1000,700));
+        var larger = Frame(Screen(1250,900));
+        service.Activate(s, original);
+        service.CaptureSurface(s, panel, original, 10);
+        s.WidgetSnapSpacing = 12;
+        service.Activate(s, larger);
+        Assert.Equal(938, panel.X, 5);
+        Assert.Equal(473, panel.Y, 5);
+        Assert.Equal(300, panel.Width, 5);
+        Assert.Equal(415, panel.Height, 5);
+        s.ResizeSnapEnabled = false;
+        service.Recalibrate(s, larger);
+        Assert.Equal(945, panel.X, 5);
+        Assert.Equal(480, panel.Y, 5);
+        s.ResizeSnapEnabled = true;
+        s.WidgetSnapSpacing = 5;
+        service.Activate(s, original);
+        panel.PositionMarginX = panel.X = 694;
+        panel.PositionMarginY = panel.Y = 279;
+        // A peer spacing event on the bottom edge must not reattach it to the screen.
+        service.CaptureSurface(s, panel, original, 8);
+        s.WidgetSnapSpacing = 12;
+        service.Activate(s, larger);
+        Assert.Equal(944, panel.X, 5);
+        Assert.Equal(479, panel.Y, 5);
+    }
 }

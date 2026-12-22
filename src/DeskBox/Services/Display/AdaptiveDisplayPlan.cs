@@ -7,7 +7,7 @@ namespace DeskBox.Services.Display;
 internal readonly record struct AdaptiveItem(
     string Id, ElasticRect Source, double FrameWidth, double FrameHeight,
     RectInt32 Preferred, bool Locked, bool Pinned, bool Tuned, bool FixedContent,
-    double? InitialSpacing, int SnapEdges, int MinimumWidth, int MinimumHeight, bool Capsule = false);
+    double? InitialSpacing, int SnapEdges, int MinimumWidth, int MinimumHeight, bool Capsule = false, int WorkAreaEdges = 0);
 
 internal enum AdaptiveFit { Exact, Compressed, Reordered, Limited, Conflict }
 
@@ -76,6 +76,7 @@ internal static class AdaptiveDisplayPlan
         private readonly double? _snap;
         private readonly bool _vertical, _grow;
         private readonly List<Distance> _order = [], _aligned = [], _gaps = [];
+        private readonly List<Distance> _screen = [];
         private readonly double[] _start, _end;
         internal bool Relaxed { get; private set; }
 
@@ -97,10 +98,14 @@ internal static class AdaptiveDisplayPlan
                 _end[i] = (vertical ? r.Bottom : r.Right) / frame;
                 double left = _start[i] * frame, right = frame * (1 - _end[i]);
                 // A fixed-size layout opens up in the middle when the screen grows.
-                if (grow || limit <= Pixel(frame) || left <= right)
-                    AddGap(0, L(i), left, Attached(i, false, left));
-                if (grow || limit <= Pixel(frame) || right < left)
-                    AddGap(R(i), 1, right, Attached(i, true, right));
+                if (Docked(i, false))
+                    _screen.Add(new(0, L(i), Pixel(_snap!.Value)));
+                else if (grow || Docked(i, true) || limit <= Pixel(frame) || left <= right)
+                    AddGap(0, L(i), left, false);
+                if (Docked(i, true))
+                    _screen.Add(new(R(i), 1, Pixel(_snap!.Value)));
+                else if (grow || Docked(i, false) || limit <= Pixel(frame) || right < left)
+                    AddGap(R(i), 1, right, false);
                 for (int j = 0; j < i; ++j)
                 {
                     if (Math.Abs(frame - Frame(j)) > .5)
@@ -134,6 +139,10 @@ internal static class AdaptiveDisplayPlan
         private int Pixel(double d) => (int)Math.Round(Math.Round(d * _scale, 8));
         private int Start(int i) => _vertical ? _items[i].Preferred.Y : _items[i].Preferred.X;
         private int Size(int i) => Math.Clamp(_vertical ? _items[i].Preferred.Height : _items[i].Preferred.Width, 1, _limit);
+        private bool Docked(int i, bool far) => _snap.HasValue &&
+            (_items[i].WorkAreaEdges & ((_vertical ? 4 : 1) * (far ? 2 : 1))) != 0;
+        private bool HasDock(int i) => Docked(i, false) || Docked(i, true);
+
         private bool Attached(int i, bool far, double gap)
         {
             var item = _items[i];
@@ -211,7 +220,7 @@ internal static class AdaptiveDisplayPlan
                 .ThenByDescending(i => _items[i].Locked).ToArray();
             foreach (int i in priority)
             {
-                if (_items[i].Tuned)
+                if (_items[i].Tuned && !HasDock(i))
                 {
                     limits.Prefer(L(i), R(i), Size(i));
                     limits.Prefer(0, L(i), Start(i));
@@ -225,7 +234,7 @@ internal static class AdaptiveDisplayPlan
             int allowed = requested;
             // A rigid row on a large display or a locked column on a narrow
             // one may fit its gutters only if we release the outside margins.
-            bool keepEdges = TestGaps(limits, requested, true);
+            bool keepEdges = _screen.Count == 0 && TestGaps(limits, requested, true);
             if (requested > 0 && !TestGaps(limits, requested, keepEdges))
             {
                 int low = 0, high = requested;
@@ -238,7 +247,18 @@ internal static class AdaptiveDisplayPlan
                 allowed = low;
                 Relaxed = true;
             }
-            foreach (var link in _gaps.OrderBy(g => !keepEdges && (g.A == 0 || g.B == 1))
+            // Keep the row or column connected. When a locked panel makes
+            // the full chain too long, release only the infeasible screen
+            // contacts. Manual margins must not consume a snapped edge.
+            if (_screen.Count > 0)
+            {
+                foreach (var link in _gaps.Where(g => g.A != 0 && g.B != 1).OrderBy(g => g.FollowsSnap))
+                    Relaxed |= !limits.TryEqual(link.A, link.B, link.FollowsSnap ? allowed : link.Value);
+                foreach (var link in _screen)
+                    Relaxed |= !limits.TryEqual(link.A, link.B, link.Value);
+            }
+            foreach (var link in _gaps.Where(g => _screen.Count == 0 || g.A == 0 || g.B == 1)
+                         .OrderBy(g => !keepEdges && (g.A == 0 || g.B == 1))
                          .ThenBy(g => !keepEdges && (_vertical ? g.B == 1 : g.A == 0))
                          .ThenBy(g => g.FollowsSnap))
                 Relaxed |= !limits.TryEqual(link.A, link.B, link.FollowsSnap ? allowed : link.Value);
@@ -292,7 +312,9 @@ internal static class AdaptiveDisplayPlan
                 var source = item.Source;
                 double extent = _vertical ? source.Bottom - source.Top : source.Right - source.Left;
                 int natural = WidgetPositioningService.ToPhysicalPixels(Math.Round(extent, 8), _scale);
-                int max = item.Locked ? Size(i) :
+                // Only an attached, resizable edge may absorb spare space
+                // beyond the saved fixed-size extent on this axis.
+                int max = item.Locked ? Size(i) : HasDock(i) ? _limit :
                     !_grow ? natural : item.FixedContent ? (int)Math.Round(1.5 * natural) : _limit;
                 max = Math.Clamp(max, 1, _limit);
                 int min = item.Locked ? max : Math.Clamp(compact ? Pixel(50) :
