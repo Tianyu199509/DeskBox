@@ -221,10 +221,9 @@ internal static class AdaptiveDisplayPlan
             // all the slack on whichever widget happens to enumerate first.
             int requested = _gaps.Where(g => g.FollowsSnap).Select(g => g.Value).DefaultIfEmpty(0).Max();
             int allowed = requested;
-            // On a larger fixed-size screen a continuous row cannot keep both
-            // outside margins AND its internal gaps. Release the outside anchor,
-            // not every internal gutter. On shrink still share the shortfall.
-            bool keepEdges = _grow || TestGaps(limits, requested, true);
+            // A rigid row on a large display or a locked column on a narrow
+            // one may fit its gutters only if we release the outside margins.
+            bool keepEdges = TestGaps(limits, requested, true);
             if (requested > 0 && !TestGaps(limits, requested, keepEdges))
             {
                 int low = 0, high = requested;
@@ -286,7 +285,11 @@ internal static class AdaptiveDisplayPlan
             for (int i = 0; i < _items.Length; i++)
             {
                 var item = _items[i];
-                int natural = Pixel((_end[i] - _start[i]) * Frame(i));
+                // Widths/heights use the same rounding as the window and its
+                // locked neighbour. Snap distances still use overlay rounding.
+                var source = item.Source;
+                double extent = _vertical ? source.Bottom - source.Top : source.Right - source.Left;
+                int natural = WidgetPositioningService.ToPhysicalPixels(Math.Round(extent, 8), _scale);
                 int max = item.Locked ? Size(i) :
                     !_grow ? natural : item.FixedContent ? (int)Math.Round(1.5 * natural) : _limit;
                 max = Math.Clamp(max, 1, _limit);

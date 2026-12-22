@@ -175,7 +175,7 @@ public sealed class AdaptiveDisplayReplayTests(ITestOutputHelper output)
             }
         Assert.Equal(432, count);
         output.WriteLine($"{mode}: {count} safe, {exact} preserved measured adjacent gaps.");
-        Assert.True(exact >= 400, $"{exact}/{count} preserve gaps");
+        Assert.Equal(count, exact);
     }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
