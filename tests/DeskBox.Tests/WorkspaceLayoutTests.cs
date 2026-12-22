@@ -36,33 +36,15 @@ public sealed class WorkspaceLayoutTests(ITestOutputHelper output)
         }
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void RecoverFortyFieldFramesWithoutOverwritingAnyAuthoredGeometry(bool withHistory)
+    [Fact]
+    public void RecoverFortyFieldFramesWithoutOverwritingAnyAuthoredGeometry()
     {
-        int frames = 0, badOld = 0, rectangles = 0, chosen = 0;
-        var learner = new LayoutLearning();
+        int frames = 0, badOld = 0, rectangles = 0;
         foreach (var (batch, w, h, items, old) in Frames())
         {
             var source = items.ToArray();
             if (!WorkspaceLayout.Valid(old, w, h)) badOld++;
             var fit = AdaptiveDisplayPlan.Compute(items, w, h, 1, 5, false, out var plan);
-            if (withHistory)
-            {
-                // Explicit collective moves, never the broken field observations.
-                var ids = items.Select(t => t.Id).ToArray();
-                var training = plan.Select(t => new RectInt32(t.X + 20, t.Y + 10, t.Width, t.Height)).ToArray();
-                for (int k = 0; k < 2; k++) learner.ObserveFormation("desktop", "base", ids, training, w + 60, h + 40);
-                var deterministic = plan;
-                if (learner.Rank("desktop", "new", items, w, h, 1, 5, false, ref plan)) chosen++;
-                for (int i = 0; i < items.Length; i++)
-                {
-                    Assert.Equal(deterministic[i].Width, plan[i].Width);
-                    Assert.Equal(deterministic[i].Height, plan[i].Height);
-                    if (items[i].Tuned) Assert.Equal(deterministic[i], plan[i]);
-                }
-            }
             output.WriteLine($"batch {batch} {w}x{h} {fit} " + string.Join(" ", plan.Select((r, i) => $"{items[i].Id}:{r.X},{r.Y},{r.Width},{r.Height}")));
             Assert.True(fit != AdaptiveFit.Conflict && WorkspaceLayout.Valid(plan, w, h), $"batch {batch}: {fit}");
             Assert.Equal(source, items);
@@ -88,11 +70,10 @@ public sealed class WorkspaceLayoutTests(ITestOutputHelper output)
             frames++;
             rectangles += items.Length;
         }
-        output.WriteLine($"old intersections in {badOld}/{frames}; new=0; personal={chosen}");
+        output.WriteLine($"old intersections in {badOld}/{frames}; new=0");
         Assert.Equal(22, badOld);
         Assert.Equal(40, frames);
         Assert.Equal(267, rectangles);
-        if (withHistory) Assert.True(chosen > 0);
     }
 
     [Theory]
@@ -160,41 +141,5 @@ public sealed class WorkspaceLayoutTests(ITestOutputHelper output)
         RectInt32[] original = [new(-1100, 0, 200, 100), new(-895, 0, 200, 100)];
         Assert.Equal(new PointInt32(245, 0), scene.SettleFormation(original, new PointInt32(315, 0)));
         Assert.Equal(new PointInt32(50, 50), scene.SettleFormation(original, new PointInt32(50, 50)));
-    }
-
-    [Fact]
-    public void FormationAndNewPlacementUseOnlyRepeatedCompatibleCorrections()
-    {
-        var learner = new LayoutLearning();
-        string[] ids = ["file", "note"];
-        RectInt32[] evidence = [new(60, 50, 200, 120), new(265, 50, 200, 120)];
-        AdaptiveItem[] items = ids.Select((id, i) => new AdaptiveItem(id, new ElasticRect(400 + i * 205, 25, 600 + i * 205, 145),
-            1100, 800, new RectInt32(400 + i * 205, 25, 200, 120), false, false, false, false, 5, 15, 140, 96)).ToArray();
-        var start = items.Select(i => i.Preferred).ToArray();
-        var result = start;
-        learner.ObserveFormation("primary", "a", ids, evidence, 1000, 700);
-        Assert.Equal(1, learner.Count);
-        Assert.False(learner.Rank("primary", "b", items, 1000, 700, 1, 5, false, ref result));
-        learner.ObserveFormation("primary", "a", ids, evidence, 1000, 700);
-        Assert.True(learner.Rank("primary", "b", items, 1000, 700, 1, 5, false, ref result));
-        Assert.Equal(evidence, result);
-        result = start;
-        Assert.False(learner.Rank("primary", "b", [items[0] with { Pinned = true }, items[1]], 1000, 700, 1, 5, false, ref result));
-        var area = new RectInt32(-1000, 0, 1000, 700);
-        var sample = LayoutLearning.Sample("primary", "one", false, evidence[0], 1000, 700) with { CreatedKind = (int)WidgetKind.File };
-        for (int i = 0; i < 3; i++) learner.Observe(sample, "a", evidence[0]);
-        Assert.Null(learner.CreationTarget("primary", "b", (int)WidgetKind.File, area, 200, 120));
-        learner.Observe(sample with { Unit = LayoutLearning.Key("two") }, "a", evidence[0]);
-        var hint = learner.CreationTarget("primary", "b", (int)WidgetKind.File, area, 200, 120);
-        Assert.Equal(new RectInt32(-940, 50, 200, 120), hint);
-        Assert.Null(learner.CreationTarget("primary", "b", (int)WidgetKind.Custom, area, 200, 120));
-        var scene = new WorkspaceLayout(area, [], 5, 32);
-        Assert.True(scene.TryCreate(2, new(-220, 16, 200, 120), out var created, hint));
-        Assert.Equal(hint, created[0]);
-        var crowded = new WorkspaceLayout(area, [new(hint!.Value)], 5, 32);
-        Assert.True(crowded.TryCreate(2, new(-220, 16, 200, 120), out var safe, hint));
-        Assert.DoesNotContain(safe, r => WorkspaceLayout.Intersects(r, hint.Value));
-        learner.Reject("primary", "b");
-        Assert.Null(learner.CreationTarget("primary", "b", (int)WidgetKind.File, area, 200, 120));
     }
 }

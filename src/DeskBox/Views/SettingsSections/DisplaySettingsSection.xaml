@@ -44,14 +44,9 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
-                    <CheckBox
-                        x:Name="ShowPositions"
-                        VerticalAlignment="Center"
-                        Click="ShowPositions_Click"
-                        svc:Localized.Key="Settings.Displays.ShowPositions" />
                     <controls:WrapFlowPanel
                         x:Name="MonitorButtons"
-                        Grid.Column="1"
+                        Grid.ColumnSpan="2"
                         HorizontalAlignment="Right"
                         HorizontalSpacing="8"
                         VerticalSpacing="8">
@@ -88,19 +83,12 @@
         </toolkit:SettingsCard>
 
         <toolkit:SettingsCard
-            x:Name="NewWidgetsCard"
             HorizontalContentAlignment="Right"
-            svc:Localized.DescriptionKey="Settings.Displays.NewWidgets.Description"
-            svc:Localized.HeaderKey="Settings.Displays.NewWidgets.Header">
-            <toolkit:SettingsCard.HeaderIcon>
-                <FontIcon Glyph="&#xE740;" />
-            </toolkit:SettingsCard.HeaderIcon>
-            <ComboBox
-                x:Name="NewPlacementCombo"
-                MinWidth="{StaticResource SettingsControlMinWidth}"
-                MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                SelectionChanged="NewPlacementCombo_SelectionChanged"
-                svc:Localized.AutomationNameKey="Settings.Displays.NewWidgets.Header" />
+            svc:Localized.HeaderKey="Settings.Displays.Adaptive.Title"
+            svc:Localized.DescriptionKey="Settings.Displays.Adaptive.Description">
+            <ToggleSwitch x:Name="AdaptiveToggle" Toggled="AdaptiveToggle_Toggled"
+                          OffContent="" OnContent=""
+                          svc:Localized.AutomationNameKey="Settings.Displays.Adaptive.Title" />
         </toolkit:SettingsCard>
 
         <toolkit:SettingsExpander
@@ -116,38 +104,19 @@
             </toolkit:SettingsExpander.HeaderIcon>
             <toolkit:SettingsExpander.Items>
                 <toolkit:SettingsCard
+                    x:Name="NewWidgetsCard"
                     HorizontalContentAlignment="Right"
-                    svc:Localized.HeaderKey="Settings.Displays.Adaptive.Title"
-                    svc:Localized.DescriptionKey="Settings.Displays.Adaptive.Description">
-                    <ToggleSwitch x:Name="AdaptiveToggle" Toggled="AdaptiveToggle_Toggled"
-                                  OffContent="" OnContent=""
-                                  svc:Localized.AutomationNameKey="Settings.Displays.Adaptive.Title" />
-                </toolkit:SettingsCard>
-                <toolkit:SettingsCard x:Name="AdaptiveTools"
-                    HorizontalContentAlignment="Right" Visibility="Collapsed"
-                    svc:Localized.HeaderKey="Settings.Displays.Adaptive.Current">
-                    <StackPanel Spacing="6" HorizontalAlignment="Right">
-                        <Button Style="{StaticResource ActionButtonStyle}" Tag="reset"
-                            Click="AdaptiveAction_Click" svc:Localized.Key="Settings.Displays.Adaptive.Reset" />
-                        <Button Style="{StaticResource ActionButtonStyle}" Tag="reference"
-                            Click="AdaptiveAction_Click" svc:Localized.Key="Settings.Displays.Adaptive.Reference" />
-                        <Button x:Name="RememberLayout" Style="{StaticResource ActionButtonStyle}" Tag="remember"
-                            Click="AdaptiveAction_Click" svc:Localized.Key="Settings.Displays.Learn.Remember" />
-                        <Button x:Name="BasicLayout" Style="{StaticResource ActionButtonStyle}" Tag="basic"
-                            Click="AdaptiveAction_Click" svc:Localized.Key="Settings.Displays.Learn.Basic" />
-                        <Button x:Name="UndoAdaptive" Style="{StaticResource ActionButtonStyle}" Tag="undo"
-                            Click="AdaptiveAction_Click" svc:Localized.Key="Common.Undo" Visibility="Collapsed" />
-                    </StackPanel>
-                </toolkit:SettingsCard>
-                <toolkit:SettingsCard HorizontalContentAlignment="Right"
-                    svc:Localized.DescriptionKey="Settings.Displays.ScalingMode.Description"
-                    svc:Localized.HeaderKey="Settings.Displays.ScalingMode.Header">
+                    svc:Localized.DescriptionKey="Settings.Displays.NewWidgets.Description"
+                    svc:Localized.HeaderKey="Settings.Displays.NewWidgets.Header">
+                    <toolkit:SettingsCard.HeaderIcon>
+                        <FontIcon Glyph="&#xE740;" />
+                    </toolkit:SettingsCard.HeaderIcon>
                     <ComboBox
-                        x:Name="ScalingModeCombo"
+                        x:Name="NewPlacementCombo"
                         MinWidth="{StaticResource SettingsControlMinWidth}"
                         MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                        SelectionChanged="ScalingModeCombo_SelectionChanged"
-                        svc:Localized.AutomationNameKey="Settings.Displays.ScalingMode.Header" />
+                        SelectionChanged="NewPlacementCombo_SelectionChanged"
+                        svc:Localized.AutomationNameKey="Settings.Displays.NewWidgets.Header" />
                 </toolkit:SettingsCard>
                 <toolkit:SettingsCard
                     HorizontalContentAlignment="Right"
@@ -159,48 +128,6 @@
                         MaxWidth="{StaticResource SettingsControlMaxWidth}"
                         SelectionChanged="DisconnectBehaviorCombo_SelectionChanged"
                         svc:Localized.AutomationNameKey="Settings.Displays.Disconnect.Header" />
-                </toolkit:SettingsCard>
-                <toolkit:SettingsCard
-                    HorizontalContentAlignment="Right"
-                    svc:Localized.DescriptionKey="Settings.Displays.Recalibrate.Description"
-                    svc:Localized.HeaderKey="Settings.Displays.Recalibrate">
-                    <Button
-                        x:Name="RecalibrateLayoutButton"
-                        Style="{StaticResource ActionButtonStyle}"
-                        Click="RecalibrateLayoutButton_Click"
-                        svc:Localized.AutomationNameKey="Settings.Displays.Recalibrate"
-                        svc:Localized.Key="Settings.Displays.Recalibrate" />
-                </toolkit:SettingsCard>
-            </toolkit:SettingsExpander.Items>
-        </toolkit:SettingsExpander>
-
-        <toolkit:SettingsExpander
-            x:Name="LearningExpander"
-            HorizontalContentAlignment="Stretch"
-            IsExpanded="False"
-            svc:Localized.HeaderKey="Settings.Displays.Learn.Storage">
-            <toolkit:SettingsExpander.HeaderIcon>
-                <FontIcon Glyph="&#xE945;" />
-            </toolkit:SettingsExpander.HeaderIcon>
-            <toolkit:SettingsExpander.Items>
-                <toolkit:SettingsCard x:Name="LearnCard" HorizontalContentAlignment="Right"
-                    svc:Localized.HeaderKey="Settings.Displays.Learn.Title"
-                    svc:Localized.DescriptionKey="Settings.Displays.Learn.Description">
-                    <ToggleSwitch x:Name="LearnToggle" Toggled="LearningToggle_Toggled"
-                        OffContent="" OnContent="" svc:Localized.AutomationNameKey="Settings.Displays.Learn.Title" />
-                </toolkit:SettingsCard>
-                <toolkit:SettingsCard x:Name="SuggestCard" HorizontalContentAlignment="Right"
-                    svc:Localized.HeaderKey="Settings.Displays.Learn.Suggest"
-                    svc:Localized.DescriptionKey="Settings.Displays.Learn.SuggestHint">
-                    <ToggleSwitch x:Name="SuggestToggle" Toggled="LearningToggle_Toggled"
-                        OffContent="" OnContent="" svc:Localized.AutomationNameKey="Settings.Displays.Learn.Suggest" />
-                </toolkit:SettingsCard>
-                <toolkit:SettingsCard
-                    HorizontalContentAlignment="Right"
-                    svc:Localized.HeaderKey="Settings.Displays.Learn.Clear"
-                    svc:Localized.DescriptionKey="Settings.Displays.Learn.ClearHint">
-                    <Button x:Name="ClearLearning" Style="{StaticResource ActionButtonStyle}" Tag="clear-learning"
-                        Click="AdaptiveAction_Click" svc:Localized.Key="Settings.Displays.Learn.Clear" />
                 </toolkit:SettingsCard>
             </toolkit:SettingsExpander.Items>
         </toolkit:SettingsExpander>

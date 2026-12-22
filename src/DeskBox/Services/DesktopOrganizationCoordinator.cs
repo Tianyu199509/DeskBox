@@ -386,9 +386,7 @@ public sealed class DesktopOrganizationCoordinator
                 shell.DefaultWidgetWidth * scale, shell.DefaultWidgetHeight * scale,
                 DesktopOrganizationPlacementPlanner.DefaultEdgeMargin * scale,
                 SettingsService.NormalizeWidgetSnapSpacing(shell.WidgetSnapSpacing) * scale,
-                WidgetPositioningService.ToPhysicalPixels(32, scale),
-                _widgetManager.LearnedCreationTarget(targetScreen, WidgetKind.File,
-                    (int)Math.Round(shell.DefaultWidgetWidth*scale), (int)Math.Round(shell.DefaultWidgetHeight*scale))))
+                WidgetPositioningService.ToPhysicalPixels(32, scale)))
         {
             throw new InvalidOperationException(
                 _localizationService.T("DesktopOrganization.Error.NoLayoutSpace"));

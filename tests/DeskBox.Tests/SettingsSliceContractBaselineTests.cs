@@ -544,8 +544,6 @@ public sealed class SettingsSliceContractBaselineTests
         "widgetDisplayDisconnectBehavior",
         "widgetDisplayScalingMode",
         "adaptiveDisplayLayout",
-        "layoutLearningEnabled",
-        "layoutReferenceSuggestions",
         "widgetGroups",
         "widgetTopologyLayouts",
         "activeWidgetTopologyKey",

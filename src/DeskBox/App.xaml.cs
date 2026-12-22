@@ -1651,7 +1651,6 @@ public partial class App : Application
                 {
                     WidgetManager.EndRemovalGraceByUserAction = EndDisplayRemovalGraceByUserAction;
                     WidgetManager.NotifyScreenHomeChangedAction = NotifyScreenHomeChanged;
-                    WidgetManager.OpenDisplayPreferences = () => ShowSettings("Displays");
                     WidgetManager.RequestDisplayTopologyRestoreAction = RequestDisplayTopologyRestore;
                     WidgetManager.EnsureXamlLoopLifelineAction = EnsureXamlLoopLifelineIfNoOtherWindows;
                     WidgetManager.SessionManager.InteractionActiveChanged += () =>

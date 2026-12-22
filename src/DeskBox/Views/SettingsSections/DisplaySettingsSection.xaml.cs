@@ -156,15 +156,13 @@ public sealed partial class DisplaySettingsSection : UserControl
             PreviewHint.Visibility = _screens.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
             PreviewArea.Visibility = _screens.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             DisplayPreviewCanvas.Height = _screens.Count == 1 ? 180 : 222;
-            RecalibrateLayoutButton.IsEnabled = _widgetActions is not null && _widgetActions.IsHostAvailable;
 
             List<WidgetSurfaceRow> surfaces = EnumerateSurfaces();
             bool showMultiDisplayControls = _screens.Count >= 2 || HasOfflineDisplayBindings(surfaces);
-            NewWidgetsCard.Visibility = showMultiDisplayControls ? Visibility.Visible : Visibility.Collapsed;
+            PolicyExpander.Visibility = showMultiDisplayControls ? Visibility.Visible : Visibility.Collapsed;
             WidgetListPanel.Visibility = showMultiDisplayControls ? Visibility.Visible : Visibility.Collapsed;
 
             _previewSurfaces = surfaces;
-            ShowPositions.Visibility = surfaces.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             RenderDisplays();
             UpdateScreenDetailCard(surfaces);
             RefreshPlacementCombos();
@@ -211,16 +209,9 @@ public sealed partial class DisplaySettingsSection : UserControl
 
     private void DisplayPreviewCanvas_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        bool narrow = e.NewSize.Width < 565;
-        Grid.SetColumn(MonitorButtons, narrow ? 0 : 1);
-        Grid.SetColumnSpan(MonitorButtons, narrow ? 2 : 1);
-        Grid.SetRow(MonitorButtons, narrow ? 1 : 0);
-        Grid.SetColumnSpan(ShowPositions, narrow ? 2 : 1);
-        DisplayActions.RowSpacing = narrow && ShowPositions.Visibility == Visibility.Visible ? 6 : 0;
         RenderDisplays();
     }
 
-    private void ShowPositions_Click(object sender, RoutedEventArgs e) => RenderDisplays();
 
     private async void OpenDisplaySettings_Click(object sender, RoutedEventArgs e)
     {
@@ -299,8 +290,7 @@ public sealed partial class DisplaySettingsSection : UserControl
             item.Resources["ButtonBorderBrushPointerOver"] = fg;
             item.Resources["ButtonBorderBrushPressed"] = fg;
             var face = new Grid { IsHitTestVisible = false };
-            if (ShowPositions.IsChecked == true)
-                DrawWidgetPositions(face, tile, fg.Color, allHidden);
+            DrawWidgetPositions(face, tile, fg.Color, allHidden);
             face.Children.Add(new TextBlock
             {
                 Text = screen.Number.ToString(), Foreground = fg,
@@ -396,42 +386,10 @@ public sealed partial class DisplaySettingsSection : UserControl
         string summary = FormatWithMiddleDots(borrowed > 0
                 ? "Settings.Displays.ScreenSummaryWithBorrowed" : "Settings.Displays.ScreenSummary",
             screen.PhysicalSizeText, Math.Round(screen.EffectiveDpiScale * 100), here, borrowed);
-        UpdateAdaptiveTools();
         SelectedScreenCard.Header = title;
         SelectedScreenCard.Description = summary;
         AutomationProperties.SetName(SelectedScreenCard, title);
         AutomationProperties.SetHelpText(SelectedScreenCard, summary);
-    }
-
-    private async void RecalibrateLayoutButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (!_widgetActions.IsHostAvailable)
-        {
-            return;
-        }
-
-        RecalibrateLayoutButton.IsEnabled = false;
-        try
-        {
-            int recalibrated = await _widgetActions.RecalibrateDisplayLayoutAsync();
-            ShowStatus(
-                InfoBarSeverity.Success,
-                Format("Settings.Displays.Recalibrate.Done", recalibrated),
-                string.Empty);
-        }
-        catch (Exception ex)
-        {
-            global::DeskBox.App.Log($"[Displays] Recalibrate layout failed: {ex}");
-            ShowStatus(
-                InfoBarSeverity.Error,
-                T("Settings.Displays.Recalibrate.Failed"),
-                string.Empty);
-        }
-        finally
-        {
-            RecalibrateLayoutButton.IsEnabled = _widgetActions.IsHostAvailable;
-            Refresh();
-        }
     }
 
     private WidgetMoveAllUndoToken? _lastMoveAllToken;
@@ -619,35 +577,8 @@ public sealed partial class DisplaySettingsSection : UserControl
 
         NewPlacementCombo.SelectedIndex = selectedIndex;
 
-        // 屏幕尺寸或缩放变化时: fixed size / proportional elastic scale.
-        LearnToggle.IsOn = settings.WidgetLayout.LayoutLearningEnabled;
-        SuggestToggle.IsOn = settings.WidgetLayout.LayoutReferenceSuggestions;
         AdaptiveToggle.IsOn = settings.WidgetLayout.AdaptiveDisplayLayout;
-        if (AdaptiveToggle.IsOn && SuggestToggle.IsOn && !_initialPolicyShown)
-        {
-            PolicyExpander.IsExpanded = true;
-            _initialPolicyShown = true;
-        }
-        AdaptiveToggle.IsEnabled = _widgetActions.IsHostAvailable;
-        UpdateAdaptiveTools();
-        ScalingModeCombo.Items.Clear();
-        ScalingModeCombo.Items.Add(new ComboBoxItem
-        {
-            Content = T("Settings.Displays.ScalingMode.FixedSize"),
-            Tag = SettingsService.WidgetDisplayScalingFixedSize
-        });
-        ScalingModeCombo.Items.Add(new ComboBoxItem
-        {
-            Content = T("Settings.Displays.ScalingMode.ElasticScale"),
-            Tag = SettingsService.WidgetDisplayScalingElasticScale
-        });
-        ScalingModeCombo.SelectedIndex = string.Equals(
-            SettingsService.NormalizeWidgetDisplayScalingMode(
-                settings.WidgetLayout.WidgetDisplayScalingMode),
-            SettingsService.WidgetDisplayScalingElasticScale,
-            StringComparison.Ordinal)
-            ? 1
-            : 0;
+        AdaptiveToggle.IsEnabled = !_adaptiveBusy && _widgetActions.IsHostAvailable;
 
         // 显示器断开时: move / collapse.
         DisconnectBehaviorCombo.Items.Clear();
@@ -720,35 +651,18 @@ public sealed partial class DisplaySettingsSection : UserControl
         ScheduleRefresh();
     }
 
-    private bool _initialPolicyShown;
-    private string? _adaptiveUndoFrame;
     private bool _adaptiveBusy;
-
-    private void UpdateAdaptiveTools()
-    {
-        var screen = _selectedScreen;
-        AdaptiveTools.Visibility = AdaptiveToggle.IsOn && screen is not null ? Visibility.Visible : Visibility.Collapsed;
-        AdaptiveTools.IsEnabled = !_adaptiveBusy && _widgetActions.IsHostAvailable;
-        LearnCard.IsEnabled = SuggestCard.IsEnabled = AdaptiveTools.IsEnabled && AdaptiveToggle.IsOn;
-        ClearLearning.IsEnabled = AdaptiveTools.IsEnabled && screen is not null;
-        RememberLayout.Visibility = BasicLayout.Visibility = LearnToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
-        if (screen is null) return;
-        AdaptiveTools.Description = ScreenTitle(screen) + " · " + screen.PhysicalSizeText;
-        UndoAdaptive.Visibility = _adaptiveUndoFrame == screen.StableId + WidgetTopologyLayoutService.AdaptiveMode(screen)
-            ? Visibility.Visible : Visibility.Collapsed;
-    }
 
     private async void AdaptiveToggle_Toggled(object sender, RoutedEventArgs e)
     {
         if (_isRefreshing || _adaptiveBusy || !IsLoaded || _widgetActions is null) return;
         _adaptiveBusy = true;
-        AdaptiveToggle.IsEnabled = AdaptiveTools.IsEnabled = false;
+        AdaptiveToggle.IsEnabled = false;
         try
         {
             bool enabled = AdaptiveToggle.IsOn;
             await _widgetActions.ApplyLayoutPreferences(new LayoutPreferencesChange(AdaptiveDisplayLayout: enabled));
             DisplaySettings.WidgetLayout.AdaptiveDisplayLayout = enabled;
-            _adaptiveUndoFrame = null;
             _ = await _widgetActions.RecalibrateDisplayLayoutAsync();
         }
         catch (Exception ex)
@@ -757,91 +671,6 @@ public sealed partial class DisplaySettingsSection : UserControl
             ShowStatus(InfoBarSeverity.Error, T("Settings.Displays.Recalibrate.Failed"), string.Empty);
         }
         finally { _adaptiveBusy = false; Refresh(); }
-    }
-
-    private async void AdaptiveAction_Click(object sender, RoutedEventArgs args)
-    {
-        if (_adaptiveBusy || _selectedScreen is not { } screen || sender is not Button { Tag: string action }) return;
-        string frame = WidgetTopologyLayoutService.AdaptiveMode(screen);
-        _adaptiveBusy = true;
-        AdaptiveToggle.IsEnabled = AdaptiveTools.IsEnabled = false;
-        try
-        {
-            if (action != "undo")
-            {
-                string key = action switch
-                {
-                    "clear-learning" => "Settings.Displays.Learn.Clear",
-                    "basic" => "Settings.Displays.Learn.Basic",
-                    "remember" => "Settings.Displays.Learn.Remember",
-                    "reset" => "Settings.Displays.Adaptive.Reset",
-                    _ => "Settings.Displays.Adaptive.Reference"
-                };
-                var dialog = new ContentDialog
-                {
-                    Title = T(key),
-                    Content = LayoutActionPreview(action, screen, T(key + "Hint")),
-                    PrimaryButtonText = T(key),
-                    CloseButtonText = T("Common.Cancel"),
-                    XamlRoot = XamlRoot,
-                    RequestedTheme = NeutralInteractionBrush.ResolveEffectiveElementTheme(this)
-                };
-                if (action == "reference" && SuggestToggle.IsOn)
-                {
-                    dialog.SecondaryButtonText = T("Settings.Displays.Learn.NoPrompt");
-                    dialog.CloseButtonText = T("Settings.Displays.Learn.OnlyHere");
-                }
-                var result = await dialog.ShowAsync();
-                if (result == ContentDialogResult.Secondary) await SetLearningOptionAsync(false, false);
-                if (result != ContentDialogResult.Primary) return;
-            }
-            await _widgetActions.ApplyLayoutPreferences(new LayoutPreferencesChange(
-                DisplayLayoutAction: action, DisplayId: screen.StableId, ExpectedFrame: frame));
-            _adaptiveUndoFrame = action is "undo" or "clear-learning" ? null : screen.StableId + frame;
-            ShowStatus(InfoBarSeverity.Success, T(action == "undo" ? "Common.Undone" : "Settings.Displays.Adaptive.Done"), string.Empty);
-        }
-        catch (Exception ex)
-        {
-            global::DeskBox.App.Log($"[Displays] Layout action failed: {ex.Message}");
-            if (action == "undo") _adaptiveUndoFrame = null;
-            ShowStatus(InfoBarSeverity.Warning, T("Settings.Displays.Adaptive.Stale"), string.Empty);
-        }
-        finally { _adaptiveBusy = false; Refresh(); }
-    }
-
-    private void ScalingModeCombo_SelectionChanged(
-        object sender,
-        SelectionChangedEventArgs e)
-    {
-        if (_isRefreshing ||
-            ScalingModeCombo.SelectedItem is not ComboBoxItem { Tag: string tag })
-        {
-            return;
-        }
-
-        var service = global::DeskBox.App.Current.SettingsService;
-        string normalizedScaling = SettingsService.NormalizeWidgetDisplayScalingMode(tag);
-        service.Settings.WidgetLayout.WidgetDisplayScalingMode = normalizedScaling;
-        _ = ApplyScalingModeAndRefreshAsync(normalizedScaling);
-    }
-
-    private async Task ApplyScalingModeAndRefreshAsync(string normalizedScaling)
-    {
-        try
-        {
-            await _widgetActions.ApplyLayoutPreferences(new LayoutPreferencesChange(
-                DisplayScalingMode: normalizedScaling));
-            if (_widgetActions.IsHostAvailable)
-            {
-                _ = await _widgetActions.RecalibrateDisplayLayoutAsync();
-            }
-        }
-        catch (Exception ex)
-        {
-            global::DeskBox.App.Log($"[Displays] Apply scaling mode failed: {ex}");
-        }
-
-        ScheduleRefresh();
     }
 
     private void DisconnectBehaviorCombo_SelectionChanged(

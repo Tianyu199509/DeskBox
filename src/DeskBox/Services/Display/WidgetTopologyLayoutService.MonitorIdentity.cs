@@ -90,6 +90,12 @@ internal sealed partial class WidgetTopologyLayoutService
 
                 moves[key] = next;
                 profile.Monitors = projected;
+                if (profile.Arrangements is { } frames)
+                {
+                    for (int i = 0; i < frames.Count; i++)
+                        if (frames[i] is { Screen.Length: > 0 } frame && matches.Replace(frame.Screen) is { } nextScreen)
+                            frames[i] = frame with { Screen = nextScreen };
+                }
                 if (next == topology.Key)
                 {
                     PreserveHardwareIds(projected, topology.Monitors);

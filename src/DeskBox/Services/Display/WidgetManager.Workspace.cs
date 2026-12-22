@@ -9,52 +9,6 @@ public sealed partial class WidgetManager
 {
     private long _lastWorkspaceRepair = -1;
 
-    internal RectInt32? LearnedCreationTarget(WidgetScreenInfo display, WidgetKind kind, int width, int height)
-    {
-        var layout = _settingsService.Settings.WidgetLayout;
-        if (!layout.AdaptiveDisplayLayout || !layout.LayoutLearningEnabled ||
-            DisplayPlacementResolver.IsDegenerateIdentity(display.StableId) ||
-            Win32Helper.GetSystemMetrics(Win32Helper.SM_REMOTESESSION) != 0) return null;
-        var hint = _topologyLayoutService.Learning.CreationTarget(display.StableId,
-            WidgetTopologyLayoutService.AdaptiveMode(display), (int)kind, display.WorkArea, width, height);
-        if (hint is { } preferred)
-            DisplayLayoutTrace.Write($"stage=creationPreference kind={kind} requestPx={DisplayLayoutTrace.Rect(preferred)}");
-        return hint;
-    }
-
-    private void WatchNewPlacement(WidgetConfig config, WidgetScreenInfo display, bool remote)
-    {
-        var layout = _settingsService.Settings.WidgetLayout;
-        if (!remote && layout.AdaptiveDisplayLayout && layout.LayoutLearningEnabled)
-            _topologyLayoutService.WatchNew(config, display, Environment.TickCount64);
-    }
-
-    private void LearnCoordinatedMove(CoordinatedMoveSession session)
-    {
-        var settings = _settingsService.Settings;
-        if (!settings.WidgetLayout.AdaptiveDisplayLayout || !settings.WidgetLayout.LayoutLearningEnabled ||
-            Win32Helper.GetSystemMetrics(Win32Helper.SM_REMOTESESSION) != 0) return;
-        var display = WidgetScreenCatalog.Capture().FirstOrDefault(s => s.WorkArea.Equals(session.WorkArea));
-        if (display is null || DisplayPlacementResolver.IsDegenerateIdentity(display.StableId)) return;
-        var units = new List<string>();
-        var bounds = new List<RectInt32>();
-        foreach (var entry in session.Entries)
-        {
-            var config = entry.Window.Config;
-            if (!IsSessionCandidate(config) || (config.ScreenBindingMode == WidgetScreenBindingMode.Pinned &&
-                !string.Equals(config.BoundScreenId, display.StableId, StringComparison.OrdinalIgnoreCase))) return;
-            var r = entry.Window.CoordinatedMoveBounds;
-            r.X -= display.WorkArea.X;
-            r.Y -= display.WorkArea.Y;
-            units.Add(entry.Window.Identity.SurfaceId);
-            bounds.Add(r);
-        }
-        _topologyLayoutService.Learning.ObserveFormation(display.StableId,
-            WidgetTopologyLayoutService.AdaptiveMode(display), units.ToArray(), bounds.ToArray(),
-            display.WorkArea.Width, display.WorkArea.Height);
-        DisplayLayoutTrace.Write($"stage=formation units={units.Count} dx={session.LastAppliedDelta.X} dy={session.LastAppliedDelta.Y}");
-    }
-
     internal bool ResolveGesture(WidgetConfig config, RectInt32 requested, bool compact,
         bool locked, SizeInt32 minimum, out RectInt32 accepted)
     {

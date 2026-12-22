@@ -50,7 +50,6 @@ public sealed partial class WidgetManager
             WidgetScreenInfo display = FindDisplayByMaxIntersection(screens, planned);
             WidgetPositioningService.CaptureOnDisplay(config, planned, display);
             ApplyNewWidgetHome(config, display, isRemoteSession);
-            WatchNewPlacement(config, display, isRemoteSession);
             CommitInitialNewWidgetAuthority(config);
             return;
         }
@@ -93,7 +92,6 @@ public sealed partial class WidgetManager
 
         PlaceOnDisplay(config, target, screens);
         ApplyNewWidgetHome(config, target, isRemoteSession);
-        WatchNewPlacement(config, target, isRemoteSession);
         CommitInitialNewWidgetAuthority(config);
     }
 
@@ -167,8 +165,7 @@ public sealed partial class WidgetManager
                 (int)Math.Round(96 * scale), out bounds))
                 bounds = WidgetPlacementPlanner.Place(target.WorkArea, preferred, obstacles, gap, title, restore: true);
         }
-        else if (workspace.TryCreate(1, preferred, out var batch,
-            LearnedCreationTarget(target, config.WidgetKind, preferred.Width, preferred.Height)))
+        else if (workspace.TryCreate(1, preferred, out var batch))
             bounds = batch[0];
         else
         {

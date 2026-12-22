@@ -101,10 +101,6 @@ public sealed class WidgetLayoutSettingsSlice
     // Missing on older installations: explicit opt-in, no layout migration on load.
     public bool AdaptiveDisplayLayout { get; set; }
 
-    // Independent opt-ins. The learned state itself is never serialized here.
-    public bool LayoutLearningEnabled { get; set; }
-    public bool LayoutReferenceSuggestions { get; set; }
-
     /// <summary>
     /// Replaces every member with <paramref name="other"/>'s values. The
     /// layout store keeps this slice as the live object for the session
@@ -132,7 +128,5 @@ public sealed class WidgetLayoutSettingsSlice
         WidgetDisplayDisconnectBehavior = other.WidgetDisplayDisconnectBehavior;
         WidgetDisplayScalingMode = other.WidgetDisplayScalingMode;
         AdaptiveDisplayLayout = other.AdaptiveDisplayLayout;
-        LayoutLearningEnabled = other.LayoutLearningEnabled;
-        LayoutReferenceSuggestions = other.LayoutReferenceSuggestions;
     }
 }

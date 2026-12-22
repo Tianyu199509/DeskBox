@@ -178,7 +178,6 @@ public sealed partial class WidgetManager
             }
         }
         _coordinatedMoveSession = null;
-        bool completed = true;
         bool committedMove = hasMoved &&
             (session.LastAppliedDelta.X != 0 || session.LastAppliedDelta.Y != 0);
         foreach (CoordinatedMoveEntry entry in session.Entries)
@@ -191,7 +190,6 @@ public sealed partial class WidgetManager
             }
             catch (Exception ex)
             {
-                completed = false;
                 App.Log(
                     $"[CoordinatedMove] Complete failed hwnd=0x{entry.Window.WindowHandle.ToInt64():X}: " +
                     ex.Message);
@@ -204,7 +202,6 @@ public sealed partial class WidgetManager
                 session.Entries.Select(entry => entry.Window.Config),
                 notifySubscribers: false);
             RefreshCapsuleBarLayout();
-            if (completed) LearnCoordinatedMove(session);
         }
 
         App.Log(

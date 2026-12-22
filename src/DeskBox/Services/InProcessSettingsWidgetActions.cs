@@ -194,10 +194,6 @@ public sealed class InProcessSettingsWidgetActions : ISettingsWidgetActions
                 _settingsService.Settings.WidgetDisplayDisconnectBehavior = change.DisconnectBehavior;
             }
 
-            if (change.LayoutLearningEnabled is bool learn)
-                _settingsService.Settings.WidgetLayout.LayoutLearningEnabled = learn;
-            if (change.LayoutReferenceSuggestions is bool suggest)
-                _settingsService.Settings.WidgetLayout.LayoutReferenceSuggestions = suggest;
             if (change.AdaptiveDisplayLayout is bool enabled)
                 _settingsService.Settings.WidgetLayout.AdaptiveDisplayLayout = enabled;
 

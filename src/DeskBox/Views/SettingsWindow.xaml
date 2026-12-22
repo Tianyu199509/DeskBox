@@ -3587,6 +3587,18 @@
                                 </toolkit:SettingsCard>
 
                                 <toolkit:SettingsCard
+                                    HorizontalContentAlignment="Right"
+                                    svc:Localized.DescriptionKey="Settings.Displays.Recalibrate.Description"
+                                    svc:Localized.HeaderKey="Settings.Displays.Recalibrate">
+                                    <Button
+                                        x:Name="RecalibrateLayoutButton"
+                                        Style="{StaticResource ActionButtonStyle}"
+                                        Click="RecalibrateLayoutButton_Click"
+                                        svc:Localized.AutomationNameKey="Settings.Displays.Recalibrate"
+                                        svc:Localized.Key="Settings.Displays.Recalibrate" />
+                                </toolkit:SettingsCard>
+
+                                <toolkit:SettingsCard
                                     ContentAlignment="Vertical"
                                     HorizontalContentAlignment="Stretch"
                                     Description="{Binding DragDropSummaryText}"

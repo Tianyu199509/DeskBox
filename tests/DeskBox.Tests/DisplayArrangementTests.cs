@@ -1,0 +1,257 @@
+using System.Text.Json;
+using DeskBox.Models;
+using DeskBox.Services;
+using DeskBox.Services.Display;
+using Windows.Graphics;
+using Xunit.Abstractions;
+
+namespace DeskBox.Tests;
+
+public sealed class DisplayArrangementTests(ITestOutputHelper output)
+{
+    private const string Monitor = "actual-panel";
+    private const string Files = "056", Capsule = "2FE", Note = "775";
+    private static readonly string[] GroupIds = [Files, "242", Note];
+
+    private static WidgetDisplayTopologySnapshot Frame(int width, int height) =>
+        WidgetTopologyLayoutService.CreateSnapshotForTest(new WidgetTopologyMonitorProfile
+        {
+            StableId = Monitor, DeviceName = "test", IsPrimary = true,
+            MonitorWidth = width, MonitorHeight = height + 40,
+            WorkAreaWidth = width, WorkAreaHeight = height, DpiScale = 1
+        });
+
+    private static IEnumerable<(bool Edit, int W, int H, Dictionary<string, RectInt32> Rects)> Sequence()
+    {
+        foreach (string row in File.ReadLines(TestPaths.FromRepository(
+            "tests/DeskBox.Tests/Fixtures/WorkspaceLayout/sequence-1813.txt")))
+        {
+            var cols = row.Split(' ');
+            var rects = new Dictionary<string, RectInt32>();
+            foreach (string box in cols.Skip(3))
+            {
+                var pair = box.Split(':');
+                var a = pair[1].Split(',').Select(int.Parse).ToArray();
+                rects[pair[0]] = new(a[0], a[1], a[2], a[3]);
+            }
+            yield return (cols[0] == "edit", int.Parse(cols[1]), int.Parse(cols[2]), rects);
+        }
+    }
+
+    private static AppSettings Desktop(bool elastic)
+    {
+        var s = new AppSettings { AdaptiveDisplayLayout = true, WidgetSnapSpacing = 5,
+            WidgetDisplayScalingMode = elastic ? "ElasticScale" : "FixedSize" };
+        s.WidgetShell.WidgetCompactHeightIsCustom = true;
+        s.WidgetShell.WidgetCompactHeight = 52;
+        foreach (string id in Sequence().First().Rects.Keys)
+        {
+            var kind = id switch { Note => WidgetKind.QuickCapture, "7D1" => WidgetKind.Music,
+                "1A7" => WidgetKind.Glance, "80F" => WidgetKind.Clipboard, _ => WidgetKind.File };
+            var widget = new WidgetConfig { Id = id, WidgetKind = kind, IsVisible = true,
+                PositionAnchor = WidgetPositionAnchors.LeftTop, PositionMonitorStableId = Monitor,
+                PositionMonitorDeviceName = "test", BoundsCoordinateVersion = WidgetConfig.CurrentBoundsCoordinateVersion };
+            s.Widgets.Add(widget);
+            FeatureWidgetSettings.SetEnabled(s, kind, true);
+            if (id == Capsule) WidgetCollapseBehaviorNames.SetOverride(widget, WidgetCollapseBehavior.Smart);
+            if (!GroupIds.Contains(id)) continue;
+            s.Widgets.Add(new WidgetConfig { Id = id + "-tab", WidgetKind = WidgetKind.File });
+            s.WidgetGroups.Add(new WidgetGroupConfig { Id = id + "-group", SurfaceId = "group-" + id,
+                MemberIds = [id, id + "-tab"], ActiveMemberId = id, PositionAnchor = WidgetPositionAnchors.LeftTop,
+                PositionMonitorStableId = Monitor, PositionMonitorDeviceName = "test", IsVisible = true,
+                CollapseBehavior = id == Note ? WidgetCollapseBehaviorNames.Smart : WidgetCollapseBehaviorNames.Click });
+        }
+        return s;
+    }
+
+    private static void Arrange(AppSettings s, Dictionary<string, RectInt32> boxes)
+    {
+        foreach (var (id, r) in boxes)
+        {
+            var w = s.Widgets.Single(w => w.Id == id);
+            w.PositionAnchor = WidgetPositionAnchors.LeftTop;
+            w.X = w.PositionMarginX = r.X;
+            w.Y = w.PositionMarginY = r.Y;
+            w.Width = r.Width;
+            w.Height = id is Capsule or Note ? 400 : r.Height;
+            if (id is Capsule or Note)
+            {
+                w.CompactWidth = r.Width;
+                w.CompactPlacement = new WidgetCompactPlacement { PositionAnchor = WidgetPositionAnchors.LeftTop,
+                    PositionMarginX = r.X, PositionMarginY = r.Y, PositionMonitorStableId = Monitor,
+                    PositionMonitorDeviceName = "test", X = r.X, Y = r.Y };
+            }
+            if (WidgetGroupSettings.FindByMember(s, id) is not { } g) continue;
+            g.PositionAnchor = w.PositionAnchor;
+            g.X = g.PositionMarginX = r.X;
+            g.Y = g.PositionMarginY = r.Y;
+            g.Width = w.Width; g.Height = w.Height;
+            g.CompactPlacement = w.CompactPlacement;
+            g.CompactWidth = w.CompactWidth;
+        }
+    }
+
+    private static Dictionary<string, RectInt32> Windows(AppSettings s, int width, int height)
+    {
+        var area = new RectInt32(0, 0, width, height);
+        return WidgetPlacementPreviewResolver.ResolveSurfaces(s,
+            [new WidgetScreenInfo(1, Monitor, "test", area, area, true, 1)], n => n.ToString(), x => x)
+            .ToDictionary(w => w.ApplyWidgetId, w => w.PreviewBounds!.Value);
+    }
+
+    private static bool Linked(RectInt32 panel, RectInt32 capsule) =>
+        panel.X == capsule.X && capsule.Y - panel.Y - panel.Height == 5;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LastFieldSessionRetainsColumnsAfterRestartAndSequentialSwitches(bool elastic)
+    {
+        var s = Desktop(elastic);
+        var service = new WidgetTopologyLayoutService();
+        int total = 0, old = 0, retained = 0;
+        var context = SettingsJsonContext.Default.AppSettings;
+        foreach (var (edit, width, height, boxes) in Sequence())
+        {
+            var screen = Frame(width, height);
+            if (edit)
+            {
+                // Four actual checkpoints just before switching. Do not use any
+                // post-switch coordinates as input or mark passive peers edited.
+                Arrange(s, boxes);
+                if (s.ActiveWidgetTopologyKey is null) service.Activate(s, screen);
+                Assert.True(service.CaptureSurface(s, s.Widgets.Single(w => w.Id == Files), screen, 2));
+                Assert.True(service.CaptureSurface(s, s.Widgets.Single(w => w.Id == Capsule), screen));
+                s = JsonSerializer.Deserialize(JsonSerializer.Serialize(s, context), context)!;
+                service = new WidgetTopologyLayoutService();
+                continue;
+            }
+            service.Activate(s, screen);
+            var live = Windows(s, width, height);
+            total++;
+            if (Linked(boxes[Files], boxes[Capsule])) old++;
+            if (Linked(live[Files], live[Capsule])) retained++;
+            output.WriteLine($"{total} {width}x{height} " + string.Join(" ",live.Select(t =>
+                $"{t.Key}:{t.Value.X},{t.Value.Y},{t.Value.Width},{t.Value.Height}")));
+            Assert.Equal(8, live.Count);
+            Assert.True(WorkspaceLayout.Valid(live.Values.ToArray(), width, height));
+            foreach (var chain in new[] { new[] { Note, "1A7", "80F" }, new[] { "A77","7D1","242" } })
+                for (int j = 1; j < chain.Length; j++)
+                {
+                    var above = live[chain[j-1]];
+                    var below = live[chain[j]];
+                    Assert.InRange(Math.Abs(above.X - below.X), 0, 1);
+                    Assert.InRange(below.Y - above.Y - above.Height, 4, 6);
+                }
+            Assert.InRange(Math.Abs(live[Files].Y - live["A77"].Y), 0, 1);
+            Assert.InRange(Math.Abs(live[Note].Y - live["A77"].Y), 0, 1);
+            Assert.InRange(live["A77"].X - live[Note].X - live[Note].Width, 4, 6);
+            if (total <= 10) Assert.InRange(live[Note].X - live[Files].X - live[Files].Width, 4, 6);
+            if (total == 10 || total == 11)
+                Assert.Equal(width == 1920 ? 1062 : 14, live[Files].X);
+            if (!elastic) Assert.True(live[Files].Height >= 344, $"collapsed at {width}");
+        }
+        output.WriteLine($"logged={old}/{total} retained={retained}/{total}");
+        Assert.Equal(13, total);
+        Assert.Equal(3, old);
+        Assert.Equal(total, retained);
+    }
+
+    [Fact]
+    public void UpgradeRestoresAColumnFromTheLastSharedLegacyFrameAndPreservesAllOldEdits()
+    {
+        var s = Desktop(false);
+        var ending = Sequence().Last();
+        Arrange(s, ending.Rects);
+        var initial = Frame(ending.W, ending.H);
+        new WidgetTopologyLayoutService().Activate(s, initial);
+        var profile = s.WidgetTopologyLayouts[s.ActiveWidgetTopologyKey!];
+        var top = profile.Surfaces["group-" + Files];
+        var bottom = profile.Surfaces[Capsule];
+        string small = WidgetTopologyLayoutService.AdaptiveMode(Frame(1512, 787).Monitors[0]);
+        string large = WidgetTopologyLayoutService.AdaptiveMode(Frame(1920, 1040).Monitors[0]);
+        WidgetSurfaceLayoutReference Entry(int w, int h, string anchor, int x) => new()
+        {
+            FrameWidth = w, FrameHeight = h, Width = 280, Height = 400, PositionAnchor = anchor,
+            PositionMarginX = x, PositionMarginY = 16, InitialSnapSpacing = 5, SnappedEdges = 2
+        };
+        top.FrameReferences = new()
+        {
+            [small] = Entry(1512, 787, WidgetPositionAnchors.LeftTop, 14),
+            [large] = Entry(1920, 1040, WidgetPositionAnchors.RightTop, 578)
+        };
+        var old = Entry(1512, 787, WidgetPositionAnchors.LeftTop, 125);
+        old.CompactOnly = true;
+        old.CompactPositionAnchor = WidgetPositionAnchors.LeftBottom;
+        old.CompactPositionMarginX = 14;
+        old.CompactPositionMarginY = 314;
+        bottom.FrameReferences = new() { [small] = old };
+        bottom.Reference!.CompactPositionAnchor = null;
+        bottom.Reference.CompactPositionMarginX = bottom.Reference.CompactPositionMarginY = null;
+        var svc = new WidgetTopologyLayoutService();
+        foreach (var (w,h,x) in new[]{(1578,682,14),(1920,1040,1062),(1512,787,14),(1920,1040,1062)})
+        {
+            svc.Activate(s, Frame(w,h));
+            var restored = Windows(s,w,h);
+            Assert.Equal(x,restored[Files].X);
+            Assert.True(Linked(restored[Files],restored[Capsule]));
+            Assert.True(WorkspaceLayout.Valid(restored.Values.ToArray(),w,h));
+        }
+        Assert.Null(profile.Arrangements);
+        Assert.Equal(2,profile.Surfaces["group-" + Files].FrameReferences!.Count);
+        Assert.Equal(314,profile.Surfaces[Capsule].FrameReferences![small].CompactPositionMarginY);
+    }
+
+    [Fact]
+    public void NewAndDisabledSurfacesDoNotChangeRememberedCoordinates()
+    {
+        var s = Desktop(false);
+        var svc = new WidgetTopologyLayoutService();
+        var source = Sequence().First();
+        var screen = Frame(source.W,source.H);
+        Arrange(s,source.Rects);
+        svc.Activate(s,screen);
+        svc.CaptureSurface(s,s.Widgets.Single(w => w.Id==Capsule),screen);
+        var profile=s.WidgetTopologyLayouts[s.ActiveWidgetTopologyKey!];
+        var original=Assert.Single(profile.Arrangements!);
+        s.Widgets.Add(new WidgetConfig{Id="extra",WidgetKind=WidgetKind.File,IsVisible=true,
+            PositionAnchor=WidgetPositionAnchors.LeftTop, PositionMarginX=1062, PositionMarginY=16, Width=280, Height=400,
+            PositionMonitorStableId=Monitor, PositionMonitorDeviceName="test",
+            BoundsCoordinateVersion=WidgetConfig.CurrentBoundsCoordinateVersion});
+        svc.Recalibrate(s,screen);
+        var live=Windows(s,source.W,source.H);
+        Assert.Equal(9,live.Count);
+        Assert.True(WorkspaceLayout.Valid(live.Values.ToArray(),source.W,source.H));
+        foreach(var (id,box) in source.Rects) Assert.Equal(box,live[id]);
+        s.Widgets[^1].IsDisabled=true;
+        svc.Recalibrate(s,screen);
+        Assert.Equal(8,Windows(s,source.W,source.H).Count);
+        Assert.Same(original,Assert.Single(profile.Arrangements!));
+    }
+
+    [Fact]
+    public void OneHundredTripsKeepAllEightOriginalRectanglesAndOnlyOneManualFrame()
+    {
+        var s = Desktop(false);
+        var service = new WidgetTopologyLayoutService();
+        var home = Sequence().First();
+        var screen = Frame(home.W, home.H);
+        Arrange(s, home.Rects);
+        service.Activate(s, screen);
+        Assert.True(service.CaptureSurface(s, s.Widgets.Single(w => w.Id == Files), screen, 2));
+        var saved = Assert.Single(s.WidgetTopologyLayouts[s.ActiveWidgetTopologyKey!].Arrangements!);
+        var switches = Sequence().Where(f => !f.Edit && f.W != home.W).ToArray();
+        for (int i = 0; i < 100; i++)
+        {
+            var target = switches[i % switches.Length];
+            service.Activate(s, Frame(target.W, target.H));
+            var compact = Windows(s, target.W, target.H);
+            Assert.True(WorkspaceLayout.Valid(compact.Values.ToArray(), target.W, target.H));
+            Assert.True(Linked(compact[Files], compact[Capsule]));
+            service.Activate(s, screen);
+            var current = Windows(s, home.W, home.H);
+            foreach (var (id, r) in home.Rects) Assert.Equal(r, current[id]);
+        }
+        Assert.Same(saved, Assert.Single(s.WidgetTopologyLayouts[s.ActiveWidgetTopologyKey!].Arrangements!));
+    }
+}

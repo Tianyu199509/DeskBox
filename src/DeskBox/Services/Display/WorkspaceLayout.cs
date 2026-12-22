@@ -128,30 +128,9 @@ internal sealed class WorkspaceLayout
 
     // The old slot scorer remains a proposal generator. A batch is published
     // only after every member fits. Existing windows are immutable obstacles.
-    internal bool TryCreate(int count, RectInt32 preferred, out RectInt32[] batch,
-        RectInt32? learned = null)
+    internal bool TryCreate(int count, RectInt32 preferred, out RectInt32[] batch)
     {
         batch = [];
-        if (learned is { } alternate && count > 0)
-        {
-            // An optional hint can only win a tie in usable space. Always keep
-            // the independently computed baseline if packing the rest gets worse.
-            if (!TryCreate(count, preferred, out var basic)) return false;
-            batch = basic;
-            var local = Local(alternate);
-            if (Free(local, _solid) && HasGap(local, _solid, _gap))
-            {
-                var other = new WorkspaceLayout(_area, _reserved.Append(new Obstacle(alternate)), _gap, _title);
-                if (other.TryCreate(count - 1, preferred, out var tail))
-                {
-                    RectInt32[] suggestion = [alternate, .. tail];
-                    if (suggestion.Zip(basic, (a, b) => a.Width >= b.Width && a.Height >= b.Height).All(ok => ok) &&
-                        Valid(suggestion.Select(Local).ToArray(), _area.Width, _area.Height))
-                        batch = suggestion;
-                }
-            }
-            return true;
-        }
         if (count == 0) return true;
         if (count < 0 || count > 256 || _area.Width <= 0 || _area.Height <= 0) return false;
         int w = Math.Min(_area.Width, preferred.Width), h = Math.Min(_area.Height, preferred.Height);
@@ -206,9 +185,6 @@ internal sealed class WorkspaceLayout
         batch = best.Select(Global).ToArray();
         return true;
     }
-
-    private static bool HasGap(RectInt32 a, List<RectInt32> peers, int gap) =>
-        !peers.Any(b => Intersects(new(a.X - gap, a.Y - gap, a.Width + 2 * gap, a.Height + 2 * gap), b));
 
     private bool Fit(RectInt32 r, List<RectInt32> occupied, bool locked, int minW, int minH, out RectInt32 slot)
     {

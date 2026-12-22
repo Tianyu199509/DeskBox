@@ -84,8 +84,6 @@ public sealed class WidgetLayoutStoreTests : IDisposable
             "widgetDisplayDisconnectBehavior",
             "widgetDisplayScalingMode",
             "adaptiveDisplayLayout",
-            "layoutLearningEnabled",
-            "layoutReferenceSuggestions",
             "widgetGroups",
             "widgetTopologyLayouts",
             "activeWidgetTopologyKey",
@@ -122,7 +120,7 @@ public sealed class WidgetLayoutStoreTests : IDisposable
         // it lands in the file AND the settings strip set automatically, so
         // this pins the count.
         Assert.Equal(
-            19,
+            17,
             typeof(WidgetLayoutSettingsSlice).GetProperties(
                 System.Reflection.BindingFlags.Instance |
                 System.Reflection.BindingFlags.Public).Length);

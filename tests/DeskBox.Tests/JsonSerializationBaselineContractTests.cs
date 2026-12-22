@@ -13,7 +13,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
         Guid.NewGuid().ToString("N"));
 
     [Fact]
-    public void ProductionInventory_IsFrozenAtFiftyOneFilesAndOneHundredFiftyEightCalls()
+    public void ProductionInventory_IsFrozenAtFiftyFilesAndOneHundredFiftySixCalls()
     {
         var expected = new Dictionary<string, int>(StringComparer.Ordinal)
         {
@@ -36,8 +36,6 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             ["src/DeskBox/Services/DesktopOrganization/DesktopShortcutAutoUpdateService.cs"] = 4,
             ["src/DeskBox/Services/DesktopOrganizationHistoryStore.cs"] = 2,
             ["src/DeskBox/Services/DesktopOrganizationRecoveryStore.cs"] = 2,
-            // Device-only layout examples use the AOT-generated LayoutLearningJson for both operations.
-            ["src/DeskBox/Services/Display/LayoutLearning.cs"] = 2,
             ["src/DeskBox/Services/FeedbackService.cs"] = 6,
             // Per-widget file tags use the generated FileTagJson context for both operations.
             ["src/DeskBox/Services/FileDisplay/FileTagCatalog.cs"] = 2,
@@ -107,8 +105,8 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             Assert.Equal(expectedCount, actual[path]);
         }
 
-        Assert.Equal(51, actual.Count);
-        Assert.Equal(158, actual.Values.Sum());
+        Assert.Equal(50, actual.Count);
+        Assert.Equal(156, actual.Values.Sum());
 
         string[] expectedContextOwners =
         [
@@ -124,7 +122,6 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             "src/DeskBox/Services/DesktopOrganization/DesktopShortcutAutoUpdateService.cs",
             "src/DeskBox/Services/DesktopOrganizationHistoryStore.cs",
             "src/DeskBox/Services/DesktopOrganizationRecoveryStore.cs",
-            "src/DeskBox/Services/Display/LayoutLearning.cs",
             "src/DeskBox/Services/FeedbackService.cs",
             "src/DeskBox/Services/FileDisplay/FileTagCatalog.cs",
             "src/DeskBox/Services/GlanceImageService.cs",
@@ -162,7 +159,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             .Order()
             .ToArray();
 
-        Assert.Equal(41, actualContextOwners.Length);
+        Assert.Equal(40, actualContextOwners.Length);
         Assert.Equal(expectedContextOwners, actualContextOwners);
         string tagSource = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Services/FileDisplay/FileTagCatalog.cs"));
         Assert.Equal(2, Regex.Matches(tagSource, Regex.Escape("FileTagJson.Default.FileTagCatalog")).Count);

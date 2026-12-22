@@ -6,7 +6,7 @@ using Xunit.Abstractions;
 
 namespace DeskBox.Tests;
 
-public sealed class FieldLayoutLearningTests(ITestOutputHelper output)
+public sealed class DisplayFieldReplayTests(ITestOutputHelper output)
 {
     private const string Panel = "test-panel";
     private static WidgetDisplayTopologySnapshot Frame(int w, int h, double scale = 1) =>
@@ -120,11 +120,9 @@ public sealed class FieldLayoutLearningTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public void ReplaysThirteenObservedModeChangesWithClosedWeatherAndRealGroups(bool grow, bool learn)
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReplaysThirteenObservedModeChangesWithClosedWeatherAndRealGroups(bool grow)
     {
         var note = Box("note", WidgetKind.QuickCapture, 309, 20, 400);
         var file = Box("files", WidgetKind.File, 24, 14, 476, true);
@@ -166,7 +164,6 @@ public sealed class FieldLayoutLearningTests(ITestOutputHelper output)
         var s = new AppSettings
         {
             AdaptiveDisplayLayout = true,
-            LayoutLearningEnabled = learn,
             WidgetDisplayScalingMode = grow ? "ElasticScale" : "FixedSize",
             Widgets = [top,note,file,time,clip,music,weather,Box("notes-inactive",WidgetKind.Todo,0,0,300),
                 Box("file-group-inactive",WidgetKind.File,0,0,300)],
@@ -242,7 +239,6 @@ public sealed class FieldLayoutLearningTests(ITestOutputHelper output)
         Assert.Equal(13, n);
         Assert.Equal(400, Entry(s, "notes").Reference!.Height);
         Assert.Equal(20, Entry(s, "notes").Reference!.CompactPositionMarginY);
-        Assert.Equal(0, svc.Learning.Count);
     }
 
     [Fact]
@@ -252,125 +248,5 @@ public sealed class FieldLayoutLearningTests(ITestOutputHelper output)
         Assert.True(AdaptiveDisplayPlan.TrySlot(preferred, [new RectInt32(613, 71, 280, 175)], 1202, 775, 5, out var slot));
         Assert.Equal(613, slot.X);
         Assert.Equal(14, slot.Y);
-    }
-
-    [Fact]
-    public void OnlyExplicitEditsLearnAndPromptOncePerDisplay()
-    {
-        var items = Enumerable.Range(0, 4).Select(i => Box($"file-{i}", WidgetKind.File, 20 + i * 300, 20, 270)).ToList();
-        var s = new AppSettings { Widgets = items, AdaptiveDisplayLayout = true };
-        var service = new WidgetTopologyLayoutService();
-        service.Activate(s, Frame(1440, 860));
-        var frame = Frame(1600, 900);
-        service.Activate(s, frame);
-        var area = new RectInt32(0, 0, 1600, 900);
-        var screen = new WidgetScreenInfo(1, Panel, "test", new RectInt32(0, 0, 1600, 940), area, true, 1);
-        var mode = WidgetTopologyLayoutService.AdaptiveMode(screen);
-        LayoutEditIntent Edit(int index, long t)
-        {
-            var w = items[index];
-            w.PositionMarginX += 5;
-            service.CaptureSurface(s, w, frame, 0);
-            return service.RecordEdit(s, w, null, screen, new RectInt32(30 + index * 300, 60, 280, 270), false, t);
-        }
-        Assert.Equal(LayoutEditIntent.Ignore, Edit(0, 0));
-        s.LayoutReferenceSuggestions = true;
-        Assert.Equal(LayoutEditIntent.Local, Edit(1, 100));
-        Assert.Equal(LayoutEditIntent.Local, Edit(1, 200));
-        Assert.Equal(LayoutEditIntent.Local, Edit(2, 300));
-        Assert.Equal(LayoutEditIntent.SuggestReference, Edit(3, 400));
-        Assert.True(service.AcceptPromptWindow(Panel, mode));
-        Assert.Equal(LayoutEditIntent.Local, Edit(3, 500));
-        Assert.Equal(0, service.Learning.Count);
-        s.LayoutLearningEnabled = true;
-        s.LayoutReferenceSuggestions = false;
-        Assert.Equal(LayoutEditIntent.Local, Edit(0, 600));
-        Assert.Equal(1, service.Learning.Count);
-        Assert.True(service.ChangeLayout(s, "remember", Panel, mode, 24, frame));
-        Assert.Equal(4, service.Learning.Count);
-        Assert.True(service.ChangeLayout(s, "undo", Panel, mode, 25, frame));
-        Assert.Equal(1, service.Learning.Count);
-        service.ClearLearning();
-        Assert.Equal(0, service.Learning.Count);
-        Assert.Equal(1440, Entry(s, items[0].Id).Reference!.FrameWidth);
-        Assert.NotEmpty(Entry(s, items[0].Id).FrameReferences!);
-    }
-
-    [Fact]
-    public void LearnedRankingChangesAnUnseenScreenWithoutTouchingReferenceOrManualMode()
-    {
-        var file = Box("file", WidgetKind.File, 140, 160, 200);
-        var s = new AppSettings { AdaptiveDisplayLayout = true, Widgets = [file], LayoutLearningEnabled = true };
-        var svc = new WidgetTopologyLayoutService();
-        var initial = Frame(1440, 860);
-        var manual = Frame(1920, 1040);
-        svc.Activate(s, initial);
-        svc.Activate(s, manual);
-        file.PositionAnchor = WidgetPositionAnchors.LeftTop;
-        file.PositionMarginX = 210;
-        file.PositionMarginY = 120;
-        svc.CaptureSurface(s, file, manual, 0);
-        Assert.True(svc.ChangeLayout(s, "remember", Panel, WidgetTopologyLayoutService.AdaptiveMode(manual.Monitors[0]), 4, manual));
-        var next = Frame(1830, 980);
-        svc.Activate(s, next);
-        Assert.InRange(file.X, 170, 230);
-        Assert.Equal(140, Entry(s, file.Id).Reference!.PositionMarginX);
-        Assert.True(svc.ChangeLayout(s, "basic", Panel, WidgetTopologyLayoutService.AdaptiveMode(next.Monitors[0]), 5, next));
-        Assert.True(file.X > 1000);
-        Assert.True(svc.ChangeLayout(s, "undo", Panel, WidgetTopologyLayoutService.AdaptiveMode(next.Monitors[0]), 6, next));
-        Assert.InRange(file.X, 170, 230);
-        s.LayoutLearningEnabled = false;
-        svc.Recalibrate(s, next);
-        Assert.True(file.X > 1000);
-        svc.Activate(s, manual);
-        Assert.Equal(210, file.X);
-        svc.Activate(s, initial);
-        Assert.Equal(1020, file.X);
-    }
-
-    [Fact]
-    public async Task Learning_IsLocalBoundedRecoverableAndRejectsUnsafeCandidates()
-    {
-        var dir = Path.Combine(Path.GetTempPath(), "deskbox-layout-test-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            var learning = new LayoutLearning(dir);
-            var example = LayoutLearning.Sample("private-display", "private-id", false, new RectInt32(650, 120, 180, 160), 1000, 700);
-            var item = new AdaptiveItem("private-id", new ElasticRect(130, 110, 310, 270), 1100, 800,
-                new RectInt32(130, 110, 180, 160), false, false, false, false, null, 0, 140, 96);
-            RectInt32[] Plan() => [item.Preferred];
-            var rects = Plan();
-            Assert.False(learning.Rank("private-display", "m", [item], 1000, 700, 1, 5, false, ref rects));
-            learning.Observe(example, "old", item.Preferred);
-            Assert.False(learning.Rank("private-display", "m", [item], 1000, 700, 1, 5, false, ref rects));
-            learning.Observe(example, "old", item.Preferred);
-            Assert.True(learning.Rank("private-display", "m", [item], 1000, 700, 1, 5, false, ref rects));
-            Assert.Equal(650, rects[0].X);
-            await learning.FlushAsync();
-            string path = Path.Combine(dir, "local-cache", "layout-learning-v1.json");
-            Assert.DoesNotContain("private-", File.ReadAllText(path));
-            var next = new LayoutLearning(dir);
-            Assert.Equal(2, next.Count);
-            rects = Plan();
-            Assert.False(next.Rank("private-display", "m", [item with { Tuned = true }], 1000, 700, 1, 5, false, ref rects));
-            Assert.False(next.Rank("private-display", "m", [item with { Pinned = true }], 1000, 700, 1, 5, false, ref rects));
-            Assert.False(next.Rank("other", "m", [item], 1000, 700, 1, 5, false, ref rects));
-            next.Checkpoint();
-            next.Reject("private-display", "m");
-            Assert.False(next.Rank("private-display", "m", [item], 1000, 700, 1, 5, false, ref rects));
-            next.Undo();
-            Assert.True(next.Rank("private-display", "m", [item], 1000, 700, 1, 5, false, ref rects));
-            await next.FlushAsync();
-            File.WriteAllText(path, "{corrupt");
-            Assert.Equal(0, new LayoutLearning(dir).Count);
-            next.Clear();
-            await next.FlushAsync();
-            Assert.False(File.Exists(path));
-            Assert.Equal(0, next.Count);
-            var bounded = new LayoutLearning();
-            for (int i = 0; i < 300; i++) bounded.Observe(example, "m", item.Preferred);
-            Assert.Equal(256, bounded.Count);
-        }
-        finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
     }
 }

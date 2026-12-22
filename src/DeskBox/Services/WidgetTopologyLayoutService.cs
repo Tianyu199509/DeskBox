@@ -141,6 +141,10 @@ internal sealed partial class WidgetTopologyLayoutService
 
         if (profile.Surfaces.TryGetValue(traceId, out var committed))
             TraceEntry("captured", traceId, member, group, committed, monitors, false);
+        if (committed is not null && settings.WidgetLayout.AdaptiveDisplayLayout &&
+            HaveSameProjectionMetadata(profile.Monitors, monitors) &&
+            ResolveRealizationMonitor(committed, profile.Monitors) is { } display)
+            CaptureArrangement(settings, profile, display, traceId, snapEdges);
         return true;
     }
 
@@ -323,6 +327,8 @@ internal sealed partial class WidgetTopologyLayoutService
     /// </summary>
     internal string ResolveSurfaceIdForGroup(WidgetGroupConfig group) => ResolveGroupSurfaceId(group);
 
+    private bool _activated;
+
     internal bool Activate(AppSettings settings, WidgetDisplayTopologySnapshot topology)
     {
         settings.WidgetTopologyLayouts ??= [];
@@ -415,7 +421,13 @@ internal sealed partial class WidgetTopologyLayoutService
         }
 
         bool topologyKeyChanged = !string.Equals(previousKey, topology.Key, StringComparison.Ordinal);
-        if (topologyKeyChanged || targetMonitorProjectionChanged)
+        bool firstRestore = !_activated && settings.WidgetLayout.AdaptiveDisplayLayout && !initialCapture &&
+            (targetProfile.Arrangements is { Count: > 0 } ||
+             targetProfile.Surfaces.Values.Any(s => s.FrameReferences?.Values.Any(r =>
+                 r?.CompactPositionAnchor is not null) == true));
+        _activated = true;
+        changed |= firstRestore;
+        if (topologyKeyChanged || targetMonitorProjectionChanged || firstRestore)
         {
             if (!initialCapture ||
                 sourceProfile is not null ||
@@ -1369,7 +1381,7 @@ internal sealed partial class WidgetTopologyLayoutService
 
         HasLimitedSurfaces = false;
         if (settings.WidgetLayout.AdaptiveDisplayLayout)
-            CoordinateDisplayLayouts(settings, realized, profile.Monitors);
+            CoordinateDisplayLayouts(settings, realized, profile);
         else
             AvoidBorrowedFallbackCollisions(realized, profile.Monitors);
 
@@ -2711,10 +2723,16 @@ internal sealed partial class WidgetTopologyLayoutService
         HashSet<string> validSurfaceIds = EnumerateSurfaces(settings)
             .Select(surface => surface.SurfaceId)
             .ToHashSet(StringComparer.Ordinal);
-        if (settings.WidgetLayout.LayoutLearningEnabled) Learning.Prune(validSurfaceIds);
         bool changed = false;
         foreach (WidgetTopologyLayoutProfile profile in settings.WidgetTopologyLayouts.Values)
         {
+            if (profile.Arrangements is { } frames)
+            {
+                changed |= frames.RemoveAll(frame => frame?.Members is not { Count: > 0 }) > 0;
+                foreach (var frame in frames)
+                    foreach (var id in frame.Members.Keys.Where(id => !validSurfaceIds.Contains(id)).ToArray())
+                        changed |= frame.Members.Remove(id);
+            }
             foreach (string staleId in profile.Surfaces.Keys
                          .Where(surfaceId => !validSurfaceIds.Contains(surfaceId))
                          .ToList())

@@ -154,8 +154,9 @@ internal sealed partial class WidgetTopologyLayoutService
     private void CoordinateDisplayLayouts(AppSettings settings,
         List<(string SurfaceId, WidgetConfig Config, WidgetGroupConfig? Group,
             WidgetSurfaceLayoutProfile Layout, bool IsBorrowedFallback)> surfaces,
-        IReadOnlyList<WidgetTopologyMonitorProfile> monitors)
+        WidgetTopologyLayoutProfile profile)
     {
+        var monitors = profile.Monitors;
         bool grow = settings.WidgetLayout.WidgetDisplayScalingMode == SettingsService.WidgetDisplayScalingElasticScale;
         double? spacing = settings.WidgetShell.ResizeSnapEnabled
             ? SettingsService.NormalizeWidgetSnapSpacing(settings.WidgetShell.WidgetSnapSpacing) : null;
@@ -232,20 +233,23 @@ internal sealed partial class WidgetTopologyLayoutService
                 layouts.Add(layout);
             }
 
+            var frame = SelectArrangement(profile, monitor, local);
+            var inputs = local.ToArray();
+            needsPlan |= frame is not null || RestoreLegacyColumns(inputs, layouts, width, height, scale);
             needsPlan |= !WorkspaceLayout.Valid(local.Select(i => i.Preferred).ToArray(), width, height);
             DisplayLayoutTrace.Write($"stage=plan screen={DisplayLayoutTrace.Id(monitor.StableId)} required={needsPlan} count={local.Count} visitors={visitors.Count} capsules={capsules.Count} workPx={width},{height} scale={scale:0.####} gapDip={spacing}");
             if (needsPlan && local.Count > 0)
             {
-                var inputs = local.ToArray();
-                AlignAdjacentCapsules(inputs, layouts, scale, spacing);
-                var fit = AdaptiveDisplayPlan.Compute(inputs, width, height, scale, spacing, grow, out var result);
-                bool learned = settings.WidgetLayout.LayoutLearningEnabled &&
-                    fit is AdaptiveFit.Exact or AdaptiveFit.Compressed &&
-                    !DisplayPlacementResolver.IsDegenerateIdentity(monitor.StableId) &&
-                    Learning.Rank(monitor.StableId, AdaptiveMode(monitor), inputs, width, height, scale,
-                        spacing, grow, ref result);
-                DisplayLayoutTrace.Write($"stage=ranking enabled={settings.WidgetLayout.LayoutLearningEnabled} applied={learned} fit={fit}");
-                TrackAutomaticPositions(monitor, inputs, result);
+                AdaptiveFit fit;
+                RectInt32[] result;
+                if (frame is not null)
+                    fit = ArrangementPlanner.Project(frame, inputs, width, height, scale, spacing, grow, out result);
+                else
+                {
+                    AlignAdjacentCapsules(inputs, layouts, scale, spacing);
+                    fit = AdaptiveDisplayPlan.Compute(inputs, width, height, scale, spacing, grow, out result);
+                }
+                DisplayLayoutTrace.Write($"stage=arrangement source={frame?.Mode ?? "legacy"} fit={fit} matched={frame?.Members.Count ?? 0} target={AdaptiveMode(monitor)}");
                 HasLimitedSurfaces |= fit is AdaptiveFit.Conflict or AdaptiveFit.Limited ||
                     local.Any(i => i.Locked && (i.Preferred.Width > width || i.Preferred.Height > height));
                 if (fit is AdaptiveFit.Conflict or AdaptiveFit.Limited or AdaptiveFit.Reordered)
@@ -287,6 +291,17 @@ internal sealed partial class WidgetTopologyLayoutService
             void PlaceCompact(WidgetSurfaceLayoutProfile layout, RectInt32 slot, RectInt32 preferred, string id)
             {
                 DisplayLayoutTrace.Write($"stage=capsule unit={DisplayLayoutTrace.Id(id)} joint=true preferredLocalPx={DisplayLayoutTrace.Rect(preferred)} chosenLocalPx={DisplayLayoutTrace.Rect(slot)}");
+                // The window and the settings preview both derive the resting
+                // width from the expanded width in aligned mode. Apply the plan
+                // to that runtime value too, without changing the authored frame.
+                if (shell.WidgetCompactWidthMode == SettingsService.WidgetCompactWidthModeAligned)
+                {
+                    if (WidgetPositioningService.ToPhysicalPixels(layout.Width, scale) != slot.Width)
+                        layout.Width = slot.Width / scale;
+                }
+                else if (slot.Width != preferred.Width)
+                    layout.CompactWidth = slot.Width / scale;
+
                 if (layout.CompactPlacement is not { } c)
                 {
                     // A derived capsule with no independent anchor follows its

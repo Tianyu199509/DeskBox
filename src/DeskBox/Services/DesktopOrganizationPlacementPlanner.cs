@@ -24,7 +24,7 @@ public sealed class DesktopOrganizationPlacementPlanner
 
     internal static bool TryAssignPhysicalBounds(DesktopOrganizationPlan plan, RectInt32 workArea,
         List<WidgetPlacementPlanner.Obstacle> occupied, double widgetWidth, double widgetHeight,
-        double edgeMargin, double gap, int titleHeight = 32, RectInt32? learned = null)
+        double edgeMargin, double gap, int titleHeight = 32)
     {
         if (!double.IsFinite(widgetWidth) || !double.IsFinite(widgetHeight) ||
             widgetWidth <= 0 || widgetHeight <= 0 || workArea.Width <= 0 || workArea.Height <= 0)
@@ -38,7 +38,7 @@ public sealed class DesktopOrganizationPlacementPlanner
             workArea.Y + margin, width, Math.Max(1, (int)Math.Round(widgetHeight)));
         var targets = plan.Targets.Where(t => t.CreatesWidget).ToArray();
         var scene = new Display.WorkspaceLayout(workArea, occupied, (int)Math.Round(gap), titleHeight);
-        if (!scene.TryCreate(targets.Length, preferred, out var batch, learned))
+        if (!scene.TryCreate(targets.Length, preferred, out var batch))
         {
             foreach (var target in targets) target.PlannedBounds = null;
             return false;

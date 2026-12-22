@@ -18,7 +18,18 @@ public sealed class WidgetTopologyLayoutProfile
     public List<WidgetTopologyMonitorProfile> Monitors { get; set; } = [];
 
     public Dictionary<string, WidgetSurfaceLayoutProfile> Surfaces { get; set; } = [];
+
+    // Additive v2 data. Legacy per-surface references remain readable by previous builds.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<DisplayArrangement>? Arrangements { get; set; }
 }
+
+/// <summary>A single authored frame. Coordinates are local work-area DIPs.</summary>
+public sealed record DisplayArrangement(string Screen, string Mode, double Width, double Height,
+    double Spacing, Dictionary<string, ArrangedSurface> Members);
+
+public sealed record ArrangedSurface(double X, double Y, double Width, double Height,
+    bool Capsule, int SnapEdges);
 
 /// <summary>Monitor geometry and scale captured with a topology profile.</summary>
 public sealed class WidgetTopologyMonitorProfile

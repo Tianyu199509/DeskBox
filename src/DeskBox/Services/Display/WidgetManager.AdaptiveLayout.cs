@@ -1,12 +1,11 @@
 using DeskBox.Models;
-using DeskBox.Services.Display;
 
 namespace DeskBox.Services;
 
 internal sealed partial class WidgetTopologyLayoutService
 {
     internal sealed record AdaptiveUndo(string Key, string Display, string Frame, long Generation,
-        Dictionary<string, WidgetSurfaceLayoutProfile> Entries, bool RestoreLearning);
+        Dictionary<string, WidgetSurfaceLayoutProfile> Entries, List<DisplayArrangement>? Frames);
 
     private AdaptiveUndo? _adaptiveUndo;
 
@@ -20,9 +19,7 @@ internal sealed partial class WidgetTopologyLayoutService
             topology.Key != settings.WidgetLayout.ActiveWidgetTopologyKey ||
             !settings.WidgetLayout.WidgetTopologyLayouts.TryGetValue(topology.Key, out var profile) ||
             !HaveSameProjectionMetadata(profile.Monitors, topology.Monitors) ||
-            string.IsNullOrWhiteSpace(display) || action is not ("reset" or "reference" or "undo" or "remember" or "basic")) return false;
-        bool learning = settings.WidgetLayout.LayoutLearningEnabled && !DisplayPlacementResolver.IsDegenerateIdentity(display);
-        if (!learning && action is "remember" or "basic") return false;
+            string.IsNullOrWhiteSpace(display) || action is not ("reset" or "reference" or "undo")) return false;
 
         var matches = profile.Monitors.Where(m => string.Equals(m.StableId, display,
             StringComparison.OrdinalIgnoreCase) && AdaptiveMode(m) == frame).ToList();
@@ -46,21 +43,13 @@ internal sealed partial class WidgetTopologyLayoutService
                 undo.Frame != frame || undo.Key != topology.Key || undo.Entries.Count != entries.Count ||
                 !entries.Keys.All(undo.Entries.ContainsKey)) return false;
             foreach (var pair in undo.Entries) profile.Surfaces[pair.Key] = pair.Value;
-            if (undo.RestoreLearning) Learning.Undo();
+            profile.Arrangements = undo.Frames;
             _adaptiveUndo = null;
         }
         else
         {
-            bool train = learning && action is "reference" or "remember" or "basic";
-            if (train)
-            {
-                Learning.Checkpoint();
-                if (action == "basic") Learning.Reject(display, frame);
-                else Learning.Confirm(display, frame, Examples(settings, entries, target));
-            }
             foreach (var id in entries.Keys)
             {
-                if (action is "remember" or "basic") continue;
                 var entry = profile.Surfaces[id];
                 if (entry.FrameReferences is { } map)
                 {
@@ -86,7 +75,10 @@ internal sealed partial class WidgetTopologyLayoutService
                     entry.AuthoredAtUtc = reference.AuthoredAtUtc;
                 }
             }
-            _adaptiveUndo = new(topology.Key, display, frame, generation + 1, entries, train);
+            _adaptiveUndo = new(topology.Key, display, frame, generation + 1, entries, profile.Arrangements);
+            profile.Arrangements = profile.Arrangements?.Where(f => f.Screen != display || f.Mode != frame).ToList();
+            if (action == "reference")
+                CaptureArrangement(settings, profile, target, entries.Keys.First(), null);
         }
         ApplyProfile(settings, profile, selectedMonitor: target);
         return true;
@@ -114,11 +106,6 @@ public sealed partial class WidgetManager
     internal async Task ChangeAdaptiveLayoutAsync(string action, string display, string frame)
     {
         if (_sessionManager.IsInteractionActive) throw new InvalidOperationException("Placement in progress");
-        if (action == "clear-learning")
-        {
-            _topologyLayoutService.ClearLearning();
-            return;
-        }
         _settingsService.MutateGraphUnderLock(() =>
         {
             if (!_topologyLayoutService.ChangeLayout(_settingsService.Settings, action, display, frame, _placementGeneration))

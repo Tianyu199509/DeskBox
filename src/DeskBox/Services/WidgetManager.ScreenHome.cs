@@ -129,10 +129,6 @@ public sealed partial class WidgetManager
         MarkSurfaceEntryAuthoritative(config, authoredAtUtc: config.LastUserPlacementUtc, snapEdges: snapEdges);
         DisplayLayoutTrace.Write($"stage=userPlacement widget={DisplayLayoutTrace.Id(config.Id)} source={source} captureExpanded={captureIntent} contentPx={DisplayLayoutTrace.Rect(contentBounds)} hostPx={DisplayLayoutTrace.Rect(hostBounds)} snapEdges={snapEdges}");
 
-        if (source is WidgetPlacementSource.Drag or WidgetPlacementSource.Resize &&
-            Win32Helper.GetSystemMetrics(Win32Helper.SM_REMOTESESSION) == 0)
-            ObserveLayoutEdit(config, group, display, contentBounds, !captureIntent && source == WidgetPlacementSource.Drag);
-
         // 5. Capsule display fields are derived from the surface (spec 4.4).
         if (config.CompactPlacement is { } placement)
         {
