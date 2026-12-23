@@ -25,6 +25,8 @@ public sealed partial class WidgetManager
     internal DeskBoxWidgetManagerDiagnostic CreateDiagnosticsSnapshot()
     {
         IReadOnlyList<IDesktopWidgetWindow> windows = GetLoadedDesktopWindows();
+        DisplayLayoutTrace.Begin("export", _settingsService.Settings);
+        DisplayLayoutTrace.Windows("exported", windows, 0);
         TrayToggleQueueSnapshot queue = _trayToggleRequestQueue.GetSnapshot();
         int loadedGroupedFileCount = _contentWidgets.Values
             .DistinctBy(window => window.WindowHandle)

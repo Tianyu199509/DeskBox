@@ -35,7 +35,10 @@ public sealed partial class WidgetManager
         Windows.Graphics.RectInt32 contentBounds,
         Windows.Graphics.RectInt32 hostBounds,
         WidgetPlacementSource source,
-        bool captureIntent = true)
+        bool captureIntent = true,
+        int? snapEdges = null,
+        bool plannedSize = false,
+        bool resizedHeight = false)
     {
         ArgumentNullException.ThrowIfNull(config);
 
@@ -65,7 +68,7 @@ public sealed partial class WidgetManager
         // placements skip this — the window already captured the capsule.
         if (captureIntent)
         {
-            bool isPureMove = source is
+            bool isPureMove = !plannedSize && source is
                 WidgetPlacementSource.Drag or
                 WidgetPlacementSource.CoordinatedMove or
                 WidgetPlacementSource.MenuMove or
@@ -95,6 +98,9 @@ public sealed partial class WidgetManager
         string? previousHome = config.ScreenBindingMode == WidgetScreenBindingMode.Pinned
             ? config.BoundScreenId
             : null;
+        var displayUndo = config.OnlyOnBoundScreen && source == WidgetPlacementSource.Drag &&
+            !string.Equals(previousHome, display.StableId, StringComparison.OrdinalIgnoreCase)
+                ? CaptureDisplayUndo(config.Id) : null;
         ApplyHomeUpdate(config, display, screens);
 
         // Compact/capsule-source commits skipped the anchor capture above, so
@@ -124,7 +130,9 @@ public sealed partial class WidgetManager
 
         // 4. The active profile entry becomes authoritative (after the home
         // update so the captured entry reflects the final intent).
-        MarkSurfaceEntryAuthoritative(config, authoredAtUtc: config.LastUserPlacementUtc);
+        MarkSurfaceEntryAuthoritative(config, authoredAtUtc: config.LastUserPlacementUtc, snapEdges: snapEdges,
+            resizedHeight: source == WidgetPlacementSource.Resize && resizedHeight);
+        DisplayLayoutTrace.Write($"stage=userPlacement widget={DisplayLayoutTrace.Id(config.Id)} source={source} captureExpanded={captureIntent} contentPx={DisplayLayoutTrace.Rect(contentBounds)} hostPx={DisplayLayoutTrace.Rect(hostBounds)} snapEdges={snapEdges} resizedHeight={resizedHeight}");
 
         // 5. Capsule display fields are derived from the surface (spec 4.4).
         if (config.CompactPlacement is { } placement)
@@ -143,6 +151,7 @@ public sealed partial class WidgetManager
             App.Log(
                 $"[ScreenHome] surface={config.Id} from={previousHome ?? "-"} " +
                 $"to={config.BoundScreenId ?? "-"} source={source}");
+            if (displayUndo is not null) OfferDisplayUndo(displayUndo);
             // Only a real home change alters what the settings preview and
             // widget rows display; anchor-only commits raise nothing.
             NotifyScreenHomeChangedAction?.Invoke();
@@ -226,7 +235,9 @@ public sealed partial class WidgetManager
         WidgetConfig config,
         string? stableIdOverride = null,
         string? deviceNameOverride = null,
-        DateTimeOffset? authoredAtUtc = null)
+        DateTimeOffset? authoredAtUtc = null,
+        int? snapEdges = null,
+        bool? resizedHeight = null)
     {
         // Deep review R15 (F2 audit): the capture + promote below mutates
         // the topology dictionary and entry fields on the shared graph —
@@ -247,7 +258,7 @@ public sealed partial class WidgetManager
             // (no-op when the topology key is transiently mismatched), then
             // promote it. Capture never promotes on its own (spec 4.2), so the
             // promotion has to happen here.
-            if (!_topologyLayoutService.CaptureCurrentSurface(settings, config))
+            if (!_topologyLayoutService.CaptureCurrentSurface(settings, config, snapEdges, resizedHeight))
             {
                 // The live display set already changed. Promoting the old
                 // entry here would apply the new placement to the wrong set.

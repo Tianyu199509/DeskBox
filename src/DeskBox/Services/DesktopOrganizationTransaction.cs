@@ -615,6 +615,11 @@ public sealed partial class DesktopOrganizationTransaction
             {
                 config.X = bounds?.X ?? 100;
                 config.Y = bounds?.Y ?? 100;
+                if (bounds is { } planned)
+                {
+                    config.Width = planned.Width;
+                    config.Height = planned.Height;
+                }
             }
 
             settings.Widgets.Add(config);

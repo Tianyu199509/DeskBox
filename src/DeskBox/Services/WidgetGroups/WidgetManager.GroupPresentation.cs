@@ -78,6 +78,10 @@ public sealed partial class WidgetManager
                     settings.WidgetLayout.WidgetGroupWheelSwitchEnabled,
                 group.HoverSwitchEnabled ??
                     settings.WidgetLayout.WidgetGroupHoverSwitchEnabled,
-                members);
+                members)
+            {
+                StackOptions = group.StackOptions.Resolve(settings.WidgetLayout.WidgetGroupStackOptions),
+                FileScrollBarEnabled = settings.FileWidget.ShowFileWidgetScrollBar
+            };
     }
 }

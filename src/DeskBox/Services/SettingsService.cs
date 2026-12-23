@@ -415,6 +415,7 @@ public const int DefaultSearchMaxResults = 100;
                 [nameof(AppSettings.WidgetNewPlacementTarget)] = DefaultPreferencePreservationReason.UserChoice,
                 [nameof(AppSettings.WidgetDisplayDisconnectBehavior)] = DefaultPreferencePreservationReason.UserChoice,
                 [nameof(AppSettings.WidgetDisplayScalingMode)] = DefaultPreferencePreservationReason.UserChoice,
+                [nameof(AppSettings.AdaptiveDisplayLayout)] = DefaultPreferencePreservationReason.UserChoice,
                 [nameof(AppSettings.WidgetCapsuleBarOrder)] = DefaultPreferencePreservationReason.UserData,
                 [nameof(AppSettings.WidgetCapsuleFreePlacements)] = DefaultPreferencePreservationReason.UserData,
                 [nameof(AppSettings.DeletedWidgetIds)] = DefaultPreferencePreservationReason.UserData,
@@ -609,6 +610,7 @@ public const int DefaultSearchMaxResults = 100;
             WidgetGroupNavigationStyles.Tabs;
         settings.WidgetGroupDefaultTitleDisplayMode =
             WidgetGroupTitleDisplayModes.IconAndText;
+        settings.WidgetLayout.WidgetGroupStackOptions = default;
         settings.WidgetGroupWheelSwitchEnabled = true;
         settings.WidgetGroupHoverSwitchEnabled = false;
         // Reset through the slice so the facade-access ratchet stays untouched.
@@ -1001,6 +1003,8 @@ settings.FocusClickedWidgetOnRaise = false;
                     LastLoadRecoveryState == SettingsLoadRecoveryState.DefaultsAfterFailure;
                 if (LastLoadRecoveryState == SettingsLoadRecoveryState.DefaultsForMissingFile)
                 {
+                    _settings.WidgetLayout.AdaptiveDisplayLayout = true;
+                    changed = true;
                     if (_settings.HasResolvedInitialFileWidgetSetup)
                     {
                         _settings.HasResolvedInitialFileWidgetSetup = false;

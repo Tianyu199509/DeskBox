@@ -16,6 +16,13 @@ namespace DeskBox.Features.GroupNavigation;
     nameof(HasExistingGroups),
     nameof(HoverSwitchEnabled),
     nameof(IsDefaultHoverSwitchApplicable),
+    nameof(IsDotStack),
+    nameof(HasTitle),
+    nameof(StackOutside),
+    nameof(StackSide),
+    nameof(StackSideOptions),
+    nameof(StackAutoHide),
+    nameof(StackSmartWheel),
     nameof(ShowExistingGroupsEmpty),
     nameof(WheelSwitchEnabled)
 ], [])]

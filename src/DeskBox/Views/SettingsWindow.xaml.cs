@@ -330,6 +330,7 @@ public sealed partial class SettingsWindow : Window
         // process has a whole topology-archive system for its widgets;
         // this window only needs the cheap clamp.
         App.Current.DisplayTopologyChanged += SettingsWindow_DisplayTopologyChanged;
+        _appActions.ScreenHomeChanged += RefreshDisplaysEntrySummary;
         WindowsCompatibilityService.HighContrastChanged += SettingsWindow_HighContrastChanged;
         MaterialCapabilityAdvisor.SystemEffectsChanged += OnSystemMaterialEffectsChanged;
         MaterialCapabilityAdvisor.StartWatchingSystemEffects();
@@ -675,6 +676,7 @@ public sealed partial class SettingsWindow : Window
         _appWindow.Changed -= SettingsWindow_AppWindowChanged;
         _appWindow.Closing -= SettingsWindow_AppWindowClosing;
         App.Current.DisplayTopologyChanged -= SettingsWindow_DisplayTopologyChanged;
+        _appActions.ScreenHomeChanged -= RefreshDisplaysEntrySummary;
         Closed -= SettingsWindow_Closed;
         SizeChanged -= SettingsWindow_SizeChanged;
         SaveFailedInfoBar.Closed -= SaveFailedInfoBar_Closed;

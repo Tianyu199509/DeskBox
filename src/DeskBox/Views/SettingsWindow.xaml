@@ -458,6 +458,48 @@
 
                                         <toolkit:SettingsCard
                                             HorizontalContentAlignment="Right"
+                                            Visibility="{Binding IsDotStack, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                                            svc:Localized.DescriptionKey="Settings.WidgetGroupStack.Outside.Description"
+                                            svc:Localized.HeaderKey="Settings.WidgetGroupStack.Outside.Title">
+                                            <ToggleSwitch svc:Localized.AutomationNameKey="Settings.WidgetGroupStack.Outside.Title"
+                                                MinWidth="0" OffContent="" OnContent=""
+                                                IsOn="{Binding StackOutside, Mode=TwoWay}" />
+                                        </toolkit:SettingsCard>
+
+                                        <toolkit:SettingsCard
+                                            HorizontalContentAlignment="Right"
+                                            Visibility="{Binding IsDotStack, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                                            svc:Localized.HeaderKey="Settings.WidgetGroupStack.Side.Title">
+                                            <ComboBox svc:Localized.AutomationNameKey="Settings.WidgetGroupStack.Side.Title"
+                                                MinWidth="{StaticResource SettingsControlMinWidth}"
+                                                MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                                ItemsSource="{Binding StackSideOptions}"
+                                                controls:SettingsComboBox.Value="{Binding StackSide, Mode=TwoWay}" />
+                                        </toolkit:SettingsCard>
+
+                                        <toolkit:SettingsCard
+                                            HorizontalContentAlignment="Right"
+                                            Visibility="{Binding IsDotStack, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                                            svc:Localized.DescriptionKey="Settings.WidgetGroupStack.AutoHide.Description"
+                                            svc:Localized.HeaderKey="Settings.WidgetGroupStack.AutoHide.Title">
+                                            <ToggleSwitch svc:Localized.AutomationNameKey="Settings.WidgetGroupStack.AutoHide.Title"
+                                                MinWidth="0" OffContent="" OnContent=""
+                                                IsOn="{Binding StackAutoHide, Mode=TwoWay}" />
+                                        </toolkit:SettingsCard>
+
+                                        <toolkit:SettingsCard
+                                            HorizontalContentAlignment="Right"
+                                            Visibility="{Binding IsDotStack, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                                            svc:Localized.DescriptionKey="Settings.WidgetGroupStack.SmartWheel.Description"
+                                            svc:Localized.HeaderKey="Settings.WidgetGroupStack.SmartWheel.Title">
+                                            <ToggleSwitch svc:Localized.AutomationNameKey="Settings.WidgetGroupStack.SmartWheel.Title"
+                                                MinWidth="0" OffContent="" OnContent=""
+                                                IsOn="{Binding StackSmartWheel, Mode=TwoWay}" />
+                                        </toolkit:SettingsCard>
+
+                                        <toolkit:SettingsCard
+                                            HorizontalContentAlignment="Right"
+                                            IsEnabled="{Binding HasTitle}"
                                             svc:Localized.DescriptionKey="Settings.WidgetGroupTitle.Description"
                                             svc:Localized.HeaderKey="Settings.WidgetGroupTitle.Title">
                                             <ComboBox svc:Localized.AutomationNameKey="Settings.WidgetGroupTitle.Title"
@@ -3584,6 +3626,18 @@
                                             <TextBlock svc:Localized.Key="Settings.Diagnostics.Export" />
                                         </StackPanel>
                                     </Button>
+                                </toolkit:SettingsCard>
+
+                                <toolkit:SettingsCard
+                                    HorizontalContentAlignment="Right"
+                                    svc:Localized.DescriptionKey="Settings.Displays.Recalibrate.Description"
+                                    svc:Localized.HeaderKey="Settings.Displays.Recalibrate">
+                                    <Button
+                                        x:Name="RecalibrateLayoutButton"
+                                        Style="{StaticResource ActionButtonStyle}"
+                                        Click="RecalibrateLayoutButton_Click"
+                                        svc:Localized.AutomationNameKey="Settings.Displays.Recalibrate"
+                                        svc:Localized.Key="Settings.Displays.Recalibrate" />
                                 </toolkit:SettingsCard>
 
                                 <toolkit:SettingsCard

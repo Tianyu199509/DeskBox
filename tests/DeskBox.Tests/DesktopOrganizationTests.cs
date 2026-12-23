@@ -401,7 +401,7 @@ public sealed class DesktopOrganizationTests : IDisposable
     }
 
     [Fact]
-    public void PlacementPlanner_UsesBestEffortPositionWhenDesktopIsFull()
+    public void PlacementPlanner_RejectsOverlappingBatchWhenDesktopIsFull()
     {
         var plan = new DesktopOrganizationPlan
         {
@@ -422,12 +422,8 @@ public sealed class DesktopOrganizationTests : IDisposable
             300,
             400);
 
-        Assert.True(succeeded);
-        DesktopOrganizationRect bounds = plan.Targets[0].PlannedBounds!.Value;
-        Assert.Equal(684, bounds.X);
-        Assert.Equal(16, bounds.Y);
-        Assert.True(bounds.Right <= 1000 - DesktopOrganizationPlacementPlanner.DefaultEdgeMargin);
-        Assert.True(bounds.Bottom <= 900 - DesktopOrganizationPlacementPlanner.DefaultEdgeMargin);
+        Assert.False(succeeded);
+        Assert.Null(plan.Targets[0].PlannedBounds);
     }
 
     [Fact]

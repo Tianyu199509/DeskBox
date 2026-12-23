@@ -54,7 +54,8 @@ public sealed class GroupNavigationSettingsCoordinator : IGroupNavigationSetting
                 layout.WidgetGroupDefaultTitleDisplayMode,
                 layout.WidgetGroupWheelSwitchEnabled,
                 layout.WidgetGroupHoverSwitchEnabled,
-                layout.WidgetGroupSwitchAnimationStyle));
+                layout.WidgetGroupSwitchAnimationStyle,
+                StackOptions: layout.WidgetGroupStackOptions));
         }
     }
 
@@ -66,7 +67,22 @@ public sealed class GroupNavigationSettingsCoordinator : IGroupNavigationSetting
             layout.WidgetGroupDefaultTitleDisplayMode,
             layout.WidgetGroupWheelSwitchEnabled,
             layout.WidgetGroupHoverSwitchEnabled,
-            layout.WidgetGroupSwitchAnimationStyle);
+            layout.WidgetGroupSwitchAnimationStyle,
+            layout.WidgetGroupStackOptions);
+    }
+
+    public bool SetStackOptions(WidgetStackOptions value)
+    {
+        ThrowIfStopped();
+        WidgetLayoutSettingsSlice layout = _settings.Settings.WidgetLayout;
+        if (layout.WidgetGroupStackOptions == value)
+        {
+            return false;
+        }
+
+        layout.WidgetGroupStackOptions = value;
+        PersistDefaults();
+        return true;
     }
 
     public bool SetDefaultNavigationStyle(string? value)

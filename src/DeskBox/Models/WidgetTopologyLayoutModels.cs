@@ -18,7 +18,26 @@ public sealed class WidgetTopologyLayoutProfile
     public List<WidgetTopologyMonitorProfile> Monitors { get; set; } = [];
 
     public Dictionary<string, WidgetSurfaceLayoutProfile> Surfaces { get; set; } = [];
+
+    // Additive v2 data. Legacy per-surface references remain readable by previous builds.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<DisplayArrangement>? Arrangements { get; set; }
+
+    // Relative heights are shared across modes on one display. Positions and
+    // gaps continue to belong to their existing mode-specific records.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<ColumnHeightReference>? ColumnHeights { get; set; }
 }
+
+public sealed record ColumnHeightReference(string Screen, ColumnHeightMember[] Members);
+public sealed record ColumnHeightMember(string Id, double Height, bool Capsule);
+
+/// <summary>A single authored frame. Coordinates are local work-area DIPs.</summary>
+public sealed record DisplayArrangement(string Screen, string Mode, double Width, double Height,
+    double Spacing, Dictionary<string, ArrangedSurface> Members);
+
+public sealed record ArrangedSurface(double X, double Y, double Width, double Height,
+    bool Capsule, int SnapEdges);
 
 /// <summary>Monitor geometry and scale captured with a topology profile.</summary>
 public sealed class WidgetTopologyMonitorProfile
@@ -134,6 +153,11 @@ public sealed class WidgetSurfaceLayoutProfile
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, WidgetSurfaceLayoutReference>? FrameReferences { get; set; }
+
+    // Per surface, per topology. Null allows recovery from earlier versions.
+    // Zero means the gesture was tracked but no vertical resize has been made.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? ManualHeightDips { get; set; }
 }
 
 /// <summary>Placement in DIP against the effective work area (frame) it was authored on.</summary>
@@ -166,5 +190,33 @@ public sealed class WidgetSurfaceLayoutReference
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? AuthoredAtUtc { get; set; }
 
-    internal WidgetSurfaceLayoutReference Clone() => (WidgetSurfaceLayoutReference)MemberwiseClone();
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CompactOnly { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? CompactWidthDips { get; set; }
+
+    // Optional v1 metadata. The topology and the original frame format remain
+    // readable by previous releases. No monitor serials in the mode signature.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DisplayMode { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? InitialSnapSpacing { get; set; }
+
+    // Left/right/top/bottom are bits 0..3. Null means provenance unknown.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? SnappedEdges { get; set; }
+
+    // Resetting one exact display mode must not delete a legacy DIP tuning
+    // shared with another resolution. This list is bounded like FrameReferences.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? AutomaticModes { get; set; }
+
+    internal WidgetSurfaceLayoutReference Clone()
+    {
+        var copy = (WidgetSurfaceLayoutReference)MemberwiseClone();
+        if (AutomaticModes is not null) copy.AutomaticModes = [.. AutomaticModes];
+        return copy;
+    }
 }

@@ -770,6 +770,17 @@ public sealed class RemoteSettingsWidgetActions : ISettingsWidgetActions
             : 0;
     }
 
+    public async Task<DisplayRuleState> DisplayRuleAsync(DisplayRuleChange change)
+    {
+        (bool ok, string? payload, string? error) = await _client.RequestAsync(
+            SettingsIpcMethods.WidgetDisplayRule,
+            SettingsIpcPayload.Encode(change, SettingsIpcJsonContext.Default.DisplayRuleChange));
+        if (!ok || SettingsIpcPayload.Decode(payload, SettingsIpcJsonContext.Default.DisplayRuleState) is not { } result)
+            throw new InvalidOperationException(error ?? "Display rule unavailable");
+        if (!string.IsNullOrEmpty(result.Layout)) _ = _settingsService.ApplyExternalLayout(result.Layout);
+        return result;
+    }
+
     public async Task ApplyScreenBindingAsync(
         string widgetId,
         WidgetScreenBindingMode mode,

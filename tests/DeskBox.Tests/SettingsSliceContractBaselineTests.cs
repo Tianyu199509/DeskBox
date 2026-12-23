@@ -202,6 +202,7 @@ public sealed class SettingsSliceContractBaselineTests
         Assert.True(s.HideShortcutExtensionWhenShowingFileExtensions);
         Assert.Empty(s.Widgets);
         Assert.Equal("FixedSize", s.WidgetDisplayScalingMode);
+        Assert.False(s.AdaptiveDisplayLayout);
         Assert.Empty(s.WidgetGroups);
         Assert.Empty(s.WidgetTopologyLayouts);
         Assert.Null(s.ActiveWidgetTopologyKey);
@@ -542,12 +543,14 @@ public sealed class SettingsSliceContractBaselineTests
         "widgetNewPlacementTarget",
         "widgetDisplayDisconnectBehavior",
         "widgetDisplayScalingMode",
+        "adaptiveDisplayLayout",
         "widgetGroups",
         "widgetTopologyLayouts",
         "activeWidgetTopologyKey",
         "widgetGroupsEnabled",
         "widgetGroupDefaultNavigationStyle",
         "widgetGroupDefaultTitleDisplayMode",
+        "widgetGroupStackOptions",
         "widgetGroupWheelSwitchEnabled",
         "widgetGroupHoverSwitchEnabled",
         "widgetGroupSwitchAnimationStyle",

@@ -30,7 +30,9 @@ public sealed record ShellMenuStateDocument(
     [property: JsonPropertyName("mruWidgetId")] string? MruWidgetId,
     [property: JsonPropertyName("widgets")] ShellMenuWidgetEntry[] Widgets,
     [property: JsonPropertyName("strings")] ShellMenuStrings Strings,
-    [property: JsonPropertyName("suppressFileOperations")] bool SuppressFileOperations = false);
+    [property: JsonPropertyName("suppressFileOperations")] bool SuppressFileOperations = false,
+    [property: JsonPropertyName("hiddenDisplayWidgets"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? HiddenDisplayWidgets = null);
 
 public sealed record ShellContextMenuCommandEnvelope(
     [property: JsonPropertyName("schemaVersion")] int SchemaVersion,

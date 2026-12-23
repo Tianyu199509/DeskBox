@@ -581,9 +581,8 @@ public sealed partial class WidgetManager
         return settings.Widgets
             .Where(config =>
                 config.IsVisible &&
-                !config.IsDisabled &&
+                LayoutParticipation.Available(settings, config, _widgetRegistry) &&
                 WidgetGroupSettings.IsActiveMember(settings, config.Id) &&
-                _widgetRegistry.IsAvailableForSession(config, settings) &&
                 WidgetCollapseBehaviorNames.Resolve(
                     config,
                     settings.WidgetCollapseBehavior) !=
@@ -730,9 +729,15 @@ public sealed partial class WidgetManager
                     direction,
                     physicalSpacing);
 
+            // The bar occupies one resting region. Preserve member order and
+            // offsets when it needs to clear another widget after a mode change.
+            var displacement = settings.WidgetLayout.AdaptiveDisplayLayout
+                ? BarDisplacement(settings, first.WorkArea, arranged, dpiScale) : default;
             foreach (ResolvedCapsuleCandidate member in members)
             {
                 RectInt32 target = arranged[member.Config.Id];
+                target.X += displacement.X;
+                target.Y += displacement.Y;
                 _lastCapsuleBarBounds[member.Config.Id] = target;
                 if (!BoundsEqual(member.Bounds, target))
                 {
@@ -753,6 +758,28 @@ public sealed partial class WidgetManager
         }
 
         return changed;
+    }
+
+    private static PointInt32 BarDisplacement(AppSettings settings, RectInt32 area,
+        IReadOnlyDictionary<string, RectInt32> arranged, double dpiScale)
+    {
+        if (arranged.Count == 0) return default;
+        var bounds = GetUnion(arranged.Values);
+        if (bounds.Width > area.Width || bounds.Height > area.Height) return default;
+        var desired = new RectInt32(bounds.X - area.X, bounds.Y - area.Y, bounds.Width, bounds.Height);
+        var previews = WidgetPlacementPreviewResolver.ResolveSurfaces(settings, WidgetScreenCatalog.Capture(),
+            static _ => string.Empty, static _ => string.Empty);
+        var occupied = new List<RectInt32>();
+        foreach (var surface in previews)
+        {
+            if (surface.IsCompact || surface.PreviewBounds is not { } r ||
+                surface.ActualScreen is not { } screen || !screen.WorkArea.Equals(area)) continue;
+            occupied.Add(new RectInt32(r.X - area.X, r.Y - area.Y, r.Width, r.Height));
+        }
+        int gap = (int)Math.Round(SettingsService.NormalizeWidgetSnapSpacing(settings.WidgetShell.WidgetSnapSpacing) * dpiScale);
+        if (!Display.AdaptiveDisplayPlan.TrySlot(desired, occupied, area.Width, area.Height, gap, out var slot))
+            return default;
+        return new PointInt32(slot.X - desired.X, slot.Y - desired.Y);
     }
 
     private bool RestoreFreeCapsulePlacements(AppSettings settings)

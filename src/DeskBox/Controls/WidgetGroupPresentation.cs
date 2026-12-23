@@ -23,7 +23,12 @@ public sealed record WidgetGroupPresentation(
     string TitleDisplayMode,
     bool WheelSwitchEnabled,
     bool HoverSwitchEnabled,
-    IReadOnlyList<WidgetGroupMemberPresentation> Members);
+    IReadOnlyList<WidgetGroupMemberPresentation> Members)
+{
+    public WidgetStackOptions StackOptions { get; init; }
+    public bool FileScrollBarEnabled { get; init; }
+    public bool IsDotStack => NavigationStyle == WidgetGroupNavigationStyles.DotStack;
+}
 
 public enum WidgetGroupSwitchOrigin
 {

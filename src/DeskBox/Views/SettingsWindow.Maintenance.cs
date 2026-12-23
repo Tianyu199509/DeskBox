@@ -21,6 +21,26 @@ public sealed partial class SettingsWindow
         await ViewModel.ResyncRuntimeStateAsync();
     }
 
+    private async void RecalibrateLayoutButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button || !button.IsEnabled) return;
+        button.IsEnabled = false;
+        string message;
+        try
+        {
+            int count = await _widgetActions.RecalibrateDisplayLayoutAsync();
+            message = _localizationService.Format("Settings.Displays.Recalibrate.Done", count);
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[Displays] Recalibration failed: {ex.Message}");
+            message = _localizationService.T("Settings.Displays.Recalibrate.Failed");
+        }
+        finally { button.IsEnabled = true; }
+        if (!_isClosed && SettingsRoot.XamlRoot is not null)
+            await ShowInfoDialogAsync(_localizationService.T("Settings.Displays.Recalibrate"), message);
+    }
+
     private async void ExportDiagnosticsButton_Click(object sender, RoutedEventArgs e)
     {
         if (SettingsRoot.XamlRoot is null)

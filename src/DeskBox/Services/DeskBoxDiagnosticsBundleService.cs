@@ -520,6 +520,12 @@ public sealed partial class DeskBoxDiagnosticsBundleService
                     sanitizedLog,
                     cancellationToken);
 
+                // Extract from the already bounded, sanitized tail only. A settings
+                // host exporting on behalf of the UI reads the same main log.
+                string layoutLog = SelectLayoutTrace(sanitizedLog);
+                if (layoutLog.Length != 0)
+                    await WriteTextEntryAsync(archive, "display-layout.log", layoutLog, cancellationToken);
+
                 await WriteOptionalCompanionArtifactsAsync(
                     archive,
                     logFilePath,
@@ -977,6 +983,21 @@ public sealed partial class DeskBoxDiagnosticsBundleService
         }
 
         return scrubbed;
+    }
+
+    internal static string SelectLayoutTrace(string sanitizedLog)
+    {
+        if (!sanitizedLog.Contains(DisplayLayoutTrace.Tag, StringComparison.Ordinal)) return string.Empty;
+        using var reader = new StringReader(sanitizedLog);
+        var rows = new System.Text.StringBuilder();
+        while (reader.ReadLine() is { } line)
+        {
+            int timestamp = line.IndexOf("] ", StringComparison.Ordinal);
+            if (timestamp is > 0 and < 40 && line[0] == '[' &&
+                line.AsSpan(timestamp + 2).StartsWith("[LayoutTrace] v=1 session=", StringComparison.Ordinal))
+                rows.AppendLine(line);
+        }
+        return rows.ToString();
     }
 
     internal static string SanitizeLog(string value)

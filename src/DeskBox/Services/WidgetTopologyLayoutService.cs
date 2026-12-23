@@ -22,13 +22,18 @@ internal sealed partial class WidgetTopologyLayoutService
     {
         ArgumentNullException.ThrowIfNull(settings);
         WidgetDisplayTopologySnapshot topology = CaptureCurrentTopology();
-        return Activate(settings, topology);
+        DisplayLayoutTrace.Monitors(topology);
+        bool changed = Activate(settings, topology);
+        DisplayLayoutTrace.Write($"stage=activate changed={changed} selectedTopology={DisplayLayoutTrace.Id(settings.WidgetLayout.ActiveWidgetTopologyKey)}");
+        return changed;
     }
 
     public bool RecalibrateCurrentTopology(AppSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
         WidgetDisplayTopologySnapshot topology = CaptureCurrentTopology();
+        DisplayLayoutTrace.Begin("recalibrate", settings);
+        DisplayLayoutTrace.Monitors(topology);
         return Recalibrate(settings, topology);
     }
 
@@ -40,6 +45,7 @@ internal sealed partial class WidgetTopologyLayoutService
             return false;
         }
 
+        ScreenPresence.Observe(settings, topology.Monitors.Select(m => m.StableId));
         if (!string.Equals(settings.WidgetLayout.ActiveWidgetTopologyKey, topology.Key, StringComparison.Ordinal) ||
             !settings.WidgetLayout.WidgetTopologyLayouts.TryGetValue(topology.Key, out WidgetTopologyLayoutProfile? targetProfile))
         {
@@ -69,16 +75,21 @@ internal sealed partial class WidgetTopologyLayoutService
         return true;
     }
 
-    public bool CaptureCurrentSurface(AppSettings settings, WidgetConfig member) =>
-        CaptureSurface(settings, member, CaptureCurrentTopology());
+    public bool CaptureCurrentSurface(AppSettings settings, WidgetConfig member, int? snapEdges = null,
+        bool? resizedHeight = null) =>
+        CaptureSurface(settings, member, CaptureCurrentTopology(), snapEdges, resizedHeight);
 
     internal bool CaptureSurface(
         AppSettings settings,
         WidgetConfig member,
-        WidgetDisplayTopologySnapshot topology)
+        WidgetDisplayTopologySnapshot topology,
+        int? snapEdges = null,
+        bool? resizedHeight = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(member);
+        DisplayLayoutTrace.Begin("capture", settings);
+        DisplayLayoutTrace.Monitors(topology);
 
         if (!topology.CanPersist ||
             !string.Equals(settings.ActiveWidgetTopologyKey, topology.Key, StringComparison.Ordinal) ||
@@ -87,6 +98,7 @@ internal sealed partial class WidgetTopologyLayoutService
             // A native DPI/display message can arrive before the coalesced
             // topology transaction. Never write current HWND geometry into the
             // profile that belongs to the previous topology.
+            DisplayLayoutTrace.Write($"stage=captureSkipped widget={DisplayLayoutTrace.Id(member.Id)}");
             return false;
         }
 
@@ -101,6 +113,9 @@ internal sealed partial class WidgetTopologyLayoutService
         PromoteProvisionalProfile(topology.Key);
         Dictionary<DisplayPlanKey, ElasticDisplayPlan> plans = BuildDisplayPlans(settings, profile, monitors);
         WidgetGroupConfig? group = WidgetGroupSettings.FindByMember(settings, member.Id);
+        string traceId = group is null ? member.Id : ResolveGroupSurfaceId(group);
+        if (profile.Surfaces.TryGetValue(traceId, out var prior))
+            TraceEntry("priorEdit", traceId, member, group, prior, monitors, false);
         if (group is not null)
         {
             string surfaceId = ResolveGroupSurfaceId(group);
@@ -111,7 +126,8 @@ internal sealed partial class WidgetTopologyLayoutService
                 plans,
                 IsFixedContentSurface(settings, member, group),
                 IsSizeLockedSurface(member, group),
-                userAuthored: true);
+                userAuthored: true, adaptive: settings.WidgetLayout.AdaptiveDisplayLayout,
+                snapEdges: snapEdges, spacing: settings.WidgetShell.WidgetSnapSpacing);
         }
         else
         {
@@ -122,9 +138,25 @@ internal sealed partial class WidgetTopologyLayoutService
                 plans,
                 IsFixedContentSurface(settings, member, null),
                 IsSizeLockedSurface(member, null),
-                userAuthored: true);
+                userAuthored: true, adaptive: settings.WidgetLayout.AdaptiveDisplayLayout,
+                snapEdges: snapEdges, spacing: settings.WidgetShell.WidgetSnapSpacing);
         }
 
+        if (profile.Surfaces.TryGetValue(traceId, out var committed))
+        {
+            if (resizedHeight.HasValue)
+            {
+                bool sameScreen = prior is not null && string.Equals(prior.PositionMonitorStableId,
+                    committed.PositionMonitorStableId, StringComparison.OrdinalIgnoreCase);
+                committed.ManualHeightDips = resizedHeight.Value ? committed.Height :
+                    sameScreen ? ManualHeight(profile, traceId, prior!) : 0;
+            }
+            TraceEntry("captured", traceId, member, group, committed, monitors, false);
+        }
+        if (committed is not null && settings.WidgetLayout.AdaptiveDisplayLayout &&
+            HaveSameProjectionMetadata(profile.Monitors, monitors) &&
+            ResolveRealizationMonitor(committed, profile.Monitors) is { } display)
+            CaptureArrangement(settings, profile, display, traceId, snapEdges, resizedHeight == true);
         return true;
     }
 
@@ -135,11 +167,29 @@ internal sealed partial class WidgetTopologyLayoutService
         IReadOnlyDictionary<DisplayPlanKey, ElasticDisplayPlan> plans,
         bool fixedContent,
         bool sizeLocked,
-        bool userAuthored = false)
+        bool userAuthored = false,
+        bool adaptive = false,
+        int? snapEdges = null,
+        double spacing = SettingsService.DefaultWidgetSnapSpacing)
     {
         captured = PreserveAuthority(existing, captured);
         captured.FrameReferences = WidgetFrameReferences.Clone(existing?.FrameReferences);
-        if (existing?.Reference is { } reference && ProjectionMatches(existing, captured))
+        if (existing is not null && string.Equals(existing.PositionMonitorStableId,
+            captured.PositionMonitorStableId, StringComparison.OrdinalIgnoreCase))
+            captured.ManualHeightDips = existing.ManualHeightDips;
+        // An exact-mode edit must still be editable after the user turns
+        // automatic coordination off. Never shadow it with a legacy DIP key.
+        if ((adaptive || existing?.Reference?.DisplayMode is not null || existing?.FrameReferences?.Keys.Any(
+                key => key.StartsWith("v1/", StringComparison.Ordinal)) == true) && userAuthored &&
+            ResolveRealizationMonitor(captured, monitors) is { } destination &&
+            captured.Reference is { } edited)
+        {
+            CaptureAdaptiveEdit(existing, captured, edited, destination, snapEdges, spacing);
+            return captured;
+        }
+
+        if (existing?.Reference is { } reference && (ProjectionMatches(existing, captured) ||
+            (!userAuthored && (adaptive || reference.DisplayMode is not null))))
         {
             captured.Reference = reference.Clone();
             return captured;
@@ -292,6 +342,8 @@ internal sealed partial class WidgetTopologyLayoutService
     /// </summary>
     internal string ResolveSurfaceIdForGroup(WidgetGroupConfig group) => ResolveGroupSurfaceId(group);
 
+    private bool _activated;
+
     internal bool Activate(AppSettings settings, WidgetDisplayTopologySnapshot topology)
     {
         settings.WidgetTopologyLayouts ??= [];
@@ -322,6 +374,8 @@ internal sealed partial class WidgetTopologyLayoutService
             CaptureAllSurfaces(settings, sourceProfile);
         }
 
+        // Snapshot the outgoing display set before excluding newly absent hosts.
+        ScreenPresence.Observe(settings, topology.Monitors.Select(m => m.StableId));
         if (!settings.WidgetTopologyLayouts.TryGetValue(topology.Key, out WidgetTopologyLayoutProfile? targetProfile))
         {
             WidgetTopologyLayoutProfile? compatibleProfile = FindCompatibleProfile(
@@ -384,7 +438,13 @@ internal sealed partial class WidgetTopologyLayoutService
         }
 
         bool topologyKeyChanged = !string.Equals(previousKey, topology.Key, StringComparison.Ordinal);
-        if (topologyKeyChanged || targetMonitorProjectionChanged)
+        bool firstRestore = !_activated && settings.WidgetLayout.AdaptiveDisplayLayout && !initialCapture &&
+            (targetProfile.Arrangements is { Count: > 0 } ||
+             targetProfile.Surfaces.Values.Any(s => s.FrameReferences?.Values.Any(r =>
+                 r?.CompactPositionAnchor is not null) == true));
+        _activated = true;
+        changed |= firstRestore;
+        if (topologyKeyChanged || targetMonitorProjectionChanged || firstRestore)
         {
             if (!initialCapture ||
                 sourceProfile is not null ||
@@ -1180,6 +1240,10 @@ internal sealed partial class WidgetTopologyLayoutService
             : BuildDisplayPlans(settings, profile);
         foreach ((string surfaceId, WidgetConfig config, WidgetGroupConfig? group) in EnumerateSurfaces(settings))
         {
+            // Keep parked records untouched. RemoveStaleSurfaces intentionally
+            // enumerates all configs, even when there is no runtime surface.
+            if (!initialAuthoritative && profile.Surfaces.ContainsKey(surfaceId) &&
+                !LayoutParticipation.Occupies(settings, config)) continue;
             bool hasAnyPriorProfileEntry = settings.WidgetLayout.WidgetTopologyLayouts.Values
                 .Any(existingProfile => existingProfile.Surfaces.ContainsKey(surfaceId));
             WidgetSurfaceLayoutProfile captured = group is null
@@ -1199,7 +1263,8 @@ internal sealed partial class WidgetTopologyLayoutService
                     profile.Monitors,
                     plans,
                     IsFixedContentSurface(settings, config, group),
-                    IsSizeLockedSurface(config, group));
+                    IsSizeLockedSurface(config, group),
+                    adaptive: settings.WidgetLayout.AdaptiveDisplayLayout);
                 if (!hasAnyPriorProfileEntry &&
                     IsCapturedOnIntendedMonitor(config, group, captured, profile))
                 {
@@ -1212,6 +1277,13 @@ internal sealed partial class WidgetTopologyLayoutService
                 }
             }
 
+            if (settings.WidgetLayout.AdaptiveDisplayLayout && captured.Reference is { } original &&
+                ResolveRealizationMonitor(captured, profile.Monitors) is { } home &&
+                WidgetFrameReferences.IsSameFrame(original, EffectiveWorkArea(home).Width, EffectiveWorkArea(home).Height))
+            {
+                original.DisplayMode ??= AdaptiveMode(home);
+                original.InitialSnapSpacing ??= SettingsService.NormalizeWidgetSnapSpacing(settings.WidgetShell.WidgetSnapSpacing);
+            }
             profile.Surfaces[surfaceId] = captured;
         }
 
@@ -1258,20 +1330,17 @@ internal sealed partial class WidgetTopologyLayoutService
         double frameHeight) =>
         new(monitor, (long)Math.Round(frameWidth), (long)Math.Round(frameHeight));
 
-    private static void ApplyProfile(
+    private void ApplyProfile(
         AppSettings settings,
         WidgetTopologyLayoutProfile profile,
-        WidgetTopologyLayoutProfile? sourceProfile = null)
+        WidgetTopologyLayoutProfile? sourceProfile = null,
+        WidgetTopologyMonitorProfile? selectedMonitor = null)
     {
         List<(string SurfaceId, WidgetConfig Config, WidgetGroupConfig? Group)> surfaces = [];
         foreach (WidgetGroupConfig group in settings.WidgetGroups)
         {
-            WidgetConfig? representative = settings.Widgets.FirstOrDefault(widget =>
-                group.MemberIds.Contains(widget.Id, StringComparer.Ordinal));
-            surfaces.Add((
-                ResolveGroupSurfaceId(group),
-                representative ?? new WidgetConfig { Id = group.MemberIds.FirstOrDefault() ?? group.SurfaceId },
-                group));
+            if (LayoutParticipation.Member(settings, group) is { } representative)
+                surfaces.Add((ResolveGroupSurfaceId(group), representative, group));
         }
 
         HashSet<string> groupedMemberIds = settings.WidgetGroups
@@ -1280,6 +1349,20 @@ internal sealed partial class WidgetTopologyLayoutService
         surfaces.AddRange(settings.Widgets
             .Where(widget => !groupedMemberIds.Contains(widget.Id))
             .Select(widget => (widget.Id, widget, (WidgetGroupConfig?)null)));
+
+        surfaces.RemoveAll(item =>
+        {
+            if (LayoutParticipation.Occupies(settings, item.Config)) return false;
+            var reason = LayoutParticipation.Excluded(settings, item.Config) ?? "pending-placement";
+            DisplayLayoutTrace.Write($"stage=excluded unit={DisplayLayoutTrace.Id(item.SurfaceId)} kind={item.Config.WidgetKind} reason={reason}");
+            return true;
+        });
+        DisplayLayoutTrace.Write($"stage=participation configs={settings.WidgetLayout.Widgets.Count} active={surfaces.Count} groups={settings.WidgetLayout.WidgetGroups.Count}");
+        if (selectedMonitor is not null)
+        {
+            surfaces.RemoveAll(item => !profile.Surfaces.TryGetValue(item.SurfaceId, out var entry) ||
+                ResolveRealizationMonitor(entry, profile.Monitors) != selectedMonitor);
+        }
 
         // Activation re-resolves each surface's entry against its intent
         // (spec 5.3): an entry whose screen no longer matches the surface's
@@ -1309,13 +1392,20 @@ internal sealed partial class WidgetTopologyLayoutService
                 layout.IsAuthoritative != true &&
                 (IsBorrowedFallbackSurface(config, group, profile) ||
                  HasOfflineAuthoritativeOrigin(settings, surfaceId, profile));
+            TraceEntry("projection", surfaceId, config, group, layout, profile.Monitors, isBorrowedFallback);
             realized.Add((surfaceId, config, group, layout, isBorrowedFallback));
         }
 
-        AvoidBorrowedFallbackCollisions(realized, profile.Monitors);
+        LayoutNoticeKey = null;
+        CrowdedVisitors.Clear();
+        if (settings.WidgetLayout.AdaptiveDisplayLayout)
+            CoordinateDisplayLayouts(settings, realized, profile);
+        else
+            AvoidBorrowedFallbackCollisions(realized, profile.Monitors);
 
-        foreach ((string surfaceId, WidgetConfig config, WidgetGroupConfig? group, WidgetSurfaceLayoutProfile layout, _) in realized)
+        foreach ((string surfaceId, WidgetConfig config, WidgetGroupConfig? group, WidgetSurfaceLayoutProfile layout, bool borrowed) in realized)
         {
+            TraceEntry("planned", surfaceId, config, group, layout, profile.Monitors, borrowed);
             profile.Surfaces[surfaceId] = layout;
             if (group is null)
             {
@@ -1581,7 +1671,23 @@ internal sealed partial class WidgetTopologyLayoutService
                 : IsFixedContentSurface(settings, config, group)
                     ? WidgetElasticLayout.FixedContentMaxGrowScale
                     : double.PositiveInfinity;
-            list.Add((reference, !config.IsDisabled, maxGrowScale));
+            bool occupies = LayoutParticipation.Occupies(settings, config);
+            if (occupies && settings.WidgetLayout.AdaptiveDisplayLayout &&
+                LayoutParticipation.Compact(settings.WidgetShell, config, group))
+            {
+                if (IsInCapsuleBar(settings.WidgetShell))
+                {
+                    // The existing bar arranger owns the members as a unit.
+                    occupies = false;
+                }
+                else
+                {
+                    var compact = CompactReference(settings.WidgetShell, config, entry, reference);
+                    reference = compact;
+                    maxGrowScale = 1;
+                }
+            }
+            list.Add((reference, occupies, maxGrowScale));
         }
 
         // Keyed by (monitor instance, reference frame WxH): native surfaces whose
@@ -1669,6 +1775,8 @@ internal sealed partial class WidgetTopologyLayoutService
                 maxGrow,
                 plan.AdaptiveMinimumHeight,
                 sizeLocked);
+            if (reference.CompactWidthDips is { } recordedWidth)
+                realized.CompactWidth = recordedWidth > 0 ? recordedWidth : null;
             if (realized.CompactPlacement is { } compact &&
                 reference.CompactPositionAnchor is { } compactAnchor &&
                 reference.CompactPositionMarginX is { } compactMarginX &&
@@ -1680,6 +1788,15 @@ internal sealed partial class WidgetTopologyLayoutService
             }
         }
 
+        if (ResolveRealizationMonitor(entry, monitors) is { } live &&
+            FrameTuningFor(entry, live) is { CompactOnly: true } edit &&
+            realized.CompactPlacement is { } capsule)
+        {
+            capsule.PositionAnchor = edit.CompactPositionAnchor;
+            capsule.PositionMarginX = edit.CompactPositionMarginX ?? capsule.PositionMarginX;
+            capsule.PositionMarginY = edit.CompactPositionMarginY ?? capsule.PositionMarginY;
+            if (edit.CompactWidthDips is { } tunedWidth) realized.CompactWidth = tunedWidth > 0 ? tunedWidth : null;
+        }
         RealizeEntryPhysicalCache(realized, monitors);
         return realized;
     }
@@ -1816,17 +1933,32 @@ internal sealed partial class WidgetTopologyLayoutService
     private static WidgetSurfaceLayoutReference? UsableReference(
         WidgetSurfaceLayoutProfile entry,
         WidgetTopologyMonitorProfile monitor) =>
-        FrameTuningFor(entry, monitor) ?? UsableAuthoredReference(entry, monitor);
+        FrameTuningFor(entry, monitor) is { CompactOnly: false } frame
+            ? frame : UsableAuthoredReference(entry, monitor);
 
     private static WidgetSurfaceLayoutReference? FrameTuningFor(
         WidgetSurfaceLayoutProfile entry,
         WidgetTopologyMonitorProfile monitor)
     {
         (double frameWidth, double frameHeight) = EffectiveWorkArea(monitor);
-        return WidgetFrameReferences.Resolve(entry, frameWidth, frameHeight) is { } tuned &&
-            IsCornerAnchor(tuned.PositionAnchor)
-                ? tuned
-                : null;
+        if (entry.FrameReferences is not { Count: > 0 } map) return null;
+        string mode = AdaptiveMode(monitor);
+        if (map.TryGetValue(mode, out var exact) && WidgetFrameReferences.IsUsable(exact) &&
+            WidgetFrameReferences.IsSameFrame(exact, frameWidth, frameHeight) &&
+            IsCornerAnchor(exact.PositionAnchor)) return exact;
+        if (entry.Reference?.AutomaticModes?.Contains(mode, StringComparer.Ordinal) == true) return null;
+        if (WidgetFrameReferences.Resolve(entry, frameWidth, frameHeight) is { } tuned &&
+            IsCornerAnchor(tuned.PositionAnchor)) return tuned;
+        if (entry.Reference?.DisplayMode == mode || entry.Reference is { DisplayMode: null } original &&
+            WidgetFrameReferences.IsSameFrame(original, frameWidth, frameHeight)) return null;
+        // Taskbar insets can change independently of resolution. Reuse the
+        // best matching edit as a projection source, never create a new edit.
+        string prefix = mode[..(mode.IndexOf('/', 3) + 1)];
+        return map.Where(pair => pair.Key.StartsWith(prefix, StringComparison.Ordinal) &&
+                WidgetFrameReferences.IsUsable(pair.Value) && IsCornerAnchor(pair.Value.PositionAnchor))
+            .OrderByDescending(pair => pair.Value.AuthoredAtUtc)
+            .ThenBy(pair => pair.Key, StringComparer.Ordinal)
+            .Select(pair => pair.Value).FirstOrDefault();
     }
 
     private static WidgetSurfaceLayoutReference? UsableAuthoredReference(
@@ -1919,7 +2051,7 @@ internal sealed partial class WidgetTopologyLayoutService
         }
 
         List<WidgetConfig> members = settings.WidgetLayout.Widgets
-            .Where(widget => !widget.IsDisabled && group.MemberIds.Contains(widget.Id, StringComparer.Ordinal))
+            .Where(widget => group.MemberIds.Contains(widget.Id, StringComparer.Ordinal) && LayoutParticipation.Available(settings, widget))
             .ToList();
         return members.Count > 0 && members.All(member => IsFixedContentKind(member.WidgetKind));
     }
@@ -2120,9 +2252,10 @@ internal sealed partial class WidgetTopologyLayoutService
                 groupedMemberIds.Add(memberId);
             }
 
-            WidgetConfig? active = settings.Widgets.FirstOrDefault(widget =>
-                string.Equals(widget.Id, group.ActiveMemberId, StringComparison.Ordinal)) ??
-                settings.Widgets.FirstOrDefault(widget => group.MemberIds.Contains(widget.Id, StringComparer.Ordinal));
+            // A disabled group is still a persistent surface. Prefer an eligible
+            // representative for projection but retain its original data either way.
+            WidgetConfig? active = LayoutParticipation.Member(settings, group) ??
+                settings.WidgetLayout.Widgets.FirstOrDefault(widget => group.MemberIds.Contains(widget.Id, StringComparer.Ordinal));
             if (active is not null)
             {
                 yield return (ResolveGroupSurfaceId(group), active, group);
@@ -2213,12 +2346,12 @@ internal sealed partial class WidgetTopologyLayoutService
         }
 
         double scale = NormalizeScale(monitor.DpiScale);
-        int width = Math.Max(1, (int)Math.Round(Math.Max(WidgetElasticLayout.AbsoluteMinWidgetSizeDips, entry.Width) * scale));
-        int height = Math.Max(1, (int)Math.Round(Math.Max(WidgetElasticLayout.AbsoluteMinWidgetSizeDips, entry.Height) * scale));
+        int width = WidgetPositioningService.ToPhysicalPixels(Math.Max(WidgetElasticLayout.AbsoluteMinWidgetSizeDips, entry.Width), scale);
+        int height = WidgetPositioningService.ToPhysicalPixels(Math.Max(WidgetElasticLayout.AbsoluteMinWidgetSizeDips, entry.Height), scale);
         bool anchorRight = entry.PositionAnchor is WidgetPositionAnchors.RightTop or WidgetPositionAnchors.RightBottom;
         bool anchorBottom = entry.PositionAnchor is WidgetPositionAnchors.LeftBottom or WidgetPositionAnchors.RightBottom;
-        int marginX = Math.Max(0, (int)Math.Round(Math.Max(0, entry.PositionMarginX) * scale));
-        int marginY = Math.Max(0, (int)Math.Round(Math.Max(0, entry.PositionMarginY) * scale));
+        int marginX = WidgetPositioningService.ToPhysicalMargin(entry.PositionMarginX, scale);
+        int marginY = WidgetPositioningService.ToPhysicalMargin(entry.PositionMarginY, scale);
         entry.X = anchorRight
             ? monitor.WorkAreaX + monitor.WorkAreaWidth - width - marginX
             : monitor.WorkAreaX + marginX;
@@ -2603,7 +2736,7 @@ internal sealed partial class WidgetTopologyLayoutService
         return changed;
     }
 
-    private static bool RemoveStaleSurfaces(AppSettings settings)
+    private bool RemoveStaleSurfaces(AppSettings settings)
     {
         HashSet<string> validSurfaceIds = EnumerateSurfaces(settings)
             .Select(surface => surface.SurfaceId)
@@ -2611,6 +2744,16 @@ internal sealed partial class WidgetTopologyLayoutService
         bool changed = false;
         foreach (WidgetTopologyLayoutProfile profile in settings.WidgetTopologyLayouts.Values)
         {
+            if (profile.ColumnHeights is { } columns)
+                changed |= columns.RemoveAll(column => !ColumnHeightPlanner.Usable(column) ||
+                    column.Members.Any(m => !validSurfaceIds.Contains(m.Id))) > 0;
+            if (profile.Arrangements is { } frames)
+            {
+                changed |= frames.RemoveAll(frame => frame?.Members is not { Count: > 0 }) > 0;
+                foreach (var frame in frames)
+                    foreach (var id in frame.Members.Keys.Where(id => !validSurfaceIds.Contains(id)).ToArray())
+                        changed |= frame.Members.Remove(id);
+            }
             foreach (string staleId in profile.Surfaces.Keys
                          .Where(surfaceId => !validSurfaceIds.Contains(surfaceId))
                          .ToList())
@@ -2682,10 +2825,11 @@ internal sealed partial class WidgetTopologyLayoutService
             CompactPlacement = CloneCompactPlacement(source.CompactPlacement),
             CompactWidth = source.CompactWidth,
             Reference = source.Reference?.Clone(),
+            ManualHeightDips = source.ManualHeightDips,
             FrameReferences = WidgetFrameReferences.Clone(source.FrameReferences)
         };
 
-    private static WidgetCompactPlacement? CloneCompactPlacement(WidgetCompactPlacement? source) =>
+    internal static WidgetCompactPlacement? CloneCompactPlacement(WidgetCompactPlacement? source) =>
         source is null
             ? null
             : new WidgetCompactPlacement

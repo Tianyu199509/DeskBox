@@ -615,19 +615,45 @@ public sealed partial class SettingsWindow
     private void AppearanceSection_SliderDragCompleted(object? sender, EventArgs e) =>
         CommitAppearanceSliderDrag();
 
-    private void RefreshDisplaysEntrySummary()
-    {
-        if (DisplaysEntryCard is not { } card)
-        {
-            return;
-        }
+    private int _displaySummaryGeneration;
 
-        IReadOnlyList<WidgetScreenInfo> screens = WidgetScreenCatalog.Capture();
-        WidgetScreenInfo? primary = screens.FirstOrDefault(s => s.IsPrimary) ?? screens.FirstOrDefault();
-        card.Description = Views.SettingsSections.DisplaySettingsSection.BuildEntrySummary(
-            _localizationService,
-            screens.Count,
-            primary?.DisplayName);
+    private async void RefreshDisplaysEntrySummary()
+    {
+        if (_isClosed || DisplaysEntryCard is not { } card) return;
+        int version = ++_displaySummaryGeneration;
+        try
+        {
+            var screens = WidgetScreenCatalog.Capture();
+            var primary = screens.FirstOrDefault(s => s.IsPrimary) ?? screens.FirstOrDefault();
+            var layout = _settingsService.Settings.WidgetLayout;
+            bool Offline(string? home) => WidgetScreenCatalog.TryFindScreen(screens, home) is null;
+            bool hasOffline = layout.WidgetNewPlacementTarget == SettingsService.WidgetNewPlacementSpecificDisplay &&
+                Offline(layout.WidgetDefaultBoundScreenId) || ScreenPresence.ManagedHosts(_settingsService.Settings)
+                .Any(w => w.ScreenBindingMode == WidgetScreenBindingMode.Pinned && Offline(w.BoundScreenId));
+            bool single = screens.Count == 1 && !hasOffline && layout.AdaptiveDisplayLayout;
+            card.IsClickEnabled = !single;
+            card.IsActionIconVisible = !single;
+            card.Description = single ? _localizationService.T("Settings.Displays.Adaptive.Description") :
+                !layout.AdaptiveDisplayLayout ? _localizationService.T("DisplayScope.Legacy") :
+                Views.SettingsSections.DisplaySettingsSection.BuildEntrySummary(_localizationService,screens.Count,primary?.DisplayName);
+            card.Content = single ? new HyperlinkButton
+            {
+                Content = _localizationService.T("Settings.Displays.OpenSystem"),
+                NavigateUri = new Uri("ms-settings:display")
+            } : null;
+            if (!_widgetActions.IsHostAvailable) return;
+            var state = await _widgetActions.DisplayRuleAsync(new(DisplayRuleAction.Query));
+            if (_isClosed || version != _displaySummaryGeneration) return;
+            if (state.Hidden.Length > 0 || state.Temporary.Length > 0 || hasOffline)
+            {
+                card.IsClickEnabled = card.IsActionIconVisible = true;
+                card.Content = null;
+                card.Description = state.Hidden.Length > 0
+                    ? _localizationService.Format("DisplayScope.Hidden",state.Hidden.Length)
+                    : _localizationService.T("DisplayScope.Offline");
+            }
+        }
+        catch (Exception ex) { global::DeskBox.App.Log($"[Displays] Summary failed: {ex.Message}"); }
     }
 
     private void UndoMode_Click(object sender, RoutedEventArgs e) =>

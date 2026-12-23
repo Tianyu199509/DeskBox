@@ -36,12 +36,18 @@ public sealed class DesktopOrganizationPlacementPlanner
         int width = Math.Max(1, (int)Math.Round(widgetWidth));
         var preferred = new RectInt32(workArea.X + workArea.Width - margin - width,
             workArea.Y + margin, width, Math.Max(1, (int)Math.Round(widgetHeight)));
-        foreach (var target in plan.Targets.Where(t => t.CreatesWidget))
+        var targets = plan.Targets.Where(t => t.CreatesWidget).ToArray();
+        var scene = new Display.WorkspaceLayout(workArea, occupied, (int)Math.Round(gap), titleHeight);
+        if (!scene.TryCreate(targets.Length, preferred, out var batch))
         {
-            var bounds = WidgetPlacementPlanner.Place(workArea, preferred, occupied,
-                (int)Math.Round(gap), titleHeight);
-            target.PlannedBounds = new DesktopOrganizationRect(bounds.X, bounds.Y, bounds.Width, bounds.Height);
-            occupied.Add(new(bounds));
+            foreach (var target in targets) target.PlannedBounds = null;
+            return false;
+        }
+        for (int i = 0; i < targets.Length; i++)
+        {
+            var bounds = batch[i];
+            targets[i].PlannedBounds = new DesktopOrganizationRect(bounds.X, bounds.Y, bounds.Width, bounds.Height);
+            DisplayLayoutTrace.Write($"stage=organize index={i} count={targets.Length} unit={DisplayLayoutTrace.Id(targets[i].TargetWidgetId)} boundsPx={DisplayLayoutTrace.Rect(bounds)}");
         }
         return true;
     }

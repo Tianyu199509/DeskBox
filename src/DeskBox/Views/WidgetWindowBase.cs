@@ -308,13 +308,13 @@ public abstract partial class WidgetWindowBase : Window
     /// Group surfaces use this to reserve a same-HWND navigation region.
     /// </summary>
     protected virtual RectInt32 ExpandContentBoundsToHost(RectInt32 contentBounds) =>
-        contentBounds;
+        _stackHost.Expand(contentBounds);
 
     /// <summary>
     /// Converts physical host bounds back to persisted content-card bounds.
     /// </summary>
     protected virtual RectInt32 CollapseHostBoundsToContent(RectInt32 hostBounds) =>
-        hostBounds;
+        _stackHost.Card(hostBounds);
 
     /// <summary>
     /// Reports whether the window's expanded content has completed its initial

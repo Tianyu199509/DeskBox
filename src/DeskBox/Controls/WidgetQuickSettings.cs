@@ -66,7 +66,7 @@ internal sealed class WidgetQuickSettings
     }
 
     internal ComboBox AddChoice<T>(string label, (T Value, string Text)[] options,
-        Func<T> current, Func<T, Task> apply, Func<bool>? enabled = null)
+        Func<T> current, Func<T, Task> apply, Func<bool>? enabled = null, Func<bool>? visible = null)
     {
         var choice = new WidgetQuickChoice<T>(options, current, apply);
         var field = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, MinWidth = 0 };
@@ -107,6 +107,7 @@ internal sealed class WidgetQuickSettings
         void Sync()
         {
             int index = choice.SelectedIndex;
+            row.Visibility = visible?.Invoke() == false ? Visibility.Collapsed : Visibility.Visible;
             if (field.SelectedIndex != index) field.SelectedIndex = index;
             field.IsEnabled = enabled?.Invoke() ?? true;
             ToolTipService.SetToolTip(field, index >= 0 ? options[index].Text : null);

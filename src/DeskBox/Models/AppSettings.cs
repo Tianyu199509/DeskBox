@@ -734,6 +734,12 @@ public sealed class AppSettings
         set => WidgetLayout.WidgetDisplayScalingMode = value;
     }
 
+    public bool AdaptiveDisplayLayout
+    {
+        get => WidgetLayout.AdaptiveDisplayLayout;
+        set => WidgetLayout.AdaptiveDisplayLayout = value;
+    }
+
     /// <inheritdoc cref="WidgetLayoutSettingsSlice.WidgetGroups"/>
     public List<WidgetGroupConfig> WidgetGroups { get => WidgetLayout.WidgetGroups; set => WidgetLayout.WidgetGroups = value; }
 
@@ -751,6 +757,8 @@ public sealed class AppSettings
 
     /// <inheritdoc cref="WidgetLayoutSettingsSlice.WidgetGroupDefaultTitleDisplayMode"/>
     public string WidgetGroupDefaultTitleDisplayMode { get => WidgetLayout.WidgetGroupDefaultTitleDisplayMode; set => WidgetLayout.WidgetGroupDefaultTitleDisplayMode = value; }
+
+    public WidgetStackOptions WidgetGroupStackOptions { get => WidgetLayout.WidgetGroupStackOptions; set => WidgetLayout.WidgetGroupStackOptions = value; }
 
     /// <inheritdoc cref="WidgetLayoutSettingsSlice.WidgetGroupWheelSwitchEnabled"/>
     public bool WidgetGroupWheelSwitchEnabled { get => WidgetLayout.WidgetGroupWheelSwitchEnabled; set => WidgetLayout.WidgetGroupWheelSwitchEnabled = value; }

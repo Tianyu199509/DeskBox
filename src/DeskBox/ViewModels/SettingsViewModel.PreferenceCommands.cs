@@ -83,7 +83,8 @@ public partial class SettingsViewModel
                 WheelSwitchEnabled: true,
                 HoverSwitchEnabled: false,
                 SwitchAnimationStyle: WidgetGroupSwitchAnimationStyles.Auto,
-                GroupsEnabled: true));
+                GroupsEnabled: true,
+                StackOptions: new WidgetStackOptions()));
             ApplySettingsSnapshot();
             IconHelper.ClearAllThumbnailCaches();
 

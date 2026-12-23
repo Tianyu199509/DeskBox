@@ -39,6 +39,7 @@ public enum WidgetGroupSwitchAnimationEffect
     Vertical,
     Horizontal,
     CrossFade,
+    StackPage,
     Suppress
 }
 
@@ -53,7 +54,8 @@ public static class WidgetGroupSwitchAnimationPolicy
 {
     public static WidgetGroupSwitchAnimationEffect ResolveEffect(
         string? settingValue,
-        string? navigationStyle)
+        string? navigationStyle,
+        WidgetKind? target = null)
     {
         return WidgetGroupSwitchAnimationStyles.Normalize(settingValue) switch
         {
@@ -65,18 +67,27 @@ public static class WidgetGroupSwitchAnimationPolicy
                 WidgetGroupSwitchAnimationEffect.CrossFade,
             WidgetGroupSwitchAnimationStyles.None =>
                 WidgetGroupSwitchAnimationEffect.Suppress,
-            _ => ResolveAutoEffect(navigationStyle)
+            _ => ResolveAutoEffect(navigationStyle, target)
         };
     }
 
     private static WidgetGroupSwitchAnimationEffect ResolveAutoEffect(
-        string? navigationStyle)
+        string? navigationStyle, WidgetKind? target)
     {
         string normalized = WidgetGroupNavigationStyles.Normalize(
             navigationStyle is null
                 ? WidgetGroupNavigationStyles.Stack
                 : navigationStyle,
             allowFollowDefault: false);
+        if (normalized == WidgetGroupNavigationStyles.DotStack)
+        {
+            // Long lists already scroll vertically. Keep those changes distinct
+            // from scrolling by using the short slide/fade profile.
+            return target is WidgetKind.File or WidgetKind.Todo or WidgetKind.QuickCapture or WidgetKind.Clipboard
+                ? WidgetGroupSwitchAnimationEffect.Vertical
+                : WidgetGroupSwitchAnimationEffect.StackPage;
+        }
+
         return WidgetGroupNavigationStyles.UsesTabStrip(normalized)
             ? WidgetGroupSwitchAnimationEffect.Horizontal
             : WidgetGroupSwitchAnimationEffect.Vertical;

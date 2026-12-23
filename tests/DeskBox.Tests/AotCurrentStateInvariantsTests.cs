@@ -17,6 +17,7 @@ public sealed class AotCurrentStateInvariantsTests
         "toolkit:SettingsCard|DescriptionKey",
         "toolkit:SettingsExpander|HeaderKey",
         "toolkit:SettingsExpander|DescriptionKey",
+        "TextBlock|HeaderKey",
         "TextBox|HeaderKey",
         "InfoBar|HeaderKey",
         "InfoBar|DescriptionKey",
@@ -378,6 +379,7 @@ public sealed class AotCurrentStateInvariantsTests
         string source = Read("src/DeskBox/Services/Localized.cs");
 
         Assert.Contains("using CommunityToolkit.WinUI.Controls;", source, StringComparison.Ordinal);
+        Assert.Matches(@"case TextBlock textBlock:\s*textBlock\.Text = value;", source);
         Assert.DoesNotContain("SetObjectProperty", source, StringComparison.Ordinal);
         Assert.DoesNotContain("GetType().GetProperty", source, StringComparison.Ordinal);
 

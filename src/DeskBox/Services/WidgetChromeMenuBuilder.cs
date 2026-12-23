@@ -10,6 +10,11 @@ internal static class WidgetChromeMenuBuilder
         WidgetManager? manager, Action<WidgetChromeMode> applyMode)
     {
         bool grouped = manager?.IsWidgetGrouped(config.Id) == true;
+        if (grouped && manager!.GetWidgetGroupChromeMode(config.Id) == WidgetChromeMode.Hidden)
+        {
+            return;
+        }
+
         var options = SupportedModes(grouped, descriptor.CanHideChrome, descriptor.CanUseOverlayChrome)
             .Select(mode => (mode, localization.T(GetTextKey(mode)))).ToArray();
         panel.AddChoice(localization.T(grouped ? "Settings.WidgetGroups.GroupChrome.Title" : "QuickSettings.Chrome"),

@@ -68,13 +68,12 @@ public sealed class WidgetLayoutStoreTests : IDisposable
     // ── Three-domain ownership contract ────────────────────────────────
 
     [Fact]
-    public void SettingsWireKeys_AreExactlyTheElevenLayoutMembers()
+    public void SettingsWireKeys_AreExactlyTheDeviceLayoutMembers()
     {
         // The strip set IS the migration surface: a member added to the slice
         // without a conscious ownership decision fails here, and a facade key
         // renamed without updating the slice fails here too.
-        // widgetGroupSwitchAnimationStyle is the 15th member: the group
-        // member-switch transition style, a device-domain group default.
+        // Stack navigation settings belong to this device, just like the other group defaults.
         string[] expected =
         [
             "featureWidgetEnabledStates",
@@ -83,6 +82,7 @@ public sealed class WidgetLayoutStoreTests : IDisposable
             "widgetNewPlacementTarget",
             "widgetDisplayDisconnectBehavior",
             "widgetDisplayScalingMode",
+            "adaptiveDisplayLayout",
             "widgetGroups",
             "widgetTopologyLayouts",
             "activeWidgetTopologyKey",
@@ -92,6 +92,7 @@ public sealed class WidgetLayoutStoreTests : IDisposable
             "widgetGroupWheelSwitchEnabled",
             "widgetGroupHoverSwitchEnabled",
             "widgetGroupSwitchAnimationStyle",
+            "widgetGroupStackOptions",
             "deletedWidgetIds",
         ];
 
@@ -114,11 +115,12 @@ public sealed class WidgetLayoutStoreTests : IDisposable
     [Fact]
     public void SliceHasExactlyTheExpectedMembers()
     {
-        // A 16th member is a device-vs-user-data decision, not a casual add:
+        // Adaptive layout is device-local, like the per-screen scaling mode.
+        // Each additional member is a device-vs-user-data decision:
         // it lands in the file AND the settings strip set automatically, so
         // this pins the count.
         Assert.Equal(
-            16,
+            18,
             typeof(WidgetLayoutSettingsSlice).GetProperties(
                 System.Reflection.BindingFlags.Instance |
                 System.Reflection.BindingFlags.Public).Length);
@@ -513,6 +515,66 @@ public sealed class WidgetLayoutStoreTests : IDisposable
     }
 
     // ── 第 30 批 real-data drill ────────────────────────────────────────
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AdaptiveLayout_IsLocalAndNewInstallOnly_AndKeepsLegacyAndPhysicalTunings(bool fresh)
+    {
+        Directory.CreateDirectory(_tempRoot);
+        if (!fresh)
+        {
+            var old = JsonNode.Parse(JsonSerializer.Serialize(new AppSettings(),
+                SettingsJsonContext.Default.AppSettings))!.AsObject();
+            old.Remove("adaptiveDisplayLayout");
+            await File.WriteAllTextAsync(SettingsPath, old.ToJsonString());
+        }
+        var first = new SettingsService(_tempRoot);
+        await first.LoadAsync();
+        Assert.Equal(fresh, first.Settings.WidgetLayout.AdaptiveDisplayLayout);
+        var layout = first.Settings.WidgetLayout;
+        layout.AdaptiveDisplayLayout = true;
+        var widget = new WidgetConfig
+        {
+            Id = "test-file", WidgetKind = WidgetKind.File, Width = 450, Height = 300,
+            BoundsCoordinateVersion = WidgetConfig.CurrentBoundsCoordinateVersion,
+            PositionAnchor = WidgetPositionAnchors.LeftTop, PositionMarginX = 20, PositionMarginY = 40,
+            PositionMonitorStableId = "primary", PositionMonitorDeviceName = "TEST"
+        };
+        layout.Widgets.Add(widget);
+        var service = new WidgetTopologyLayoutService();
+        WidgetDisplayTopologySnapshot Frame(int w, int h, double dpi) =>
+            WidgetTopologyLayoutService.CreateSnapshotForTest(new WidgetTopologyMonitorProfile
+            {
+                StableId = "primary", DeviceName = "TEST", IsPrimary = true,
+                MonitorWidth = w, MonitorHeight = h, WorkAreaWidth = w, WorkAreaHeight = h, DpiScale = dpi
+            });
+        var original = Frame(1920,1080,1);
+        var high = Frame(3840,2160,2);
+        service.Activate(first.Settings, original);
+        var entry = layout.WidgetTopologyLayouts[original.Key].Surfaces[widget.Id];
+        entry.FrameReferences = new() { ["1440x860"] = new WidgetSurfaceLayoutReference
+        {
+            FrameWidth = 1440, FrameHeight = 860, PositionAnchor = WidgetPositionAnchors.LeftTop,
+            Width = 307, Height = 220
+        }};
+        service.Activate(first.Settings, high);
+        widget.Width = 375;
+        service.CaptureSurface(first.Settings, widget, high, 1);
+        await first.SaveAsync();
+        Assert.False((await ReadObjectAsync(SettingsPath)).ContainsKey("adaptiveDisplayLayout"));
+        Assert.True((await ReadObjectAsync(LayoutPath))["layout"]!["adaptiveDisplayLayout"]!.GetValue<bool>());
+        var second = new SettingsService(_tempRoot);
+        await second.LoadAsync();
+        Assert.True(second.Settings.WidgetLayout.AdaptiveDisplayLayout);
+        var stored = second.Settings.WidgetLayout.WidgetTopologyLayouts[original.Key].Surfaces[widget.Id];
+        Assert.Equal(450, stored.Reference!.Width);
+        Assert.Equal(307, stored.FrameReferences!["1440x860"].Width);
+        var exact = stored.FrameReferences[WidgetTopologyLayoutService.AdaptiveMode(high.Monitors[0])];
+        Assert.Equal(375, exact.Width);
+        Assert.Equal(1, exact.SnappedEdges);
+        Assert.Equal(5, exact.InitialSnapSpacing);
+    }
 
     [Fact]
     public async Task SettingsService_RealDataDrill_AdoptsGroupsMembersTopology_AndIsStableAcrossRestart()

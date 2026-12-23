@@ -1982,6 +1982,11 @@ public sealed class SettingsServiceTests : IDisposable
             return $"{defaultValue}-changed";
         }
 
+        if (type == typeof(WidgetStackOptions))
+        {
+            return new WidgetStackOptions(true, true, true);
+        }
+
         if (type == typeof(bool))
         {
             return !(bool)(defaultValue ?? false);

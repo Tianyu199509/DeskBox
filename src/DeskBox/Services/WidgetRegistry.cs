@@ -41,7 +41,7 @@ public sealed class WidgetRegistry
 
     public bool IsAvailableForSession(WidgetConfig widget, AppSettings settings)
     {
-        if (!CanCreateWindow(widget.WidgetKind))
+        if (!CanCreateWindow(widget.WidgetKind) || LayoutParticipation.Parked(widget))
         {
             return false;
         }

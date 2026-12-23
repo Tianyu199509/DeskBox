@@ -222,6 +222,8 @@ public sealed class DesktopOrganizationCoordinator
         CancellationToken cancellationToken = default,
         IntPtr ownerWindowHandle = default)
     {
+        // Preview may precede a monitor change. Fail before moving any file.
+        AssignNonOverlappingBounds(plan);
         string[] existingTargetIds = plan.Targets
             .Where(target => !target.CreatesWidget)
             .Select(target => target.TargetWidgetId)
@@ -371,7 +373,8 @@ public sealed class DesktopOrganizationCoordinator
         if (targetScreen is null)
         {
             Win32Helper.NativeRect native = default;
-            if (!Win32Helper.SystemParametersInfo(SpiGetWorkArea, 0, ref native, 0)) return;
+            if (!Win32Helper.SystemParametersInfo(SpiGetWorkArea, 0, ref native, 0))
+                throw new InvalidOperationException(_localizationService.T("DesktopOrganization.Error.NoLayoutSpace"));
             var area = new RectInt32(native.Left, native.Top, native.Right - native.Left, native.Bottom - native.Top);
             targetScreen = new WidgetScreenInfo(1, "", "", area, area, true, Math.Max(1, Win32Helper.GetDpiForSystem() / 96d));
             screens = [targetScreen];

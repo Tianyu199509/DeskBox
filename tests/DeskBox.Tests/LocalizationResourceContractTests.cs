@@ -246,6 +246,17 @@ public sealed partial class LocalizationResourceContractTests
         }
     }
 
+    [Theory]
+    [InlineData("DisplayLayout.NoRoom")]
+    [InlineData("DisplayLayout.LockReduced")]
+    public void DisplayWarningsAreAvailableInResidentProcess(string key)
+    {
+        Assert.False(LocalizationService.IsPureSettingsUiKey(key));
+        string value = LocalizationService.TranslateForCulture("zh-CN", key);
+        Assert.NotEqual(key, value);
+        Assert.Contains("格子", value);
+    }
+
     [Fact]
     public void ResidentHostKeyFilter_RetainsClipboardAndContentEditorDesktopKeys()
     {

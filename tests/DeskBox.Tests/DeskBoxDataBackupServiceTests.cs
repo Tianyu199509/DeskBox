@@ -212,6 +212,8 @@ public sealed class DeskBoxDataBackupServiceTests : IDisposable
         await File.WriteAllTextAsync(
             Path.Combine(dataDirectory, "weather-cache.json"),
             "{\"schemaVersion\":2}");
+        string learning = Directory.CreateDirectory(Path.Combine(dataDirectory, "local-cache")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(learning, "layout-learning-v1.json"), "{}");
         // Device-local sync protocol state must never travel with a backup.
         string syncOutbox = Directory.CreateDirectory(
             Path.Combine(dataDirectory, "sync", "outbox", "todo-data")).FullName;
@@ -245,6 +247,7 @@ public sealed class DeskBoxDataBackupServiceTests : IDisposable
         Assert.Null(archive.GetEntry("data/quick-capture/exports/temporary.txt"));
         Assert.Null(archive.GetEntry("data/cache/glance/images/wallpaper.jpg"));
         Assert.Null(archive.GetEntry("data/weather-cache.json"));
+        Assert.Null(archive.GetEntry("data/local-cache/layout-learning-v1.json"));
         Assert.Null(archive.GetEntry("data/sync/state.json"));
         Assert.Null(archive.GetEntry("data/sync/outbox/todo-data/op-1.json"));
         ZipArchiveEntry manifestEntry = Assert.IsType<ZipArchiveEntry>(archive.GetEntry("manifest.json"));

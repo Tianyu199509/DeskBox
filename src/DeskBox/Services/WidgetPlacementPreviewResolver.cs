@@ -34,13 +34,16 @@ public static class WidgetPlacementPreviewResolver
         AppSettings settings,
         IReadOnlyList<WidgetScreenInfo> screens,
         Func<int, string> formatGroupHeader,
-        Func<string, string> formatGroupMembers)
+        Func<string, string> formatGroupMembers, bool includeDisconnected = false)
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(screens);
         ArgumentNullException.ThrowIfNull(formatGroupHeader);
         ArgumentNullException.ThrowIfNull(formatGroupMembers);
 
+        bool Include(WidgetConfig w) => !w.NeedsInitialPlacement &&
+            LayoutParticipation.InactiveReason(settings,w) is null &&
+            (includeDisconnected || !ScreenPresence.Hidden(settings,w));
         WidgetLayoutSettingsSlice layout = settings.WidgetLayout;
         WidgetShellSettingsSlice shell = settings.WidgetShell;
         var groupedIds = new HashSet<string>(
@@ -50,10 +53,7 @@ public static class WidgetPlacementPreviewResolver
         var surfaces = new List<WidgetSurfacePreviewItem>();
         foreach (WidgetConfig widget in layout.Widgets)
         {
-            if (widget.IsDisabled ||
-                layout.DeletedWidgetIds.Contains(widget.Id) ||
-                groupedIds.Contains(widget.Id) ||
-                !WidgetRegistry.Default.IsAvailableForSession(widget, settings))
+            if (groupedIds.Contains(widget.Id) || !Include(widget))
             {
                 continue;
             }
@@ -114,9 +114,7 @@ public static class WidgetPlacementPreviewResolver
                     string.Equals(widget.Id, id, StringComparison.Ordinal)))
                 .Where(member =>
                     member is not null &&
-                    !member.IsDisabled &&
-                    !layout.DeletedWidgetIds.Contains(member.Id) &&
-                    WidgetRegistry.Default.IsAvailableForSession(member, settings))
+                    Include(member))
                 .Cast<WidgetConfig>()
                 .ToList();
             if (members.Count == 0)

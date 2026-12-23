@@ -32,11 +32,16 @@ public sealed class WidgetMoveAllUndoToken
         string? MonitorDeviceName,
         string? MonitorStableId,
         bool? MonitorWasPrimary,
-        double Width, double Height);
+        double Width, double Height, bool Only, WidgetCompactPlacement? Compact, double? CompactWidth,
+        bool Collapsed, bool Visible);
 
     internal List<SurfaceSnapshot> Surfaces { get; } = [];
     internal Dictionary<string, WidgetSurfaceLayoutProfile>? ActiveProfileEntries { get; set; }
     internal string? ActiveProfileKey { get; set; }
+    internal List<DisplayArrangement>? Frames { get; set; }
+    internal List<ColumnHeightReference>? Columns { get; set; }
+    internal string[] Temporary { get; set; } = [];
+    internal string? Signature { get; set; }
 
     /// <summary>
     /// Placement generation captured when the move-all ran (H3): undo refuses
@@ -69,48 +74,7 @@ public sealed partial class WidgetManager
             return (0, new WidgetMoveAllUndoToken());
         }
 
-        var token = new WidgetMoveAllUndoToken
-        {
-            PlacementVersion = _placementGeneration,
-        };
-        var settings = _settingsService.Settings;
-
-        // 1. Snapshot: surface fields + deep copy of active-profile entries.
-        string? activeKey = settings.ActiveWidgetTopologyKey;
-        token.ActiveProfileKey = activeKey;
-        if (!string.IsNullOrWhiteSpace(activeKey) &&
-            settings.WidgetTopologyLayouts.TryGetValue(activeKey, out var activeProfile))
-        {
-            token.ActiveProfileEntries = activeProfile.Surfaces.ToDictionary(
-                pair => pair.Key,
-                pair => CloneLayoutShallow(pair.Value),
-                StringComparer.Ordinal);
-        }
-
-        foreach ((string surfaceId, WidgetConfig config, WidgetGroupConfig? group) in EnumerateLayoutSurfaces(settings))
-        {
-            token.Surfaces.Add(new WidgetMoveAllUndoToken.SurfaceSnapshot(
-                surfaceId,
-                config.Id,
-                group?.ScreenBindingMode ?? config.ScreenBindingMode,
-                group?.BoundScreenId ?? config.BoundScreenId,
-                group?.BoundScreenLabel ?? config.BoundScreenLabel,
-                group?.DisconnectCollapsedForScreenId ?? config.DisconnectCollapsedForScreenId,
-                group?.LastUserPlacementUtc ?? config.LastUserPlacementUtc,
-                group?.LastUserPlacementTopologyKey ?? config.LastUserPlacementTopologyKey,
-                group?.X ?? config.X,
-                group?.Y ?? config.Y,
-                group?.PositionAnchor ?? config.PositionAnchor,
-                group?.PositionMarginX ?? config.PositionMarginX,
-                group?.PositionMarginY ?? config.PositionMarginY,
-                group?.PositionMonitorKey ?? config.PositionMonitorKey,
-                group?.PositionMonitorDeviceName ?? config.PositionMonitorDeviceName,
-                group?.PositionMonitorStableId ?? config.PositionMonitorStableId,
-                group?.PositionMonitorWasPrimary ?? config.PositionMonitorWasPrimary,
-                group?.Width ?? config.Width,
-                group?.Height ?? config.Height));
-        }
-
+        var token = CaptureDisplayUndo();
         // 2. Move every surface onto the display. Each binding is applied to
         // memory and live windows only; the batch persists once below.
         int moved = 0;
@@ -136,9 +100,70 @@ public sealed partial class WidgetManager
         // and N SettingsChanged notifications). The checked save reports
         // whether the batch actually reached disk; on failure the in-memory
         // bindings above are still applied and the undo token stays valid.
+        SuspendDisconnectedWindows();
         token.Persisted = await _settingsService.SaveCheckedAsync();
 
         return (moved, token);
+    }
+
+    private WidgetMoveAllUndoToken CaptureDisplayUndo(string? onlyId = null)
+    {
+        var token = new WidgetMoveAllUndoToken
+        {
+            PlacementVersion = _placementGeneration,
+            Signature = DisplayAreaWatcherService.CaptureCurrentSignature(),
+            Temporary = ScreenPresence.TemporaryIds(_settingsService.Settings),
+        };
+        var settings = _settingsService.Settings;
+
+        // 1. Snapshot: surface fields + deep copy of active-profile entries.
+        string? activeKey = settings.ActiveWidgetTopologyKey;
+        token.ActiveProfileKey = activeKey;
+        if (!string.IsNullOrWhiteSpace(activeKey) &&
+            settings.WidgetTopologyLayouts.TryGetValue(activeKey, out var activeProfile))
+        {
+            token.Frames = activeProfile.Arrangements?.Select(frame => frame with
+                { Members = new(frame.Members, StringComparer.Ordinal) }).ToList();
+            token.Columns = activeProfile.ColumnHeights?.Select(c => c with { Members = [.. c.Members] }).ToList();
+            token.ActiveProfileEntries = activeProfile.Surfaces.ToDictionary(
+                pair => pair.Key,
+                pair => CloneLayoutShallow(pair.Value),
+                StringComparer.Ordinal);
+        }
+
+        foreach (var config in ScreenPresence.ManagedHosts(settings))
+        {
+            WidgetGroupConfig? group = WidgetGroupSettings.FindByMember(settings,config.Id);
+            string surfaceId = group?.SurfaceId ?? config.Id;
+            if (onlyId is null && ScreenPresence.Hidden(settings,config)) continue;
+            if (onlyId is not null && config.Id != onlyId && group?.MemberIds.Contains(onlyId) != true) continue;
+            token.Surfaces.Add(new WidgetMoveAllUndoToken.SurfaceSnapshot(
+                surfaceId,
+                config.Id,
+                group?.ScreenBindingMode ?? config.ScreenBindingMode,
+                group?.BoundScreenId ?? config.BoundScreenId,
+                group?.BoundScreenLabel ?? config.BoundScreenLabel,
+                group?.DisconnectCollapsedForScreenId ?? config.DisconnectCollapsedForScreenId,
+                group?.LastUserPlacementUtc ?? config.LastUserPlacementUtc,
+                group?.LastUserPlacementTopologyKey ?? config.LastUserPlacementTopologyKey,
+                group?.X ?? config.X,
+                group?.Y ?? config.Y,
+                group?.PositionAnchor ?? config.PositionAnchor,
+                group?.PositionMarginX ?? config.PositionMarginX,
+                group?.PositionMarginY ?? config.PositionMarginY,
+                group?.PositionMonitorKey ?? config.PositionMonitorKey,
+                group?.PositionMonitorDeviceName ?? config.PositionMonitorDeviceName,
+                group?.PositionMonitorStableId ?? config.PositionMonitorStableId,
+                group?.PositionMonitorWasPrimary ?? config.PositionMonitorWasPrimary,
+                group?.Width ?? config.Width,
+                group?.Height ?? config.Height,
+                group?.OnlyOnBoundScreen ?? config.OnlyOnBoundScreen,
+                WidgetTopologyLayoutService.CloneCompactPlacement(group is null ? config.CompactPlacement : group.CompactPlacement),
+                group is null ? config.CompactWidth : group.CompactWidth,
+                group?.IsCollapsed ?? config.IsCollapsed, group?.IsVisible ?? config.IsVisible));
+        }
+
+        return token;
     }
 
     /// <summary>
@@ -150,7 +175,9 @@ public sealed partial class WidgetManager
     public async Task<bool> UndoMoveAllWidgetSurfacesAsync(WidgetMoveAllUndoToken token)
     {
         ArgumentNullException.ThrowIfNull(token);
-        if (token.PlacementVersion != _placementGeneration)
+        if (token.PlacementVersion != _placementGeneration ||
+            token.ActiveProfileKey != _settingsService.Settings.WidgetLayout.ActiveWidgetTopologyKey ||
+            token.Signature != DisplayAreaWatcherService.CaptureCurrentSignature())
         {
             return false;
         }
@@ -168,6 +195,10 @@ public sealed partial class WidgetManager
             WidgetGroupConfig? group = WidgetGroupSettings.FindByMember(settings, config.Id);
             if (group is not null)
             {
+                group.OnlyOnBoundScreen = snapshot.Only;
+                group.CompactPlacement = WidgetTopologyLayoutService.CloneCompactPlacement(snapshot.Compact);
+                group.CompactWidth = snapshot.CompactWidth;
+                group.IsCollapsed = snapshot.Collapsed;
                 group.ScreenBindingMode = snapshot.Mode;
                 group.BoundScreenId = snapshot.BoundScreenId;
                 group.BoundScreenLabel = snapshot.BoundScreenLabel;
@@ -187,6 +218,10 @@ public sealed partial class WidgetManager
                 group.Height = snapshot.Height;
             }
 
+            config.OnlyOnBoundScreen = snapshot.Only;
+            config.CompactPlacement = WidgetTopologyLayoutService.CloneCompactPlacement(snapshot.Compact);
+            config.CompactWidth = snapshot.CompactWidth;
+            config.IsCollapsed = snapshot.Collapsed;
             config.ScreenBindingMode = snapshot.Mode;
             config.BoundScreenId = snapshot.BoundScreenId;
             config.BoundScreenLabel = snapshot.BoundScreenLabel;
@@ -204,6 +239,7 @@ public sealed partial class WidgetManager
             config.PositionMonitorWasPrimary = snapshot.MonitorWasPrimary;
             config.Width = snapshot.Width;
             config.Height = snapshot.Height;
+            if (group is not null) ApplyGroupLayoutToMembers(group);
             _settingsService.UpdateWidget(config, notifySubscribers: false);
         }
 
@@ -211,6 +247,10 @@ public sealed partial class WidgetManager
         if (token.ActiveProfileKey is not null &&
             settings.WidgetTopologyLayouts.TryGetValue(token.ActiveProfileKey, out var profile))
         {
+            profile.Arrangements = token.Frames;
+            profile.ColumnHeights = token.Columns;
+            foreach (var saved in token.Surfaces)
+                if (token.ActiveProfileEntries?.ContainsKey(saved.SurfaceId) != true) profile.Surfaces.Remove(saved.SurfaceId);
             foreach ((string surfaceId, WidgetSurfaceLayoutProfile entry) in
                      token.ActiveProfileEntries ?? [])
             {
@@ -218,8 +258,12 @@ public sealed partial class WidgetManager
             }
         }
 
+        _placementGeneration++;
+        ScreenPresence.Observe(settings,WidgetScreenCatalog.Capture().Select(screen=>screen.StableId),token.Temporary);
+        SuspendDisconnectedWindows(false);
         await _settingsService.SaveAsync();
         RepositionAllLoadedWindows();
+        await FinishDisplayPresenceAsync("undo");
         NotifyScreenHomeChangedAction?.Invoke();
         return true;
     }
@@ -243,6 +287,7 @@ public sealed partial class WidgetManager
         });
 
         RepositionAllLoadedWindows();
+        ReportAdaptiveLayoutLimit();
         await Task.Yield();
         ApplyDisconnectCollapsePolicy(
             DeskBox.Platform.Win32Helper.GetMonitorWorkAreaInfos()
@@ -296,13 +341,9 @@ public sealed partial class WidgetManager
     /// </summary>
     public void ApplyDisconnectCollapsePolicy(IReadOnlyCollection<string> currentDisplayIds)
     {
-        if (!string.Equals(
-                SettingsService.NormalizeWidgetDisplayDisconnectBehavior(
-                    _settingsService.Settings.WidgetDisplayDisconnectBehavior),
-                SettingsService.WidgetDisplayDisconnectCollapseToCapsule))
-        {
-            return;
-        }
+        bool legacyCollapse = SettingsService.NormalizeWidgetDisplayDisconnectBehavior(
+            _settingsService.Settings.WidgetDisplayDisconnectBehavior) ==
+            SettingsService.WidgetDisplayDisconnectCollapseToCapsule;
 
         var settings = _settingsService.Settings;
         bool HomeOnline(string? homeId) =>
@@ -315,9 +356,10 @@ public sealed partial class WidgetManager
         // pass can normalize the Widgets list — a lazy enumeration would race
         // those mutations.
         var surfaces = EnumerateLayoutSurfaces(settings).ToList();
-        foreach ((string _, WidgetConfig config, WidgetGroupConfig? group) in surfaces)
+        foreach ((string surfaceId, WidgetConfig config, WidgetGroupConfig? group) in surfaces)
         {
             string? homeId = group?.BoundScreenId ?? config.BoundScreenId;
+            if (ScreenPresence.RestrictedHome(settings,config) is not null) continue;
             string? marker = group?.DisconnectCollapsedForScreenId ?? config.DisconnectCollapsedForScreenId;
             bool visible = group?.IsVisible ?? config.IsVisible;
             bool collapsed = group?.IsCollapsed ?? config.IsCollapsed;
@@ -334,7 +376,8 @@ public sealed partial class WidgetManager
                 // clears its stale marker.
                 SetSurfaceCollapsed(config, group, collapsed: false, marker: null);
             }
-            else if (!collapsed && visible && !HomeOnline(homeId) && HomeIdUsable(homeId))
+            else if (!collapsed && visible && !HomeOnline(homeId) && HomeIdUsable(homeId) &&
+                (legacyCollapse || _topologyLayoutService.CrowdedVisitors.Contains(surfaceId)))
             {
                 // Home display just left: collapse non-persistently.
                 SetSurfaceCollapsed(config, group, collapsed: true, marker: homeId);
@@ -468,7 +511,8 @@ public sealed partial class WidgetManager
             {
                 try
                 {
-                    window.RestoreBoundsForCurrentTopology();
+                    if (!ScreenPresence.Hidden(_settingsService.Settings,window.Config))
+                        window.RestoreBoundsForCurrentTopology();
                 }
                 catch (Exception ex)
                 {
@@ -493,9 +537,7 @@ public sealed partial class WidgetManager
             StringComparer.Ordinal);
         foreach (WidgetConfig widget in settings.Widgets)
         {
-            if (widget.IsDisabled ||
-                settings.DeletedWidgetIds.Contains(widget.Id) ||
-                grouped.Contains(widget.Id))
+            if (grouped.Contains(widget.Id) || !LayoutParticipation.Occupies(settings, widget))
             {
                 continue;
             }
@@ -505,8 +547,7 @@ public sealed partial class WidgetManager
 
         foreach (WidgetGroupConfig group in settings.WidgetGroups)
         {
-            WidgetConfig? representative = settings.Widgets.FirstOrDefault(widget =>
-                group.MemberIds.Contains(widget.Id, StringComparer.Ordinal));
+            WidgetConfig? representative = LayoutParticipation.Member(settings, group);
             if (representative is not null)
             {
                 yield return (group.SurfaceId, representative, group);
@@ -551,6 +592,7 @@ public sealed partial class WidgetManager
             }
             : null,
         CompactWidth = source.CompactWidth,
+        ManualHeightDips = source.ManualHeightDips,
         Reference = source.Reference?.Clone(),
         FrameReferences = DeskBox.Services.Display.WidgetFrameReferences.Clone(source.FrameReferences)
     };

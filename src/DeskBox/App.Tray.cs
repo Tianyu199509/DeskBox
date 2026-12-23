@@ -29,6 +29,7 @@ public partial class App
     private const int TrayCommandSettings = 6;
     private const int TrayCommandExit = 7;
     private const int TrayCommandGlobalSearch = 9;
+    private const int TrayCommandHiddenDisplays = 10;
     private const int TrayCommandCreateWidgetFirst = 100;
 
     internal IntPtr TrayHostWindowHandle => _trayHost?.WindowHandle ?? IntPtr.Zero;
@@ -243,7 +244,9 @@ public partial class App
             () => RunTraySettingsActionAsync(OpenAboutSettingsFromTray),
             () => RunTraySettingsActionAsync(OpenSettingsFromTray),
             () => RunTrayMenuActionAsync(ExitApplication),
-            () => RunTraySettingsActionAsync(OpenGlobalSearchFromTray));
+            () => RunTraySettingsActionAsync(OpenGlobalSearchFromTray),
+            WidgetManager?.HiddenOnDisconnectedScreens ?? 0,
+            () => RunTraySettingsActionAsync(() => ShowSettings("Displays")));
     }
 
     internal static IReadOnlyList<NativeTrayMenuEntry> BuildTrayMenuEntriesCore(
@@ -259,7 +262,9 @@ public partial class App
         Func<Task> onOpenUpdate,
         Func<Task> onOpenSettings,
         Func<Task> onExit,
-        Func<Task>? onOpenGlobalSearch = null)
+        Func<Task>? onOpenGlobalSearch = null,
+        int hiddenDisplays = 0,
+        Func<Task>? onDisplayRecovery = null)
     {
         var entries = new List<NativeTrayMenuEntry>(18)
         {
@@ -279,6 +284,9 @@ public partial class App
                 isEnabled: true,
                 onOpenGlobalSearch));
         }
+        if (hiddenDisplays > 0 && onDisplayRecovery is not null)
+            entries.Add(NativeTrayMenuEntry.Item(TrayCommandHiddenDisplays,
+                localization.Format("DisplayScope.Find", hiddenDisplays), "\uE7F4", true, onDisplayRecovery));
         entries.Add(NativeTrayMenuEntry.Separator);
 
         int nextCreateCommandId = TrayCommandCreateWidgetFirst;

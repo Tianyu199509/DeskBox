@@ -47,6 +47,8 @@ public sealed partial class WidgetManager
                 group.ActiveMemberId != config.Id && !await SwitchWidgetGroupMemberAsync(config.Id))
                 return;
 
+            if (reenable)
+                foreach (var w in batch ?? [config]) LayoutParticipation.Retry(w);
             var requested = (batch ?? [config]).Where(IsSessionCandidate).ToList();
             if (requested.Count == 0) return;
             var screens = WidgetScreenCatalog.Capture();
