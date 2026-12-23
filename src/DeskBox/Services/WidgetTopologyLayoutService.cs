@@ -1248,13 +1248,13 @@ internal sealed partial class WidgetTopologyLayoutService
             // A monitor removal can move the native window onto a surviving
             // monitor before the coalesced display change arrives. Do not
             // persist this temporary shelter over an authored home placement.
-            if (incoming is { } next && profile.Surfaces.TryGetValue(surfaceId, out var home) &&
-                home.IsAuthoritative == true && home.PositionMonitorStableId is { Length: > 0 } id &&
+            if (incoming is { } next && profile.Surfaces.TryGetValue(surfaceId, out var savedLayout) &&
+                savedLayout.IsAuthoritative == true && savedLayout.PositionMonitorStableId is { Length: > 0 } id &&
                 profile.Monitors.Any(m => string.Equals(m.StableId, id, StringComparison.OrdinalIgnoreCase)) &&
                 !next.Monitors.Any(m => string.Equals(m.StableId, id, StringComparison.OrdinalIgnoreCase)))
             {
                 var edited = group is null ? config.LastUserPlacementUtc : group.LastUserPlacementUtc;
-                if (edited is null || (home.AuthoredAtUtc is { } saved && edited <= saved)) continue;
+                if (edited is null || (savedLayout.AuthoredAtUtc is { } saved && edited <= saved)) continue;
             }
 
             bool hasAnyPriorProfileEntry = settings.WidgetLayout.WidgetTopologyLayouts.Values
