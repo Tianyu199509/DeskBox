@@ -199,6 +199,7 @@ public abstract partial class WidgetWindowBase
         AttachXamlRootScaleWatcher();
         _ = TryRestoreBoundsForCurrentTopology(allowHidden: true, updateConfig: false);
         OnRootElementLoaded();
+        QueueStackHostRefresh();
         SettleCompactBoundsAfterHostShown();
         ApplyWidgetForegroundAppearance();
         ApplyBackdropPreference();
@@ -1133,7 +1134,7 @@ public abstract partial class WidgetWindowBase
             // 5.2): width/height are placement intent and must survive
             // topology repositioning untouched, so the write is physical-
             // position-only here.
-            UpdateConfigPhysicalPositionOnly(x, y);
+            UpdateConfigPhysicalPositionOnly(x - Math.Min(0, _stackHost.Extension), y);
         }
     }
 
@@ -1323,6 +1324,12 @@ public abstract partial class WidgetWindowBase
 
     protected void OnAppWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
     {
+        if ((args.DidPositionChange || args.DidSizeChange || args.DidVisibilityChange) &&
+            !IsDragging && !IsResizing && !IsCompactTransitionActive && !IsClosing)
+        {
+            _stackManager?.NotifyStackPlacementChanged();
+        }
+
         if (args.DidVisibilityChange)
         {
             if (!SuppressAppWindowCompactVisibilityNotification)

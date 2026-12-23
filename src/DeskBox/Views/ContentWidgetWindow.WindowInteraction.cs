@@ -707,6 +707,16 @@ public sealed partial class ContentWidgetWindow
             return;
         }
 
+        if (!e.Handled && ContentWidgetShell.IsStackVisible &&
+            e.Key == Windows.System.VirtualKey.Down && Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Menu) &&
+            !TransientInputFocusGuard.IsInsideTextInputControl(e.OriginalSource as DependencyObject) &&
+            !HasBlockingFlyoutOpen())
+        {
+            ContentWidgetShell.OpenGroupPicker();
+            e.Handled = true;
+            return;
+        }
+
         if (e.Key != Windows.System.VirtualKey.Tab ||
             !Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Control))
         {
@@ -966,7 +976,7 @@ public sealed partial class ContentWidgetWindow
         {
             double titleHeight = Math.Max(0, ContentWidgetShell.ActualTitleBarHeight);
             resizeContent.CompleteInteractiveResize(
-                Math.Max(1, RootGrid.ActualWidth),
+                Math.Max(1, RootGrid.ActualWidth - ContentWidgetShell.StackReservedWidth),
                 Math.Max(1, RootGrid.ActualHeight - titleHeight));
         }
 

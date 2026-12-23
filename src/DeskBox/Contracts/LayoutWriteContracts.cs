@@ -15,7 +15,8 @@ public sealed record GroupPresentationChange(
     GroupPresentationTriState HoverSwitch = GroupPresentationTriState.Unset,
     string? CollapseBehavior = null,
     string? ChromeMode = null,
-    string? Name = null);
+    string? Name = null,
+    Models.WidgetStackOptions? StackOptions = null);
 
 /// <summary>
 /// Tri-state for the nullable group presentation booleans: Unset leaves the
@@ -40,7 +41,8 @@ public sealed record GroupNavigationDefaultsChange(
     // "restore defaults" flow sends it (normal edits go through the group
     // capsule in the MAIN process), so it rides this command instead of
     // a snapshot commit that would strip it (batch R9).
-    bool? GroupsEnabled = null);
+    bool? GroupsEnabled = null,
+    Models.WidgetStackOptions? StackOptions = null);
 
 public sealed record LayoutPreferencesChange(
     string? NewPlacementTarget = null,

@@ -25,6 +25,12 @@ public sealed partial class SettingsWindow
 {
     private void ViewModel_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(SettingsViewModel.UpdateSummaryText))
+        {
+            ResetStaleUpdateNotes();
+            return;
+        }
+
         if (e.PropertyName == nameof(SettingsViewModel.FeatureWidgetEntries))
         {
             if (!DispatcherQueue.HasThreadAccess)
@@ -94,6 +100,7 @@ public sealed partial class SettingsWindow
         }
         Title = _localizationService.T("Settings.WindowTitle");
         Localized.RefreshAll(_localizationService);
+        ResetStaleUpdateNotes();
         RefreshBorderScope();
         UpdateTitleBarInsets();
         if (SaveFailedInfoBar.IsOpen)

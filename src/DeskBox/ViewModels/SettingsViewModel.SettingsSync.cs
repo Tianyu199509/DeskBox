@@ -167,18 +167,26 @@ private void OnLanguageChanged()
         OnPropertyChanged(nameof(OpenSourceRepositoryDisplayText));
         OnPropertyChanged(nameof(UpdateDownloadActionText));
         OnPropertyChanged(nameof(StoreSupportCardVisibility));
-        if (!IsCheckingForUpdates && !IsDownloadingUpdate)
+        if (IsDownloadingUpdate)
         {
-            if (_appUpdateService.LastCheckResult is not null)
-            {
-                ApplyCachedUpdateResult();
-            }
-            else
-            {
-                UpdateStatusText = _localizationService.T("Settings.Update.Status.Ready");
-                UpdateDetailText = GetReadyUpdateDetailText();
-                NotifyUpdateActionPropertiesChanged();
-            }
+            SetDownloadingText();
+            NotifyUpdateActionPropertiesChanged();
+        }
+        else if (IsCheckingForUpdates)
+        {
+            UpdateStatusText = _localizationService.T("Settings.Update.Status.Checking");
+            UpdateDetailText = _localizationService.T("Settings.Update.Detail.Checking");
+            NotifyUpdateActionPropertiesChanged();
+        }
+        else if (_appUpdateService.LastCheckResult is not null)
+        {
+            ApplyCachedUpdateResult();
+        }
+        else
+        {
+            UpdateStatusText = _localizationService.T("Settings.Update.Status.Ready");
+            UpdateDetailText = GetReadyUpdateDetailText();
+            NotifyUpdateActionPropertiesChanged();
         }
         OnPropertyChanged(nameof(AutoStartStatusText));
         RefreshStartupDetails();

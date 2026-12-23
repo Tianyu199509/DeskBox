@@ -5,7 +5,8 @@ public readonly record struct GroupNavigationSettingsSnapshot(
     string DefaultTitleDisplayMode,
     bool WheelSwitchEnabled,
     bool HoverSwitchEnabled,
-    string SwitchAnimationStyle);
+    string SwitchAnimationStyle,
+    Models.WidgetStackOptions StackOptions = default);
 
 /// <summary>
 /// Settings-page writes for the group-navigation defaults: the default
@@ -31,6 +32,8 @@ public readonly record struct GroupNavigationSettingsSnapshot(
 public interface IGroupNavigationSettings
 {
     GroupNavigationSettingsSnapshot ReadAll();
+
+    bool SetStackOptions(Models.WidgetStackOptions value);
 
     bool SetDefaultNavigationStyle(string? value);
 

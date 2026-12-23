@@ -150,6 +150,8 @@ public sealed class SettingsSliceOwnershipContractTests
 
     private static object? NonDefaultValue(Type type)
     {
+        if (type == typeof(WidgetStackOptions))
+            return new WidgetStackOptions(true, false, true);
         if (type == typeof(DeskBox.Contracts.FileIconProfile))
             return DeskBox.Contracts.FileIconProfile.FromPreset(DeskBox.Contracts.LayoutDensityKinds.DesktopMedium);
         if (Nullable.GetUnderlyingType(type) is { IsEnum: true } enumType)

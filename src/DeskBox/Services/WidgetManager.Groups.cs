@@ -32,6 +32,8 @@ public sealed partial class WidgetManager
         WidgetGroupNavigationStyles.Stack;
     private string _lastWidgetGroupDefaultTitleDisplayMode =
         WidgetGroupTitleDisplayModes.IconAndText;
+    private WidgetStackOptions _lastStackOptions;
+    private bool _lastGroupFileScrollBarEnabled;
     private bool _lastWidgetGroupWheelSwitchEnabled = true;
     private bool _lastWidgetGroupHoverSwitchEnabled;
 
@@ -147,6 +149,8 @@ public sealed partial class WidgetManager
             WidgetGroupTitleDisplayModes.Normalize(
                 _settingsService.Settings.WidgetGroupDefaultTitleDisplayMode,
                 allowFollowDefault: false);
+        _lastStackOptions = _settingsService.Settings.WidgetLayout.WidgetGroupStackOptions;
+        _lastGroupFileScrollBarEnabled = _settingsService.Settings.FileWidget.ShowFileWidgetScrollBar;
         _lastWidgetGroupWheelSwitchEnabled =
             _settingsService.Settings.WidgetGroupWheelSwitchEnabled;
         _lastWidgetGroupHoverSwitchEnabled =
@@ -173,6 +177,8 @@ public sealed partial class WidgetManager
                 titleMode,
                 _lastWidgetGroupDefaultTitleDisplayMode,
                 StringComparison.Ordinal) &&
+            _lastStackOptions == _settingsService.Settings.WidgetLayout.WidgetGroupStackOptions &&
+            _lastGroupFileScrollBarEnabled == _settingsService.Settings.FileWidget.ShowFileWidgetScrollBar &&
             wheelEnabled == _lastWidgetGroupWheelSwitchEnabled &&
             hoverEnabled == _lastWidgetGroupHoverSwitchEnabled)
         {
@@ -181,6 +187,8 @@ public sealed partial class WidgetManager
 
         _lastWidgetGroupDefaultNavigationStyle = navigationStyle;
         _lastWidgetGroupDefaultTitleDisplayMode = titleMode;
+        _lastStackOptions = _settingsService.Settings.WidgetLayout.WidgetGroupStackOptions;
+        _lastGroupFileScrollBarEnabled = _settingsService.Settings.FileWidget.ShowFileWidgetScrollBar;
         _lastWidgetGroupWheelSwitchEnabled = wheelEnabled;
         _lastWidgetGroupHoverSwitchEnabled = hoverEnabled;
         RaiseWidgetGroupsChanged();
@@ -222,6 +230,35 @@ public sealed partial class WidgetManager
                 // application default again.
                 group.WheelSwitchEnabled = null;
             }
+            await _settingsService.SaveAsync();
+            RaiseWidgetGroupsChanged();
+        }
+
+        return true;
+    }
+
+    internal WidgetStackOptions DefaultStackOptions =>
+        _settingsService.Settings.WidgetLayout.WidgetGroupStackOptions.Resolve(default);
+
+    internal WidgetStackOptions GetStackOptions(string widgetId) =>
+        WidgetGroupSettings.FindByMember(_settingsService.Settings, widgetId)?.StackOptions ?? default;
+
+    internal async Task<bool> SetStackOptionsAsync(string widgetId, WidgetStackOptions options)
+    {
+        if (!HasUiThreadAccess())
+        {
+            return await RunOnUiThreadAsync(() => SetStackOptionsAsync(widgetId, options));
+        }
+
+        var group = WidgetGroupSettings.FindByMember(_settingsService.Settings, widgetId);
+        if (group is null)
+        {
+            return false;
+        }
+
+        if (group.StackOptions != options)
+        {
+            group.StackOptions = options;
             await _settingsService.SaveAsync();
             RaiseWidgetGroupsChanged();
         }
@@ -376,7 +413,7 @@ public sealed partial class WidgetManager
             widgetId);
         return group is null
             ? null
-             : WidgetGroupChromePolicy.NormalizePersistedMode(group.ChromeMode);
+            : WidgetGroupChromePolicy.ResolvePresentationMode(group, GetWidgetGroupDefaultNavigationStyle());
     }
 
     public bool IsWidgetGrouped(string widgetId)
@@ -2326,6 +2363,7 @@ public sealed partial class WidgetManager
             CompactWidth = source.CompactWidth,
             NavigationStyle = source.NavigationStyle,
             TitleDisplayMode = source.TitleDisplayMode,
+            StackOptions = source.StackOptions,
             WheelSwitchEnabled = source.WheelSwitchEnabled,
             HoverSwitchEnabled = source.HoverSwitchEnabled,
             ChromeMode = source.ChromeMode,

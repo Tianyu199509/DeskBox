@@ -28,6 +28,10 @@ public sealed partial class WidgetManager
         _widgetWindowsMovedVersion++;
     }
 
+    internal event Action? StackPlacementChanged;
+
+    internal void NotifyStackPlacementChanged() => StackPlacementChanged?.Invoke();
+
     internal void NotifyWidgetWindowBoundsChanged()
     {
         NoteWidgetWindowsMoved();

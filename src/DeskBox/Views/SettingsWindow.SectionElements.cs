@@ -180,24 +180,8 @@ public sealed partial class SettingsWindow
         FindCreatedSectionElement<global::Microsoft.UI.Xaml.Controls.Grid>("About", "AboutInfoGrid")!;
     private global::Microsoft.UI.Xaml.Controls.StackPanel AboutRightPanel =>
         FindCreatedSectionElement<global::Microsoft.UI.Xaml.Controls.StackPanel>("About", "AboutRightPanel")!;
-    private global::Microsoft.UI.Xaml.Controls.StackPanel AboutInfoActionsPanel =>
-        FindCreatedSectionElement<global::Microsoft.UI.Xaml.Controls.StackPanel>("About", "AboutInfoActionsPanel")!;
-    private global::Microsoft.UI.Xaml.Controls.Button AboutMeButton =>
-        FindCreatedSectionElement<global::Microsoft.UI.Xaml.Controls.Button>("About", "AboutMeButton")!;
-    private global::Microsoft.UI.Xaml.Controls.Button AboutWebsiteButton =>
-        FindCreatedSectionElement<global::Microsoft.UI.Xaml.Controls.Button>("About", "AboutWebsiteButton")!;
-    private global::Microsoft.UI.Xaml.Controls.Button AboutPrivacyPolicyButton =>
-        FindCreatedSectionElement<global::Microsoft.UI.Xaml.Controls.Button>("About", "AboutPrivacyPolicyButton")!;
-    private global::Microsoft.UI.Xaml.Controls.Button OneClickUpdateButton =>
-        FindCreatedSectionElement<global::Microsoft.UI.Xaml.Controls.Button>("About", "OneClickUpdateButton")!;
-    private global::Microsoft.UI.Xaml.Controls.StackPanel UpdateCheckActionsPanel =>
-        FindCreatedSectionElement<global::Microsoft.UI.Xaml.Controls.StackPanel>("About", "UpdateCheckActionsPanel")!;
-    private global::Microsoft.UI.Xaml.Controls.Button ViewReleaseNotesButton =>
-        FindCreatedSectionElement<global::Microsoft.UI.Xaml.Controls.Button>("About", "ViewReleaseNotesButton")!;
-    private global::Microsoft.UI.Xaml.Controls.StackPanel UpdateActionsPanel =>
-        FindCreatedSectionElement<global::Microsoft.UI.Xaml.Controls.StackPanel>("About", "UpdateActionsPanel")!;
-    private global::Microsoft.UI.Xaml.Controls.Button OpenManualUpdateDownloadButton =>
-        FindCreatedSectionElement<global::Microsoft.UI.Xaml.Controls.Button>("About", "OpenManualUpdateDownloadButton")!;
+    private global::Microsoft.UI.Xaml.Controls.StackPanel? UpdateCheckActionsPanel =>
+        FindCreatedSectionElement<global::Microsoft.UI.Xaml.Controls.StackPanel>("About", "UpdateCheckActionsPanel");
     private global::Microsoft.UI.Xaml.Controls.StackPanel? AboutOverviewPanel =>
         FindCreatedSectionElement<global::Microsoft.UI.Xaml.Controls.StackPanel>("About", "AboutOverviewPanel");
     private global::Microsoft.UI.Xaml.Controls.StackPanel? AboutDiagnosticsSubPagePanel =>

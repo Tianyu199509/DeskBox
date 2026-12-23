@@ -458,6 +458,48 @@
 
                                         <toolkit:SettingsCard
                                             HorizontalContentAlignment="Right"
+                                            Visibility="{Binding IsDotStack, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                                            svc:Localized.DescriptionKey="Settings.WidgetGroupStack.Outside.Description"
+                                            svc:Localized.HeaderKey="Settings.WidgetGroupStack.Outside.Title">
+                                            <ToggleSwitch svc:Localized.AutomationNameKey="Settings.WidgetGroupStack.Outside.Title"
+                                                MinWidth="0" OffContent="" OnContent=""
+                                                IsOn="{Binding StackOutside, Mode=TwoWay}" />
+                                        </toolkit:SettingsCard>
+
+                                        <toolkit:SettingsCard
+                                            HorizontalContentAlignment="Right"
+                                            Visibility="{Binding IsDotStack, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                                            svc:Localized.HeaderKey="Settings.WidgetGroupStack.Side.Title">
+                                            <ComboBox svc:Localized.AutomationNameKey="Settings.WidgetGroupStack.Side.Title"
+                                                MinWidth="{StaticResource SettingsControlMinWidth}"
+                                                MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                                ItemsSource="{Binding StackSideOptions}"
+                                                controls:SettingsComboBox.Value="{Binding StackSide, Mode=TwoWay}" />
+                                        </toolkit:SettingsCard>
+
+                                        <toolkit:SettingsCard
+                                            HorizontalContentAlignment="Right"
+                                            Visibility="{Binding IsDotStack, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                                            svc:Localized.DescriptionKey="Settings.WidgetGroupStack.AutoHide.Description"
+                                            svc:Localized.HeaderKey="Settings.WidgetGroupStack.AutoHide.Title">
+                                            <ToggleSwitch svc:Localized.AutomationNameKey="Settings.WidgetGroupStack.AutoHide.Title"
+                                                MinWidth="0" OffContent="" OnContent=""
+                                                IsOn="{Binding StackAutoHide, Mode=TwoWay}" />
+                                        </toolkit:SettingsCard>
+
+                                        <toolkit:SettingsCard
+                                            HorizontalContentAlignment="Right"
+                                            Visibility="{Binding IsDotStack, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                                            svc:Localized.DescriptionKey="Settings.WidgetGroupStack.SmartWheel.Description"
+                                            svc:Localized.HeaderKey="Settings.WidgetGroupStack.SmartWheel.Title">
+                                            <ToggleSwitch svc:Localized.AutomationNameKey="Settings.WidgetGroupStack.SmartWheel.Title"
+                                                MinWidth="0" OffContent="" OnContent=""
+                                                IsOn="{Binding StackSmartWheel, Mode=TwoWay}" />
+                                        </toolkit:SettingsCard>
+
+                                        <toolkit:SettingsCard
+                                            HorizontalContentAlignment="Right"
+                                            IsEnabled="{Binding HasTitle}"
                                             svc:Localized.DescriptionKey="Settings.WidgetGroupTitle.Description"
                                             svc:Localized.HeaderKey="Settings.WidgetGroupTitle.Title">
                                             <ComboBox svc:Localized.AutomationNameKey="Settings.WidgetGroupTitle.Title"
@@ -3288,108 +3330,162 @@
                                                     MaxWidth="480"
                                                     Spacing="6"
                                                     VerticalAlignment="Center">
-                                                    <StackPanel
-                                                        x:Name="AboutInfoActionsPanel"
-                                                        HorizontalAlignment="Right"
-                                                        Orientation="Horizontal"
-                                                        Spacing="6">
+                                                    <controls:WrapFlowPanel HorizontalSpacing="6" VerticalSpacing="6">
                                                         <Button
                                                             x:Name="AboutMeButton"
                                                             Click="ShowAboutMeButton_Click"
                                                             Style="{StaticResource ActionButtonStyle}"
                                                             svc:Localized.ToolTipKey="Settings.About.AboutMeTitle">
-                                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6">
                                                                 <FontIcon FontSize="16" Glyph="&#xE77B;" />
-                                                                <TextBlock svc:Localized.Key="Settings.About.AboutMeButton" />
-                                                            </StackPanel>
+                                                                <TextBlock Grid.Column="1" TextWrapping="Wrap" svc:Localized.Key="Settings.About.AboutMeButton" />
+                                                            </Grid>
                                                         </Button>
                                                         <Button
                                                             x:Name="AboutWebsiteButton"
                                                             Click="OpenWebsiteButton_Click"
                                                             Style="{StaticResource ActionButtonStyle}"
                                                             ToolTipService.ToolTip="{Binding OfficialWebsiteLink}">
-                                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6">
                                                                 <FontIcon FontSize="16" Glyph="&#xE774;" />
-                                                                <TextBlock svc:Localized.Key="Settings.About.Website" />
-                                                            </StackPanel>
+                                                                <TextBlock Grid.Column="1" TextWrapping="Wrap" svc:Localized.Key="Settings.About.Website" />
+                                                            </Grid>
                                                         </Button>
                                                         <Button
                                                             x:Name="AboutPrivacyPolicyButton"
                                                             Click="OpenPrivacyPolicyButton_Click"
                                                             Style="{StaticResource ActionButtonStyle}"
                                                             ToolTipService.ToolTip="https://deskbox.fun/privacy/">
-                                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6">
                                                                 <FontIcon FontSize="16" Glyph="&#xEA18;" />
-                                                                <TextBlock svc:Localized.Key="Settings.About.PrivacyPolicy" />
-                                                            </StackPanel>
+                                                                <TextBlock Grid.Column="1" TextWrapping="Wrap" svc:Localized.Key="Settings.About.PrivacyPolicy" />
+                                                            </Grid>
                                                         </Button>
-                                                    </StackPanel>
+                                                    </controls:WrapFlowPanel>
                                                 </StackPanel>
                                             </Grid>
                                         </StackPanel>
                                     </toolkit:SettingsCard>
 
-                                <toolkit:SettingsExpander
-                                    Description="{Binding UpdateStatusText}"
-                                    HorizontalAlignment="Stretch"
-                                    HorizontalContentAlignment="Stretch"
-                                    IsExpanded="True"
-                                    svc:Localized.HeaderKey="Settings.Update.Title">
-                                    <toolkit:SettingsExpander.HeaderIcon>
-                                        <FontIcon Glyph="&#xE895;" />
-                                    </toolkit:SettingsExpander.HeaderIcon>
-                                    <StackPanel
-                                        x:Name="UpdateCheckActionsPanel"
-                                        HorizontalAlignment="Right"
-                                        Orientation="Horizontal"
-                                        Spacing="8"
-                                        VerticalAlignment="Center">
-                                        <Border
-                                            Padding="8,3"
-                                            VerticalAlignment="Center"
-                                            Background="{ThemeResource SystemFillColorCriticalBrush}"
-                                            CornerRadius="4"
-                                            Visibility="{Binding UpdateMandatoryBadgeVisibility}">
-                                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                                <FontIcon
-                                                    FontSize="11"
-                                                    Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}"
-                                                    Glyph="&#xE7BA;" />
-                                                <TextBlock
-                                                    FontSize="12"
-                                                    FontWeight="SemiBold"
-                                                    Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}"
-                                                    Text="{Binding UpdateMandatoryBadgeText}"
-                                                    TextWrapping="NoWrap" />
+                                <Border
+                                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="6">
+                                    <StackPanel>
+                                        <StackPanel x:Name="UpdateCheckActionsPanel" Padding="16,14" Spacing="10">
+                                            <Grid ColumnDefinitions="2*,3*" ColumnSpacing="12" RowDefinitions="Auto,Auto"
+                                                  SizeChanged="UpdateRow_SizeChanged">
+                                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12" VerticalAlignment="Center">
+                                                    <FontIcon FontSize="20" Glyph="&#xE895;" />
+                                                    <TextBlock Grid.Column="1" FontWeight="SemiBold" TextWrapping="Wrap"
+                                                               svc:Localized.HeaderKey="Settings.Update.Title" />
+                                                </Grid>
+                                                <Grid Grid.Column="1" HorizontalAlignment="Right" RowDefinitions="Auto,Auto">
+                                                    <controls:WrapFlowPanel HorizontalAlignment="Right" HorizontalSpacing="8" VerticalSpacing="6">
+                                                        <Border Padding="8,3" VerticalAlignment="Center"
+                                                                Background="{ThemeResource SystemFillColorCriticalBrush}" CornerRadius="4"
+                                                                Visibility="{Binding UpdateMandatoryBadgeVisibility}">
+                                                            <TextBlock FontSize="12" FontWeight="SemiBold"
+                                                                       Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}"
+                                                                       Text="{Binding UpdateMandatoryBadgeText}" TextWrapping="Wrap" />
+                                                        </Border>
+                                                        <Button Click="OneClickUpdateButton_Click" IsEnabled="{Binding IsOneClickActionEnabled}"
+                                                                Style="{StaticResource AccentActionButtonStyle}"
+                                                                Visibility="{Binding UpdatePrimaryActionVisibility}">
+                                                            <TextBlock Text="{Binding OneClickActionButtonText}" TextWrapping="Wrap" />
+                                                        </Button>
+                                                        <Button Click="OpenManualUpdateDownloadButton_Click"
+                                                                IsEnabled="{Binding CanOpenUpdateFallback}"
+                                                                Style="{StaticResource ActionButtonStyle}"
+                                                                Visibility="{Binding UpdateFallbackVisibility}"
+                                                                ToolTipService.ToolTip="{Binding ManualUpdateDownloadUrl}">
+                                                            <TextBlock Text="{Binding UpdateFallbackActionText}" TextWrapping="Wrap" />
+                                                        </Button>
+                                                        <Button Click="ViewReleaseNotesButton_Click" Style="{StaticResource ActionButtonStyle}"
+                                                                Visibility="{Binding UpdateHistoryButtonVisibility}">
+                                                            <TextBlock Text="{Binding ViewReleaseNotesButtonText}" TextWrapping="Wrap" />
+                                                        </Button>
+                                                    </controls:WrapFlowPanel>
+                                                    <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="8"
+                                                          Visibility="{Binding SwitchUpdateRouteVisibility}">
+                                                        <TextBlock VerticalAlignment="Center" Style="{StaticResource SettingDescriptionTextStyle}"
+                                                                   svc:Localized.Key="Settings.Update.Route" />
+                                                        <Button Grid.Column="1" MaxWidth="210" Click="SwitchUpdateRoute_Click"
+                                                                svc:Localized.AutomationNameKey="Settings.Update.SwitchRoute"
+                                                                svc:Localized.ToolTipKey="Settings.Update.SwitchRoute">
+                                                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                                                <TextBlock Text="{Binding UpdateRouteText}" TextWrapping="Wrap" />
+                                                                <FontIcon Grid.Column="1" FontSize="12" Glyph="&#xE70D;" />
+                                                            </Grid>
+                                                        </Button>
+                                                    </Grid>
+                                                </Grid>
+                                            </Grid>
+
+                                            <Grid ColumnDefinitions="*,*" ColumnSpacing="12" RowDefinitions="Auto,Auto"
+                                                  SizeChanged="UpdateRow_SizeChanged">
+                                                <TextBlock Text="{Binding UpdateStatusText}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                                <Grid Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="10" HorizontalAlignment="Right"
+                                                      Visibility="{Binding UpdateProgressVisibility}">
+                                                    <TextBlock Text="{Binding UpdateTransferText}" VerticalAlignment="Center"
+                                                               Style="{StaticResource SettingDescriptionTextStyle}" />
+                                                    <TextBlock Grid.Column="1" FontWeight="SemiBold" Text="{Binding UpdatePercentText}"
+                                                               Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                                                </Grid>
+                                            </Grid>
+                                            <ProgressBar x:Name="UpdateProgressBar" Height="5" Minimum="0" Maximum="100"
+                                                         Foreground="{ThemeResource AccentFillColorDefaultBrush}"
+                                                         HorizontalAlignment="Stretch" Visibility="{Binding UpdateProgressVisibility}"
+                                                         IsIndeterminate="{Binding UpdateProgressIsIndeterminate}"
+                                                         Value="{Binding UpdateProgressValue}" />
+                                            <TextBlock Style="{StaticResource SettingDescriptionTextStyle}"
+                                                       Text="{Binding UpdateDetailText}" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <Border Padding="16,8,16,14" BorderThickness="0,1,0,0"
+                                                BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                                                Visibility="{Binding UpdateSummaryVisibility}">
+                                            <StackPanel Spacing="6">
+                                                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+                                                    <TextBlock Text="{Binding UpdateNotesTitle}" TextWrapping="Wrap"
+                                                               VerticalAlignment="Center" FontWeight="SemiBold" />
+                                                    <Button Grid.Column="1" x:Name="ToggleUpdateNotesButton" MaxWidth="170"
+                                                            Click="ToggleUpdateNotes_Click" Style="{StaticResource SubtleButtonStyle}"
+                                                            Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}">
+                                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                                                            <TextBlock x:Name="UpdateNotesToggleText" TextWrapping="Wrap"
+                                                                       svc:Localized.Key="Settings.Update.ShowAll" />
+                                                            <FontIcon Grid.Column="1" x:Name="UpdateNotesChevron" FontSize="12" Glyph="&#xE70D;" />
+                                                        </Grid>
+                                                    </Button>
+                                                    <Button Grid.Column="2" Click="ViewReleaseNotesButton_Click"
+                                                            Style="{StaticResource SubtleButtonStyle}"
+                                                            svc:Localized.AutomationNameKey="Settings.Update.History"
+                                                            svc:Localized.ToolTipKey="Settings.Update.History">
+                                                        <FontIcon FontSize="16" Glyph="&#xE81C;" />
+                                                    </Button>
+                                                </Grid>
+                                                <TextBlock x:Name="UpdateNotesSummary" Text="{Binding UpdateSummaryText}"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                           TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
+                                                <ScrollViewer x:Name="UpdateNotesScroller" Visibility="Collapsed" MaxHeight="240"
+                                                              HorizontalContentAlignment="Stretch" HorizontalScrollMode="Disabled"
+                                                              HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+                                                              svc:Localized.AutomationNameKey="Settings.Update.ViewReleaseNotes">
+                                                    <StackPanel Padding="0,0,16,0" Spacing="10" SizeChanged="UpdateNotesBody_SizeChanged" />
+                                                </ScrollViewer>
                                             </StackPanel>
                                         </Border>
-                                        <controls:UpdateStatusBadgeControl
-                                            VerticalAlignment="Center"
-                                            StateName="{Binding UpdateBadgeStateName}"
-                                            ToolTipService.ToolTip="{Binding UpdateStatusText}"
-                                            Visibility="{Binding UpdateBadgeVisibility}" />
-                                        <Button
-                                            x:Name="OneClickUpdateButton"
-                                            VerticalAlignment="Center"
-                                            Click="OneClickUpdateButton_Click"
-                                            IsEnabled="{Binding IsOneClickActionEnabled}"
-                                            Style="{StaticResource ActionButtonStyle}">
-                                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                                <FontIcon FontSize="16" Glyph="&#xE895;" />
-                                                <TextBlock Text="{Binding OneClickActionButtonText}" />
-                                            </StackPanel>
-                                        </Button>
-                                        <Button
-                                            x:Name="ViewReleaseNotesButton"
-                                            VerticalAlignment="Center"
-                                            Click="ViewReleaseNotesButton_Click"
-                                            Style="{StaticResource ActionButtonStyle}">
-                                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                                <FontIcon FontSize="16" Glyph="&#xE8A5;" />
-                                                <TextBlock Text="{Binding ViewReleaseNotesButtonText}" TextWrapping="NoWrap" />
-                                            </StackPanel>
-                                        </Button>
                                     </StackPanel>
+                                </Border>
+
+                                <toolkit:SettingsExpander
+                                    HorizontalContentAlignment="Stretch"
+                                    IsExpanded="False"
+                                    svc:Localized.HeaderKey="Settings.Update.Preferences">
+                                    <toolkit:SettingsExpander.HeaderIcon>
+                                        <FontIcon Glyph="&#xE713;" />
+                                    </toolkit:SettingsExpander.HeaderIcon>
                                     <toolkit:SettingsExpander.Items>
                                         <toolkit:SettingsCard
                                             HorizontalContentAlignment="Right"
@@ -3449,69 +3545,6 @@
                                                 OffContent=""
                                                 MinWidth="0"
                                                 IsOn="{Binding ShowReleaseNotesAfterUpdate, Mode=TwoWay}" />
-                                        </toolkit:SettingsCard>
-
-                                        <toolkit:SettingsCard
-                                            HorizontalContentAlignment="Stretch"
-                                            svc:Localized.HeaderKey="Settings.Update.Details">
-                                            <StackPanel Spacing="10" VerticalAlignment="Center">
-                                                <Border
-                                                    Padding="12,8"
-                                                    Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
-                                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                                    BorderThickness="1"
-                                                    CornerRadius="6"
-                                                    Visibility="{Binding UpdateSummaryVisibility}">
-                                                    <TextBlock
-                                                        Foreground="{ThemeResource TextFillColorPrimaryBrush}"
-                                                        Text="{Binding UpdateSummaryText}"
-                                                        TextWrapping="Wrap" />
-                                                </Border>
-
-                                                <TextBlock
-                                                    Style="{StaticResource SettingDescriptionTextStyle}"
-                                                    Text="{Binding UpdateDetailText}"
-                                                    TextWrapping="Wrap" />
-
-                                                <StackPanel Spacing="6" Visibility="{Binding UpdateProgressVisibility}">
-                                                    <Button HorizontalAlignment="Right"
-                                                        Visibility="{Binding SwitchUpdateRouteVisibility}"
-                                                        Click="SwitchUpdateRoute_Click">
-                                                        <TextBlock svc:Localized.Key="Settings.Update.SwitchRoute" />
-                                                    </Button>
-                                                    <ProgressBar
-                                                        Height="4"
-                                                        Minimum="0"
-                                                        Maximum="100"
-                                                        IsIndeterminate="{Binding UpdateProgressIsIndeterminate}"
-                                                        Value="{Binding UpdateProgressValue}" />
-                                                    <TextBlock
-                                                        HorizontalAlignment="Right"
-                                                        Style="{StaticResource SettingDescriptionTextStyle}"
-                                                        Text="{Binding UpdateProgressText}"
-                                                        TextAlignment="Right"
-                                                        TextWrapping="Wrap" />
-                                                </StackPanel>
-
-                                                <StackPanel
-                                                    x:Name="UpdateActionsPanel"
-                                                    HorizontalAlignment="Right"
-                                                    Orientation="Horizontal"
-                                                    Spacing="8"
-                                                    Visibility="{Binding UpdateFallbackVisibility}">
-                                                    <Button
-                                                        x:Name="OpenManualUpdateDownloadButton"
-                                                        Click="OpenManualUpdateDownloadButton_Click"
-                                                        IsEnabled="{Binding CanOpenUpdateFallback}"
-                                                        Style="{StaticResource ActionButtonStyle}"
-                                                        ToolTipService.ToolTip="{Binding ManualUpdateDownloadUrl}">
-                                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                                            <FontIcon FontSize="16" Glyph="&#xE774;" />
-                                                            <TextBlock Text="{Binding UpdateFallbackActionText}" />
-                                                        </StackPanel>
-                                                    </Button>
-                                                </StackPanel>
-                                            </StackPanel>
                                         </toolkit:SettingsCard>
                                     </toolkit:SettingsExpander.Items>
                                 </toolkit:SettingsExpander>

@@ -34,7 +34,8 @@ public sealed partial class WidgetManager
         WidgetGroupSwitchAnimationEffect effect =
             WidgetGroupSwitchAnimationPolicy.ResolveEffect(
                 _settingsService.Settings.WidgetLayout.WidgetGroupSwitchAnimationStyle,
-                group.NavigationStyle);
+                WidgetGroupNavigationStyles.Resolve(group.NavigationStyle,
+                    _settingsService.Settings.WidgetLayout.WidgetGroupDefaultNavigationStyle));
         WidgetContentTransitionProfile profile =
             WidgetContentTransitionProfile.Create(
                 animationsEnabled,

@@ -548,6 +548,7 @@ public sealed class SettingsSliceContractBaselineTests
         "widgetGroupsEnabled",
         "widgetGroupDefaultNavigationStyle",
         "widgetGroupDefaultTitleDisplayMode",
+        "widgetGroupStackOptions",
         "widgetGroupWheelSwitchEnabled",
         "widgetGroupHoverSwitchEnabled",
         "widgetGroupSwitchAnimationStyle",

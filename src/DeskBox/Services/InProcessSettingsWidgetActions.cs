@@ -79,6 +79,11 @@ public sealed class InProcessSettingsWidgetActions : ISettingsWidgetActions
                     group.NavigationStyle = change.NavigationStyle;
                 }
 
+                if (change.StackOptions is { } options)
+                {
+                    group.StackOptions = options;
+                }
+
                 if (change.TitleDisplayMode is not null)
                 {
                     group.TitleDisplayMode = change.TitleDisplayMode;
@@ -149,6 +154,11 @@ public sealed class InProcessSettingsWidgetActions : ISettingsWidgetActions
             if (change.SwitchAnimationStyle is not null)
             {
                 _settingsService.Settings.WidgetGroupSwitchAnimationStyle = change.SwitchAnimationStyle;
+            }
+
+            if (change.StackOptions is { } options)
+            {
+                _settingsService.Settings.WidgetLayout.WidgetGroupStackOptions = options;
             }
 
             if (change.GroupsEnabled is not null)

@@ -253,7 +253,7 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
         {
             double titleHeight = Math.Max(0, ContentWidgetShell.ActualTitleBarHeight);
             resizeContent.BeginInteractiveResize(
-                Math.Max(1, RootGrid.ActualWidth),
+                Math.Max(1, RootGrid.ActualWidth - ContentWidgetShell.StackReservedWidth),
                 Math.Max(1, RootGrid.ActualHeight - titleHeight));
         }
     }

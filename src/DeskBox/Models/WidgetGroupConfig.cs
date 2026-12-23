@@ -96,6 +96,9 @@ public sealed class WidgetGroupConfig
     public string NavigationStyle { get; set; } =
         WidgetGroupNavigationStyles.FollowDefault;
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public WidgetStackOptions StackOptions { get; set; }
+
     /// <summary>
     /// Group-level title identity layout. FollowDefault resolves through the
     /// current application setting.
@@ -120,7 +123,7 @@ public sealed class WidgetGroupConfig
 
     /// <summary>
     /// Concrete shared title presentation. Groups permit Standard or Compact
-    /// only so the member selector is always visible.
+    /// as a saved preference. DotStack overrides it only at render time.
     /// </summary>
     public string ChromeMode { get; set; } = "Standard";
 

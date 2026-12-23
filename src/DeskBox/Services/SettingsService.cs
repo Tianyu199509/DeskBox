@@ -609,6 +609,7 @@ public const int DefaultSearchMaxResults = 100;
             WidgetGroupNavigationStyles.Tabs;
         settings.WidgetGroupDefaultTitleDisplayMode =
             WidgetGroupTitleDisplayModes.IconAndText;
+        settings.WidgetLayout.WidgetGroupStackOptions = default;
         settings.WidgetGroupWheelSwitchEnabled = true;
         settings.WidgetGroupHoverSwitchEnabled = false;
         // Reset through the slice so the facade-access ratchet stays untouched.
