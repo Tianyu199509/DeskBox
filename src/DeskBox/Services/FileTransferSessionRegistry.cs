@@ -106,6 +106,13 @@ public sealed class FileTransferSessionRegistry
         var session = new Session(operationId, isMove, entries);
         lock (_gate)
         {
+            // Admission and registration must be one operation. A worker that
+            // outlives the UI watchdog still owns its paths until its STA exits.
+            foreach (var active in _sessions.Values)
+            {
+                if (Overlaps(active, session) || Overlaps(session, active))
+                    throw new IOException("The requested path is already involved in a file transfer.");
+            }
             _sessions[operationId] = session;
         }
 
@@ -167,6 +174,32 @@ public sealed class FileTransferSessionRegistry
         if (removed)
         {
             RaiseStateChanged();
+        }
+    }
+
+    private static bool Overlaps(Session active, Session incoming)
+    {
+        // Check both directions at admission so a directory being moved
+        // cannot consume a file that an earlier operation is still writing.
+        var writers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var readers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in active.Entries)
+        {
+            writers.Add(entry.DestinationPath);
+            (active.IsMove ? writers : readers).Add(entry.SourcePath);
+        }
+        foreach (var entry in incoming.Entries)
+        {
+            if (Conflicts(entry.DestinationPath, true) || Conflicts(entry.SourcePath, incoming.IsMove))
+                return true;
+        }
+        return false;
+
+        bool Conflicts(string path, bool write)
+        {
+            for (string? current = path; !string.IsNullOrEmpty(current); current = Path.GetDirectoryName(current))
+                if (writers.Contains(current) || (write && readers.Contains(current))) return true;
+            return false;
         }
     }
 

@@ -831,6 +831,51 @@ public sealed class QuickCaptureServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ScreenshotAndBodyArePublishedAsOneDurableItem()
+    {
+        string screenshot = Path.Combine(_tempRoot, "screenshot.png");
+        await File.WriteAllBytesAsync(screenshot, [1, 2, 3, 4]);
+        var service = CreateService();
+        await service.GetDataAsync();
+        int changes = 0;
+        service.Changed += () => changes++;
+        var result = await service.AddComposedItemAsync(null, "caption", QuickCaptureAppearancePreset.Default,
+            TextContentFormat.PlainText, false, [new(screenshot, "screenshot.png", true)], false);
+        Assert.True(result.Saved);
+        Assert.Equal(1, changes);
+        File.Delete(screenshot);
+        var reloaded = Assert.Single((await CreateService().GetDataAsync()).Items);
+        Assert.Equal("caption", reloaded.Body);
+        Assert.Equal(result.Item!.Id, reloaded.Id);
+        Assert.True(File.Exists(Assert.Single(reloaded.Attachments).FilePath));
+    }
+
+    [Fact]
+    public async Task DuplicatePasteAlwaysPreservesTheRequiredManagedCopy()
+    {
+        string file = Path.Combine(_tempRoot, "pasted.png");
+        await File.WriteAllBytesAsync(file, [1, 2, 3]);
+        var service = CreateService();
+        var result = await service.AddComposedItemAsync(null, "caption", QuickCaptureAppearancePreset.Default,
+            TextContentFormat.PlainText, false,
+            [new(file, "pasted.png", false), new(file, "pasted.png", true)], false);
+        Assert.True(result.Saved);
+        File.Delete(file);
+        var entry = Assert.Single((await CreateService().GetDataAsync()).Items);
+        Assert.True(File.Exists(Assert.Single(entry.Attachments).FilePath));
+    }
+
+    [Fact]
+    public async Task MissingScreenshotNeverPublishesAnIncompleteItem()
+    {
+        var service = CreateService();
+        await Assert.ThrowsAnyAsync<IOException>(() => service.AddComposedItemAsync(
+            null, "caption", QuickCaptureAppearancePreset.Default, TextContentFormat.PlainText,
+            false, [new(Path.Combine(_tempRoot, "missing.png"), "missing.png", true)], false));
+        Assert.Empty((await service.GetDataAsync()).Items);
+    }
+
+    [Fact]
     public async Task AddItemWithAttachmentsAsync_GroupsMultipleFilesIntoOneRecord()
     {
         string imagePath = Path.Combine(_tempRoot, "first.png");

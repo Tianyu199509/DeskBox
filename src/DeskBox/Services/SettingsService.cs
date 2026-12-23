@@ -1032,7 +1032,7 @@ settings.FocusClickedWidgetOnRaise = false;
                 // the master switch on every boot (feedback #553 family).
                 changed |= NormalizeHotkeySettings(_settings);
                 changed |= NormalizeSearchSettings(_settings);
-                changed |= NormalizeClipboardSettings(_settings);
+                changed |= NormalizeClipboardSettings(_settings, reconcileRecording: false);
                 changed |= NormalizeQuickCaptureSettings(_settings);
                 changed |= NormalizeTodoSettings(_settings);
                 changed |= NormalizeWeatherSettings(_settings);
@@ -1098,6 +1098,9 @@ settings.FocusClickedWidgetOnRaise = false;
                     changed |= ClearRetiredQuickCaptureClipboardFlags(_settings);
                 }
 
+                // Only the merged device layout knows whether the clipboard
+                // widget is running. Never migrate consent against an empty seed.
+                changed |= ClipboardRecordingPolicy.RepairClipboardWidgetRequiresRecording(_settings);
                 changed |= layoutResult.NeedsPersist;
             }
 
@@ -1579,6 +1582,8 @@ settings.FocusClickedWidgetOnRaise = false;
         // onboarding card) or the recording switch is turned on.
         clipboard.ClipboardRecordingEnabled = false;
         clipboard.ClipboardRecordingPinnedByUser = false;
+        clipboard.ClipboardStandaloneRecordingAllowed = false;
+        clipboard.ClipboardIncludeInAutomaticBackup = false;
         clipboard.ClipboardHotkeyEnabled = true;
         clipboard.ClipboardHotkeyActivationKind = HotkeyActivationKind.Chord;
         clipboard.ClipboardHotkeyModifiers = (int)HotkeyModifierKeys.Alt;
@@ -4397,7 +4402,7 @@ settings.FocusClickedWidgetOnRaise = false;
     private static bool NormalizeSearchSettings(AppSettings settings) =>
         settings.Search.Normalize(DefaultSearchMaxResults);
 
-    private static bool NormalizeClipboardSettings(AppSettings settings)
+    private static bool NormalizeClipboardSettings(AppSettings settings, bool reconcileRecording = true)
     {
         bool changed = false;
         ClipboardSettingsSlice clipboard = settings.Clipboard;
@@ -4503,7 +4508,7 @@ settings.FocusClickedWidgetOnRaise = false;
         // The Clipboard widget cannot work without recording: a profile with the
         // widget on but recording off that the user did not turn off gets recording
         // back on. A hand-set off is respected.
-        if (ClipboardRecordingPolicy.RepairClipboardWidgetRequiresRecording(settings))
+        if (reconcileRecording && ClipboardRecordingPolicy.RepairClipboardWidgetRequiresRecording(settings))
         {
             changed = true;
         }

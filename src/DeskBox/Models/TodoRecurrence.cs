@@ -40,6 +40,11 @@ public sealed class TodoRecurrence
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public int IntervalDays { get; set; }
 
+    // Local wall-clock boundary for daily lists. Zero is the legacy
+    // midnight boundary, and is omitted from older compatible JSON.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int DayStartHour { get; set; }
+
     // Sunday is bit zero, matching DayOfWeek. Zero retains the legacy weekly anchor.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public int WeekdayMask { get; set; }
@@ -58,6 +63,8 @@ public sealed class TodoRecurrence
         }
 
         recurrence.Mode = normalizedMode;
+        recurrence.DayStartHour = normalizedMode == TodoRecurrenceMode.Daily &&
+            recurrence.DayStartHour is >= 0 and < 24 ? recurrence.DayStartHour : 0;
         recurrence.IntervalDays = normalizedMode == TodoRecurrenceMode.Daily &&
             recurrence.IntervalDays is >= 2 and <= 365 ? recurrence.IntervalDays : 0;
         recurrence.WeekdayMask = normalizedMode == TodoRecurrenceMode.Weekly
@@ -72,6 +79,7 @@ public sealed class TodoRecurrence
         {
             Mode = TodoRecurrenceMode.Normalize(Mode),
             IntervalDays = IntervalDays,
+            DayStartHour = DayStartHour,
             WeekdayMask = WeekdayMask,
             AnchorDueDate = NormalizeDueDate(AnchorDueDate)
         };

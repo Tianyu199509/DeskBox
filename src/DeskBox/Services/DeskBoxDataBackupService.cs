@@ -332,7 +332,7 @@ public sealed partial class DeskBoxDataBackupService
             string snapshotPath = GetAvailableArchivePath(
                 target.Directory,
                 FormattableString.Invariant($"DeskBox-Auto-{DateTime.Now:yyyyMMdd-HHmmss}.zip"));
-            await CreateArchiveCoreAsync(snapshotPath, "automatic", cancellationToken);
+            await CreateArchiveCoreAsync(snapshotPath, "automatic", cancellationToken, includeClipboard: options.IncludeClipboard);
             _cachedLatestAutoSnapshotPathByDir[target.Directory] = snapshotPath;
             // Deep review R15 (F7 audit): the archive is durable at this
             // point — a retention-prune or directory enumeration throwing
@@ -1417,6 +1417,9 @@ public sealed partial class DeskBoxDataBackupService
                 allowNewerVersionFallback: IsBackupFromNewerApp(marker.AppVersion));
 
             marker = await EnsurePreRestoreSafetyBackupAsync(marker, cancellationToken);
+
+            await Task.Run(() => DeskBox.Platform.ClipboardStorageFileOps.PreserveHistoryWhenOmitted(
+                DataDirectory, stagedDataDirectory), cancellationToken);
 
             rollbackRoot = Path.Combine(_rootPath, "restore-rollback", Guid.NewGuid().ToString("N"));
             string rollbackDataDirectory = Path.Combine(rollbackRoot, "data");

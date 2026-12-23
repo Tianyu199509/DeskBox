@@ -7845,7 +7845,7 @@ public partial class App : Application
         });
         if (repaired)
         {
-            Log("[Clipboard] Recording turned back on: the Clipboard widget is enabled.");
+            Log("[Clipboard] Reconciled recording state with clipboard preferences.");
             SettingsService.SaveDebounced();
         }
     }

@@ -454,7 +454,7 @@ public sealed partial class TodoWidgetViewModel
             item.Item.SnoozeLastNotifiedAt = null;
             item.Item.GeneratedNextItemId = null;
 
-            if (TodoRecurrenceService.TryCreateNextOccurrence(item.Item, now, out TodoItem? nextItem) &&
+            if (TodoRecurrenceService.TryCreateNextOccurrence(item.Item, now, out TodoItem? nextItem, Items.Select(entry => entry.Item)) &&
                 nextItem is not null)
             {
                 item.Item.GeneratedNextItemId = nextItem.Id;
@@ -576,7 +576,7 @@ public sealed partial class TodoWidgetViewModel
                 item.Item.SnoozeLastNotifiedAt = null;
                 item.Item.GeneratedNextItemId = null;
 
-                if (TodoRecurrenceService.TryCreateNextOccurrence(item.Item, now, out TodoItem? nextItem) &&
+                if (TodoRecurrenceService.TryCreateNextOccurrence(item.Item, now, out TodoItem? nextItem, Items.Select(entry => entry.Item)) &&
                     nextItem is not null)
                 {
                     item.Item.GeneratedNextItemId = nextItem.Id;
@@ -957,6 +957,29 @@ public sealed partial class TodoWidgetViewModel
         return updatedCount;
     }
 
+    internal async Task SetDailyBoundaryAsync(string id, int hour)
+    {
+        var item = FindItem(id);
+        if (hour is < 0 or > 23 || item is not { IsCompleted: false } ||
+            item.Recurrence is not { Mode: TodoRecurrenceMode.Daily } rule || rule.DayStartHour == hour) return;
+        var updated = rule.Clone();
+        updated.DayStartHour = hour;
+        item.Recurrence = updated;
+        item.UpdatedAt = CurrentUtcNow;
+        item.RefreshDateDependentProperties();
+        RefreshVisibleItems();
+        RefreshCountProperties();
+        await SaveAsync();
+    }
+
+    private static TodoRecurrence? CreateEditedRecurrence(TodoItemViewModel item, string mode, DateTimeOffset? due)
+    {
+        var rule = TodoRecurrenceService.CreateRecurrence(mode, due);
+        if (rule?.Mode == TodoRecurrenceMode.Daily && item.Recurrence is { Mode: TodoRecurrenceMode.Daily } previous)
+            rule.DayStartHour = previous.DayStartHour;
+        return rule;
+    }
+
     public async Task<bool> SetRecurrenceAsync(string itemId, string? mode)
     {
         var item = FindItem(itemId);
@@ -980,7 +1003,7 @@ public sealed partial class TodoWidgetViewModel
         if (session is not null && targetDueDate.HasValue && !session.Draft.Current.Due.HasValue)
             session.Draft.SetDue(targetDueDate, item.HasDueTime);
         OnPropertyChanged(nameof(DetailSchedule));
-        TodoRecurrence? recurrence = TodoRecurrenceService.CreateRecurrence(normalizedMode, targetDueDate);
+        TodoRecurrence? recurrence = CreateEditedRecurrence(item, normalizedMode, targetDueDate);
         if (!assignedDefaultToday && AreRecurrenceEqual(item.Recurrence, recurrence))
         {
             return true;
@@ -1022,7 +1045,7 @@ public sealed partial class TodoWidgetViewModel
                 existingDeferred.UpdatedAt = now;
             }
             else if (existingDeferred is null &&
-                     TodoRecurrenceService.TryCreateNextOccurrence(item.Item, item.CompletedAt ?? now, out TodoItem? nextItem) &&
+                     TodoRecurrenceService.TryCreateNextOccurrence(item.Item, item.CompletedAt ?? now, out TodoItem? nextItem, Items.Select(entry => entry.Item)) &&
                      nextItem is not null)
             {
                 item.Item.GeneratedNextItemId = nextItem.Id;
@@ -1071,7 +1094,7 @@ public sealed partial class TodoWidgetViewModel
                 assignedDefaultToday = true;
             }
 
-            TodoRecurrence? recurrence = TodoRecurrenceService.CreateRecurrence(normalizedMode, targetDueDate);
+            TodoRecurrence? recurrence = CreateEditedRecurrence(item, normalizedMode, targetDueDate);
             if (!assignedDefaultToday && AreRecurrenceEqual(item.Recurrence, recurrence))
             {
                 continue;
@@ -1112,7 +1135,7 @@ public sealed partial class TodoWidgetViewModel
                     existingDeferred.UpdatedAt = now;
                 }
                 else if (existingDeferred is null &&
-                         TodoRecurrenceService.TryCreateNextOccurrence(item.Item, item.CompletedAt ?? now, out TodoItem? nextItem) &&
+                         TodoRecurrenceService.TryCreateNextOccurrence(item.Item, item.CompletedAt ?? now, out TodoItem? nextItem, Items.Select(entry => entry.Item)) &&
                          nextItem is not null)
                 {
                     item.Item.GeneratedNextItemId = nextItem.Id;

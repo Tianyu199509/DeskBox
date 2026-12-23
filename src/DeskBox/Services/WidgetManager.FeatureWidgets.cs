@@ -1760,7 +1760,20 @@ public sealed partial class WidgetManager
             return ShellCommandResult.Rejected;
         }
 
-        Directory.CreateDirectory(targetFolderPath);
+        // Do not recreate a disconnected or renamed external mapping at
+        // its old location. Only a managed target may be provisioned here.
+        if (!targetConfig.FollowsDefaultStoragePath)
+        {
+            if (!await Task.Run(() => Directory.Exists(targetFolderPath)) ||
+                FindConfig(targetWidgetId) is not { IsDisabled: false } current ||
+                !TryGetFileWidgetFolderPath(current, out string currentPath) ||
+                !string.Equals(currentPath, targetFolderPath, StringComparison.OrdinalIgnoreCase))
+                return ShellCommandResult.Rejected;
+        }
+        else
+        {
+            Directory.CreateDirectory(targetFolderPath);
+        }
 
         if (_fileWidgets.TryGetValue(targetWidgetId, out FileWidgetSession? targetSession))
         {

@@ -76,7 +76,9 @@ public sealed partial class TodoWidgetViewModel
     }
 
     private bool IsDeferredFutureOccurrence(TodoItemViewModel item) =>
-        TodoRecurrenceService.IsDeferredOccurrence(item.Item, CurrentLocalDate);
+        TodoRecurrenceService.IsDeferredOccurrence(item.Item, ScheduleToday(item));
+
+    private DateTime ScheduleToday(TodoItemViewModel item) => TodoRecurrenceService.ScheduleDate(item.Item, _clock());
 
     private bool IsSameDayCompletedRecurringItem(TodoItemViewModel item)
     {
@@ -84,20 +86,26 @@ public sealed partial class TodoWidgetViewModel
                item.HasRecurrence &&
                !string.IsNullOrWhiteSpace(item.Item.GeneratedNextItemId) &&
                item.CompletedAt is { } completedAt &&
-               completedAt.ToLocalTime().Date == CurrentLocalDate;
+               TodoRecurrenceService.ScheduleDate(item.Item, completedAt) == ScheduleToday(item);
     }
 
     private bool IsSameDayCompletedRecurringInTodayView(TodoItemViewModel item)
     {
         return IsSameDayCompletedRecurringItem(item) &&
                item.DueDate is { } dueDate &&
-               dueDate.ToLocalTime().Date <= CurrentLocalDate;
+               dueDate.ToLocalTime().Date <= ScheduleToday(item);
     }
+
+    private int _lastScheduleHour = -1;
 
     public bool RefreshIfDateChanged()
     {
         DateTime currentLocalDate = CurrentLocalDate;
-        if (currentLocalDate == _lastEvaluatedLocalDate)
+        int hour = _clock().ToLocalTime().Hour;
+        bool crossedBoundary = hour != _lastScheduleHour &&
+            Items.Any(entry => entry.Recurrence is { DayStartHour: > 0 });
+        _lastScheduleHour = hour;
+        if (currentLocalDate == _lastEvaluatedLocalDate && !crossedBoundary)
         {
             return false;
         }
@@ -663,12 +671,12 @@ public sealed partial class TodoWidgetViewModel
     private bool IsDueToday(TodoItemViewModel item)
     {
         return item.DueDate is { } dueDate &&
-               dueDate.ToLocalTime().Date == CurrentLocalDate;
+               dueDate.ToLocalTime().Date == ScheduleToday(item);
     }
 
     internal bool IsOverdueFromPreviousDays(TodoItemViewModel item)
     {
-        return IsOverdueFromPreviousDays(item, CurrentLocalDate);
+        return IsOverdueFromPreviousDays(item, ScheduleToday(item));
     }
 
     internal static bool IsOverdueFromPreviousDays(TodoItemViewModel item, DateTime localToday)
@@ -989,6 +997,7 @@ public sealed partial class TodoWidgetViewModel
         string rightMode = TodoRecurrenceMode.Normalize(right?.Mode);
         return string.Equals(leftMode, rightMode, StringComparison.Ordinal) &&
                left?.IntervalDays == right?.IntervalDays &&
+               left?.DayStartHour == right?.DayStartHour &&
                left?.WeekdayMask == right?.WeekdayMask &&
                Nullable.Equals(left?.AnchorDueDate, right?.AnchorDueDate);
     }

@@ -132,6 +132,8 @@ public sealed partial class TodoWidgetViewModel
     {
         var due = NormalizeDueDate(plan.Due, plan.Timed);
         var rule = plan.Recurrence;
+        if (rule?.Mode == TodoRecurrenceMode.Daily && item.Recurrence is { Mode: TodoRecurrenceMode.Daily } previous)
+            rule.DayStartHour = previous.DayStartHour;
         if (item.DueDate == due && item.HasDueTime == plan.Timed && item.ReminderOffsetMinutes == plan.Offset &&
             item.RecurrenceMode == plan.Mode && (item.Recurrence?.WeekdayMask ?? 0) == plan.Mask &&
             (item.Recurrence?.IntervalDays ?? 0) == plan.Interval) return;
@@ -164,7 +166,7 @@ public sealed partial class TodoWidgetViewModel
             ResetTitleReminder(deferred);
         }
         else if (item.IsCompleted && deferred is null && item.Item.GeneratedNextItemId is null &&
-                 TodoRecurrenceService.TryCreateNextOccurrence(item.Item, item.CompletedAt ?? now, out var next)
+                 TodoRecurrenceService.TryCreateNextOccurrence(item.Item, item.CompletedAt ?? now, out var next, Items.Select(entry => entry.Item))
                  && next is not null)
         {
             item.Item.GeneratedNextItemId = next.Id;

@@ -371,7 +371,7 @@ internal sealed partial class WidgetTopologyLayoutService
             // Runtime configs are the live projection. Refresh the outgoing
             // profile before replacing them so a final drag/resize cannot be
             // lost even if its debounced file write has not happened yet.
-            CaptureAllSurfaces(settings, sourceProfile);
+            CaptureAllSurfaces(settings, sourceProfile, incoming: topology);
         }
 
         // Snapshot the outgoing display set before excluding newly absent hosts.
@@ -1233,7 +1233,8 @@ internal sealed partial class WidgetTopologyLayoutService
     private static void CaptureAllSurfaces(
         AppSettings settings,
         WidgetTopologyLayoutProfile profile,
-        bool initialAuthoritative = false)
+        bool initialAuthoritative = false,
+        WidgetDisplayTopologySnapshot? incoming = null)
     {
         Dictionary<DisplayPlanKey, ElasticDisplayPlan> plans = initialAuthoritative
             ? []
@@ -1244,6 +1245,18 @@ internal sealed partial class WidgetTopologyLayoutService
             // enumerates all configs, even when there is no runtime surface.
             if (!initialAuthoritative && profile.Surfaces.ContainsKey(surfaceId) &&
                 !LayoutParticipation.Occupies(settings, config)) continue;
+            // A monitor removal can move the native window onto a surviving
+            // monitor before the coalesced display change arrives. Do not
+            // persist this temporary shelter over an authored home placement.
+            if (incoming is { } next && profile.Surfaces.TryGetValue(surfaceId, out var home) &&
+                home.IsAuthoritative == true && home.PositionMonitorStableId is { Length: > 0 } id &&
+                profile.Monitors.Any(m => string.Equals(m.StableId, id, StringComparison.OrdinalIgnoreCase)) &&
+                !next.Monitors.Any(m => string.Equals(m.StableId, id, StringComparison.OrdinalIgnoreCase)))
+            {
+                var edited = group is null ? config.LastUserPlacementUtc : group.LastUserPlacementUtc;
+                if (edited is null || (home.AuthoredAtUtc is { } saved && edited <= saved)) continue;
+            }
+
             bool hasAnyPriorProfileEntry = settings.WidgetLayout.WidgetTopologyLayouts.Values
                 .Any(existingProfile => existingProfile.Surfaces.ContainsKey(surfaceId));
             WidgetSurfaceLayoutProfile captured = group is null

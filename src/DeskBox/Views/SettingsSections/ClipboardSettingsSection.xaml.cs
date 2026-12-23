@@ -194,6 +194,7 @@ public sealed partial class ClipboardSettingsSection : UserControl
         {
             ClipboardSettingsSlice slice = _settingsService.Settings.Clipboard;
             RecordingToggle.IsOn = slice.ClipboardRecordingEnabled;
+            BackupHistoryToggle.IsOn = slice.ClipboardIncludeInAutomaticBackup;
             EnableClipboardToggle.IsOn = _widgetActions.IsFeatureWidgetEnabled(WidgetKind.Clipboard);
             CaptureTextCheckBox.IsChecked = slice.ClipboardCaptureText;
             CaptureImagesCheckBox.IsChecked = slice.ClipboardCaptureImages;
@@ -438,6 +439,13 @@ public sealed partial class ClipboardSettingsSection : UserControl
         {
             App.Log($"[ClipboardSettings] Toggle clipboard widget failed: {ex.Message}");
         }
+    }
+
+    private async void BackupHistoryToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_isLoading || _settingsService is null) return;
+        bool desired = BackupHistoryToggle.IsOn;
+        await SaveSliceMutationAsync(slice => slice.ClipboardIncludeInAutomaticBackup = desired);
     }
 
     private async void RecordingToggle_Toggled(object sender, RoutedEventArgs e)

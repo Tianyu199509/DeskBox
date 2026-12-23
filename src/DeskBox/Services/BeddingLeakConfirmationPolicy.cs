@@ -1,3 +1,5 @@
+using DeskBox.Platform;
+
 namespace DeskBox.Services;
 
 /// <summary>
@@ -46,7 +48,11 @@ internal static class BeddingLeakConfirmationPolicy
 
         bool isTransparent = (extendedStyle & transparentStyleBit) != 0;
         bool isLayered = (extendedStyle & layeredStyleBit) != 0;
-        return isTransparent && isLayered;
+        // A 1x1 no-activate tool helper (e.g. WeCom's Flutter host) has
+        // no user surface. Keep small but interactive application windows.
+        const int helper = Win32Helper.WS_EX_TOOLWINDOW | Win32Helper.WS_EX_NOACTIVATE;
+        return (isTransparent && isLayered) ||
+               (width == 1 && height == 1 && (extendedStyle & helper) == helper);
     }
 
     public static bool IsRepairThrottled(
@@ -119,5 +125,52 @@ internal static class BeddingLeakConfirmationPolicy
             : 1;
         LeakTracking updated = tracking with { LastWitness = witness, Confirmations = confirmations };
         return (updated, confirmations >= requiredConfirmations);
+    }
+}
+
+/// <summary>UI-thread scoped to one desktop host. Pending confirmation
+/// follows the current witness, but cooldown survives a different witness.</summary>
+internal sealed class DesktopRepairHistory
+{
+    internal readonly record struct Identity(nint Window, uint Process);
+    private readonly Dictionary<Identity, (BeddingLeakConfirmationPolicy.LeakTracking State, long At)> _entries = [];
+    private nint _host;
+    private long _groupUntil;
+    private int _stalled;
+    private const int Capacity = 64;
+
+    internal void Reset(nint host = default)
+    {
+        _host = host;
+        _entries.Clear();
+        _stalled = 0;
+        _groupUntil = 0;
+    }
+
+    internal bool ChangeHost(nint host)
+    {
+        if (host == _host) return false;
+        Reset(host);
+        return true;
+    }
+
+    internal bool ShouldDelay(Identity id, long now) =>
+        now < _groupUntil || (_entries.TryGetValue(id, out var entry) &&
+            BeddingLeakConfirmationPolicy.IsRepairThrottled(entry.State, id.Window, now));
+
+    internal void Record(Identity id, long now, bool sameWitness, bool stillDisplaced)
+    {
+        if (id.Window == 0) return;
+        var prior = _entries.GetValueOrDefault(id);
+        var state = now - prior.At > BeddingLeakConfirmationPolicy.UnrebeddableWitnessCooldownMs
+            ? BeddingLeakConfirmationPolicy.LeakTracking.Empty : prior.State;
+        state = sameWitness
+            ? BeddingLeakConfirmationPolicy.RecordUnrebeddableWitness(state, id.Window, now)
+            : BeddingLeakConfirmationPolicy.RecordRepairAttempt(state, id.Window, now);
+        if (_entries.Count >= Capacity && !_entries.ContainsKey(id))
+            _entries.Remove(_entries.MinBy(e => e.Value.At).Key);
+        _entries[id] = (state, now);
+        _stalled = stillDisplaced ? Math.Min(5, _stalled + 1) : 0;
+        _groupUntil = _stalled >= 3 ? now + (15_000L << (_stalled - 3)) : 0;
     }
 }

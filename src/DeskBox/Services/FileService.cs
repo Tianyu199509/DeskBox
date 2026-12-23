@@ -3077,7 +3077,8 @@ public sealed partial class FileService
 
         Failed,
         ShortcutWorkingDirectoryTooLong,
-        LongShortcutLaunchFailed
+        LongShortcutLaunchFailed,
+        Unconfirmed
     }
 
     /// <summary>

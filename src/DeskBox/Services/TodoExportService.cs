@@ -450,7 +450,7 @@ public static class TodoExportService
 
         if (!item.HasDueTime)
         {
-            return dueDate.ToLocalTime().Date < now.ToLocalTime().Date;
+            return dueDate.ToLocalTime().Date < TodoRecurrenceService.ScheduleDate(item, now);
         }
 
         return dueDate < now;

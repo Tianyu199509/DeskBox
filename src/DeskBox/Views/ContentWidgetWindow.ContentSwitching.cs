@@ -18,6 +18,9 @@ public sealed partial class ContentWidgetWindow
     internal IEnumerable<IWidgetContent> CachedGroupContents =>
         _cachedGroupContents.Values;
 
+    internal bool HasIncomingFrame(IWidgetContent incoming) =>
+        ReferenceEquals(CurrentContent, incoming) && ContentWidgetShell.IsIncomingContentReady(incoming);
+
     internal bool HasPresentableContentFrame =>
         ContentWidgetShell.HasPresentableContentFrame;
 

@@ -220,10 +220,24 @@ internal static class IsolatedShellLaunch
                 WriteField(writer, parameters);
                 WriteField(writer, directory);
             }
-            Span<byte> reply = stackalloc byte[8];
-            output.ReadExactly(reply);
-            return reply[..4].SequenceEqual("DBA2"u8)
-                ? BinaryPrimitives.ReadInt32LittleEndian(reply[4..]) : UnknownResult;
+            // No local fallback is safe once any bytes were accepted. Only
+            // ordinary host requests have a deadline. A user can leave the
+            // picker or an elevation prompt open indefinitely.
+            byte[] reply = new byte[8];
+            if (operation == (byte)Operation.Execute)
+            {
+                var read = output.ReadExactlyAsync(reply).AsTask();
+                try { read.WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult(); }
+                catch (TimeoutException)
+                {
+                    _ = read.ContinueWith(static task => _ = task.Exception, CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+                    return UnknownResult;
+                }
+            }
+            else output.ReadExactly(reply);
+            return reply.AsSpan(0, 4).SequenceEqual("DBA2"u8)
+                ? BinaryPrimitives.ReadInt32LittleEndian(reply.AsSpan(4)) : UnknownResult;
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or Win32Exception)
         {

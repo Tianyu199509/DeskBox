@@ -280,6 +280,7 @@ public partial class App
     private async Task<ShellCommandResult> HandleShellContextMenuCommandAsync(ShellContextMenuCommandEnvelope command)
     {
         ShellCommandResult result;
+        bool sourceRetained = false;
         try
         {
             result = await DispatchShellCommandAsync(command);
@@ -288,12 +289,15 @@ public partial class App
         {
             result = ex is FileService.IFileTransferWithCompletedResults partial && partial.CompletedResults.Count > 0
                 ? ShellCommandResult.Partial : ShellCommandResult.Unknown;
+            sourceRetained = ex is FileService.FileTransferSourceCleanupException ||
+                ex.InnerException is FileService.FileTransferSourceCleanupException;
             Log($"[ShellMenu] action={command.Action} outcome={result}: {ex.Message}");
         }
 
         if (result is ShellCommandResult.Partial or ShellCommandResult.Unknown)
             DesktopToastHudService.Shared.TryShow(new DesktopToastRequest(
-                "shell-import-incomplete", LocalizationService.T("Widget.Error.OperationIncomplete"),
+                "shell-import-incomplete", LocalizationService.T(sourceRetained
+                    ? "ShellMenu.Notice.SourceRetained" : "Widget.Error.OperationIncomplete"),
                 DesktopToastSeverity.Warning, DesktopToastPriority.ContextualGuide), SettingsService);
         return result;
     }

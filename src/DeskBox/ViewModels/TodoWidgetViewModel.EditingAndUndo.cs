@@ -465,8 +465,6 @@ public sealed partial class TodoWidgetViewModel
         }
 
         DateTimeOffset now = _clock().ToLocalTime();
-        DateTime todayDate = now.Date;
-        DateTimeOffset todayAllDay = TodoWidgetStore.NormalizeAllDayDueDate(now);
         DateTimeOffset utcNow = now.ToUniversalTime();
         var modifiedEntries = new List<TodoUndoModifiedEntry>(targets.Count);
 
@@ -480,6 +478,7 @@ public sealed partial class TodoWidgetViewModel
                 item.SnoozedUntil,
                 item.Recurrence?.Clone()));
 
+            DateTime todayDate = TodoRecurrenceService.ScheduleDate(item.Item, now);
             bool keepExplicitTime = item.HasDueTime && item.DueDate is not null;
             DateTimeOffset nextDueDate;
             if (keepExplicitTime)
@@ -503,7 +502,7 @@ public sealed partial class TodoWidgetViewModel
             }
             else
             {
-                nextDueDate = todayAllDay;
+                nextDueDate = TodoWidgetStore.NormalizeAllDayDueDate(new DateTimeOffset(todayDate));
             }
 
             item.Item.ReminderDismissedForDueDate = null;
@@ -516,6 +515,7 @@ public sealed partial class TodoWidgetViewModel
                 {
                     Mode = item.Recurrence.Mode,
                     IntervalDays = item.Recurrence.IntervalDays,
+                    DayStartHour = item.Recurrence.DayStartHour,
                     WeekdayMask = item.Recurrence.WeekdayMask,
                     AnchorDueDate = nextDueDate
                 };
@@ -811,7 +811,7 @@ public sealed partial class TodoWidgetViewModel
             item.Item.SnoozeLastNotifiedAt = null;
             item.Item.GeneratedNextItemId = null;
 
-            if (TodoRecurrenceService.TryCreateNextOccurrence(item.Item, now, out TodoItem? nextItem) &&
+            if (TodoRecurrenceService.TryCreateNextOccurrence(item.Item, now, out TodoItem? nextItem, Items.Select(entry => entry.Item)) &&
                 nextItem is not null)
             {
                 item.Item.GeneratedNextItemId = nextItem.Id;
@@ -1065,7 +1065,7 @@ public sealed partial class TodoWidgetViewModel
 
     public async Task<int> RolloverOverdueExternalAsync(DateOnly targetDate)
     {
-        DateOnly localToday = DateOnly.FromDateTime(DateTime.Now);
+        DateTimeOffset scheduleNow = _clock();
         DateTime localMidnight = targetDate.ToDateTime(TimeOnly.MinValue);
         DateTimeOffset normalizedTarget = TodoWidgetStore.NormalizeAllDayDueDate(
             new DateTimeOffset(localMidnight, TimeZoneInfo.Local.GetUtcOffset(localMidnight)));
@@ -1074,7 +1074,7 @@ public sealed partial class TodoWidgetViewModel
             .Where(item =>
                 !item.IsCompleted &&
                 item.DueDate.HasValue &&
-                DateOnly.FromDateTime(item.DueDate.Value.ToLocalTime().DateTime) < localToday)
+                item.DueDate.Value.ToLocalTime().Date < TodoRecurrenceService.ScheduleDate(item.Item, scheduleNow))
             .ToList();
 
         if (overdueItems.Count == 0)

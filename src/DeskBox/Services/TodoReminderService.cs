@@ -455,7 +455,7 @@ public sealed class TodoReminderService : IDisposable, ITodoReminderSession
             item.SnoozedUntil = null;
             item.SnoozeLastNotifiedAt = null;
 
-            if (TodoRecurrenceService.TryCreateNextOccurrence(item, now, out TodoItem? nextItem) &&
+            if (TodoRecurrenceService.TryCreateNextOccurrence(item, now, out TodoItem? nextItem, data.Items) &&
                 nextItem is not null)
             {
                 item.GeneratedNextItemId = nextItem.Id;
@@ -745,11 +745,11 @@ public sealed class TodoReminderService : IDisposable, ITodoReminderSession
             }
 
             if (item.DueDate is { } itemDueDate &&
-                TodoRecurrenceService.IsDeferredOccurrence(item, now.ToLocalTime().Date))
+                TodoRecurrenceService.IsDeferredOccurrence(item, now))
             {
                 DateTimeOffset unlockAt = ComputeAllDayReminderAt(
                     itemDueDate,
-                    normalizedAllDayReminderTimeMinutes: 0,
+                    normalizedAllDayReminderTimeMinutes: TodoRecurrenceService.EffectiveDayStartHour(item) * 60,
                     itemReminderOffsetMinutes: 0,
                     out _);
                 if (wakeupAt < unlockAt)
@@ -1116,7 +1116,7 @@ public sealed class TodoReminderService : IDisposable, ITodoReminderSession
 
         if (item.IsCompleted ||
             item.DueDate is not { } dueDate ||
-            TodoRecurrenceService.IsDeferredOccurrence(item, now.ToLocalTime().Date))
+            TodoRecurrenceService.IsDeferredOccurrence(item, now))
         {
             return false;
         }
@@ -1216,7 +1216,7 @@ public sealed class TodoReminderService : IDisposable, ITodoReminderSession
     {
         if (item.IsCompleted ||
             item.DueDate is not { } dueDate ||
-            TodoRecurrenceService.IsDeferredOccurrence(item, now.ToLocalTime().Date))
+            TodoRecurrenceService.IsDeferredOccurrence(item, now))
         {
             return false;
         }

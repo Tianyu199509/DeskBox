@@ -30,11 +30,32 @@ public sealed class DeskBoxDataBackupServiceTests : IDisposable
         await target.PrepareRestoreAsync(export);
         Assert.True(await target.ConfirmPendingFullRestoreAsync());
         await target.ApplyPendingRestoreAsync();
-        Assert.False(File.Exists(Path.Combine(current, "captured.bin")));
+        Assert.Equal("retained", await File.ReadAllTextAsync(Path.Combine(current, "captured.bin")));
         using var safety = ZipFile.OpenRead(Assert.Single(Directory.GetFiles(target.PreRestoreBackupDirectory, "*.zip")));
         var entry = Assert.Single(safety.Entries, e => e.FullName.EndsWith("clipboard/payloads/captured.bin", StringComparison.Ordinal));
         using var reader = new StreamReader(entry.Open());
         Assert.Equal("retained", await reader.ReadToEndAsync());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AutomaticHistoryRequiresExplicitConsentAtStartupAndRuntime(bool include)
+    {
+        string data = Directory.CreateDirectory(Path.Combine(_appDataRoot, "data")).FullName;
+        var settings = new AppSettings { ClipboardIncludeInAutomaticBackup = include };
+        string path = Path.Combine(data, "settings.json");
+        await File.WriteAllTextAsync(path, include ? "{\"clipboardIncludeInAutomaticBackup\":true}" : "{}");
+        string clipboard = Directory.CreateDirectory(Path.Combine(data, "clipboard")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(clipboard, "clipboard.json"), "{}");
+        var service = new DeskBoxDataBackupService(_appDataRoot);
+        var options = DataBackupSettingsPolicy.ReadStartupOptions(path);
+        Assert.Equal(include, options.IncludeClipboard);
+        Assert.Equal(include, DataBackupSettingsPolicy.GetOptions(settings).IncludeClipboard);
+        service.UpdateAutomaticBackupOptions(options);
+        var result = await service.CreateAutomaticSnapshotResultAsync(true);
+        using var zip = ZipFile.OpenRead(Assert.IsType<string>(result.ArchivePath));
+        Assert.Equal(include, zip.Entries.Any(e => e.FullName.EndsWith("clipboard/clipboard.json", StringComparison.Ordinal)));
     }
 
     [Fact]

@@ -1051,6 +1051,11 @@ public sealed class AppSettings
     /// <inheritdoc cref="ClipboardSettingsSlice.ClipboardRecordingEnabled"/>
     public bool ClipboardRecordingEnabled { get => Clipboard.ClipboardRecordingEnabled; set => Clipboard.ClipboardRecordingEnabled = value; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ClipboardStandaloneRecordingAllowed { get => Clipboard.ClipboardStandaloneRecordingAllowed; set => Clipboard.ClipboardStandaloneRecordingAllowed = value; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ClipboardIncludeInAutomaticBackup { get => Clipboard.ClipboardIncludeInAutomaticBackup; set => Clipboard.ClipboardIncludeInAutomaticBackup = value; }
+
     /// <inheritdoc cref="ClipboardSettingsSlice.ClipboardRecordingPinnedByUser"/>
     public bool ClipboardRecordingPinnedByUser { get => Clipboard.ClipboardRecordingPinnedByUser; set => Clipboard.ClipboardRecordingPinnedByUser = value; }
 

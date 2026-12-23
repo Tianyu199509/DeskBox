@@ -1101,11 +1101,9 @@ public sealed partial class QuickCapturePopoutWindow : Window
 
     private async Task CommitQuickJotAndCloseAsync()
     {
-        if (_quickJotCommitted)
-        {
-            CloseAndRestorePreviousFocus();
-            return;
-        }
+        // A second Enter/Done while the write is pending must not dispose
+        // the editor or its temporary attachments underneath that write.
+        if (_quickJotCommitted) return;
 
         string body = PopoutMarkdownEditor.Text?.Trim() ?? string.Empty;
         DroppedFilePath[] filesSnapshot = _pendingQuickJotAttachments.ToArray();
@@ -1139,6 +1137,11 @@ public sealed partial class QuickCapturePopoutWindow : Window
             if (_item is null)
             {
                 _quickJotCommitted = false;
+                App.Log($"[QuickCapturePopout] Quick Jot retained hr=0x{ex.HResult:X8}");
+                DesktopToastHudService.Shared.TryShow(new DesktopToastRequest(
+                    "quick-jot-save-error", _localizationService.T("Common.OperationFailedRetry"),
+                    DesktopToastSeverity.Warning, DesktopToastPriority.ContextualGuide), _settingsService);
+                return;
             }
             else
             {
@@ -1165,72 +1168,14 @@ public sealed partial class QuickCapturePopoutWindow : Window
         TextContentFormat format,
         Action<QuickCaptureItem>? onItemCreated = null)
     {
-        if (filesSnapshot.Count > 0)
-        {
-            bool copyLinked = SettingsService.NormalizeAttachmentStorageMode(
-                _settingsService.Settings.QuickCapture.AttachmentStorageMode) == SettingsService.AttachmentStorageModeCopy;
-            string[] regularPaths = filesSnapshot.Where(f => !f.ForceManagedCopy).Select(f => f.Path).ToArray();
-            string[] managedPaths = filesSnapshot.Where(f => f.ForceManagedCopy).Select(f => f.Path).ToArray();
-            QuickCaptureItem? created = null;
-            if (regularPaths.Length > 0)
-            {
-                created = await _quickCaptureService.AddItemWithAttachmentsAsync(regularPaths, copyLinked, pin: false);
-                if (created is not null)
-                {
-                    onItemCreated?.Invoke(created);
-                }
-            }
-
-            if (managedPaths.Length > 0)
-            {
-                try
-                {
-                    if (created is null)
-                    {
-                        created = await _quickCaptureService.AddItemWithAttachmentsAsync(managedPaths, copyToManagedStorage: true, pin: false);
-                        if (created is not null)
-                        {
-                            onItemCreated?.Invoke(created);
-                        }
-                    }
-                    else
-                    {
-                        created = await _quickCaptureService.AddAttachmentsAsync(created.Id, managedPaths, copyToManagedStorage: true) ?? created;
-                    }
-                }
-                finally
-                {
-                    QuickCaptureWidgetViewModel.TryCleanupTempPasteFiles(managedPaths);
-                }
-            }
-
-            if (created is not null && !string.IsNullOrWhiteSpace(body))
-            {
-                await _quickCaptureService.UpdateItemDetailsWithResultAsync(
-                    created.Id,
-                    created.Title,
-                    body,
-                    appearance,
-                    format);
-            }
-            else if (created is not null && appearance != QuickCaptureAppearancePreset.Default)
-            {
-                await _quickCaptureService.SetAppearanceAsync([created.Id], appearance);
-            }
-        }
-        else if (!string.IsNullOrWhiteSpace(body))
-        {
-            QuickCaptureWriteResult res = await _quickCaptureService.AddDetailedItemWithResultAsync(
-                null,
-                body,
-                appearance,
-                pin: false,
-                contentFormat: format);
-            if (res.Saved && res.Item is not null)
-            {
-                onItemCreated?.Invoke(res.Item);
-            }
-        }
+        bool copyLinked = SettingsService.NormalizeAttachmentStorageMode(
+            _settingsService.Settings.QuickCapture.AttachmentStorageMode) == SettingsService.AttachmentStorageModeCopy;
+        var result = await _quickCaptureService.AddComposedItemAsync(
+            null, body, appearance, format, false, filesSnapshot, copyLinked);
+        if (!result.Saved || result.Item is null) throw new IOException("Quick Jot write failed.");
+        onItemCreated?.Invoke(result.Item);
+        QuickCaptureWidgetViewModel.TryCleanupTempPasteFiles(
+            filesSnapshot.Where(f => f.ForceManagedCopy).Select(f => f.Path).ToArray());
     }
 
     private void CloseAndRestorePreviousFocus()

@@ -99,6 +99,15 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
 
         _isWindowVisible = visible;
         UpdateMediaPlaybackSuspension();
+        // A cached tab can return after Loaded fired while it was collapsed.
+        // Rebuild only a missing or invalidated tree on the visibility edge.
+        if (visible && IsLoaded && !_isDisposed && !_isCompactCollapsed &&
+            (RootPresenter.Content is null || _rebuildPending ||
+             !ReferenceEquals(_lastRenderedManifest, _viewModel.Manifest)))
+        {
+            RequestCoalescedRebuild(forceFullRebuild: RootPresenter.Content is null ||
+                !ReferenceEquals(_lastRenderedManifest, _viewModel.Manifest));
+        }
     }
 
     private void UpdateMediaPlaybackSuspension()

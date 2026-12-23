@@ -64,7 +64,26 @@ public static class TodoRecurrenceService
         return translate(GetLocalizationKey(recurrence.Mode));
     }
 
-    public static bool TryCreateNextOccurrence(TodoItem sourceItem, DateTimeOffset completedAt, out TodoItem? nextItem)
+    // The chosen boundary can defer an all-day task. It must never
+    // suppress a timed task past its explicit local deadline.
+    internal static int EffectiveDayStartHour(TodoItem item)
+    {
+        if (item.Recurrence is not { Mode: TodoRecurrenceMode.Daily, DayStartHour: > 0 and < 24 } rule)
+            return 0;
+        return item.HasDueTime && item.DueDate is { } due && due.ToLocalTime().Hour < rule.DayStartHour
+            ? 0 : rule.DayStartHour;
+    }
+
+    public static DateTime ScheduleDate(TodoItem item, DateTimeOffset instant)
+    {
+        var local = instant.ToLocalTime();
+        int hour = EffectiveDayStartHour(item);
+        return local.Hour < hour && local.Date > DateTime.MinValue.Date
+            ? local.Date.AddDays(-1) : local.Date;
+    }
+
+    public static bool TryCreateNextOccurrence(TodoItem sourceItem, DateTimeOffset completedAt,
+        out TodoItem? nextItem, IEnumerable<TodoItem>? existing = null)
     {
         nextItem = null;
         if (!TryGetNextDueDate(sourceItem, completedAt, out DateTimeOffset nextDueDate))
@@ -73,6 +92,14 @@ public static class TodoRecurrenceService
         }
 
         string recurrenceSeriesId = NormalizeSeriesId(sourceItem.RecurrenceSeriesId) ?? Guid.NewGuid().ToString("N");
+
+        // Completing an older occurrence after undo, sync or import must
+        // never duplicate an existing round or claim it for a later undo.
+        if (existing is not null && existing.Any(other =>
+                !other.IsDeleted && other.Id != sourceItem.Id &&
+                NormalizeSeriesId(other.RecurrenceSeriesId) == recurrenceSeriesId &&
+                other.DueDate?.LocalDateTime.Date == nextDueDate.LocalDateTime.Date))
+            return false;
 
         nextItem = new TodoItem
         {
@@ -125,6 +152,9 @@ public static class TodoRecurrenceService
         return true;
     }
 
+    public static bool IsDeferredOccurrence(TodoItem item, DateTimeOffset now) =>
+        IsDeferredOccurrence(item, ScheduleDate(item, now));
+
     public static bool IsDeferredOccurrence(TodoItem item, DateTime localToday)
     {
         return !item.IsCompleted &&
@@ -154,8 +184,8 @@ public static class TodoRecurrenceService
 
         nextDueDate = mode switch
         {
-            TodoRecurrenceMode.Daily => AdvanceByFixedDays(localDueDate, localCompletedAt,
-                item.Recurrence.IntervalDays is >= 2 and <= 365 ? item.Recurrence.IntervalDays : 1, hasDueTime),
+            TodoRecurrenceMode.Daily => AdvanceDaily(localDueDate, ScheduleDate(item, completedAt), hasDueTime ? localCompletedAt : null,
+                item.Recurrence.IntervalDays is >= 2 and <= 365 ? item.Recurrence.IntervalDays : 1),
             TodoRecurrenceMode.Weekly when (item.Recurrence.WeekdayMask & 127) != 0 =>
                 AdvanceWeekdays(localDueDate, localCompletedAt, hasDueTime, item.Recurrence.WeekdayMask),
             TodoRecurrenceMode.Weekly => AdvanceByFixedDays(localDueDate, localCompletedAt, 7, hasDueTime),
@@ -240,8 +270,22 @@ public static class TodoRecurrenceService
         }
 
         return left?.IntervalDays == right?.IntervalDays &&
+               left?.DayStartHour == right?.DayStartHour &&
                left?.WeekdayMask == right?.WeekdayMask &&
                Nullable.Equals(left?.AnchorDueDate, right?.AnchorDueDate);
+    }
+
+    // Advance at least one scheduled slot, skipping missed days but never
+    // today's slot just because the previous one was checked after midnight.
+    private static DateTimeOffset AdvanceDaily(DateTimeOffset due, DateTime today, DateTimeOffset? completed, int interval)
+    {
+        int overdueDays = (today - due.LocalDateTime.Date).Days;
+        int slots = Math.Max(1, (overdueDays + interval - 1) / interval);
+        var next = AddLocalDays(due, slots * interval);
+        // Do not schedule a reminder in the past. An all-day occurrence
+        // stays available throughout its effective day.
+        return completed is { } instant && next <= instant
+            ? AddLocalDays(next, interval) : next;
     }
 
     private static DateTimeOffset AdvanceByFixedDays(
