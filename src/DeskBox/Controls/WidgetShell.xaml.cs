@@ -233,7 +233,8 @@ public sealed partial class WidgetShell : UserControl
             nameof(ShellContent),
             typeof(object),
             typeof(WidgetShell),
-            new PropertyMetadata(null));
+            new PropertyMetadata(null, static (d, e) =>
+                (e.NewValue as FileSurfaceContent)?.ApplyTitleSpacing(((WidgetShell)d).IsOverlayChromeMode)));
 
     public static readonly DependencyProperty TitleGlyphProperty =
         DependencyProperty.Register(
@@ -5589,6 +5590,7 @@ public sealed partial class WidgetShell : UserControl
     {
         if (d is WidgetShell shell)
         {
+            (shell.ShellContent as FileSurfaceContent)?.ApplyTitleSpacing(shell.IsOverlayChromeMode);
             shell.ApplyChromeMode();
         }
     }

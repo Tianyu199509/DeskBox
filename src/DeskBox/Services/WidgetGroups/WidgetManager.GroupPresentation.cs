@@ -81,7 +81,8 @@ public sealed partial class WidgetManager
                 members)
             {
                 StackOptions = group.StackOptions.Resolve(settings.WidgetLayout.WidgetGroupStackOptions),
-                FileScrollBarEnabled = settings.FileWidget.ShowFileWidgetScrollBar
+                NeedsScrollBarClearance = WidgetStackLayout.NeedsScrollBarClearance(
+                    members.Select(static member => member.WidgetKind), settings.FileWidget.ShowFileWidgetScrollBar)
             };
     }
 }

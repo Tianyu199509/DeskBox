@@ -100,6 +100,26 @@ public sealed class WidgetGroupDotStackTests
         Assert.Equal(rail.Pitch, scroll.Pitch);
     }
 
+    [Theory]
+    [InlineData(WidgetKind.File, true, 20)]
+    [InlineData(WidgetKind.File, false, 12)]
+    [InlineData(WidgetKind.Todo, false, 20)]
+    [InlineData(WidgetKind.Weather, true, 20)]
+    [InlineData(WidgetKind.SystemMonitor, true, 12)]
+    public void MixedStackKeepsOneWheelTargetAcrossMembers(WidgetKind other, bool fileScroll, int center)
+    {
+        WidgetKind[] kinds = [WidgetKind.Glance, other, WidgetKind.Search];
+        for (int index = 0; index < kinds.Length; index++)
+        {
+            var ordered = kinds.Skip(index).Concat(kinds.Take(index));
+            bool clearance = WidgetStackLayout.NeedsScrollBarClearance(ordered, fileScroll);
+            var rail = WidgetStackLayout.Measure(319, 280, kinds.Length, false, clearance);
+            Assert.Equal(center, rail.Center);
+            Assert.True(rail.ContainsWheel(center, 0, false, false));
+            Assert.Equal(10, WidgetStackLayout.Measure(339, 280, kinds.Length, true, clearance).Center);
+        }
+    }
+
     [Fact]
     public void TightFourColumnLayoutKeepsDotsBetweenFileLabelAndScrollIndicator()
     {

@@ -228,6 +228,24 @@ public sealed partial class FileSurfaceContent :
         public string? DragSessionId { get; }
     }
 
+    private readonly Thickness _titledPadding;
+
+    internal void ApplyTitleSpacing(bool titleOverlaysContent)
+    {
+        // Preserve horizontal grid capacity and restore the original XAML padding
+        // when a cached page returns to a standard or compact title bar.
+        var padding = _titledPadding;
+        if (titleOverlaysContent)
+        {
+            padding.Top = padding.Left;
+        }
+
+        if (!Root.Padding.Equals(padding))
+        {
+            Root.Padding = padding;
+        }
+    }
+
     public FileSurfaceContent(
         WidgetViewModel viewModel,
         FileService fileService,
@@ -240,6 +258,7 @@ public sealed partial class FileSurfaceContent :
         ViewModel = viewModel;
 
         InitializeComponent();
+        _titledPadding = Root.Padding;
         ArchiveToolCatalog.WarmUp();
         _rootHandledDragOverHandler = new DragEventHandler(Root_ObserveHandledDragOver);
         _rootHandledDragLeaveHandler = new DragEventHandler(Root_ObserveHandledDragLeave);

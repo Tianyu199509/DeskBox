@@ -41,6 +41,22 @@ internal readonly record struct WidgetStackLayout(double Center, double Pitch, d
     internal const double ScrimRadius = ScrimWidth / 2;
     internal const double PitchLimit = 14;
 
+    internal static bool NeedsScrollBarClearance(IEnumerable<WidgetKind> members, bool fileScrollBarEnabled)
+    {
+        foreach (var kind in members)
+        {
+            if (kind is WidgetKind.Glance or WidgetKind.SystemMonitor or WidgetKind.Search ||
+                (kind == WidgetKind.File && !fileScrollBarEnabled))
+            {
+                continue;
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
     internal static (int First, int Count) VisibleRange(double height, int count, int active)
     {
         if (count <= 3 || height - 20 >= count * PitchLimit)

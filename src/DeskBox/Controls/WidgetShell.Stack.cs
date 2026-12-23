@@ -172,14 +172,8 @@ public sealed partial class WidgetShell
         }
 
         var range = WidgetStackLayout.VisibleRange(ShellLayout.ActualHeight, group.Members.Count, activeIndex);
-        // The file scrollbar is transient. Use its preference rather than its
-        // instantaneous opacity so the indicator never jumps on mouse entry.
-        bool scrollBarSide = !StackAtStart && group.Members[activeIndex].WidgetKind switch
-        {
-            WidgetKind.File => group.FileScrollBarEnabled,
-            WidgetKind.Glance or WidgetKind.SystemMonitor or WidgetKind.Search => false,
-            _ => true
-        };
+        // Selection changes the highlighted dot only, never the rail geometry.
+        bool scrollBarSide = !StackAtStart && group.NeedsScrollBarClearance;
         var layout = _stackLayout = WidgetStackLayout.Measure(ShellLayout.ActualWidth,
             ShellLayout.ActualHeight, range.Count, StackOutside, scrollBarSide);
         ShellRoot.Margin = _stackMargin;

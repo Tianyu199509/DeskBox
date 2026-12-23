@@ -33,6 +33,7 @@ public sealed partial class WidgetManager
     private string _lastWidgetGroupDefaultTitleDisplayMode =
         WidgetGroupTitleDisplayModes.IconAndText;
     private WidgetStackOptions _lastStackOptions;
+    private bool _lastGroupFileScrollBarEnabled;
     private bool _lastWidgetGroupWheelSwitchEnabled = true;
     private bool _lastWidgetGroupHoverSwitchEnabled;
 
@@ -149,6 +150,7 @@ public sealed partial class WidgetManager
                 _settingsService.Settings.WidgetGroupDefaultTitleDisplayMode,
                 allowFollowDefault: false);
         _lastStackOptions = _settingsService.Settings.WidgetLayout.WidgetGroupStackOptions;
+        _lastGroupFileScrollBarEnabled = _settingsService.Settings.FileWidget.ShowFileWidgetScrollBar;
         _lastWidgetGroupWheelSwitchEnabled =
             _settingsService.Settings.WidgetGroupWheelSwitchEnabled;
         _lastWidgetGroupHoverSwitchEnabled =
@@ -176,6 +178,7 @@ public sealed partial class WidgetManager
                 _lastWidgetGroupDefaultTitleDisplayMode,
                 StringComparison.Ordinal) &&
             _lastStackOptions == _settingsService.Settings.WidgetLayout.WidgetGroupStackOptions &&
+            _lastGroupFileScrollBarEnabled == _settingsService.Settings.FileWidget.ShowFileWidgetScrollBar &&
             wheelEnabled == _lastWidgetGroupWheelSwitchEnabled &&
             hoverEnabled == _lastWidgetGroupHoverSwitchEnabled)
         {
@@ -185,6 +188,7 @@ public sealed partial class WidgetManager
         _lastWidgetGroupDefaultNavigationStyle = navigationStyle;
         _lastWidgetGroupDefaultTitleDisplayMode = titleMode;
         _lastStackOptions = _settingsService.Settings.WidgetLayout.WidgetGroupStackOptions;
+        _lastGroupFileScrollBarEnabled = _settingsService.Settings.FileWidget.ShowFileWidgetScrollBar;
         _lastWidgetGroupWheelSwitchEnabled = wheelEnabled;
         _lastWidgetGroupHoverSwitchEnabled = hoverEnabled;
         RaiseWidgetGroupsChanged();

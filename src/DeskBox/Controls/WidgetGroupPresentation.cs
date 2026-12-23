@@ -26,7 +26,8 @@ public sealed record WidgetGroupPresentation(
     IReadOnlyList<WidgetGroupMemberPresentation> Members)
 {
     public WidgetStackOptions StackOptions { get; init; }
-    public bool FileScrollBarEnabled { get; init; }
+    // A group has one stable scroll-safe edge across all of its pages.
+    internal bool NeedsScrollBarClearance { get; init; }
     public bool IsDotStack => NavigationStyle == WidgetGroupNavigationStyles.DotStack;
 }
 
