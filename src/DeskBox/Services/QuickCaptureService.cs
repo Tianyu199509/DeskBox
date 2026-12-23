@@ -182,23 +182,45 @@ public sealed partial class QuickCaptureService
         return result.Item!;
     }
 
-    public async Task<QuickCaptureWriteResult> AddDetailedItemWithResultAsync(
+    public Task<QuickCaptureWriteResult> AddDetailedItemWithResultAsync(
         string? title,
         string body,
         QuickCaptureAppearancePreset appearancePreset,
         TextContentFormat contentFormat = TextContentFormat.PlainText,
-        bool pin = false)
+        bool pin = false) =>
+        AddComposedItemAsync(title, body, appearancePreset, contentFormat, pin, [], false);
+
+    internal async Task<QuickCaptureWriteResult> AddComposedItemAsync(
+        string? title, string body, QuickCaptureAppearancePreset appearancePreset,
+        TextContentFormat contentFormat, bool pin, IReadOnlyList<DroppedFilePath> files, bool copyLinked)
     {
         contentFormat = NormalizeContentFormat(contentFormat);
         string normalizedBody = NormalizeBody(body, contentFormat);
         string? normalizedTitle = NormalizeOptionalText(title);
-        if (string.IsNullOrWhiteSpace(normalizedTitle) && string.IsNullOrWhiteSpace(normalizedBody))
+        if (files.Count == 0 && string.IsNullOrWhiteSpace(normalizedTitle) && string.IsNullOrWhiteSpace(normalizedBody))
         {
             throw new ArgumentException("Quick Capture title and body cannot both be empty.", nameof(body));
         }
 
         string itemId = Guid.NewGuid().ToString("N");
         var attachments = new List<TodoAttachment>();
+        // All attachments and the final body belong to one durable record.
+        // Never publish an attachment-only placeholder to the filtered list.
+        foreach (var group in files.GroupBy(f => Path.GetFullPath(f.Path), StringComparer.OrdinalIgnoreCase))
+        {
+            // A path can appear in several clipboard formats. A reference
+            // must never outlive a temporary source that will be cleaned up.
+            bool temporary = group.Any(f => f.ForceManagedCopy);
+            var attachment = await AttachmentStorageService.ImportPathAsync(
+                group.Key, Path.Combine(_store.AttachmentDirectory, itemId), copyLinked || temporary);
+            if (attachment is null || (temporary && attachment.StorageMode != TodoAttachment.ManagedStorageMode))
+                throw new IOException("Cannot import the selected attachment.");
+            attachments.Add(attachment);
+        }
+        string? primaryImage = attachments.FirstOrDefault(a =>
+            string.Equals(a.Type, "image", StringComparison.OrdinalIgnoreCase))?.FilePath;
+        if (string.IsNullOrWhiteSpace(normalizedBody) && attachments.Count != 0)
+            normalizedBody = string.Join(", ", attachments.Select(a => a.DisplayName));
         normalizedBody = await ExtractInlineMarkdownImagesAsync(
             itemId,
             normalizedBody,
@@ -210,6 +232,7 @@ public sealed partial class QuickCaptureService
         try
         {
             await EnsureLoadedCoreAsync();
+            if (_store.IsReadOnly) throw new InvalidOperationException("Quick Capture data is read-only.");
             var now = DateTimeOffset.UtcNow;
             var item = new QuickCaptureItem
             {
@@ -219,6 +242,7 @@ public sealed partial class QuickCaptureService
                 Title = normalizedTitle,
                 Type = TryDetectUrl(normalizedBody, out string? url) ? QuickCaptureItemType.Link : QuickCaptureItemType.Text,
                 Url = url,
+                ImagePath = primaryImage,
                 Attachments = attachments,
                 AppearancePreset = NormalizeAppearancePreset(appearancePreset),
                 SourceKind = QuickCaptureSourceKind.Manual,
@@ -231,6 +255,7 @@ public sealed partial class QuickCaptureService
                 UpdatedAt = now
             };
 
+            if (primaryImage is not null) item.Type = QuickCaptureItemType.Image;
             foreach (var existing in _data!.Items)
             {
                 existing.SortOrder++;
@@ -242,7 +267,18 @@ public sealed partial class QuickCaptureService
 
             _data.Items.Insert(0, item);
             NormalizePinnedSortOrders(_data.Items);
-            await SaveCoreAsync();
+            try
+            {
+                await SaveCoreAsync(notify: false);
+            }
+            catch
+            {
+                // Reload the durable version before allowing a retry.
+                _data = null;
+                throw;
+            }
+            try { Changed?.Invoke(); }
+            catch (Exception error) { App.Log($"[QuickCapture] Post-save refresh failed hr=0x{error.HResult:X8}"); }
             return new QuickCaptureWriteResult(true, wasTruncated, Clone(item));
         }
         finally

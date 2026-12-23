@@ -48,6 +48,26 @@ public sealed class FileTransferSessionRegistryTests
     }
 
     [Fact]
+    public void ConcurrentWritersAndNestedMovesAreBlockedOnlyUntilActualWorkerExit()
+    {
+        var sessions = new FileTransferSessionRegistry();
+        var work = new FileTransferRegistration(@"D:\src\dir", @"D:\destination\dir", true);
+        using (sessions.Begin([work], true))
+        {
+            Assert.Throws<IOException>(() => sessions.Begin([work], true));
+            Assert.Throws<IOException>(() => sessions.Begin(
+                [new FileTransferRegistration(@"D:\destination\dir\a", @"D:\new\a")], false));
+            Assert.Throws<IOException>(() => sessions.Begin(
+                [new FileTransferRegistration(@"D:\src", @"D:\new", true)], true));
+            using var adjacent = sessions.Begin(
+                [new FileTransferRegistration(@"D:\src\dir2", @"D:\destination\dir2", true)], true);
+            Assert.Equal(2, sessions.ActiveSessionCount);
+        }
+        using var retry = sessions.Begin([work], true);
+        Assert.Equal(1, sessions.ActiveSessionCount);
+    }
+
+    [Fact]
     public void CopySourceCanOpenButStillCannotBeMutated()
     {
         string root = Path.Combine(
@@ -105,8 +125,13 @@ public sealed class FileTransferSessionRegistryTests
     [Fact]
     public async Task FileServiceKeepsSessionActiveForWholeTransferPipeline()
     {
+        // Store intentionally refuses destinations inside redirected AppData.
+        // Use the test output directory when TEMP is inside that namespace.
+        string temp = Path.GetTempPath();
+        if (DeskBox.Services.DragDrop.StoreVirtualizedPathPolicy.IsWriteBlockedDestination(temp))
+            temp = AppContext.BaseDirectory;
         string root = Path.Combine(
-            Path.GetTempPath(),
+            temp,
             "DeskBox-transfer-registry",
             Guid.NewGuid().ToString("N"));
         string source = Path.Combine(root, "source.txt");
@@ -137,7 +162,9 @@ public sealed class FileTransferSessionRegistryTests
                     move: false,
                     progress: progress);
 
-            await progressEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Task reached = await Task.WhenAny(progressEntered.Task, transfer).WaitAsync(TimeSpan.FromSeconds(10));
+            if (reached == transfer) await transfer; // report early admission errors, not a timeout
+            Assert.Same(progressEntered.Task, reached);
             Assert.Equal(
                 FileTransferPathKind.Source,
                 service.TransferSessions.GetState(source).Kind);

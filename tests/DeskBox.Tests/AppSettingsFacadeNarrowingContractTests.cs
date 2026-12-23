@@ -67,6 +67,13 @@ public sealed class AppSettingsFacadeNarrowingContractTests
                             == JsonIgnoreCondition.WhenWritingNull)
             .ToArray();
 
+        if (AppDistributionService.Current.IsMicrosoftStore)
+        {
+            var shell = Assert.Single(renamed.Where(p => p.Name == nameof(AppSettings.EnableShellContextMenu)));
+            Assert.Equal("storeShellContextMenuEnabled", WireName(shell));
+            renamed = renamed.Except([shell]).ToArray();
+        }
+
         Assert.Single(renamed);
         Assert.Equal(8, conditionallyIgnored.Length);
         Assert.Same(renamed[0], conditionallyIgnored.Single(p => p.Name == nameof(AppSettings.LegacyWidgetCapsuleModeEnabled)));
@@ -95,6 +102,8 @@ public sealed class AppSettingsFacadeNarrowingContractTests
         var settings = new AppSettings
         {
             AutoStartPreference = StartupPreference.Fast,
+            ClipboardStandaloneRecordingAllowed = true,
+            ClipboardIncludeInAutomaticBackup = true,
             LegacyWidgetCapsuleModeEnabled = true,
             FileIconProfile = DeskBox.Contracts.FileIconProfile.FromPreset(DeskBox.Contracts.LayoutDensityKinds.DesktopLarge),
             WidgetBackgroundMode = "Panorama",

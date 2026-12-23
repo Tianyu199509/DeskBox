@@ -56,7 +56,7 @@ internal static partial class SettingsSearchMatcher
         {
             ("Settings.GlobalHotkey.Title", "格子不见了" or "显示格子" or "隐藏格子" or "全局快捷键") => 1,
             ("Settings.ManagedStorage.OrphanRow.Title", "格子不见了" or "未关联的收纳文件夹") => 2,
-            ("Settings.Displays.Title", "格子不见了" or "副屏" or "副屏拔了") => 3,
+            ("Settings.Displays.Title", "格子不见了" or "副屏" or "副屏拔了" or "隐藏的格子" or "找回格子" or "外接屏" or "仅在此屏幕显示" or "断屏" or "分辨率" or "自适应布局") => 3,
             ("Settings.WidgetLayerMode.Title", "格子层级" or "前后顺序" or "不想挡住窗口") => 1,
             ("Settings.ClickRaiseScope.Title", "点击格子时") => 1,
             ("Settings.ShowDesktopBehavior.Title", "按 Win+D 后" or "Win+D") => 1,

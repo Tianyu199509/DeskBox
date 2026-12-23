@@ -124,6 +124,19 @@ internal sealed class ShowDesktopLayerSession
             RepairedOrder = true;
             WidgetLayerService.RepairShowDesktopOrder(desktopView, host, promoted, displaced);
             ranks = ReadRanks();
+            // A deferred positioning transaction changes both boundaries.
+            // Never compare a committed widget index with an old app index.
+            if (!ranks.TryGetValue(host, out hostRank) ||
+                Win32Helper.GetAncestor(desktopView, Win32Helper.GA_ROOT) != host ||
+                Win32Helper.IsWindowTopMost(host) != promoted)
+            {
+                NeedsRecheck = true;
+                return;
+            }
+            hasAppRank = ranks.TryGetValue(foreground, out appRank);
+            checkPinned = phase == Phase.Resting && hasAppRank && appRank < hostRank &&
+                Win32Helper.IsWindowVisible(foreground) && MonitorAndBackdropInterop.IsIconic(foreground) == 0 &&
+                !Win32Helper.IsWindowCloaked(foreground);
         }
         string phaseName = promoted ? "show" : desktopForeground ? "desktop-foreground" : "restore";
         foreach ((ShowDesktopWidget widget, WindowFacts before, string action) in samples)
@@ -146,7 +159,7 @@ internal sealed class ShowDesktopLayerSession
                     $"host=0x{host:X} hostTopMost={promoted} desktopForeground={desktopForeground} " +
                     $"visibleBefore={before.Visible} minimizedBefore={before.Minimized} ownedBefore={before.Owned} " +
                     $"owned={after.Owned} visible={after.Visible} minimized={after.Minimized} cloaked={after.Cloaked} " +
-                    $"topMost={after.TopMost} eligible={widget.CanRepair} orderBefore={before.Order} orderAfter={after.Order} action={result}");
+                    $"topMost={after.TopMost} eligible={widget.CanRepair} orderBefore={before.Order} orderAfter={after.Order} action={result} rank={ranks.GetValueOrDefault(hwnd,-1)} appRank={(hasAppRank ? appRank : -1)} hostRank={hostRank}");
             }
             _last[hwnd] = after;
         }

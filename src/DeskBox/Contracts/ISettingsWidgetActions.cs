@@ -213,6 +213,9 @@ public interface ISettingsWidgetActions
 
     Task<int> RecalibrateDisplayLayoutAsync();
 
+    Task<DisplayRuleState> DisplayRuleAsync(DisplayRuleChange change) =>
+        Task.FromException<DisplayRuleState>(new InvalidOperationException("Display actions unavailable"));
+
     Task ApplyScreenBindingAsync(
         string widgetId,
         WidgetScreenBindingMode mode,

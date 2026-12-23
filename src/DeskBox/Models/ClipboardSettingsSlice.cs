@@ -317,6 +317,11 @@ public sealed class ClipboardSettingsSlice
     /// </summary>
     public bool ClipboardRecordingPinnedByUser { get; set; }
 
+    // Absent on legacy profiles. A dormant "on" bit is not consent to start
+    // listening in a profile with neither the widget nor quick paste enabled.
+    public bool ClipboardStandaloneRecordingAllowed { get; set; }
+    public bool ClipboardIncludeInAutomaticBackup { get; set; }
+
     public bool ClipboardHotkeyEnabled { get; set; } = true;
 
     public HotkeyActivationKind ClipboardHotkeyActivationKind { get; set; } = HotkeyActivationKind.Chord;

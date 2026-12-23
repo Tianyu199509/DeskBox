@@ -334,6 +334,9 @@ public static class Localized
             case SettingsExpander settingsExpander:
                 settingsExpander.Header = InfoTip.TryCreateHeaderContent(settingsExpander, value) ?? value;
                 break;
+            case TextBlock textBlock:
+                textBlock.Text = value;
+                break;
             case TextBox textBox:
                 textBox.Header = value;
                 break;

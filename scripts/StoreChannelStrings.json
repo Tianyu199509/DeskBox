@@ -2,127 +2,169 @@
   "zh-CN": {
     "Settings.Backup.StoreUninstallDataNotice.Title": "商店版数据与备份",
     "Settings.Backup.StoreUninstallDataNotice.Description": "默认数据和恢复快照保存在用户目录的 .deskbox 和 .deskbox-recovery。卸载或重置后可能仍会保留。旧版副本、自定义目录和 WebDAV 备份需单独管理。请先导出重要数据。",
-    "Store.Upgrade.Paused": "升级未完成，原数据已保留。请检查磁盘空间、文件占用和目录权限，确认存储设备可用后重新启动。请勿删除旧目录。",
+    "Store.Upgrade.Paused": "升级已暂停。请保留新旧数据目录。",
     "Store.Location.Privacy": "位置权限设置",
     "Store.Mcp.Privacy": "连接后，外部 AI 客户端可申请读写待办、随记和附件。请逐次核对请求。若同意临时授权，同一连接对同一清单的同类待办操作可在 15 分钟内复用授权。断开连接即可撤销。",
     "Settings.Search.Everything.Status.NotInstalled": "未检测到 Everything，请检查本机服务状态后重新检测。",
-    "Settings.Search.Everything.Status.NotInstalledLertaro": "未检测到 Lertaro，请检查本机服务状态后重新检测。"
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "未检测到 Lertaro，请检查本机服务状态后重新检测。",
+    "Store.Upgrade.Invalid": "文件损坏或无法验证，升级尚未完成。",
+    "Store.Upgrade.Actions": "选择“是”重试，选择“否”定位日志，选择“取消”退出。按 Ctrl+C 可复制不含个人路径的错误信息。",
+    "Store.Upgrade.Restore": "无法读取 {0} 及其备用副本。已验证 {1:g} 的自动备份，包含 {2} 个格子。只从备份恢复上述文件并继续升级吗？其他数据和旧目录保持不变。"
   },
   "zh-TW": {
     "Settings.Backup.StoreUninstallDataNotice.Title": "商店版資料與備份",
     "Settings.Backup.StoreUninstallDataNotice.Description": "預設資料及復原快照位於使用者目錄的 .deskbox 和 .deskbox-recovery。解除安裝或重設後仍可能保留。舊版副本、自訂目錄及 WebDAV 備份需另行管理。請先匯出重要資料。",
-    "Store.Upgrade.Paused": "升級未完成，原始資料已保留。請檢查磁碟空間、檔案占用及資料夾權限，確認儲存裝置可用後重新啟動。請勿刪除舊目錄。",
+    "Store.Upgrade.Paused": "升級已暫停。請保留新舊資料夾。",
     "Store.Location.Privacy": "位置權限設定",
     "Store.Mcp.Privacy": "外部 AI 用戶端可申請存取待辦、隨記及附件。請核對每次要求。若同意暫時授權，同一連線對同一清單的同類待辦操作可在 15 分鐘內重複使用授權。中斷連線即可撤銷。",
     "Settings.Search.Everything.Status.NotInstalled": "未偵測到 Everything，請檢查本機服務後重新偵測。",
-    "Settings.Search.Everything.Status.NotInstalledLertaro": "未偵測到 Lertaro，請檢查本機服務後重新偵測。"
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "未偵測到 Lertaro，請檢查本機服務後重新偵測。",
+    "Store.Upgrade.Invalid": "檔案損毀或無法驗證，升級尚未完成。",
+    "Store.Upgrade.Actions": "選「是」重試，選「否」定位記錄檔，選「取消」結束。按 Ctrl+C 可複製不含個人路徑的錯誤資訊。",
+    "Store.Upgrade.Restore": "無法讀取 {0} 及其備份副本。已驗證 {1:g} 的自動備份，包含 {2} 個格子。只從備份還原上述檔案並繼續升級嗎？其他資料和舊資料夾會保留。"
   },
   "en-US": {
     "Settings.Backup.StoreUninstallDataNotice.Title": "Store data and backups",
     "Settings.Backup.StoreUninstallDataNotice.Description": "By default, .deskbox and .deskbox-recovery in your user folder hold data and snapshots. They can remain after reset or uninstall. Manage previous copies, custom folders and WebDAV backups separately. Export important data first.",
-    "Store.Upgrade.Paused": "Upgrade paused. Your original data is safe. Check free space, locked files, folder permissions and access to the drive, then restart DeskBox. Keep your old folders.",
+    "Store.Upgrade.Paused": "Upgrade paused. Keep both the old and new data folders.",
     "Store.Location.Privacy": "Location permissions",
     "Store.Mcp.Privacy": "External AI clients may request access to tasks, notes and attachments. Review each request. Optional temporary approval covers one task operation on one list for 15 minutes on this connection. Disconnect to revoke it.",
     "Settings.Search.Everything.Status.NotInstalled": "Everything was not detected. Check the local service and try again.",
-    "Settings.Search.Everything.Status.NotInstalledLertaro": "Lertaro was not detected. Check the local service and try again."
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "Lertaro was not detected. Check the local service and try again.",
+    "Store.Upgrade.Invalid": "A file is damaged or could not be verified.",
+    "Store.Upgrade.Actions": "Choose Yes to retry, No to locate the log, or Cancel to exit. Press Ctrl+C to copy this message without personal paths.",
+    "Store.Upgrade.Restore": "DeskBox cannot read {0} or its fallback copy. The verified automatic backup from {1:g} contains {2} widgets. Restore only the listed files and continue? Other data and the old folder will be preserved."
   },
   "ja-JP": {
     "Settings.Backup.StoreUninstallDataNotice.Title": "ストア版のデータとバックアップ",
     "Settings.Backup.StoreUninstallDataNotice.Description": "既定の保存先はユーザーフォルダー内の .deskbox と .deskbox-recovery です。リセットやアンインストール後も残る場合があります。旧版のコピー、指定フォルダー、WebDAV は別途管理し、重要なデータは先にエクスポートしてください。",
-    "Store.Upgrade.Paused": "移行を一時停止しました。元のデータは保持されています。空き容量、ファイルの使用状況、アクセス権、ドライブを確認し、古いフォルダーを削除せずに再起動してください。",
+    "Store.Upgrade.Paused": "アップグレードを一時停止しました。新旧のデータフォルダーを残してください。",
     "Store.Location.Privacy": "位置情報の権限",
     "Store.Mcp.Privacy": "外部 AI はタスク、メモ、添付ファイルへのアクセスを要求できます。内容を確認してください。一時許可は同じ接続、リスト、タスク操作に限り 15 分間有効です。切断すると解除されます。",
     "Settings.Search.Everything.Status.NotInstalled": "Everything が見つかりません。ローカルサービスを確認して再試行してください。",
-    "Settings.Search.Everything.Status.NotInstalledLertaro": "Lertaro が見つかりません。ローカルサービスを確認して再試行してください。"
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "Lertaro が見つかりません。ローカルサービスを確認して再試行してください。",
+    "Store.Upgrade.Invalid": "ファイルが破損しているか、検証できません。",
+    "Store.Upgrade.Actions": "「はい」で再試行、「いいえ」でログの場所を表示、「キャンセル」で終了します。Ctrl+C で個人用パスを含まないメッセージをコピーできます。",
+    "Store.Upgrade.Restore": "{0} とその予備コピーを読み取れません。検証済みの自動バックアップ（{1:g}）にはウィジェットが {2} 個あります。上記のファイルのみを復元して続行しますか？他のデータと旧フォルダーは保持されます。"
   },
   "ko-KR": {
     "Settings.Backup.StoreUninstallDataNotice.Title": "스토어 데이터 및 백업",
     "Settings.Backup.StoreUninstallDataNotice.Description": "기본 데이터와 복구 스냅샷은 사용자 폴더의 .deskbox 및 .deskbox-recovery에 저장되며 재설정 또는 제거 후에도 남을 수 있습니다. 이전 복사본, 사용자 지정 폴더 및 WebDAV 백업은 별도로 관리하세요. 먼저 중요한 데이터를 내보내세요.",
-    "Store.Upgrade.Paused": "업그레이드가 중단되었습니다. 원본은 보존됩니다. 여유 공간, 파일 잠금, 폴더 권한 및 드라이브를 확인하고 이전 폴더를 삭제하지 말고 다시 시작하세요.",
+    "Store.Upgrade.Paused": "업그레이드가 일시 중지되었습니다. 기존 및 새 데이터 폴더를 모두 보관하세요.",
     "Store.Location.Privacy": "위치 권한",
     "Store.Mcp.Privacy": "외부 AI가 할 일, 메모 및 첨부 파일에 대한 접근을 요청할 수 있습니다. 요청을 확인하세요. 임시 승인은 같은 연결과 목록의 동일한 할 일 작업에 15분간 유효하며 연결 해제 시 취소됩니다.",
     "Settings.Search.Everything.Status.NotInstalled": "Everything을(를) 찾지 못했습니다. 로컬 서비스를 확인하고 다시 시도하세요.",
-    "Settings.Search.Everything.Status.NotInstalledLertaro": "Lertaro을(를) 찾지 못했습니다. 로컬 서비스를 확인하고 다시 시도하세요."
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "Lertaro을(를) 찾지 못했습니다. 로컬 서비스를 확인하고 다시 시도하세요.",
+    "Store.Upgrade.Invalid": "파일이 손상되었거나 확인할 수 없습니다.",
+    "Store.Upgrade.Actions": "예를 누르면 다시 시도하고 아니요를 누르면 로그 위치를 표시합니다. 취소를 누르면 종료합니다. Ctrl+C로 개인 경로가 없는 메시지를 복사할 수 있습니다.",
+    "Store.Upgrade.Restore": "{0} 및 예비 복사본을 읽을 수 없습니다. 검증된 자동 백업({1:g})에 위젯 {2}개가 있습니다. 해당 파일만 복원하고 계속할까요? 다른 데이터 및 이전 폴더는 유지됩니다."
   },
   "de-DE": {
     "Settings.Backup.StoreUninstallDataNotice.Title": "Store-Daten und Sicherungen",
     "Settings.Backup.StoreUninstallDataNotice.Description": "Daten und Sicherungen in .deskbox und .deskbox-recovery im Benutzerordner können nach dem Zurücksetzen oder Deinstallieren erhalten bleiben. Alte Kopien, eigene Ordner und WebDAV separat verwalten. Wichtige Daten zuerst exportieren.",
-    "Store.Upgrade.Paused": "Upgrade pausiert. Die Originaldaten bleiben erhalten. Prüfen Sie freien Speicher, Dateisperren, Ordnerrechte und Laufwerk. Alte Ordner behalten und DeskBox neu starten.",
+    "Store.Upgrade.Paused": "Upgrade pausiert. Bitte beide Datenordner behalten.",
     "Store.Location.Privacy": "Standortzugriff",
     "Store.Mcp.Privacy": "Externe KI kann Zugriff auf Aufgaben, Notizen und Anhänge anfordern. Prüfen Sie jede Anfrage. Eine befristete Freigabe gilt 15 Minuten für dieselbe Aufgabenaktion, Liste und Verbindung. Trennen beendet sie.",
     "Settings.Search.Everything.Status.NotInstalled": "Everything nicht erkannt. Prüfen Sie den lokalen Dienst und versuchen Sie es erneut.",
-    "Settings.Search.Everything.Status.NotInstalledLertaro": "Lertaro nicht erkannt. Prüfen Sie den lokalen Dienst und versuchen Sie es erneut."
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "Lertaro nicht erkannt. Prüfen Sie den lokalen Dienst und versuchen Sie es erneut.",
+    "Store.Upgrade.Invalid": "Eine Datei ist beschädigt oder konnte nicht überprüft werden.",
+    "Store.Upgrade.Actions": "Ja für einen neuen Versuch, Nein für den Speicherort des Protokolls, Abbrechen zum Beenden. Strg+C kopiert die Meldung ohne persönliche Pfade.",
+    "Store.Upgrade.Restore": "{0} und die Ersatzkopie sind nicht lesbar. Die geprüfte automatische Sicherung vom {1:g} enthält {2} Widgets. Nur die genannten Dateien wiederherstellen und fortfahren? Die übrigen Daten und der alte Ordner bleiben erhalten."
   },
   "es-ES": {
     "Settings.Backup.StoreUninstallDataNotice.Title": "Datos y copias de la versión de la tienda",
     "Settings.Backup.StoreUninstallDataNotice.Description": "Los datos de .deskbox y .deskbox-recovery en la carpeta de usuario pueden permanecer tras restablecer o desinstalar. Gestione por separado las copias anteriores, las carpetas personalizadas y WebDAV. Exporte primero los datos importantes.",
-    "Store.Upgrade.Paused": "Actualización pausada. Los datos originales se conservan. Compruebe el espacio, los archivos bloqueados, los permisos y la unidad. No borre las carpetas anteriores. Reinicie DeskBox.",
+    "Store.Upgrade.Paused": "Actualización en pausa. Conserva las carpetas de datos antigua y nueva.",
     "Store.Location.Privacy": "Permisos de ubicación",
     "Store.Mcp.Privacy": "Los clientes de IA externos pueden solicitar acceso a tareas, notas y adjuntos. Revise cada solicitud. El permiso temporal opcional dura 15 minutos para la misma acción, lista y conexión. Se revoca al desconectar.",
     "Settings.Search.Everything.Status.NotInstalled": "No se detectó Everything. Compruebe el servicio local y vuelva a intentarlo.",
-    "Settings.Search.Everything.Status.NotInstalledLertaro": "No se detectó Lertaro. Compruebe el servicio local y vuelva a intentarlo."
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "No se detectó Lertaro. Compruebe el servicio local y vuelva a intentarlo.",
+    "Store.Upgrade.Invalid": "Un archivo está dañado o no se pudo verificar.",
+    "Store.Upgrade.Actions": "Elige Sí para reintentar, No para localizar el registro o Cancelar para salir. Ctrl+C copia el mensaje sin rutas personales.",
+    "Store.Upgrade.Restore": "No se pueden leer {0} ni su copia de reserva. La copia automática verificada del {1:g} contiene {2} widgets. ¿Restaurar solo los archivos indicados y continuar? Los demás datos y la carpeta anterior se conservarán."
   },
   "fr-FR": {
     "Settings.Backup.StoreUninstallDataNotice.Title": "Données et sauvegardes du Store",
     "Settings.Backup.StoreUninstallDataNotice.Description": "Les dossiers .deskbox et .deskbox-recovery du profil peuvent subsister après réinitialisation ou désinstallation. Gérez séparément les anciennes copies, dossiers personnalisés et sauvegardes WebDAV. Exportez vos données importantes au préalable.",
-    "Store.Upgrade.Paused": "Mise à niveau suspendue. Les données originales sont conservées. Vérifiez l’espace libre, les fichiers verrouillés, les droits et le lecteur, puis relancez DeskBox sans supprimer les anciens dossiers.",
+    "Store.Upgrade.Paused": "Mise à niveau en pause. Conservez les deux dossiers de données.",
     "Store.Location.Privacy": "Accès à la localisation",
     "Store.Mcp.Privacy": "Un client IA externe peut demander l’accès aux tâches, notes et pièces jointes. Vérifiez chaque demande. L’autorisation temporaire facultative vaut 15 minutes pour la même action, liste et connexion. Déconnectez-vous pour la révoquer.",
     "Settings.Search.Everything.Status.NotInstalled": "Everything non détecté. Vérifiez le service local et réessayez.",
-    "Settings.Search.Everything.Status.NotInstalledLertaro": "Lertaro non détecté. Vérifiez le service local et réessayez."
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "Lertaro non détecté. Vérifiez le service local et réessayez.",
+    "Store.Upgrade.Invalid": "Un fichier est endommagé ou sa vérification a échoué.",
+    "Store.Upgrade.Actions": "Choisissez Oui pour réessayer, Non pour localiser le journal ou Annuler pour quitter. Ctrl+C copie ce message sans chemins personnels.",
+    "Store.Upgrade.Restore": "Impossible de lire {0} et sa copie de secours. La sauvegarde automatique vérifiée du {1:g} contient {2} widgets. Restaurer uniquement les fichiers indiqués et continuer ? Les autres données et l’ancien dossier seront conservés."
   },
   "pt-BR": {
     "Settings.Backup.StoreUninstallDataNotice.Title": "Dados e backups da versão da loja",
     "Settings.Backup.StoreUninstallDataNotice.Description": "Os dados de .deskbox e .deskbox-recovery na pasta do usuário podem permanecer após redefinir ou desinstalar. Gerencie cópias antigas, pastas personalizadas e WebDAV separadamente. Exporte dados importantes antes.",
-    "Store.Upgrade.Paused": "Atualização pausada. Os dados originais foram mantidos. Verifique espaço livre, arquivos bloqueados, permissões e a unidade. Reinicie o DeskBox sem excluir as pastas antigas.",
+    "Store.Upgrade.Paused": "Atualização pausada. Mantenha as duas pastas de dados.",
     "Store.Location.Privacy": "Permissões de localização",
     "Store.Mcp.Privacy": "Clientes de IA externos podem solicitar acesso a tarefas, notas e anexos. Confira cada solicitação. A aprovação temporária opcional vale 15 minutos para a mesma ação, lista e conexão. Desconecte para revogar.",
     "Settings.Search.Everything.Status.NotInstalled": "Everything não detectado. Verifique o serviço local e tente novamente.",
-    "Settings.Search.Everything.Status.NotInstalledLertaro": "Lertaro não detectado. Verifique o serviço local e tente novamente."
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "Lertaro não detectado. Verifique o serviço local e tente novamente.",
+    "Store.Upgrade.Invalid": "Um arquivo está danificado ou não pôde ser verificado.",
+    "Store.Upgrade.Actions": "Escolha Sim para tentar de novo, Não para localizar o log ou Cancelar para sair. Ctrl+C copia a mensagem sem caminhos pessoais.",
+    "Store.Upgrade.Restore": "Não foi possível ler {0} nem sua cópia de reserva. O backup automático verificado de {1:g} contém {2} widgets. Restaurar apenas os arquivos indicados e continuar? Os outros dados e a pasta antiga serão mantidos."
   },
   "ru-RU": {
     "Settings.Backup.StoreUninstallDataNotice.Title": "Данные и копии версии из магазина",
     "Settings.Backup.StoreUninstallDataNotice.Description": "Папки .deskbox и .deskbox-recovery в профиле могут сохраниться после сброса или удаления. Управляйте старыми копиями, выбранными папками и WebDAV отдельно. Заранее экспортируйте важные данные.",
-    "Store.Upgrade.Paused": "Обновление приостановлено. Исходные данные сохранены. Проверьте свободное место, блокировки файлов, права и доступ к диску. Не удаляйте старые папки. Перезапустите DeskBox.",
+    "Store.Upgrade.Paused": "Обновление приостановлено. Сохраните обе папки данных.",
     "Store.Location.Privacy": "Доступ к местоположению",
     "Store.Mcp.Privacy": "Внешние ИИ-клиенты могут запрашивать доступ к задачам, заметкам и вложениям. Проверяйте запросы. Временное разрешение действует 15 минут для одного действия и списка в этом соединении. Отключение отзывает его.",
     "Settings.Search.Everything.Status.NotInstalled": "Не удалось обнаружить Everything. Проверьте локальную службу и повторите попытку.",
-    "Settings.Search.Everything.Status.NotInstalledLertaro": "Не удалось обнаружить Lertaro. Проверьте локальную службу и повторите попытку."
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "Не удалось обнаружить Lertaro. Проверьте локальную службу и повторите попытку.",
+    "Store.Upgrade.Invalid": "Файл повреждён или не прошёл проверку.",
+    "Store.Upgrade.Actions": "«Да» — повторить попытку, «Нет» — показать журнал, «Отмена» — выйти. Ctrl+C копирует сообщение без личных путей.",
+    "Store.Upgrade.Restore": "Не удаётся прочитать {0} и резервный файл. Проверенная автоматическая копия от {1:g} содержит виджеты в количестве {2}. Восстановить только указанные файлы и продолжить? Остальные данные и прежняя папка сохранятся."
   },
   "tr-TR": {
     "Settings.Backup.StoreUninstallDataNotice.Title": "Mağaza verileri ve yedekleri",
     "Settings.Backup.StoreUninstallDataNotice.Description": "Kullanıcı klasöründeki .deskbox ve .deskbox-recovery, kaldırma veya sıfırlama sonrası kalabilir. Önce önemli verileri dışa aktarın. Eski kopyaları, özel klasörleri ve WebDAV yedeklerini ayrıca yönetin.",
-    "Store.Upgrade.Paused": "Yükseltme duraklatıldı. Asıl veriler korundu. Boş alanı, dosya kilitlerini, izinleri ve sürücüyü denetleyin. Eski klasörleri silmeden DeskBox’ı yeniden başlatın.",
+    "Store.Upgrade.Paused": "Yükseltme duraklatıldı. Her iki veri klasörünü de saklayın.",
     "Store.Location.Privacy": "Konum izinleri",
     "Store.Mcp.Privacy": "Harici yapay zekâ istemcileri görev, not ve eklere erişim isteyebilir. Her isteği inceleyin. İsteğe bağlı geçici izin aynı bağlantıda aynı liste ve işlem için 15 dakika geçerlidir. Bağlantı kesilince iptal edilir.",
     "Settings.Search.Everything.Status.NotInstalled": "Everything algılanmadı. Yerel hizmeti denetleyip yeniden deneyin.",
-    "Settings.Search.Everything.Status.NotInstalledLertaro": "Lertaro algılanmadı. Yerel hizmeti denetleyip yeniden deneyin."
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "Lertaro algılanmadı. Yerel hizmeti denetleyip yeniden deneyin.",
+    "Store.Upgrade.Invalid": "Bir dosya bozuk veya doğrulanamadı.",
+    "Store.Upgrade.Actions": "Yeniden denemek için Evet, günlük konumu için Hayır, çıkmak için İptal seçin. Ctrl+C iletiyi kişisel yollar olmadan kopyalar.",
+    "Store.Upgrade.Restore": "{0} ve yedek kopyası okunamıyor. {1:g} tarihli doğrulanmış otomatik yedekte {2} pencere öğesi var. Yalnızca belirtilen dosyalar geri yüklenip devam edilsin mi? Diğer veriler ve eski klasör korunur."
   },
   "ar-SA": {
     "Settings.Backup.StoreUninstallDataNotice.Title": "بيانات المتجر والنسخ الاحتياطية",
     "Settings.Backup.StoreUninstallDataNotice.Description": "قد تبقى البيانات في ‎.deskbox و‎.deskbox-recovery داخل مجلد المستخدم بعد إعادة الضبط أو إلغاء التثبيت. أدِر النسخ القديمة والمجلدات المخصصة ونسخ WebDAV بشكل منفصل. صدّر بياناتك المهمة أولاً.",
-    "Store.Upgrade.Paused": "توقفت الترقية مؤقتًا مع حفظ البيانات الأصلية. تحقق من المساحة والملفات المقفلة والأذونات ومحرك الأقراص ثم أعد تشغيل DeskBox دون حذف المجلدات القديمة.",
+    "Store.Upgrade.Paused": "توقفت الترقية مؤقتًا. احتفظ بمجلدي البيانات القديم والجديد.",
     "Store.Location.Privacy": "أذونات الموقع",
     "Store.Mcp.Privacy": "قد تطلب أدوات ذكاء اصطناعي خارجية الوصول إلى المهام والملاحظات والمرفقات. راجع كل طلب. يسري الإذن المؤقت الاختياري لمدة 15 دقيقة لنفس الإجراء والقائمة والاتصال. ينتهي عند قطع الاتصال.",
     "Settings.Search.Everything.Status.NotInstalled": "لم يتم اكتشاف Everything. تحقق من الخدمة المحلية وأعد المحاولة.",
-    "Settings.Search.Everything.Status.NotInstalledLertaro": "لم يتم اكتشاف Lertaro. تحقق من الخدمة المحلية وأعد المحاولة."
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "لم يتم اكتشاف Lertaro. تحقق من الخدمة المحلية وأعد المحاولة.",
+    "Store.Upgrade.Invalid": "ملف تالف أو تعذر التحقق منه.",
+    "Store.Upgrade.Actions": "اختر نعم لإعادة المحاولة أو لا لتحديد موقع السجل أو إلغاء للخروج. اضغط Ctrl+C لنسخ الرسالة دون مسارات شخصية.",
+    "Store.Upgrade.Restore": "تعذرت قراءة {0} ونسخته الاحتياطية. تحتوي النسخة التلقائية التي تم التحقق منها بتاريخ {1:g} على {2} من عناصر واجهة المستخدم. هل تريد استعادة الملفات المذكورة فقط والمتابعة؟ سيتم الاحتفاظ بالبيانات الأخرى والمجلد القديم."
   },
   "hi-IN": {
     "Settings.Backup.StoreUninstallDataNotice.Title": "स्टोर डेटा और बैकअप",
     "Settings.Backup.StoreUninstallDataNotice.Description": "उपयोगकर्ता फ़ोल्डर के .deskbox और .deskbox-recovery में डेटा रीसेट या अनइंस्टॉल के बाद भी रह सकता है। पुरानी प्रतियाँ, चुने गए फ़ोल्डर और WebDAV बैकअप अलग से संभालें। पहले ज़रूरी डेटा निर्यात करें।",
-    "Store.Upgrade.Paused": "अपग्रेड रोका गया। मूल डेटा सुरक्षित है। खाली जगह, लॉक फ़ाइलें, अनुमतियाँ और ड्राइव जाँचें। पुराने फ़ोल्डर न हटाएँ और DeskBox फिर शुरू करें।",
+    "Store.Upgrade.Paused": "अपग्रेड रुका है। पुराने और नए दोनों डेटा फ़ोल्डर रखें।",
     "Store.Location.Privacy": "स्थान की अनुमति",
     "Store.Mcp.Privacy": "बाहरी AI क्लाइंट कार्यों, नोट और अटैचमेंट की पहुँच माँग सकते हैं। हर अनुरोध जाँचें। वैकल्पिक अस्थायी अनुमति इसी कनेक्शन पर एक सूची और एक कार्य क्रिया के लिए 15 मिनट मान्य है। डिस्कनेक्ट करने पर अनुमति हट जाती है।",
     "Settings.Search.Everything.Status.NotInstalled": "Everything नहीं मिला। स्थानीय सेवा जाँचकर फिर कोशिश करें।",
-    "Settings.Search.Everything.Status.NotInstalledLertaro": "Lertaro नहीं मिला। स्थानीय सेवा जाँचकर फिर कोशिश करें।"
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "Lertaro नहीं मिला। स्थानीय सेवा जाँचकर फिर कोशिश करें।",
+    "Store.Upgrade.Invalid": "फ़ाइल खराब है या सत्यापित नहीं हो सकी।",
+    "Store.Upgrade.Actions": "फिर से कोशिश के लिए हाँ, लॉग का स्थान देखने के लिए नहीं या बाहर निकलने के लिए रद्द करें चुनें। निजी पथ के बिना संदेश कॉपी करने के लिए Ctrl+C दबाएँ।",
+    "Store.Upgrade.Restore": "{0} और उसकी अतिरिक्त प्रति पढ़ी नहीं जा सकी। {1:g} के सत्यापित स्वचालित बैकअप में {2} विजेट हैं। केवल बताई गई फ़ाइलें बहाल करके आगे बढ़ें? अन्य डेटा और पुराना फ़ोल्डर सुरक्षित रहेंगे।"
   },
   "bn-BD": {
     "Settings.Backup.StoreUninstallDataNotice.Title": "স্টোরের ডেটা ও ব্যাকআপ",
     "Settings.Backup.StoreUninstallDataNotice.Description": "ব্যবহারকারীর ফোল্ডারের .deskbox ও .deskbox-recovery রিসেট বা আনইনস্টলের পরেও থাকতে পারে। পুরোনো কপি, কাস্টম ফোল্ডার ও WebDAV ব্যাকআপ আলাদা করে রাখুন। আগে জরুরি ডেটা রপ্তানি করুন।",
-    "Store.Upgrade.Paused": "আপগ্রেড থামানো হয়েছে। আসল ডেটা সুরক্ষিত। ফাঁকা জায়গা, লক করা ফাইল, অনুমতি ও ড্রাইভ পরীক্ষা করুন। পুরোনো ফোল্ডার না মুছে DeskBox আবার চালু করুন।",
+    "Store.Upgrade.Paused": "আপগ্রেড স্থগিত আছে। পুরোনো ও নতুন দুটো ডেটা ফোল্ডারই রাখুন।",
     "Store.Location.Privacy": "অবস্থানের অনুমতি",
     "Store.Mcp.Privacy": "বাইরের AI ক্লায়েন্ট কাজ, নোট ও সংযুক্তি ব্যবহারের অনুমতি চাইতে পারে। প্রতিটি অনুরোধ যাচাই করুন। ঐচ্ছিক অস্থায়ী অনুমতি একই সংযোগ, তালিকা ও কাজের জন্য 15 মিনিট বৈধ। সংযোগ বিচ্ছিন্ন করলে অনুমতি বাতিল হয়।",
     "Settings.Search.Everything.Status.NotInstalled": "Everything পাওয়া যায়নি। স্থানীয় পরিষেবা পরীক্ষা করে আবার চেষ্টা করুন।",
-    "Settings.Search.Everything.Status.NotInstalledLertaro": "Lertaro পাওয়া যায়নি। স্থানীয় পরিষেবা পরীক্ষা করে আবার চেষ্টা করুন।"
+    "Settings.Search.Everything.Status.NotInstalledLertaro": "Lertaro পাওয়া যায়নি। স্থানীয় পরিষেবা পরীক্ষা করে আবার চেষ্টা করুন।",
+    "Store.Upgrade.Invalid": "ফাইলটি ক্ষতিগ্রস্ত বা যাচাই করা যায়নি।",
+    "Store.Upgrade.Actions": "আবার চেষ্টা করতে হ্যাঁ, লগের অবস্থান দেখতে না অথবা বের হতে বাতিল বেছে নিন। ব্যক্তিগত পাথ ছাড়া বার্তাটি কপি করতে Ctrl+C চাপুন।",
+    "Store.Upgrade.Restore": "{0} ও এর বিকল্প কপি পড়া যায়নি। {1:g} সময়ের যাচাইকৃত স্বয়ংক্রিয় ব্যাকআপে {2}টি উইজেট আছে। শুধু উল্লেখিত ফাইলগুলো ফিরিয়ে এনে এগিয়ে যাবেন? অন্যান্য ডেটা ও পুরোনো ফোল্ডার অপরিবর্তিত থাকবে।"
   }
 }

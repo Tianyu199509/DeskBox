@@ -330,6 +330,7 @@ public sealed partial class SettingsWindow : Window
         // process has a whole topology-archive system for its widgets;
         // this window only needs the cheap clamp.
         App.Current.DisplayTopologyChanged += SettingsWindow_DisplayTopologyChanged;
+        _appActions.ScreenHomeChanged += RefreshDisplaysEntrySummary;
         WindowsCompatibilityService.HighContrastChanged += SettingsWindow_HighContrastChanged;
         MaterialCapabilityAdvisor.SystemEffectsChanged += OnSystemMaterialEffectsChanged;
         MaterialCapabilityAdvisor.StartWatchingSystemEffects();
@@ -675,6 +676,7 @@ public sealed partial class SettingsWindow : Window
         _appWindow.Changed -= SettingsWindow_AppWindowChanged;
         _appWindow.Closing -= SettingsWindow_AppWindowClosing;
         App.Current.DisplayTopologyChanged -= SettingsWindow_DisplayTopologyChanged;
+        _appActions.ScreenHomeChanged -= RefreshDisplaysEntrySummary;
         Closed -= SettingsWindow_Closed;
         SizeChanged -= SettingsWindow_SizeChanged;
         SaveFailedInfoBar.Closed -= SaveFailedInfoBar_Closed;
@@ -769,6 +771,7 @@ public sealed partial class SettingsWindow : Window
         ReleaseSearchGroups(collapse: false);
         _localizationService.LanguageChanged -= OnLanguageChanged;
         ViewModel.PropertyChanged -= ViewModel_PropertyChanged;
+        _updateNotesLoad?.Cancel();
         _managedStorageSettingsViewModel.PropertyChanged -= ManagedStorageSettingsViewModel_PropertyChanged;
         _capsuleSettingsViewModel.PropertyChanged -= CapsuleSettingsViewModel_PropertyChanged;
         _backupSettingsViewModel.PropertyChanged -= BackupSettingsViewModel_PropertyChanged;
@@ -951,20 +954,8 @@ public sealed partial class SettingsWindow : Window
             Grid.SetColumn(AboutRightPanel, isNarrow ? 0 : 2);
             Grid.SetColumnSpan(AboutRightPanel, isNarrow ? 3 : 1);
             AboutRightPanel.Margin = isNarrow ? new Thickness(0, 10, 0, 0) : new Thickness(0);
-            AboutRightPanel.MaxWidth = isNarrow ? double.PositiveInfinity : 480;
+            AboutRightPanel.MaxWidth = isNarrow ? double.PositiveInfinity : Math.Min(480, availableContentWidth - 260);
             AboutRightPanel.HorizontalAlignment = isNarrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
-            AboutInfoActionsPanel.HorizontalAlignment = isNarrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
-            AboutInfoActionsPanel.Orientation = isNarrow ? Orientation.Vertical : Orientation.Horizontal;
-            AboutMeButton.HorizontalAlignment = isNarrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
-            AboutWebsiteButton.HorizontalAlignment = isNarrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
-            AboutPrivacyPolicyButton.HorizontalAlignment = isNarrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
-            UpdateActionsPanel.HorizontalAlignment = isNarrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
-            UpdateActionsPanel.Orientation = isNarrow ? Orientation.Vertical : Orientation.Horizontal;
-            UpdateCheckActionsPanel.HorizontalAlignment = isNarrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
-            UpdateCheckActionsPanel.Orientation = isNarrow ? Orientation.Vertical : Orientation.Horizontal;
-            OneClickUpdateButton.HorizontalAlignment = isNarrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
-            ViewReleaseNotesButton.HorizontalAlignment = isNarrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
-            OpenManualUpdateDownloadButton.HorizontalAlignment = isNarrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
         }
         if (GlobalHotkeyActionsPanel is not null)
         {

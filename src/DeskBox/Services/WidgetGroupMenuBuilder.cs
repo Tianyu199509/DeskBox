@@ -108,9 +108,39 @@ internal static class WidgetGroupMenuBuilder
             (WidgetGroupNavigationStyles.FollowDefault, FormatFollowDefault(GetNavigationName(manager.GetWidgetGroupDefaultNavigationStyle()))),
             (WidgetGroupNavigationStyles.Tabs, GetNavigationName(WidgetGroupNavigationStyles.Tabs)),
             (WidgetGroupNavigationStyles.EqualTabs, GetNavigationName(WidgetGroupNavigationStyles.EqualTabs)),
-            (WidgetGroupNavigationStyles.Stack, GetNavigationName(WidgetGroupNavigationStyles.Stack))
+            (WidgetGroupNavigationStyles.Stack, GetNavigationName(WidgetGroupNavigationStyles.Stack)),
+            (WidgetGroupNavigationStyles.DotStack, GetNavigationName(WidgetGroupNavigationStyles.DotStack))
         ], () => WidgetGroupNavigationStyles.Normalize(manager.GetWidgetGroupNavigationStyle(id), allowFollowDefault: true),
             value => Change(() => manager.SetWidgetGroupNavigationStyleAsync(id, value), "navigation-style"));
+
+        string Layout() => WidgetGroupNavigationStyles.Resolve(
+            manager.GetWidgetGroupNavigationStyle(id), manager.GetWidgetGroupDefaultNavigationStyle());
+        bool IsStack() => Layout() == WidgetGroupNavigationStyles.DotStack;
+        WidgetStackOptions Options() => manager.GetStackOptions(id);
+        WidgetStackOptions defaults = manager.DefaultStackOptions;
+        panel.AddChoice<bool?>(T("Settings.WidgetGroupStack.Outside.Title"), SwitchOptions(defaults.Outside == true),
+            () => Options().Outside,
+            value => Change(() => manager.SetStackOptionsAsync(id, Options() with { Outside = value }), "outside"),
+            visible: IsStack);
+        string SideName(bool? left) => T(left == true
+            ? "Settings.WidgetGroupStack.Side.Left"
+            : "Settings.WidgetGroupStack.Side.Right");
+        panel.AddChoice<bool?>(T("Settings.WidgetGroupStack.Side.Title"),
+        [
+            (null, FormatFollowDefault(SideName(defaults.Left))),
+            (false, SideName(false)),
+            (true, SideName(true))
+        ], () => Options().Left,
+            value => Change(() => manager.SetStackOptionsAsync(id, Options() with { Left = value }), "stack-side"),
+            visible: IsStack);
+        panel.AddChoice<bool?>(T("Settings.WidgetGroupStack.AutoHide.Title"), SwitchOptions(defaults.AutoHide == true),
+            () => Options().AutoHide,
+            value => Change(() => manager.SetStackOptionsAsync(id, Options() with { AutoHide = value }), "auto-hide"),
+            visible: IsStack);
+        panel.AddChoice<bool?>(T("Settings.WidgetGroupStack.SmartWheel.Title"), SwitchOptions(defaults.SmartWheel == true),
+            () => Options().SmartWheel,
+            value => Change(() => manager.SetStackOptionsAsync(id, Options() with { SmartWheel = value }), "smart-wheel"),
+            visible: IsStack);
 
         panel.AddChoice<string>(T("Widget.Group.TitleDisplayMode"),
         [
@@ -119,7 +149,7 @@ internal static class WidgetGroupMenuBuilder
             (WidgetGroupTitleDisplayModes.IconOnly, GetTitleName(WidgetGroupTitleDisplayModes.IconOnly)),
             (WidgetGroupTitleDisplayModes.TextOnly, GetTitleName(WidgetGroupTitleDisplayModes.TextOnly))
         ], () => WidgetGroupTitleDisplayModes.Normalize(manager.GetWidgetGroupTitleDisplayMode(id), allowFollowDefault: true),
-            value => Change(() => manager.SetWidgetGroupTitleDisplayModeAsync(id, value), "title-style"));
+            value => Change(() => manager.SetWidgetGroupTitleDisplayModeAsync(id, value), "title-style"), visible: () => !IsStack());
 
         panel.AddSeparator();
         panel.AddChoice<bool?>(T("Widget.Group.WheelSwitch"), SwitchOptions(manager.GetWidgetGroupDefaultWheelSwitchEnabled()),
@@ -127,7 +157,7 @@ internal static class WidgetGroupMenuBuilder
             value => Change(() => manager.SetWidgetGroupWheelSwitchEnabledAsync(id, value), "wheel-switch"));
         panel.AddChoice<bool?>(T("Widget.Group.HoverSwitch"), SwitchOptions(manager.GetWidgetGroupDefaultHoverSwitchEnabled()),
             () => manager.GetWidgetGroupHoverSwitchEnabled(id),
-            value => Change(() => manager.SetWidgetGroupHoverSwitchEnabledAsync(id, value), "hover-switch"));
+            value => Change(() => manager.SetWidgetGroupHoverSwitchEnabledAsync(id, value), "hover-switch"), visible: () => WidgetGroupNavigationStyles.UsesTabStrip(Layout()));
         return panel.Flyout;
 
         (bool?, string)[] SwitchOptions(bool fallback) =>
@@ -154,6 +184,7 @@ internal static class WidgetGroupMenuBuilder
                     localizationService.T("Widget.Group.Navigation.Tabs"),
                 WidgetGroupNavigationStyles.EqualTabs =>
                     localizationService.T("Widget.Group.Navigation.EqualTabs"),
+                WidgetGroupNavigationStyles.DotStack => T("Settings.WidgetGroupNavigation.DotStack"),
                 WidgetGroupNavigationStyles.Stack =>
                     localizationService.T("Widget.Group.Navigation.Stack"),
                 _ => localizationService.T("Widget.Group.Navigation.Stack")

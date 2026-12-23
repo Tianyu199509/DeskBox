@@ -40,6 +40,7 @@ public partial class App
         _shellMenuStateWriter.WriteSnapshot(force: true);
         ScheduleShellMenuStateRefreshWhileShellUnresolved();
 
+        ScreenHomeChanged += OnShellMenuSourceChanged;
         SettingsService.SettingsChanged += OnShellMenuSourceChanged;
         SettingsService.LocalPersistCompleted += OnShellMenuLocalPersistCompleted;
         SettingsService.LayoutPersistCompleted += OnShellMenuSourceChanged;
@@ -131,6 +132,7 @@ public partial class App
 
         if (SettingsService is not null)
         {
+            ScreenHomeChanged -= OnShellMenuSourceChanged;
             SettingsService.SettingsChanged -= OnShellMenuSourceChanged;
             SettingsService.LocalPersistCompleted -= OnShellMenuLocalPersistCompleted;
             SettingsService.LayoutPersistCompleted -= OnShellMenuSourceChanged;
@@ -178,6 +180,9 @@ public partial class App
             return;
         }
 
+        if (UiDispatcherQueue is { HasThreadAccess: true }) WidgetManager?.RefreshDisconnectedCount();
+        else if (WidgetManager?.HiddenOnDisconnectedScreens > 0)
+            UiDispatcherQueue?.TryEnqueue(() => WidgetManager?.RefreshDisconnectedCount());
         _shellMenuStateWriter?.WriteSnapshot();
 
         bool currentEnabled = SettingsService.Settings.Core.EnableShellContextMenu;
@@ -246,6 +251,8 @@ public partial class App
             MruWidgetId: string.IsNullOrWhiteSpace(rawMruId) ? null : rawMruId.Trim(),
             Widgets: entries,
             Strings: ShellContextMenuStateWriter.BuildLocalizedStrings(LocalizationService.T, widgetsVisible),
+            HiddenDisplayWidgets: !useNeutralWhenExited && WidgetManager?.HiddenOnDisconnectedScreens is > 0
+                ? LocalizationService.Format("DisplayScope.Find", WidgetManager.HiddenOnDisconnectedScreens) : null,
             SuppressFileOperations: ShellContextMenuCommandGate.ShouldSuppressFileOperations(
                 useNeutralWhenExited,
                 elevatedAboveShell));
@@ -273,6 +280,7 @@ public partial class App
     private async Task<ShellCommandResult> HandleShellContextMenuCommandAsync(ShellContextMenuCommandEnvelope command)
     {
         ShellCommandResult result;
+        bool sourceRetained = false;
         try
         {
             result = await DispatchShellCommandAsync(command);
@@ -281,12 +289,15 @@ public partial class App
         {
             result = ex is FileService.IFileTransferWithCompletedResults partial && partial.CompletedResults.Count > 0
                 ? ShellCommandResult.Partial : ShellCommandResult.Unknown;
+            sourceRetained = ex is FileService.FileTransferSourceCleanupException ||
+                ex.InnerException is FileService.FileTransferSourceCleanupException;
             Log($"[ShellMenu] action={command.Action} outcome={result}: {ex.Message}");
         }
 
         if (result is ShellCommandResult.Partial or ShellCommandResult.Unknown)
             DesktopToastHudService.Shared.TryShow(new DesktopToastRequest(
-                "shell-import-incomplete", LocalizationService.T("Widget.Error.OperationIncomplete"),
+                "shell-import-incomplete", LocalizationService.T(sourceRetained
+                    ? "ShellMenu.Notice.SourceRetained" : "Widget.Error.OperationIncomplete"),
                 DesktopToastSeverity.Warning, DesktopToastPriority.ContextualGuide), SettingsService);
         return result;
     }
@@ -417,6 +428,10 @@ public partial class App
                 _shellMenuStateWriter?.WriteSnapshot();
                 break;
             }
+
+            case ShellContextMenuConstants.ActionDisplayRecovery:
+                ShowSettings("Displays");
+                break;
 
             case ShellContextMenuConstants.ActionOpenSettings:
             {

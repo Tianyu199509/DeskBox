@@ -92,9 +92,13 @@ internal sealed class MonitorIdentityMap
     }
 
     internal (string? Id, WidgetScreenBindingMode Mode, string? Label) ResolveHome(
-        string? path, WidgetScreenBindingMode mode, string? label)
+        string? path, WidgetScreenBindingMode mode, string? label, bool restricted = false)
     {
         string? resolved = ResolveBinding(path);
+        // Model-only substitution is suitable for ordinary placement, not
+        // for making a restricted widget visible on another physical device.
+        if (restricted && path is not null && (resolved is null || _modelMatches.Contains(path)))
+            return (path, mode, label);
         if (path is not null && resolved is null)
         {
             return (null, mode == WidgetScreenBindingMode.Pinned ? WidgetScreenBindingMode.Unbound : mode, null);

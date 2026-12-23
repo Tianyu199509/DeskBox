@@ -643,7 +643,7 @@ public sealed class SettingsAccordionAndOrderingContractTests
     }
 
     [Fact]
-    public void AboutSection_UpdateExpander_ExpandsByDefault()
+    public void AboutSection_ProgressPrecedesCollapsedUpdatePreferences()
     {
         string aboutSlice = Slice(
             ReadRepositoryFile(SettingsWindowXaml),
@@ -651,9 +651,14 @@ public sealed class SettingsAccordionAndOrderingContractTests
             "x:Name=\"GeneralSection\"");
 
         Match? updateExpander = FindOpeningTag(
-            aboutSlice, "toolkit:SettingsExpander", "HeaderKey=\"Settings.Update.Title\"");
+            aboutSlice, "toolkit:SettingsExpander", "HeaderKey=\"Settings.Update.Preferences\"");
         Assert.NotNull(updateExpander);
-        Assert.Contains("IsExpanded=\"True\"", updateExpander.Value, StringComparison.Ordinal);
+        Assert.Contains("IsExpanded=\"False\"", updateExpander.Value, StringComparison.Ordinal);
+        string status = aboutSlice[..updateExpander.Index];
+        Assert.Contains("HeaderKey=\"Settings.Update.Title\"", status, StringComparison.Ordinal);
+        Assert.Contains("x:Name=\"UpdateProgressBar\"", status, StringComparison.Ordinal);
+        Assert.Contains("x:Name=\"UpdateNotesScroller\"", status, StringComparison.Ordinal);
+        Assert.DoesNotContain("Settings.Update.AutoCheck", status, StringComparison.Ordinal);
     }
 
     // Spec L2: the managed-storage section is no longer force-inserted at index 1.

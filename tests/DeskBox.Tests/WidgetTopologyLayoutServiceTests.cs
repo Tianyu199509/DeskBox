@@ -489,6 +489,30 @@ public sealed class WidgetTopologyLayoutServiceTests
     }
 
     [Fact]
+    public void EarlyWindowsRelocationDoesNotOverwriteDisconnectedMonitorsAuthoredPosition()
+    {
+        var widget = CreateWidget();
+        PlaceOnExternalMonitor(widget, @"\\.\DISPLAY2");
+        widget.PositionMonitorStableId = "external";
+        var settings = new AppSettings { Widgets = [widget] };
+        var service = new WidgetTopologyLayoutService();
+        var panel = Monitor("panel", @"\\.\DISPLAY1", true, 0, 0, 1920, 1040, 1);
+        var dual = WidgetTopologyLayoutService.CreateSnapshotForTest(
+            panel, Monitor("external", @"\\.\DISPLAY2", false, 1920, 0, 1920, 1040, 1));
+        service.Activate(settings, dual);
+        widget.PositionMonitorStableId = "panel";
+        widget.PositionMonitorDeviceName = @"\\.\DISPLAY1";
+        widget.PositionMonitorKey = "0:0:1920:1040";
+        widget.PositionMarginX = widget.X = 16;
+        widget.Width = 370;
+        service.Activate(settings, WidgetTopologyLayoutService.CreateSnapshotForTest(panel));
+        service.Activate(settings, dual);
+        Assert.Equal(2140, widget.X);
+        Assert.Equal(720, widget.Width);
+        Assert.Equal("external", widget.PositionMonitorStableId);
+    }
+
+    [Fact]
     public void LaptopAndDualMonitorRoundTrip_RestoresEachIndependentLayout()
     {
         var widget = CreateWidget();

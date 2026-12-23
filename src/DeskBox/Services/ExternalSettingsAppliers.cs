@@ -94,7 +94,8 @@ internal static class ExternalSettingsAppliers
 
         // The recording switch and the Clipboard widget toggle the capture
         // listener on the running service; the delegate reconciles the runtime.
-        if (before.Clipboard.ClipboardRecordingEnabled != after.Clipboard.ClipboardRecordingEnabled ||
+        if (before.Clipboard.ClipboardStandaloneRecordingAllowed != after.Clipboard.ClipboardStandaloneRecordingAllowed ||
+            before.Clipboard.ClipboardRecordingEnabled != after.Clipboard.ClipboardRecordingEnabled ||
             FeatureWidgetSettings.IsEnabled(before, WidgetKind.Clipboard) !=
             FeatureWidgetSettings.IsEnabled(after, WidgetKind.Clipboard))
         {

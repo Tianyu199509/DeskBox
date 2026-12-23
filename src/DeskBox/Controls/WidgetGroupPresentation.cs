@@ -23,7 +23,13 @@ public sealed record WidgetGroupPresentation(
     string TitleDisplayMode,
     bool WheelSwitchEnabled,
     bool HoverSwitchEnabled,
-    IReadOnlyList<WidgetGroupMemberPresentation> Members);
+    IReadOnlyList<WidgetGroupMemberPresentation> Members)
+{
+    public WidgetStackOptions StackOptions { get; init; }
+    // A group has one stable scroll-safe edge across all of its pages.
+    internal bool NeedsScrollBarClearance { get; init; }
+    public bool IsDotStack => NavigationStyle == WidgetGroupNavigationStyles.DotStack;
+}
 
 public enum WidgetGroupSwitchOrigin
 {

@@ -55,6 +55,8 @@ public sealed class WidgetLayoutSettingsSlice
     /// </summary>
     public bool WidgetGroupWheelSwitchEnabled { get; set; } = true;
 
+    public WidgetStackOptions WidgetGroupStackOptions { get; set; }
+
     /// <summary>
     /// Enables delayed pointer-hover activation for flat group title tabs.
     /// Individual groups may override this default.
@@ -98,6 +100,9 @@ public sealed class WidgetLayoutSettingsSlice
     /// </summary>
     public string WidgetDisplayScalingMode { get; set; } = "FixedSize";
 
+    // Missing on older installations: explicit opt-in, no layout migration on load.
+    public bool AdaptiveDisplayLayout { get; set; }
+
     /// <summary>
     /// Replaces every member with <paramref name="other"/>'s values. The
     /// layout store keeps this slice as the live object for the session
@@ -116,6 +121,7 @@ public sealed class WidgetLayoutSettingsSlice
         WidgetGroupsEnabled = other.WidgetGroupsEnabled;
         WidgetGroupDefaultNavigationStyle = other.WidgetGroupDefaultNavigationStyle;
         WidgetGroupDefaultTitleDisplayMode = other.WidgetGroupDefaultTitleDisplayMode;
+        WidgetGroupStackOptions = other.WidgetGroupStackOptions;
         WidgetGroupWheelSwitchEnabled = other.WidgetGroupWheelSwitchEnabled;
         WidgetGroupHoverSwitchEnabled = other.WidgetGroupHoverSwitchEnabled;
         WidgetGroupSwitchAnimationStyle = other.WidgetGroupSwitchAnimationStyle;
@@ -124,5 +130,6 @@ public sealed class WidgetLayoutSettingsSlice
         WidgetNewPlacementTarget = other.WidgetNewPlacementTarget;
         WidgetDisplayDisconnectBehavior = other.WidgetDisplayDisconnectBehavior;
         WidgetDisplayScalingMode = other.WidgetDisplayScalingMode;
+        AdaptiveDisplayLayout = other.AdaptiveDisplayLayout;
     }
 }

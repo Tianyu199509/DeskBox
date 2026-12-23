@@ -338,6 +338,13 @@ public sealed class FileWidgetContentAdapter :
         }
     }
 
+    internal void RefreshAfterGroupSwitch()
+    {
+        if (IsDisposed || !_isWindowVisible || _isCompactCollapsed || !ViewModel.IsInitialized) return;
+        Surface?.QueueRenderWindowViewportCoverage();
+        if (ViewModel.HasMissingTargetIcons()) ViewModel.HealReleasedItemIconsIfIdle();
+    }
+
     public override void OnWindowRevealCompleted()
     {
         if (IsDisposed || !_isWindowVisible)

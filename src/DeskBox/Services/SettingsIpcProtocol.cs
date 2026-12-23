@@ -158,6 +158,7 @@ public static class SettingsIpcMethods
     public const string WidgetCustomRemove = "widget.custom-remove";
     public const string WidgetMoveAll = "widget.move-all";
     public const string WidgetMoveAllUndo = "widget.move-all-undo";
+    public const string WidgetDisplayRule = "widget.display-rule";
     public const string WidgetApplyScreenBinding = "widget.apply-screen-binding";
     public const string WidgetRecalibrateDisplayLayout = "widget.recalibrate-display-layout";
     // (widget.folder-watcher-health removed in deep review R18, A-#27: the
@@ -468,6 +469,8 @@ public static class SettingsIpcPayload
 [JsonSerializable(typeof(SettingsIpcKindArg))]
 [JsonSerializable(typeof(SettingsIpcOrphanDelete))]
 [JsonSerializable(typeof(SettingsIpcOrgUndo))]
+[JsonSerializable(typeof(DisplayRuleChange))]
+[JsonSerializable(typeof(DisplayRuleState))]
 [JsonSerializable(typeof(SettingsIpcScreenBinding))]
 [JsonSerializable(typeof(SettingsIpcGlanceSetEnabled))]
 [JsonSerializable(typeof(SettingsIpcGlanceRename))]

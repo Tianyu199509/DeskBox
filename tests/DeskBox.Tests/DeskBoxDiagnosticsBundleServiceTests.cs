@@ -12,6 +12,56 @@ public sealed class DeskBoxDiagnosticsBundleServiceTests : IDisposable
         Guid.NewGuid().ToString("N"));
 
     [Fact]
+    public async Task LayoutTrace_ExportsOnlySanitizedGeometryAndKeepsOtherLogsSeparate()
+    {
+        Directory.CreateDirectory(_temporaryRoot);
+        var config = new WidgetConfig
+        {
+            Id = "private-widget-guid", Name = "secret customer name",
+            MappedFolderPath = @"C:\Private\Work", WidgetKind = WidgetKind.QuickCapture
+        };
+        var entry = new WidgetSurfaceLayoutProfile
+        {
+            PositionMonitorStableId = "private-screen-serial",
+            PositionAnchor = "unknown-unsafe-value", Width = 280, Height = 52,
+            Reference = new WidgetSurfaceLayoutReference
+            {
+                FrameWidth = 1440, FrameHeight = 860, PositionAnchor = WidgetPositionAnchors.LeftTop,
+                PositionMarginX = 613, PositionMarginY = 20, Width = 280, Height = 52
+            }
+        };
+        string line = DisplayLayoutTrace.Describe("planned", "private-group-guid", config,
+            new WidgetGroupConfig(), entry, null, "reference", false);
+        Assert.DoesNotContain("private", line, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("customer", line);
+        Assert.DoesNotContain("unsafe", line);
+        string path = Path.Combine(_temporaryRoot, "DeskBox.log");
+        await File.WriteAllTextAsync(path,
+            "[unrelated] ignore-me\n[2026-12-22 15:00:57.105] [LayoutTrace] v=1 session=1234 batch=9 " +
+            line + " email=someone@example.org\n");
+        string result = await new DeskBoxDiagnosticsBundleService().ExportAsync(
+            _temporaryRoot, CreateSnapshot(), path);
+        using var zip = ZipFile.OpenRead(result);
+        string trace = await ReadEntryAsync(zip, "display-layout.log");
+        Assert.Contains("stage=planned", trace);
+        Assert.Contains("refDip=1440x860:LT,613,20,280,52", trace);
+        Assert.Contains("sizeDip=280,52", trace);
+        Assert.DoesNotContain("ignore-me", trace);
+        Assert.DoesNotContain("someone@example.org", trace);
+    }
+
+    [Fact]
+    public void LayoutTrace_ReportsOnePixelConflictAndDistinguishesTouchingEdges()
+    {
+        var obstacle = new Windows.Graphics.RectInt32(613, 71, 280, 175);
+        var requested = new Windows.Graphics.RectInt32(613, 20, 280, 52);
+        var overlap = DisplayLayoutTrace.Overlap(requested, obstacle);
+        Assert.Equal("613,71,280,1", DisplayLayoutTrace.Rect(overlap!.Value));
+        requested.Y--;
+        Assert.Null(DisplayLayoutTrace.Overlap(requested, obstacle));
+    }
+
+    [Fact]
     public async Task ExportIncludesOnlyBoundedRecoveryEvidenceAndNeverDumpContentsOrNames()
     {
         string dir = Directory.CreateDirectory(Path.Combine(_temporaryRoot, "CrashDumps")).FullName;

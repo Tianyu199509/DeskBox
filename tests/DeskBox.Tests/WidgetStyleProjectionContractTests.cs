@@ -88,7 +88,7 @@ public sealed class WidgetStyleProjectionContractTests
         "positionMonitorKey", "positionMonitorDeviceName",
         "positionMonitorStableId", "positionMonitorWasPrimary",
         "boundsCoordinateVersion",
-        "screenBindingMode", "boundScreenId", "boundScreenLabel",
+        "screenBindingMode", "boundScreenId", "boundScreenLabel", "onlyOnBoundScreen",
         "disconnectCollapsedForScreenId",
         "compactPlacement",
         "lastUserPlacementUtc", "lastUserPlacementTopologyKey",

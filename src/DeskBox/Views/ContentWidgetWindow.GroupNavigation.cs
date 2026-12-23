@@ -6,8 +6,14 @@ namespace DeskBox.Views;
 
 public sealed partial class ContentWidgetWindow
 {
+    protected override void OnStackHostInsetChanged(Thickness margin)
+    {
+        ResizeGrid.Margin = margin;
+    }
+
     protected override void OnCompactVisualStateChanged(bool collapsed)
     {
+        StackCompactStateChanged(collapsed);
         if (collapsed)
         {
             if (HWnd != IntPtr.Zero)

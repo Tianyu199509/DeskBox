@@ -673,6 +673,21 @@ public sealed class TodoWidgetViewModelTests : IDisposable
     }
 
     [Fact]
+    public async Task ReapplyingDailyModePreservesBoundaryAcrossIndividualAndBatchEdits()
+    {
+        var model = CreateViewModel("todo-widget");
+        await model.InitializeAsync();
+        var item = await model.AddItemAsync("morning");
+        Assert.NotNull(item);
+        await model.SetRecurrenceAsync(item.Id, TodoRecurrenceMode.Daily);
+        await model.SetDailyBoundaryAsync(item.Id, 4);
+        await model.SetRecurrenceAsync(item.Id, TodoRecurrenceMode.Daily);
+        Assert.Equal(4, item.Recurrence!.DayStartHour);
+        await model.SetRecurrenceAsync(new[] { item.Id }, TodoRecurrenceMode.Daily);
+        Assert.Equal(4, item.Recurrence!.DayStartHour);
+    }
+
+    [Fact]
     public async Task SetCompletedAsync_ForRecurringTask_CreatesNextOccurrence()
     {
         var viewModel = CreateViewModel("todo-widget");

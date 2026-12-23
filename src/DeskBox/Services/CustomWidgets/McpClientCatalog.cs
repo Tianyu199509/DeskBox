@@ -35,7 +35,7 @@ internal static class McpClientCatalog
         string client = Normalize(name);
         return Normalize(app.Name) == client || Normalize(app.Id) == client ||
             (app.Id, client) is ("vscode", "visualstudiocode") or ("codex", "codexcli") or
-                ("codex", "openaicodex") or ("claude", "claudeai") or ("claude-code", "claudecodecli");
+                ("codex", "openaicodex") or ("codex", "codexmcpclient") or ("claude", "claudeai") or ("claude-code", "claudecodecli");
     }
 
     internal static IReadOnlyList<McpClientOption> Order(string? recent, IReadOnlySet<string> installed) =>

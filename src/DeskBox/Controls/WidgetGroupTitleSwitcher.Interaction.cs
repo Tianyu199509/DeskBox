@@ -741,7 +741,7 @@ public sealed partial class WidgetGroupTitleSwitcher
         return true;
     }
 
-    internal bool StepFromCompactWheel(int direction)
+    internal bool StepFromNavigationWheel(int direction)
     {
         return SwitchRelative(direction, WidgetGroupSwitchOrigin.Wheel);
     }

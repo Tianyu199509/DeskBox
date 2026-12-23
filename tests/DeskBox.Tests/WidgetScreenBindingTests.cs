@@ -196,6 +196,10 @@ public sealed class WidgetScreenBindingTests
         Assert.Null(WidgetScreenCatalog.TryFindScreen(screens, null));
         Assert.False(WidgetScreenCatalog.IsScreenAttached(screens, "missing"));
         Assert.True(WidgetScreenCatalog.IsScreenAttached(screens, "upper-panel"));
+
+        screens.Add(screens[1] with { Number = 3, StableId = " UPPER-PANEL " });
+        Assert.Null(WidgetScreenCatalog.TryFindScreen(screens, "upper-panel"));
+        Assert.True(WidgetScreenCatalog.IsScreenAttached(screens, "primary-panel"));
     }
 
     [Fact]

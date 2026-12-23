@@ -36,6 +36,8 @@ public abstract partial class WidgetWindowBase
         }
 
         _groupingInitialized = true;
+        WidgetShellControl.StackInputBlocked = () => IsClosing || IsDragging || IsResizing ||
+            _groupPickerInteractionOpen || _groupDetachDragMemberId is not null || HasBlockingFlyoutOpen();
         InstallGroupWheelSubclass();
         WidgetShellControl.GroupMemberInvoked += WidgetShellControl_GroupMemberInvoked;
         WidgetShellControl.GroupMemberRemoveRequested += WidgetShellControl_GroupMemberRemoveRequested;
@@ -55,6 +57,8 @@ public abstract partial class WidgetWindowBase
 
         if (App.Current.WidgetManager is { } manager)
         {
+            _stackManager = manager;
+            manager.StackPlacementChanged += QueueStackHostRefresh;
             manager.WidgetGroupsChanged += WidgetManager_WidgetGroupsChanged;
         }
 
@@ -146,6 +150,12 @@ public abstract partial class WidgetWindowBase
         }
 
         _groupingInitialized = false;
+        if (_stackManager is { } stackManager)
+        {
+            stackManager.StackPlacementChanged -= QueueStackHostRefresh;
+            _stackManager = null;
+        }
+        WidgetShellControl.StackInputBlocked = null;
         CloseGroupDetachPlacementPreview();
         RemoveGroupWheelSubclass();
         WidgetShellControl.GroupMemberInvoked -= WidgetShellControl_GroupMemberInvoked;
@@ -231,6 +241,11 @@ public abstract partial class WidgetWindowBase
     {
         try
         {
+            if (message == Win32Helper.WM_NCHITTEST && IsStackGutterGap(lParam))
+            {
+                return new IntPtr(-1); // HTTRANSPARENT
+            }
+
             if (message == Win32Helper.WM_MOUSEWHEEL &&
                 TryQueueNativeGroupWheel(wParam, lParam))
             {
@@ -283,6 +298,13 @@ public abstract partial class WidgetWindowBase
         var logicalPoint = new Windows.Foundation.Point(
             (isRtl ? Math.Max(0, AppWindow.Size.Width - clientPoint.X) : clientPoint.X) / scale,
             clientPoint.Y / scale);
+        if (!isCollapsed && WidgetShellControl.IsStackVisible)
+        {
+            return _nativeGroupWheelEnabled && RootElement.IsLoaded &&
+                WidgetShellControl.HandleNativeStackWheel(RootElement, logicalPoint, delta,
+                    (wParam.ToUInt64() & 0x007F) != 0);
+        }
+
         if (isCollapsed)
         {
             int compactLeftZoneWidth = Math.Max(
@@ -382,6 +404,7 @@ public abstract partial class WidgetWindowBase
             origin,
             forward);
         OnWidgetGroupPresentationChanged(presentation);
+        QueueStackHostRefresh();
     }
 
     protected virtual void OnWidgetGroupPresentationChanged(

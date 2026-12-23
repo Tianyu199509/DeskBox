@@ -397,7 +397,9 @@
   <!-- Keep channel-specific copy out of the shared locale tree. A Store build
        never modifies the resources that a concurrent Direct build consumes. -->
   <PropertyGroup Condition="'$(DeskBoxDistribution)' == 'Store'">
-    <StoreStringsDir>$(BaseIntermediateOutputPath)StoreStrings\$(Platform)\$(Configuration)\$(RuntimeIdentifier)</StoreStringsDir>
+    <StoreStringsRid Condition="'$(RuntimeIdentifier)' == ''">no-rid</StoreStringsRid>
+    <StoreStringsRid Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</StoreStringsRid>
+    <StoreStringsDir>$(BaseIntermediateOutputPath)StoreStrings\$(Platform)\$(Configuration)\$(StoreStringsRid)</StoreStringsDir>
   </PropertyGroup>
   <ItemGroup Condition="'$(DeskBoxDistribution)' == 'Store'">
     <Content Remove="Strings\*.json" />

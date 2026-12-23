@@ -30,11 +30,32 @@ public sealed class DeskBoxDataBackupServiceTests : IDisposable
         await target.PrepareRestoreAsync(export);
         Assert.True(await target.ConfirmPendingFullRestoreAsync());
         await target.ApplyPendingRestoreAsync();
-        Assert.False(File.Exists(Path.Combine(current, "captured.bin")));
+        Assert.Equal("retained", await File.ReadAllTextAsync(Path.Combine(current, "captured.bin")));
         using var safety = ZipFile.OpenRead(Assert.Single(Directory.GetFiles(target.PreRestoreBackupDirectory, "*.zip")));
         var entry = Assert.Single(safety.Entries, e => e.FullName.EndsWith("clipboard/payloads/captured.bin", StringComparison.Ordinal));
         using var reader = new StreamReader(entry.Open());
         Assert.Equal("retained", await reader.ReadToEndAsync());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AutomaticHistoryRequiresExplicitConsentAtStartupAndRuntime(bool include)
+    {
+        string data = Directory.CreateDirectory(Path.Combine(_appDataRoot, "data")).FullName;
+        var settings = new AppSettings { ClipboardIncludeInAutomaticBackup = include };
+        string path = Path.Combine(data, "settings.json");
+        await File.WriteAllTextAsync(path, include ? "{\"clipboardIncludeInAutomaticBackup\":true}" : "{}");
+        string clipboard = Directory.CreateDirectory(Path.Combine(data, "clipboard")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(clipboard, "clipboard.json"), "{}");
+        var service = new DeskBoxDataBackupService(_appDataRoot);
+        var options = DataBackupSettingsPolicy.ReadStartupOptions(path);
+        Assert.Equal(include, options.IncludeClipboard);
+        Assert.Equal(include, DataBackupSettingsPolicy.GetOptions(settings).IncludeClipboard);
+        service.UpdateAutomaticBackupOptions(options);
+        var result = await service.CreateAutomaticSnapshotResultAsync(true);
+        using var zip = ZipFile.OpenRead(Assert.IsType<string>(result.ArchivePath));
+        Assert.Equal(include, zip.Entries.Any(e => e.FullName.EndsWith("clipboard/clipboard.json", StringComparison.Ordinal)));
     }
 
     [Fact]
@@ -212,6 +233,8 @@ public sealed class DeskBoxDataBackupServiceTests : IDisposable
         await File.WriteAllTextAsync(
             Path.Combine(dataDirectory, "weather-cache.json"),
             "{\"schemaVersion\":2}");
+        string learning = Directory.CreateDirectory(Path.Combine(dataDirectory, "local-cache")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(learning, "layout-learning-v1.json"), "{}");
         // Device-local sync protocol state must never travel with a backup.
         string syncOutbox = Directory.CreateDirectory(
             Path.Combine(dataDirectory, "sync", "outbox", "todo-data")).FullName;
@@ -245,6 +268,7 @@ public sealed class DeskBoxDataBackupServiceTests : IDisposable
         Assert.Null(archive.GetEntry("data/quick-capture/exports/temporary.txt"));
         Assert.Null(archive.GetEntry("data/cache/glance/images/wallpaper.jpg"));
         Assert.Null(archive.GetEntry("data/weather-cache.json"));
+        Assert.Null(archive.GetEntry("data/local-cache/layout-learning-v1.json"));
         Assert.Null(archive.GetEntry("data/sync/state.json"));
         Assert.Null(archive.GetEntry("data/sync/outbox/todo-data/op-1.json"));
         ZipArchiveEntry manifestEntry = Assert.IsType<ZipArchiveEntry>(archive.GetEntry("manifest.json"));

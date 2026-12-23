@@ -167,32 +167,50 @@ internal static class ChannelMigrationService
         string? packageLocalCache = null,
         bool customProfile = false)
     {
-        StoreProfileUpgrade.RecoverInterruptedSwap(storeDurableRoot);
+        StoreProfileUpgrade.RecoverInterruptedSwap(storeDurableRoot, customProfile ? null : legacyStoreAppDataRoot);
         // A relocated profile has already been selected. Only a confirmed
         // import from a newer Direct installation may replace it.
         if (customProfile && !StoreProfileUpgrade.HasProfileFiles(Path.Combine(storeDurableRoot, "data")))
             throw new InvalidDataException("Configured Store profile is missing.");
-        bool migratedFromLegacyStoreSubfolder = false;
-        if (!customProfile && !string.IsNullOrWhiteSpace(legacyStoreAppDataRoot))
+        bool ApproveRecovery(StoreRecoveryOffer offer)
         {
-            migratedFromLegacyStoreSubfolder = StoreUserAssetMigrationFileOps.TryMigrateLegacyStoreSubfolderRoot(
+            string culture = cultureName ?? CultureInfo.CurrentUICulture.Name;
+            return confirmPrompt(
+                LocalizationService.TranslateForCulture(culture, "Settings.Recovery.OfferTitle"),
+                LocalizationService.FormatForCulture(culture, "Store.Upgrade.Restore",
+                    offer.Documents, offer.Created.LocalDateTime, offer.WidgetCount));
+        }
+
+        string? physicalCache = packageLocalCache == null ? null : Path.Combine(packageLocalCache, "DeskBox");
+        string logicalData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "DeskBox", "data");
+        var pending = customProfile ? StoreProfileUpgrade.PendingSource.None :
+            StoreProfileUpgrade.ResolvePendingSource(storeDurableRoot, legacyStoreAppDataRoot, physicalCache, directOrLegacyRoot);
+        bool migratedFromLegacyStoreSubfolder = false;
+        if (!customProfile && !string.IsNullOrWhiteSpace(legacyStoreAppDataRoot) &&
+            pending is StoreProfileUpgrade.PendingSource.None or StoreProfileUpgrade.PendingSource.Store)
+        {
+            migratedFromLegacyStoreSubfolder = StoreProfileUpgrade.Import(
                 legacyStoreAppDataRoot,
                 legacyStoreRecoveryRoot,
                 storeDurableRoot,
-                storeRecoveryRoot);
+                storeRecoveryRoot, split: true,
+                approveRecovery: isInteractiveLaunch ? ApproveRecovery : null);
             if (migratedFromLegacyStoreSubfolder)
             {
                 log?.Invoke("[ChannelMigration] Migrated legacy Store DeskBox\\.appdata profile into standalone .deskbox root.");
             }
         }
 
-        if (!customProfile && packageLocalCache is not null)
+        if (!customProfile && physicalCache != null && packageLocalCache != null && pending != StoreProfileUpgrade.PendingSource.Direct)
         {
-            string cacheRoot = Path.Combine(packageLocalCache, "DeskBox");
-            bool adoptedCache = StoreProfileUpgrade.Import(cacheRoot,
+            if (!string.IsNullOrWhiteSpace(legacyStoreAppDataRoot))
+                StoreProfileUpgrade.RepairInterruptedAttachments(legacyStoreAppDataRoot, physicalCache,
+                    storeDurableRoot, storeRecoveryRoot, logicalData);
+            bool adoptedCache = StoreProfileUpgrade.Import(physicalCache,
                 Path.Combine(packageLocalCache, "DeskBox-Recovery"), storeDurableRoot, storeRecoveryRoot,
-                split: false, logicalData: Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeskBox", "data"));
+                split: false, logicalData: logicalData,
+                approveRecovery: isInteractiveLaunch ? ApproveRecovery : null);
             if (adoptedCache)
                 return new ChannelMigrationOutcome(ChannelMigrationOutcomeKind.MigratedFromLegacyStoreLocalCache);
         }

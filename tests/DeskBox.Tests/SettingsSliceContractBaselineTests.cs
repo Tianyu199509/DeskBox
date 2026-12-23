@@ -202,6 +202,7 @@ public sealed class SettingsSliceContractBaselineTests
         Assert.True(s.HideShortcutExtensionWhenShowingFileExtensions);
         Assert.Empty(s.Widgets);
         Assert.Equal("FixedSize", s.WidgetDisplayScalingMode);
+        Assert.False(s.AdaptiveDisplayLayout);
         Assert.Empty(s.WidgetGroups);
         Assert.Empty(s.WidgetTopologyLayouts);
         Assert.Null(s.ActiveWidgetTopologyKey);
@@ -311,7 +312,9 @@ public sealed class SettingsSliceContractBaselineTests
         Assert.False(s.ClipboardFetchUrlTitles);
         Assert.True(s.SyncMappedWidgetShortcuts);
         Assert.Equal(string.Empty, s.CustomWidgetExportRootPath);
-        Assert.True(s.EnableShellContextMenu);
+        // The frozen Direct defaults predate Store's opt-in shell extension.
+        // Check the compiled channel, not the identity of the test runner.
+        Assert.Equal(!DeskBox.Services.AppDistributionService.Current.IsMicrosoftStore, s.EnableShellContextMenu);
     }
 
     [Fact]
@@ -324,7 +327,15 @@ public sealed class SettingsSliceContractBaselineTests
                 s, DeskBox.Services.SettingsJsonContext.Default.AppSettings));
         string[] actual = doc.RootElement.EnumerateObject()
             .Select(p => p.Name).ToArray();
-        Assert.Equal(ExpectedMemberOrder, actual);
+        // Keep the generator's Direct field list intact. Only the final
+        // shell-extension flag is intentionally channel-specific.
+        string[] expected = (string[])ExpectedMemberOrder.Clone();
+        if (DeskBox.Services.AppDistributionService.Current.IsMicrosoftStore)
+        {
+            Assert.Equal("enableShellContextMenu", expected[^1]);
+            expected[^1] = "storeShellContextMenuEnabled";
+        }
+        Assert.Equal(expected, actual);
     }
 
     private static readonly string[] ExpectedMemberOrder =
@@ -542,12 +553,14 @@ public sealed class SettingsSliceContractBaselineTests
         "widgetNewPlacementTarget",
         "widgetDisplayDisconnectBehavior",
         "widgetDisplayScalingMode",
+        "adaptiveDisplayLayout",
         "widgetGroups",
         "widgetTopologyLayouts",
         "activeWidgetTopologyKey",
         "widgetGroupsEnabled",
         "widgetGroupDefaultNavigationStyle",
         "widgetGroupDefaultTitleDisplayMode",
+        "widgetGroupStackOptions",
         "widgetGroupWheelSwitchEnabled",
         "widgetGroupHoverSwitchEnabled",
         "widgetGroupSwitchAnimationStyle",

@@ -199,6 +199,7 @@ public abstract partial class WidgetWindowBase
         AttachXamlRootScaleWatcher();
         _ = TryRestoreBoundsForCurrentTopology(allowHidden: true, updateConfig: false);
         OnRootElementLoaded();
+        QueueStackHostRefresh();
         SettleCompactBoundsAfterHostShown();
         ApplyWidgetForegroundAppearance();
         ApplyBackdropPreference();
@@ -1133,7 +1134,7 @@ public abstract partial class WidgetWindowBase
             // 5.2): width/height are placement intent and must survive
             // topology repositioning untouched, so the write is physical-
             // position-only here.
-            UpdateConfigPhysicalPositionOnly(x, y);
+            UpdateConfigPhysicalPositionOnly(x - Math.Min(0, _stackHost.Extension), y);
         }
     }
 
@@ -1216,17 +1217,46 @@ public abstract partial class WidgetWindowBase
         CommitPlacementToManager(expandedHostBounds, WidgetPlacementSource.Drag, forceExpanded: true);
     }
 
+    private bool TrySettleGesture(WidgetManager manager, bool compact, ref RectInt32 actual)
+    {
+        var minimum = compact ? new SizeInt32(actual.Width,actual.Height) :
+            GetPhysicalMinimumWindowSize(actual.X,actual.Y,actual.Width,actual.Height);
+        if (manager.ResolveGesture(Config, actual, compact, Config.IsSizeLocked, minimum, out var target))
+        {
+            if (BoundsEqual(target,actual)) return true;
+            MoveWindowWithoutPersisting(target);
+            actual = GetActualWindowBounds();
+            if (BoundsEqual(target,actual))
+            {
+                if (compact) _stableCompactBounds = actual;
+                return true;
+            }
+        }
+        // Never turn a rejected or failed move into the new reference.
+        var previous = GetTitleBarDragOriginBounds();
+        if (previous.Width > 0 && previous.Height > 0)
+        {
+            MoveWindowWithoutPersisting(previous);
+            if (compact) _stableCompactBounds = previous;
+        }
+        return false;
+    }
+
     private void CommitPlacementToManager(
         RectInt32 actual,
         WidgetPlacementSource source,
         bool forceExpanded)
     {
-        WidgetManager? manager = App.Current?.WidgetManager;
+        var app = App.Current;
+        WidgetManager? manager = app?.WidgetManager;
         if (manager is null)
         {
             return;
         }
 
+        var initial = actual;
+        if (!forceExpanded && source == WidgetPlacementSource.Drag &&
+            !TrySettleGesture(manager, IsCompactBoundsStateActive, ref actual)) return;
         if (!forceExpanded && IsCompactBoundsStateActive)
         {
             CaptureCompactPlacement(actual, persist: false);
@@ -1238,7 +1268,9 @@ public abstract partial class WidgetWindowBase
             Config,
             CollapseHostBoundsToContent(actual),
             actual,
-            source);
+            source,
+            snapEdges: source == WidgetPlacementSource.Drag ? app?.ResizeGuideOverlay.LastSpacingEdges : null,
+            plannedSize: initial.Width != actual.Width || initial.Height != actual.Height);
     }
 
     // ── Display change restoration ─────────────────────────────
@@ -1262,6 +1294,8 @@ public abstract partial class WidgetWindowBase
 
         var bounds = ResolveWidgetBoundsForCurrentState(out bool placementFellBack);
         RectInt32 actual = GetActualWindowBounds();
+        if (!updateConfig)
+            DisplayLayoutTrace.Write($"stage=resolve widget={DisplayLayoutTrace.Id(Config.Id)} kind={Config.WidgetKind} compact={IsCompactBoundsStateActive} fallback={placementFellBack} requestedPx={DisplayLayoutTrace.Rect(bounds)} beforePx={DisplayLayoutTrace.Rect(actual)}");
         if (actual.X == bounds.X &&
             actual.Y == bounds.Y &&
             actual.Width == bounds.Width &&
@@ -1281,6 +1315,17 @@ public abstract partial class WidgetWindowBase
             bounds.Height,
             persist: false,
             updateConfig: updateConfig && !placementFellBack);
+        if (!updateConfig && SettingsService.Settings.WidgetLayout.AdaptiveDisplayLayout &&
+            !IsClosing && !IsCompactBoundsStateActive && !IsBoundsTransitionActive)
+        {
+            var applied = GetActualWindowBounds();
+            // DPI messages may still be settling. Let the coordinator retry,
+            // never promote this transient window geometry to a manual edit.
+            return Math.Abs((long)applied.X - bounds.X) <= 1 &&
+                Math.Abs((long)applied.Y - bounds.Y) <= 1 &&
+                Math.Abs((long)applied.Width - bounds.Width) <= 1 &&
+                Math.Abs((long)applied.Height - bounds.Height) <= 1;
+        }
         return true;
     }
 
@@ -1303,6 +1348,8 @@ public abstract partial class WidgetWindowBase
     public bool TryRestoreBoundsForDisplayTopology()
     {
         InvalidateStableCompactBounds();
+        if (SettingsService.Settings.WidgetShell.WidgetCapsuleArrangementMode != SettingsService.WidgetCapsuleArrangementBar)
+            _compactArrangementSizeOverride = null;
         bool restored = TryRestoreBoundsForCurrentTopology(
             allowHidden: true,
             updateConfig: false);
@@ -1323,6 +1370,12 @@ public abstract partial class WidgetWindowBase
 
     protected void OnAppWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
     {
+        if ((args.DidPositionChange || args.DidSizeChange || args.DidVisibilityChange) &&
+            !IsDragging && !IsResizing && !IsCompactTransitionActive && !IsClosing)
+        {
+            _stackManager?.NotifyStackPlacementChanged();
+        }
+
         if (args.DidVisibilityChange)
         {
             if (!SuppressAppWindowCompactVisibilityNotification)

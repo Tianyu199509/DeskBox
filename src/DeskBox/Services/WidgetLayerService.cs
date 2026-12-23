@@ -1425,7 +1425,8 @@ public static partial class WidgetLayerService
                 return IntPtr.Zero;
             }
 
-            if (kind == DesktopLayerBeddingWindowKind.ForeignAppWindow)
+            if (kind == DesktopLayerBeddingWindowKind.ForeignAppWindow &&
+                !Win32Helper.IsWindowTopMost(current) && !WidgetManager.IsTaskbarWindow(current))
             {
                 return current;
             }

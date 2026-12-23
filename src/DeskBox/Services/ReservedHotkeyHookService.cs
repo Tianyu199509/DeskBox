@@ -490,7 +490,8 @@ internal sealed class ReservedHotkeyHookService : IDisposable
                     _doubleSpaceStateMachine.Process(data.vkCode, isKeyDown, data.time),
                 ReservedHotkeyMode.WindowsTap =>
                     _windowsTapStateMachine.Process(data.vkCode, isKeyDown),
-                _ => _modifierSpaceStateMachine.Process(data.vkCode, isKeyDown)
+                _ => _modifierSpaceStateMachine.ProcessHook(data.vkCode, isKeyDown,
+                    (data.flags & Win32Helper.LLKHF_ALTDOWN) != 0)
             };
         }
         if (disposition == ReservedHotkeyEventDisposition.PassThrough)

@@ -378,6 +378,13 @@ public partial class App
                 if (item.LaunchTarget is { Length: > 0 } target)
                 {
                     var opened = await ShellLaunchService.OpenPathAsync(target);
+                    if (opened == DeskBox.Services.FileService.OpenItemResult.Unconfirmed)
+                    {
+                        DesktopToastHudService.Shared.TryShow(new DesktopToastRequest(
+                            "search-open-unconfirmed", LocalizationService.T("Widget.OpenItemUnconfirmed"),
+                            DesktopToastSeverity.Warning, DesktopToastPriority.ContextualGuide), SettingsService);
+                        break;
+                    }
                     if (opened != DeskBox.Services.FileService.OpenItemResult.OpenedOrHandled)
                         throw new InvalidOperationException($"Search result open failed ({opened}).");
                     if (SettingsService.Settings.Search.SearchSaveHistory)

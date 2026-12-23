@@ -175,20 +175,17 @@ public partial class SettingsViewModel
         {
             IsDownloadingUpdate = true;
             UpdateProgressValue = progress.Percent;
-            UpdateStatusText = _localizationService.Format(
-                "Settings.Update.Status.Downloading",
-                _availableUpdateManifest?.Version ?? string.Empty);
-            UpdateDetailText = _localizationService.T("Settings.Update.Detail.Downloading");
+            SetDownloadingText();
             // Entering the downloading state flips every computed binding
             // (progress rows, badge, activity card, action buttons); the
             // service-mirror path must notify them all or a settings page
             // that was already open keeps the stale "available" face until
             // the download completes.
             NotifyUpdateActionPropertiesChanged();
+            return;
         }
 
-        OnPropertyChanged(nameof(UpdateProgressText));
-        OnPropertyChanged(nameof(UpdateProgressIsIndeterminate));
+        NotifyTransferChanged();
     }
 
     private void OnServiceDownloadCompleted(AppUpdateDownloadResult result)
@@ -236,7 +233,7 @@ public partial class SettingsViewModel
         string.IsNullOrWhiteSpace(AvailableUpdateReleaseNotesUrl) ? Visibility.Collapsed : Visibility.Visible;
     public Visibility ManualUpdateFallbackVisibility => CanOpenManualUpdateDownload ? Visibility.Visible : Visibility.Collapsed;
     // Aliases for XAML binding compatibility
-    public Visibility UpdateFallbackVisibility => ManualUpdateFallbackVisibility;
+    public Visibility UpdateFallbackVisibility => CanCheckForUpdates ? ManualUpdateFallbackVisibility : Visibility.Collapsed;
     public bool CanOpenUpdateFallback => CanOpenManualUpdateDownload;
     public Visibility InstallUpdateButtonVisibility => IsDirectInstallerUpdateDelivery ? Visibility.Visible : Visibility.Collapsed;
     public Visibility UpdateReminderBadgeVisibility =>
@@ -252,8 +249,6 @@ public partial class SettingsViewModel
         IsDownloadingUpdate,
         _lastUpdateDownloadFailed,
         _availableUpdateManifest is not null);
-    public Visibility UpdateBadgeVisibility =>
-        IsDirectInstallerUpdateDelivery ? Visibility.Visible : Visibility.Collapsed;
     public bool CanCheckForUpdates => !IsCheckingForUpdates && !IsDownloadingUpdate;
     public bool CanDownloadUpdate => _availableUpdateManifest is not null && !IsCheckingForUpdates && !IsDownloadingUpdate;
     public bool CanOpenManualUpdateDownload =>
@@ -265,11 +260,6 @@ public partial class SettingsViewModel
     public Visibility UpdateMandatoryBadgeVisibility =>
         IsDirectInstallerUpdateDelivery && IsAvailableUpdateMandatory ? Visibility.Visible : Visibility.Collapsed;
     public string UpdateMandatoryBadgeText => _localizationService.T("Settings.Update.MandatoryBadge");
-    public string UpdateSummaryText =>
-        _availableUpdateManifest?.GetLocalizedSummary(_localizationService.CurrentCultureName) ?? string.Empty;
-    public Visibility UpdateSummaryVisibility =>
-        IsDirectInstallerUpdateDelivery && !string.IsNullOrWhiteSpace(UpdateSummaryText)
-            ? Visibility.Visible : Visibility.Collapsed;
     public bool CanInstallUpdate =>
         IsDirectInstallerUpdateDelivery &&
         !IsCheckingForUpdates &&
@@ -286,19 +276,6 @@ public partial class SettingsViewModel
         ? "Settings.Update.StoreInstall"
         : "Settings.Update.Download");
     public string UpdateFallbackActionText => _localizationService.T("Settings.Update.ManualDownload");
-    public bool UpdateProgressIsIndeterminate => IsDownloadingUpdate && _updateTotalBytes is not > 0;
-    public string UpdateProgressText => IsStoreUpdateDelivery
-        ? FormatStoreUpdateProgress(UpdateProgressValue, UpdateProgressIsIndeterminate)
-        : CurrentDownloadHost is { } host
-        ? $"{host} · {(_routeRestarted ? _localizationService.T("Settings.Update.RouteRestarted") + " · " : string.Empty)}{DownloadByteProgress}"
-        : DownloadByteProgress;
-    internal static string FormatStoreUpdateProgress(double percent, bool indeterminate) =>
-        indeterminate ? string.Empty : $"{Math.Clamp(percent, 0, 100):0}%";
-
-    private string DownloadByteProgress => _updateTotalBytes is > 0
-        ? $"{FormatByteSize(_updateBytesReceived)} / {FormatByteSize(_updateTotalBytes.Value)} · {Math.Clamp(UpdateProgressValue, 0, 100):0}%"
-        : FormatByteSize(_updateBytesReceived);
-
     // One-click update properties
     public bool HasUpdateAvailable => _availableUpdateManifest is not null;
     internal string? DownloadedInstallerPath => _appUpdateService.LastDownloadedInstallerPath;
@@ -371,10 +348,7 @@ public partial class SettingsViewModel
             IsDownloadingUpdate = true;
             if (_availableUpdateManifest is not null)
             {
-                UpdateStatusText = _localizationService.Format(
-                    "Settings.Update.Status.Downloading",
-                    _availableUpdateManifest.Version);
-                UpdateDetailText = _localizationService.T("Settings.Update.Detail.Downloading");
+                SetDownloadingText();
             }
 
             NotifyUpdateActionPropertiesChanged();
@@ -528,16 +502,11 @@ public partial class SettingsViewModel
         UpdateProgressValue = 0;
         _updateBytesReceived = 0;
         _updateTotalBytes = null;
-        UpdateStatusText = IsStoreUpdateDelivery
-            ? _localizationService.T("Settings.Update.Status.StoreInstalling")
-            : _localizationService.Format("Settings.Update.Status.Downloading", _availableUpdateManifest.Version);
-        UpdateDetailText = IsStoreUpdateDelivery
-            ? _localizationService.T("Settings.Update.Detail.StoreInstalling")
-            : _localizationService.T("Settings.Update.Detail.Downloading");
-        NotifyUpdateActionPropertiesChanged();
-
         CurrentDownloadHost = null;
         _routeRestarted = false;
+        SetDownloadingText();
+        NotifyUpdateActionPropertiesChanged();
+
         bool downloadActive = true;
         var progress = new Progress<AppUpdateDownloadProgress>(downloadProgress =>
         {
@@ -551,8 +520,7 @@ public partial class SettingsViewModel
             _updateBytesReceived = downloadProgress.BytesReceived;
             _updateTotalBytes = downloadProgress.TotalBytes;
             UpdateProgressValue = downloadProgress.Percent;
-            OnPropertyChanged(nameof(UpdateProgressText));
-            OnPropertyChanged(nameof(UpdateProgressIsIndeterminate));
+            NotifyTransferChanged();
         });
 
         try
@@ -697,10 +665,7 @@ public partial class SettingsViewModel
 
             if (serviceDownloading && _availableUpdateManifest is not null)
             {
-                UpdateStatusText = _localizationService.Format(
-                    "Settings.Update.Status.Downloading",
-                    _availableUpdateManifest.Version);
-                UpdateDetailText = _localizationService.T("Settings.Update.Detail.Downloading");
+                SetDownloadingText();
             }
         }
 
@@ -923,7 +888,7 @@ public partial class SettingsViewModel
         OnPropertyChanged(nameof(UpdateProgressVisibility));
         OnPropertyChanged(nameof(SwitchUpdateRouteVisibility));
         OnPropertyChanged(nameof(UpdateProgressTextVisibility));
-        OnPropertyChanged(nameof(UpdateProgressIsIndeterminate));
+        NotifyTransferChanged();
         OnPropertyChanged(nameof(UpdateReleaseNotesVisibility));
         OnPropertyChanged(nameof(AvailableUpdateReleaseNotesUrl));
         OnPropertyChanged(nameof(LatestUpdateManifest));
@@ -940,9 +905,10 @@ public partial class SettingsViewModel
         OnPropertyChanged(nameof(UpdateSummaryText));
         OnPropertyChanged(nameof(UpdateSummaryVisibility));
         OnPropertyChanged(nameof(UpdateReminderBadgeVisibility));
-        OnPropertyChanged(nameof(UpdateProgressText));
+        OnPropertyChanged(nameof(UpdateNotesTitle));
+        OnPropertyChanged(nameof(UpdateHistoryButtonVisibility));
+        OnPropertyChanged(nameof(UpdatePrimaryActionVisibility));
         OnPropertyChanged(nameof(UpdateBadgeStateName));
-        OnPropertyChanged(nameof(UpdateBadgeVisibility));
         OnPropertyChanged(nameof(UpdateActivityCardVisibility));
         // One-click update properties
         OnPropertyChanged(nameof(HasUpdateAvailable));

@@ -1586,6 +1586,9 @@ begin
   begin
     StopDeskBoxProcess;
     RemoveDirectShellSparsePackage;
+#ifdef DeskBoxHasShellExtension
+    CleanupRetiredShellExtensions(ExpandConstant('{app}'));
+#endif
   end;
 
   if CurUninstallStep = usPostUninstall then

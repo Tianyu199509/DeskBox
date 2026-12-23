@@ -239,6 +239,7 @@ public sealed partial class QuickCaptureSurfaceContent :
         }
 
         ViewModel.CollapseSearch();
+        ViewModel.ClearFilters();
         ViewModel.SelectedView = QuickCaptureViewMode.Records;
         await ViewModel.RefreshItemsAsync();
         QuickCaptureItemViewModel? item = ViewModel.Items.FirstOrDefault(candidate =>
@@ -1983,52 +1984,15 @@ public sealed partial class QuickCaptureSurfaceContent :
                 return false;
             }
 
-            QuickCaptureItem? created = null;
-            long refreshSequenceBeforeWrite = ViewModel.CurrentRefreshSequence;
-            if (_pendingDetailAttachments.Count > 0)
-            {
-                QuickCaptureItemViewModel? attached =
-                    await ViewModel.AddItemWithAttachmentsAsync(_pendingDetailAttachments);
-                if (attached is null)
-                {
-                    return false;
-                }
-
-                refreshSequenceBeforeWrite = ViewModel.CurrentRefreshSequence;
-                QuickCaptureWriteResult updateResult =
-                    await ViewModel.EditItemDetailsWithResultAsync(
-                        attached,
-                        attached.Title,
-                        body,
-                        _detailAppearance,
-                        _detailContentFormat);
-                if (!updateResult.Saved)
-                {
-                    return false;
-                }
-
-                ReportBodyTruncation(updateResult);
-                created = updateResult.Item ?? attached.ToModel();
-            }
-            else if (!string.IsNullOrWhiteSpace(body))
-            {
-                QuickCaptureWriteResult addResult =
-                    await ViewModel.AddDetailedItemWithResultAsync(
-                    null,
-                    body,
-                    _detailAppearance,
-                    _detailContentFormat);
-                ReportBodyTruncation(addResult);
-                created = addResult.Item;
-            }
-
-            if (created is not null)
-            {
-                await ViewModel.EnsureRefreshedSinceAsync(refreshSequenceBeforeWrite);
-                _detailItem = ViewModel.Items.FirstOrDefault(item => item.Id == created.Id);
-                _isCreatingDetail = false;
-                _pendingDetailAttachments.Clear();
-            }
+            var pending = _pendingDetailAttachments.ToArray();
+            var result = await ViewModel.SaveComposerAsync(body, pending, _detailAppearance, _detailContentFormat);
+            if (!result.Saved || result.Item is not { } created) return false;
+            ReportBodyTruncation(result);
+            _detailItem = ViewModel.Items.FirstOrDefault(entry => entry.Id == created.Id)
+                ?? new QuickCaptureItemViewModel(created, _localizationService,
+                    ViewModel.TextSize, ViewModel.IconSize, ViewModel.SearchText, contentTextSize: ViewModel.ContentTextSize);
+            _isCreatingDetail = false;
+            foreach (var saved in pending) _pendingDetailAttachments.Remove(saved);
 
             _detailSavedRevision = Math.Max(_detailSavedRevision, revisionAtStart);
             _detailHasUnsavedChanges = _detailEditRevision > revisionAtStart;

@@ -1,3 +1,5 @@
+using DeskBox.Contracts;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media.Animation;
 
 namespace DeskBox.Controls;
@@ -5,6 +7,15 @@ namespace DeskBox.Controls;
 public sealed partial class WidgetShell
 {
     private Action? _fastForwardActiveContentTransition;
+
+    // During a switch the outgoing presenter is intentionally opaque.
+    // Its frame cannot establish readiness of the new member.
+    internal bool IsIncomingContentReady(IWidgetContent incoming) =>
+        ReferenceEquals(_hostedContent, incoming) &&
+        ShellContent is FrameworkElement { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 } view &&
+        ReferenceEquals(ShellContentPresenter.Content, view) &&
+        ShellContentPresenter.Visibility == Visibility.Visible &&
+        ReferenceEquals(view.XamlRoot, XamlRoot);
 
     internal void FastForwardActiveContentTransition() =>
         _fastForwardActiveContentTransition?.Invoke();

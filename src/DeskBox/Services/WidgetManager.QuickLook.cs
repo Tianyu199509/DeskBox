@@ -35,28 +35,24 @@ public sealed partial class WidgetManager
                 return false;
             }
 
-            if (!await _quickLookPreviewService.TryToggleAsync(path))
+            bool same = IsCurrentQuickLookPreviewTarget(surface, path);
+            if (same && _quickLookPreviewService.CanCloseCurrentPreview())
             {
-                return false;
+                bool closed = await _quickLookPreviewService.TryCloseAsync(path);
+                if (generation == _quickLookPreviewGeneration) EndQuickLookPreviewSession();
+                return closed;
             }
 
-            bool closesCurrentPreview =
-                _quickLookPreviewSessionActive &&
-                ReferenceEquals(_quickLookPreviewSurface, surface) &&
-                string.Equals(
-                    _quickLookPreviewPath,
-                    path,
-                    StringComparison.OrdinalIgnoreCase);
-            if (closesCurrentPreview)
+            bool sent = await _quickLookPreviewService.TryToggleAsync(path);
+            if (generation != _quickLookPreviewGeneration) return sent;
+            if (!sent)
             {
                 EndQuickLookPreviewSession();
+                return false;
             }
-            else
-            {
-                _quickLookPreviewSessionActive = true;
-                _quickLookPreviewSurface = surface;
-                _quickLookPreviewPath = path;
-            }
+            _quickLookPreviewSessionActive = true;
+            _quickLookPreviewSurface = surface;
+            _quickLookPreviewPath = path;
 
             return true;
         }

@@ -233,7 +233,8 @@ public sealed partial class WidgetShell : UserControl
             nameof(ShellContent),
             typeof(object),
             typeof(WidgetShell),
-            new PropertyMetadata(null));
+            new PropertyMetadata(null, static (d, e) =>
+                (e.NewValue as FileSurfaceContent)?.ApplyTitleSpacing(((WidgetShell)d).IsOverlayChromeMode)));
 
     public static readonly DependencyProperty TitleGlyphProperty =
         DependencyProperty.Register(
@@ -557,6 +558,7 @@ public sealed partial class WidgetShell : UserControl
             contentTransitionVisual.Compositor.CreateInsetClip();
         contentTransitionVisual.Clip = _contentTransitionClip;
         _isContentTransitionClipAttached = true;
+        InitializeStackNavigation();
         ShellRoot.AddHandler(UIElement.DragEnterEvent, new DragEventHandler(ShellRoot_DragEnter), true);
         ShellRoot.AddHandler(UIElement.DragLeaveEvent, new DragEventHandler(ShellRoot_DragLeave), true);
         ShellRoot.AddHandler(UIElement.DropEvent, new DragEventHandler(ShellRoot_Drop), true);
@@ -1176,7 +1178,7 @@ public sealed partial class WidgetShell : UserControl
     public FrameworkElement DragHandleElement => _isCollapsed
         ? EnsureCollapsedChromeLayer()
         : (OverlayDragHandle ?? EnsureOverlayDragHandle());
-    public FrameworkElement? GroupNavigationElement => GroupTitleSwitcher;
+    public FrameworkElement? GroupNavigationElement => IsStackVisible ? StackRail : GroupTitleSwitcher;
 
     /// <summary>
     /// Clears hover state that WinUI can leave behind when the native host is
@@ -1184,6 +1186,7 @@ public sealed partial class WidgetShell : UserControl
     /// </summary>
     public void ResetTransientCompactPointerState()
     {
+        ResetStackPointerState();
         if (!_isPointerOverShell &&
             !_isPointerOverDragHandle &&
             !_isCompactKeyboardFocused &&
@@ -1308,6 +1311,7 @@ public sealed partial class WidgetShell : UserControl
         _groupTitleHighContrast = highContrast;
         if (changed) RefreshCaptionContrast();
         GroupTitleSwitcher?.SetTabForegroundColors(primary, secondary, disabled, highContrast);
+        UpdateStackColors();
         ApplyLeftDragAffordanceTheme();
     }
 
@@ -1317,6 +1321,7 @@ public sealed partial class WidgetShell : UserControl
         WidgetGroupSwitchOrigin origin = WidgetGroupSwitchOrigin.Programmatic,
         bool forward = true)
     {
+        BindStackMembers(presentation);
         _groupPresentation = presentation;
         if (presentation is not null || GroupTitleSwitcher is not null)
         {
@@ -1332,7 +1337,7 @@ public sealed partial class WidgetShell : UserControl
                 presentation?.HoverSwitchEnabled ?? false;
             GroupTitleSwitcher.SetPresentation(
                 presentation,
-                animateIdentity,
+                animateIdentity && presentation?.IsDotStack != true,
                 origin,
                 forward);
         }
@@ -1433,7 +1438,7 @@ public sealed partial class WidgetShell : UserControl
         }
 
         WidgetGroupTitleSwitcher switcher = EnsureGroupTitleSwitcher();
-        switcher.OpenPicker(anchor ?? switcher);
+        switcher.OpenPicker(anchor ?? GroupNavigationElement ?? switcher);
     }
 
     public void SetGroupMemberLoading(string? widgetId, bool isLoading)
@@ -1442,7 +1447,7 @@ public sealed partial class WidgetShell : UserControl
     }
 
     internal bool IsGroupNavigationInteractiveSource(DependencyObject? source) =>
-        GroupTitleSwitcher?.IsInteractiveSource(source) == true;
+        IsStackSource(source) || GroupTitleSwitcher?.IsInteractiveSource(source) == true;
 
     internal void ObserveGroupTitleDragHover(string? memberId)
     {
@@ -1491,11 +1496,13 @@ public sealed partial class WidgetShell : UserControl
 
     internal void SetGroupTabFileDragActive(bool active)
     {
+        _stackFileDrag = active;
         GroupTitleSwitcher?.SetFileDragStripFreeze(active);
     }
 
     public void SetGroupDropPreview(WidgetGroupDropPreviewState state)
     {
+        _stackMergePreview = state.Visible;
         Visual contentVisual = ElementCompositionPreview.GetElementVisual(ContentCornerClipHost);
         if (!state.Visible)
         {
@@ -1967,12 +1974,13 @@ public sealed partial class WidgetShell : UserControl
             WidgetGroupSwitchAnimationPolicy.ResolveEffect(
                 App.Current?.SettingsService?.Settings.WidgetLayout
                     .WidgetGroupSwitchAnimationStyle,
-                _groupPresentation?.NavigationStyle);
+                _groupPresentation?.NavigationStyle, _hostedContent?.WidgetKind);
         WidgetContentTransitionProfile profile =
             WidgetContentTransitionProfile.Create(
                 animationsEnabled,
                 directional,
-                effect);
+                effect,
+                ContentTransitionViewport.ActualHeight);
         if (profile.DurationMilliseconds <= 0)
         {
             OutgoingContentPresenter.Opacity = 0;
@@ -2004,11 +2012,11 @@ public sealed partial class WidgetShell : UserControl
         ShellContentPresenter.RenderTransform = incomingTransform;
         OutgoingContentPresenter.RenderTransform = outgoingTransform;
 
-        ShellContentPresenter.Opacity = 0;
+        bool stackPage = effect == WidgetGroupSwitchAnimationEffect.StackPage && profile.UsesMotion;
+        ShellContentPresenter.Opacity = profile.IncomingStartOpacity;
         OutgoingContentPresenter.Opacity = 1;
         int outgoingDurationMs = profile.OutgoingDurationMilliseconds;
-        int incomingBeginTimeMs =
-            outgoingDurationMs + profile.SwapGapMilliseconds;
+        int incomingBeginTimeMs = stackPage ? 0 : outgoingDurationMs + profile.SwapGapMilliseconds;
         int incomingDurationMs = profile.IncomingDurationMilliseconds;
         var storyboard = new Storyboard();
         if (profile.UsesMotion)
@@ -2019,7 +2027,7 @@ public sealed partial class WidgetShell : UserControl
                 motionProperty,
                 -distance * sign,
                 outgoingDurationMs,
-                easingMode: EasingMode.EaseIn);
+                easingMode: stackPage ? EasingMode.EaseOut : EasingMode.EaseIn);
             AddTransitionAnimation(
                 storyboard,
                 incomingTransform,
@@ -2032,7 +2040,7 @@ public sealed partial class WidgetShell : UserControl
             storyboard,
             OutgoingContentPresenter,
             "Opacity",
-            0,
+            profile.OutgoingEndOpacity,
             outgoingDurationMs,
             easingMode: EasingMode.EaseIn);
         AddTransitionAnimation(
@@ -5582,6 +5590,7 @@ public sealed partial class WidgetShell : UserControl
     {
         if (d is WidgetShell shell)
         {
+            (shell.ShellContent as FileSurfaceContent)?.ApplyTitleSpacing(shell.IsOverlayChromeMode);
             shell.ApplyChromeMode();
         }
     }
@@ -5596,6 +5605,7 @@ public sealed partial class WidgetShell : UserControl
 
     private void ApplyChromeMode()
     {
+        ApplyStackLayout();
         if (ShellRoot.RowDefinitions.Count < 2)
         {
             return;
@@ -6273,7 +6283,7 @@ public sealed partial class WidgetShell : UserControl
         }
 
         EnsureGroupTitleSwitcher();
-        if (GroupTitleSwitcher.StepFromCompactWheel(direction))
+        if (GroupTitleSwitcher.StepFromNavigationWheel(direction))
         {
             PlayCompactWheelImpulse(direction);
         }
@@ -7076,7 +7086,10 @@ public sealed partial class WidgetShell : UserControl
         object sender,
         PointerRoutedEventArgs e)
     {
-        GroupTitleSwitcher?.HandleTitleBarPointerWheel(TitleBarGrid, e);
+        if (!IsStackVisible)
+        {
+            GroupTitleSwitcher?.HandleTitleBarPointerWheel(TitleBarGrid, e);
+        }
     }
 
     internal bool IsPointOverGroupTitleBar(

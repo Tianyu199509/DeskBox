@@ -73,6 +73,7 @@ public sealed class SettingsIpcServer : IAsyncDisposable
         SettingsIpcMethods.WidgetApplyGroupPresentation,
         SettingsIpcMethods.WidgetApplyGroupNavDefaults,
         SettingsIpcMethods.WidgetApplyLayoutPreferences,
+        SettingsIpcMethods.WidgetDisplayRule,
         SettingsIpcMethods.WidgetResetCapsuleOverrides,
         SettingsIpcMethods.AppearanceClearPerWidgetBackgrounds,
         SettingsIpcMethods.AppearanceResetWidgetBorderOverrides,

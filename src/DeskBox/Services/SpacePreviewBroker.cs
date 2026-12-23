@@ -79,6 +79,10 @@ public sealed class SpacePreviewBroker
         QuickLookPreviewService.IsPreviewablePath(path) &&
         (_quickLook.CanPreview(path) || _peek.CanPreview(path));
 
+    internal bool CanCloseCurrentPreview() =>
+        _activeBackend == SpacePreviewBackend.PowerToysPeek ||
+        (_activeBackend == SpacePreviewBackend.QuickLook && QuickLookPreviewService.HasVisibleWindow());
+
     public async Task<bool> TryToggleAsync(string path)
     {
         SpacePreviewBackend backend = ResolveFresh(path);

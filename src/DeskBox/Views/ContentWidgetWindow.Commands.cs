@@ -934,7 +934,10 @@ public sealed partial class ContentWidgetWindow
             gridSize.Click += (_, _) => QueueNext(() => ShowGridSizeEditor(menuLocalization));
             placement.Items.Insert(actions++, gridSize);
         }
-        if (WidgetScreenMenuBuilder.TryCreate(menuLocalization, _config, ApplyScreenBinding) is { } screens)
+        if (WidgetScreenMenuBuilder.TryCreate(menuLocalization, _config, ApplyScreenBinding,
+                (only, home) => App.SafeFireAndForget(() => manager!.DisplayRuleAsync(new(
+                    only ? DeskBox.Contracts.DisplayRuleAction.Restrict : DeskBox.Contracts.DisplayRuleAction.Clear,
+                    _config.Id, home)))) is { } screens)
         {
             placement.Items.Insert(actions++, WidgetMenuPanels.Link(screens.Text, "\uE7F4",
                 () => OpenNext(WidgetMenuPanels.Detach(screens))));
@@ -1519,7 +1522,8 @@ public sealed partial class ContentWidgetWindow
         if (App.Current?.WidgetManager is { } widgetManager)
         {
             App.SafeFireAndForget(
-                () => widgetManager.ApplyScreenBindingAsync(_config.Id, mode, boundScreenId));
+                () => widgetManager.DisplayRuleAsync(new(DeskBox.Contracts.DisplayRuleAction.Place,
+                    _config.Id, _config.BoundScreenId, boundScreenId)));
         }
     }
 
@@ -1574,6 +1578,7 @@ public sealed partial class ContentWidgetWindow
 
     private void ActivateForTitleRename()
     {
+        if (!CanRevealOnDisplay()) return;
         AppWindow.Show();
         ActivateForKeyboardInput("widget-title-rename", expectTextInput: true);
     }

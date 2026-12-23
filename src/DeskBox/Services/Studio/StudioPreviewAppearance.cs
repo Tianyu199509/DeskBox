@@ -24,7 +24,8 @@ internal static class StudioPreviewAppearance
                 existingWidgetId);
             if (group is not null)
             {
-                return WidgetGroupChromePolicy.NormalizePersistedMode(group.ChromeMode);
+                return WidgetGroupChromePolicy.ResolvePresentationMode(group,
+                    settingsService.Settings.WidgetLayout.WidgetGroupDefaultNavigationStyle);
             }
 
             WidgetConfig? existingConfig = settingsService.Settings.WidgetLayout.Widgets.FirstOrDefault(

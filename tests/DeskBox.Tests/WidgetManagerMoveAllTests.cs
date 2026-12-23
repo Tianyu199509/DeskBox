@@ -55,6 +55,38 @@ public sealed class WidgetManagerMoveAllTests : IDisposable
     }
 
     [Fact]
+    public async Task UndoRestoresColumnWeightsFramesManualHeightAndSkipsOfflineOnlySurfaces()
+    {
+        var harness=Create();
+        var settings=harness.Settings.Settings;
+        var a=AddPinnedWidget(harness,"a","screen-a",10,20);
+        var b=AddPinnedWidget(harness,"b","offline",12,20);
+        ScreenPresence.Set(settings,b,true);
+        ScreenPresence.Observe(settings,["screen-a","screen-b"]);
+        var profile=new WidgetTopologyLayoutProfile
+        {
+            Arrangements=[new("screen-a","test",1200,800,5,new()
+                {["a"]=new(10,20,200,300,false,0)})],
+            ColumnHeights=[new("screen-a",[new("a",300,false),new("other",200,false),new("third",185,false)])],
+            Surfaces=new(){["a"]=new WidgetSurfaceLayoutProfile{ManualHeightDips=300}}
+        };
+        settings.WidgetTopologyLayouts["layout"]=profile;
+        settings.ActiveWidgetTopologyKey="layout";
+        var (moved,token)=await harness.Manager.MoveAllWidgetSurfacesToDisplayAsync("screen-b");
+        Assert.Equal(1,moved);
+        Assert.Equal("offline",b.BoundScreenId);
+        profile.Arrangements![0].Members.Clear();
+        profile.ColumnHeights![0].Members[0]=new("a",20,false);
+        profile.Surfaces["a"].ManualHeightDips=20;
+        Assert.True(await harness.Manager.UndoMoveAllWidgetSurfacesAsync(token));
+        Assert.Equal(300,profile.Arrangements![0].Members["a"].Height);
+        Assert.Equal(300,profile.ColumnHeights![0].Members[0].Height);
+        Assert.Equal(300,profile.Surfaces["a"].ManualHeightDips);
+        Assert.True(b.OnlyOnBoundScreen);
+        Assert.Equal("screen-a",a.BoundScreenId);
+    }
+
+    [Fact]
     public async Task MoveAll_ThenUndo_RestoresPreviousBindingsAndGeometry()
     {
         Harness harness = Create();

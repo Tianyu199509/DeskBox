@@ -197,6 +197,39 @@ public sealed partial class QuickCaptureWidgetViewModel
         return result;
     }
 
+    internal async Task<QuickCaptureWriteResult> SaveComposerAsync(
+        string body, IReadOnlyList<DroppedFilePath> files,
+        QuickCaptureAppearancePreset appearance, TextContentFormat format)
+    {
+        bool copyLinked = SettingsService.NormalizeAttachmentStorageMode(_settingsService.Settings.QuickCapture.AttachmentStorageMode)
+            == SettingsService.AttachmentStorageModeCopy;
+        var result = await _quickCaptureService.AddComposedItemAsync(
+            null, body, appearance, format, IsPinnedView, files, copyLinked);
+        if (result is { Saved: true, Item: not null })
+        {
+            TryCleanupTempPasteFiles(files.Where(f => f.ForceManagedCopy).Select(f => f.Path).ToArray());
+            // A successful write must still be locatable under an old tag,
+            // archive or search filter.
+            try
+            {
+                if (!_isDisposed)
+                {
+                    if (HasActiveFilter) ClearFilters();
+                    CollapseSearch();
+                    await RefreshVisibleItemsAsync();
+                }
+            }
+            catch (Exception ex)
+            {
+                // A failure to display the already durable item must never
+                // re-submit the same note or its now-consumed paste files.
+                App.Log($"[QuickCapture] Reveal after save failed hr=0x{ex.HResult:X8}");
+                ScheduleVisibleItemsRefresh();
+            }
+        }
+        return result;
+    }
+
     public async Task<QuickCaptureItemViewModel?> AddImageFileAsync(string imagePath)
     {
         bool addPinned = IsPinnedView;
@@ -221,7 +254,7 @@ public sealed partial class QuickCaptureWidgetViewModel
         }
 
         bool copyLinkedFiles = SettingsService.NormalizeAttachmentStorageMode(
-            _settingsService.Settings.AttachmentStorageMode) == SettingsService.AttachmentStorageModeCopy;
+            _settingsService.Settings.QuickCapture.AttachmentStorageMode) == SettingsService.AttachmentStorageModeCopy;
         string[] regularPaths = droppedFiles
             .Where(file => !file.ForceManagedCopy)
             .Select(file => file.Path)
@@ -283,7 +316,7 @@ public sealed partial class QuickCaptureWidgetViewModel
         }
 
         bool copyLinkedFiles = SettingsService.NormalizeAttachmentStorageMode(
-            _settingsService.Settings.AttachmentStorageMode) == SettingsService.AttachmentStorageModeCopy;
+            _settingsService.Settings.QuickCapture.AttachmentStorageMode) == SettingsService.AttachmentStorageModeCopy;
         QuickCaptureItem? updated = null;
         string[] regularPaths = droppedFiles
             .Where(file => !file.ForceManagedCopy)

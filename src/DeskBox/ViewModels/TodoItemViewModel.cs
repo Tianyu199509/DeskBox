@@ -505,7 +505,7 @@ public sealed partial class TodoItemViewModel : ObservableObject
             DateTimeOffset nowLocal = _clock().ToLocalTime();
             return HasDueTime
                 ? localDue < nowLocal
-                : localDue.Date < nowLocal.Date;
+                : localDue.Date < TodoRecurrenceService.ScheduleDate(_item, nowLocal);
         }
     }
 
@@ -532,7 +532,7 @@ public sealed partial class TodoItemViewModel : ObservableObject
             }
 
             DateTimeOffset localDueDate = dueDate.ToLocalTime();
-            var today = _clock().ToLocalTime().Date;
+            var today = TodoRecurrenceService.ScheduleDate(_item, _clock());
             if (IsCompleted &&
                 HasRecurrence &&
                 CompletedAt is { } completedAt &&
@@ -631,7 +631,7 @@ public sealed partial class TodoItemViewModel : ObservableObject
             }
 
             DateTimeOffset local = dueDate.ToLocalTime();
-            var today = _clock().ToLocalTime().Date;
+            var today = TodoRecurrenceService.ScheduleDate(_item, _clock());
             var due = local.Date;
 
             if (due == today)
@@ -1011,6 +1011,7 @@ public sealed partial class TodoItemViewModel : ObservableObject
         string rightMode = TodoRecurrenceMode.Normalize(right?.Mode);
         return string.Equals(leftMode, rightMode, StringComparison.Ordinal) &&
                left?.IntervalDays == right?.IntervalDays &&
+               left?.DayStartHour == right?.DayStartHour &&
                left?.WeekdayMask == right?.WeekdayMask &&
                Nullable.Equals(left?.AnchorDueDate, right?.AnchorDueDate);
     }

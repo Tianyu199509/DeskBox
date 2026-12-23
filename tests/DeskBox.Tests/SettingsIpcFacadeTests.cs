@@ -747,6 +747,13 @@ public sealed class SettingsIpcFacadeTests : IDisposable
             return Task.CompletedTask;
         }
 
+        public DisplayRuleChange? LastDisplayRule { get; private set; }
+        public Task<DisplayRuleState> DisplayRuleAsync(DisplayRuleChange change)
+        {
+            LastDisplayRule = change;
+            return Task.FromResult(new DisplayRuleState(["a"],["b"],Undo:12));
+        }
+
         public bool MoveAllPersisted { get; set; } = true;
 
         public async Task<(int MovedCount, WidgetMoveAllUndoToken Token)> MoveAllWidgetSurfacesToDisplayAsync(
@@ -1213,6 +1220,12 @@ public sealed class SettingsIpcFacadeTests : IDisposable
             Assert.Equal(5, recalibrated);
             Assert.Equal(1, loop.Widget.RecalibrateCalls);
 
+            var restriction = new DisplayRuleChange(DisplayRuleAction.Restrict, "w1", "screen-2");
+            var status = await remote.DisplayRuleAsync(restriction);
+            Assert.Equal(restriction,loop.Widget.LastDisplayRule);
+            Assert.Equal("a", Assert.Single(status.Temporary));
+            Assert.Equal("b", Assert.Single(status.Hidden));
+            Assert.Equal(12,status.Undo);
             await remote.ApplyScreenBindingAsync("w1", WidgetScreenBindingMode.Pinned, "screen-2");
             Assert.Equal(("w1", WidgetScreenBindingMode.Pinned, "screen-2"), loop.Widget.Binding);
 

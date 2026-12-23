@@ -35,6 +35,16 @@
                 Toggled="RecordingToggle_Toggled" />
         </toolkit:SettingsCard>
 
+        <toolkit:SettingsCard
+            HorizontalContentAlignment="Right"
+            svc:Localized.HeaderKey="Settings.Clipboard.AutomaticHistory.Title"
+            svc:Localized.DescriptionKey="Settings.Clipboard.AutomaticHistory.Description">
+            <ToggleSwitch x:Name="BackupHistoryToggle"
+                svc:Localized.AutomationNameKey="Settings.Clipboard.AutomaticHistory.Title"
+                MinWidth="0" OffContent="" OnContent=""
+                Toggled="BackupHistoryToggle_Toggled" />
+        </toolkit:SettingsCard>
+
         <!-- Enabling the widget turns recording on with it; disabling it turns
              recording off again unless the user set the switch by hand. -->
         <toolkit:SettingsCard

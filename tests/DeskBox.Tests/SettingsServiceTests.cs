@@ -104,6 +104,27 @@ public sealed class SettingsServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ExplicitClipboardPreferencesSurviveRestartIndependentlyOfWidgetAndHotkey()
+    {
+        var service = new SettingsService(_settingsRoot);
+        await service.LoadAsync();
+        FeatureWidgetSettings.SetEnabled(service.Settings, WidgetKind.Clipboard, false);
+        service.Settings.ClipboardHotkeyEnabled = false;
+        ClipboardRecordingPolicy.SetRecordingByUser(service.Settings.Clipboard, true);
+        service.Settings.ClipboardIncludeInAutomaticBackup = true;
+        await service.SaveAsync();
+
+        var reloaded = new SettingsService(_settingsRoot);
+        await reloaded.LoadAsync();
+        Assert.True(ClipboardRuntimePolicy.IsMonitoringActive(reloaded.Settings));
+        Assert.False(reloaded.Settings.ClipboardHotkeyEnabled);
+        Assert.True(DataBackupSettingsPolicy.GetOptions(reloaded.Settings).IncludeClipboard);
+        ClipboardRecordingPolicy.SetRecordingByUser(reloaded.Settings.Clipboard, false);
+        Assert.False(ClipboardRuntimePolicy.IsMonitoringActive(reloaded.Settings));
+        Assert.True(DataBackupSettingsPolicy.GetOptions(reloaded.Settings).IncludeClipboard);
+    }
+
+    [Fact]
     public async Task SaveAsync_StreamsLockedSnapshotAndStaysReloadable()
     {
         // The streamed persistence path (serialize straight into the store
@@ -1980,6 +2001,11 @@ public sealed class SettingsServiceTests : IDisposable
         if (type == typeof(string))
         {
             return $"{defaultValue}-changed";
+        }
+
+        if (type == typeof(WidgetStackOptions))
+        {
+            return new WidgetStackOptions(true, true, true);
         }
 
         if (type == typeof(bool))

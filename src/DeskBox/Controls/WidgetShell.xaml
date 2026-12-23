@@ -12,6 +12,7 @@
     mc:Ignorable="d">
 
 
+    <Grid x:Name="ShellLayout">
     <Grid
         x:Name="ShellRoot"
         AllowDrop="True"
@@ -1081,5 +1082,18 @@
             BorderThickness="0"
             CornerRadius="0"
             IsHitTestVisible="False" />
+    </Grid>
+        <Grid
+            x:Name="StackRail"
+            x:Load="False"
+            HorizontalAlignment="Right"
+            VerticalAlignment="Center"
+            Visibility="Collapsed"
+            GotFocus="StackRail_GotFocus"
+            LostFocus="StackRail_LostFocus"
+            RightTapped="StackRail_RightTapped">
+            <Border x:Name="StackScrim" CornerRadius="9" IsHitTestVisible="False" Opacity="0" />
+            <StackPanel x:Name="StackButtons" HorizontalAlignment="Center" VerticalAlignment="Center" />
+        </Grid>
     </Grid>
 </UserControl>

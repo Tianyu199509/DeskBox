@@ -894,11 +894,7 @@ public sealed partial class WidgetManager
         List<WidgetConfig> activeConfigs = configs
             .Where(config => !IsCustomWidgetParkedByUser(config))
             .ToList();
-        if (activeConfigs.Count == 0 && reveal)
-        {
-            configs[0].Metadata.Remove(CustomParkedByUserMetadataKey);
-            activeConfigs.Add(configs[0]);
-        }
+        // A master switch never overrides a deliberate per-instance opt-out.
 
         foreach (WidgetConfig parkedConfig in configs.Except(activeConfigs))
         {
@@ -1562,11 +1558,7 @@ public sealed partial class WidgetManager
         List<WidgetConfig> activeConfigs = configs
             .Where(config => !IsCustomWidgetParkedByUser(config))
             .ToList();
-        if (activeConfigs.Count == 0 && reveal)
-        {
-            configs[0].Metadata.Remove(CustomParkedByUserMetadataKey);
-            activeConfigs.Add(configs[0]);
-        }
+        // An empty enabled list is valid: users may park every AI widget.
 
         foreach (WidgetConfig parkedConfig in configs.Except(activeConfigs))
         {
@@ -1651,6 +1643,7 @@ public sealed partial class WidgetManager
             .Where(widget => widget.WidgetKind == WidgetKind.File &&
                              !widget.IsDisabled &&
                              !IsDeleted(widget.Id) &&
+                             !ScreenPresence.Hidden(_settingsService.Settings,widget) &&
                              TryGetFileWidgetFolderPath(widget, out _))
             .Select(widget =>
             {
@@ -1767,7 +1760,20 @@ public sealed partial class WidgetManager
             return ShellCommandResult.Rejected;
         }
 
-        Directory.CreateDirectory(targetFolderPath);
+        // Do not recreate a disconnected or renamed external mapping at
+        // its old location. Only a managed target may be provisioned here.
+        if (!targetConfig.FollowsDefaultStoragePath)
+        {
+            if (!await Task.Run(() => Directory.Exists(targetFolderPath)) ||
+                FindConfig(targetWidgetId) is not { IsDisabled: false } current ||
+                !TryGetFileWidgetFolderPath(current, out string currentPath) ||
+                !string.Equals(currentPath, targetFolderPath, StringComparison.OrdinalIgnoreCase))
+                return ShellCommandResult.Rejected;
+        }
+        else
+        {
+            Directory.CreateDirectory(targetFolderPath);
+        }
 
         if (_fileWidgets.TryGetValue(targetWidgetId, out FileWidgetSession? targetSession))
         {
@@ -2505,7 +2511,21 @@ public sealed partial class WidgetManager
             await updateLock.WaitAsync();
             try
             {
-                await handler.SetEnabledAsync(enabled, reveal);
+                var changing = _settingsService.Settings.WidgetLayout.Widgets.Where(w => w.WidgetKind == kind).ToArray();
+                foreach (var widget in changing)
+                {
+                    if (enabled) LayoutParticipation.Retry(widget);
+                    else LayoutParticipation.Closing(widget, true);
+                }
+                try
+                {
+                    await handler.SetEnabledAsync(enabled, reveal);
+                }
+                finally
+                {
+                    if (!enabled)
+                        foreach (var widget in changing) LayoutParticipation.Closing(widget, false);
+                }
             }
             finally
             {

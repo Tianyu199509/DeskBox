@@ -32,6 +32,8 @@ public sealed partial class WidgetManager
         WidgetGroupNavigationStyles.Stack;
     private string _lastWidgetGroupDefaultTitleDisplayMode =
         WidgetGroupTitleDisplayModes.IconAndText;
+    private WidgetStackOptions _lastStackOptions;
+    private bool _lastGroupFileScrollBarEnabled;
     private bool _lastWidgetGroupWheelSwitchEnabled = true;
     private bool _lastWidgetGroupHoverSwitchEnabled;
 
@@ -147,6 +149,8 @@ public sealed partial class WidgetManager
             WidgetGroupTitleDisplayModes.Normalize(
                 _settingsService.Settings.WidgetGroupDefaultTitleDisplayMode,
                 allowFollowDefault: false);
+        _lastStackOptions = _settingsService.Settings.WidgetLayout.WidgetGroupStackOptions;
+        _lastGroupFileScrollBarEnabled = _settingsService.Settings.FileWidget.ShowFileWidgetScrollBar;
         _lastWidgetGroupWheelSwitchEnabled =
             _settingsService.Settings.WidgetGroupWheelSwitchEnabled;
         _lastWidgetGroupHoverSwitchEnabled =
@@ -173,6 +177,8 @@ public sealed partial class WidgetManager
                 titleMode,
                 _lastWidgetGroupDefaultTitleDisplayMode,
                 StringComparison.Ordinal) &&
+            _lastStackOptions == _settingsService.Settings.WidgetLayout.WidgetGroupStackOptions &&
+            _lastGroupFileScrollBarEnabled == _settingsService.Settings.FileWidget.ShowFileWidgetScrollBar &&
             wheelEnabled == _lastWidgetGroupWheelSwitchEnabled &&
             hoverEnabled == _lastWidgetGroupHoverSwitchEnabled)
         {
@@ -181,6 +187,8 @@ public sealed partial class WidgetManager
 
         _lastWidgetGroupDefaultNavigationStyle = navigationStyle;
         _lastWidgetGroupDefaultTitleDisplayMode = titleMode;
+        _lastStackOptions = _settingsService.Settings.WidgetLayout.WidgetGroupStackOptions;
+        _lastGroupFileScrollBarEnabled = _settingsService.Settings.FileWidget.ShowFileWidgetScrollBar;
         _lastWidgetGroupWheelSwitchEnabled = wheelEnabled;
         _lastWidgetGroupHoverSwitchEnabled = hoverEnabled;
         RaiseWidgetGroupsChanged();
@@ -222,6 +230,35 @@ public sealed partial class WidgetManager
                 // application default again.
                 group.WheelSwitchEnabled = null;
             }
+            await _settingsService.SaveAsync();
+            RaiseWidgetGroupsChanged();
+        }
+
+        return true;
+    }
+
+    internal WidgetStackOptions DefaultStackOptions =>
+        _settingsService.Settings.WidgetLayout.WidgetGroupStackOptions.Resolve(default);
+
+    internal WidgetStackOptions GetStackOptions(string widgetId) =>
+        WidgetGroupSettings.FindByMember(_settingsService.Settings, widgetId)?.StackOptions ?? default;
+
+    internal async Task<bool> SetStackOptionsAsync(string widgetId, WidgetStackOptions options)
+    {
+        if (!HasUiThreadAccess())
+        {
+            return await RunOnUiThreadAsync(() => SetStackOptionsAsync(widgetId, options));
+        }
+
+        var group = WidgetGroupSettings.FindByMember(_settingsService.Settings, widgetId);
+        if (group is null)
+        {
+            return false;
+        }
+
+        if (group.StackOptions != options)
+        {
+            group.StackOptions = options;
             await _settingsService.SaveAsync();
             RaiseWidgetGroupsChanged();
         }
@@ -376,7 +413,7 @@ public sealed partial class WidgetManager
             widgetId);
         return group is null
             ? null
-             : WidgetGroupChromePolicy.NormalizePersistedMode(group.ChromeMode);
+            : WidgetGroupChromePolicy.ResolvePresentationMode(group, GetWidgetGroupDefaultNavigationStyle());
     }
 
     public bool IsWidgetGrouped(string widgetId)
@@ -703,6 +740,13 @@ public sealed partial class WidgetManager
             WidgetGroupConfig? targetGroup = WidgetGroupSettings.FindByMember(
                 _settingsService.Settings,
                 targetWidgetId);
+            if (!ScreenPresence.CanMerge(settings, sourceConfig, targetConfig))
+            {
+                DesktopToastHudService.Shared.TryShow(new DesktopToastRequest(
+                    "display-merge-conflict", _localizationService.T("DisplayScope.MergeConflict"),
+                    DesktopToastSeverity.Warning, DesktopToastPriority.ContextualGuide), _settingsService);
+                return false;
+            }
             if (sourceGroup is not null &&
                 targetGroup is not null &&
                 string.Equals(sourceGroup.Id, targetGroup.Id, StringComparison.Ordinal))
@@ -1466,6 +1510,13 @@ public sealed partial class WidgetManager
                 await persistentWindow.WaitForFirstPresentedFrameAsync(
                     frameTimeout.Token,
                     ResolveGroupSwitchFirstFrameCount(group, hadMaterializedView, request));
+                while (group.IsVisible && persistentWindow.Visible &&
+                       !persistentWindow.IsSettledCollapsedCapsule &&
+                       !persistentWindow.HasIncomingFrame(transition.IncomingContent))
+                {
+                    frameTimeout.Token.ThrowIfCancellationRequested();
+                    await Task.Delay(16, frameTimeout.Token);
+                }
                 timeline.MarkFirstFrame(System.Diagnostics.Stopwatch.GetTimestamp());
             }
             catch (OperationCanceledException)
@@ -1545,6 +1596,13 @@ public sealed partial class WidgetManager
         }
 
         _contentWindowRegistration.Rebind(targetConfig.Id, persistentWindow);
+        if (persistentWindow.Visible && !persistentWindow.IsSettledCollapsedCapsule &&
+            persistentWindow.CurrentContent is FileWidgetContentAdapter activeFile)
+        {
+            // Recompute viewport coverage after the transition clip is gone;
+            // prewarming only saw the old tab's bounds.
+            activeFile.RefreshAfterGroupSwitch();
+        }
         RestoreWidgetGroupTransientState(targetConfig.Id);
         SaveWidgetGroupActiveMemberDeferred();
 
@@ -2313,6 +2371,7 @@ public sealed partial class WidgetManager
             PositionMonitorDeviceName = source.PositionMonitorDeviceName,
             PositionMonitorStableId = source.PositionMonitorStableId,
             PositionMonitorWasPrimary = source.PositionMonitorWasPrimary,
+            OnlyOnBoundScreen = source.OnlyOnBoundScreen,
             ScreenBindingMode = source.ScreenBindingMode,
             BoundScreenId = source.BoundScreenId,
             BoundScreenLabel = source.BoundScreenLabel,
@@ -2326,6 +2385,7 @@ public sealed partial class WidgetManager
             CompactWidth = source.CompactWidth,
             NavigationStyle = source.NavigationStyle,
             TitleDisplayMode = source.TitleDisplayMode,
+            StackOptions = source.StackOptions,
             WheelSwitchEnabled = source.WheelSwitchEnabled,
             HoverSwitchEnabled = source.HoverSwitchEnabled,
             ChromeMode = source.ChromeMode,
@@ -2347,6 +2407,7 @@ public sealed partial class WidgetManager
         group.PositionMonitorDeviceName = member.PositionMonitorDeviceName;
         group.PositionMonitorStableId = member.PositionMonitorStableId;
         group.PositionMonitorWasPrimary = member.PositionMonitorWasPrimary;
+        group.OnlyOnBoundScreen = member.OnlyOnBoundScreen;
         group.ScreenBindingMode = member.ScreenBindingMode;
         group.BoundScreenId = member.BoundScreenId;
         group.BoundScreenLabel = member.BoundScreenLabel;
@@ -2385,6 +2446,7 @@ public sealed partial class WidgetManager
         member.PositionMonitorDeviceName = group.PositionMonitorDeviceName;
         member.PositionMonitorStableId = group.PositionMonitorStableId;
         member.PositionMonitorWasPrimary = group.PositionMonitorWasPrimary;
+        member.OnlyOnBoundScreen = group.OnlyOnBoundScreen;
         member.ScreenBindingMode = group.ScreenBindingMode;
         member.BoundScreenId = group.BoundScreenId;
         member.BoundScreenLabel = group.BoundScreenLabel;
@@ -2455,6 +2517,7 @@ public sealed partial class WidgetManager
         member.LastUserPlacementTopologyKey = null;
         // Detaching inherits the surface binding: the member stays on the
         // monitor the group was bound to, as a standalone surface.
+        member.OnlyOnBoundScreen = group.OnlyOnBoundScreen;
         member.ScreenBindingMode = group.ScreenBindingMode;
         member.BoundScreenId = group.BoundScreenId;
         member.BoundScreenLabel = group.BoundScreenLabel;
@@ -3556,6 +3619,7 @@ public sealed partial class WidgetManager
             private readonly string? _positionMonitorDeviceName;
             private readonly string? _positionMonitorStableId;
             private readonly bool? _positionMonitorWasPrimary;
+            private readonly bool _onlyOnBoundScreen;
             private readonly WidgetScreenBindingMode _screenBindingMode;
             private readonly string? _boundScreenId;
             private readonly string? _boundScreenLabel;
@@ -3584,6 +3648,7 @@ public sealed partial class WidgetManager
                 _positionMonitorDeviceName = config.PositionMonitorDeviceName;
                 _positionMonitorStableId = config.PositionMonitorStableId;
                 _positionMonitorWasPrimary = config.PositionMonitorWasPrimary;
+                _onlyOnBoundScreen = config.OnlyOnBoundScreen;
                 _screenBindingMode = config.ScreenBindingMode;
                 _boundScreenId = config.BoundScreenId;
                 _boundScreenLabel = config.BoundScreenLabel;
@@ -3614,6 +3679,7 @@ public sealed partial class WidgetManager
                 _config.PositionMonitorDeviceName = _positionMonitorDeviceName;
                 _config.PositionMonitorStableId = _positionMonitorStableId;
                 _config.PositionMonitorWasPrimary = _positionMonitorWasPrimary;
+                _config.OnlyOnBoundScreen = _onlyOnBoundScreen;
                 _config.ScreenBindingMode = _screenBindingMode;
                 _config.BoundScreenId = _boundScreenId;
                 _config.BoundScreenLabel = _boundScreenLabel;

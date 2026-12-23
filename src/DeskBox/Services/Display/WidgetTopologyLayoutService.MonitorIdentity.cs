@@ -90,6 +90,18 @@ internal sealed partial class WidgetTopologyLayoutService
 
                 moves[key] = next;
                 profile.Monitors = projected;
+                if (profile.ColumnHeights is { } columns)
+                {
+                    for (int i = 0; i < columns.Count; i++)
+                        if (columns[i] is { Screen.Length: > 0 } c && matches.Replace(c.Screen) is { } updated)
+                            columns[i] = c with { Screen = updated };
+                }
+                if (profile.Arrangements is { } frames)
+                {
+                    for (int i = 0; i < frames.Count; i++)
+                        if (frames[i] is { Screen.Length: > 0 } frame && matches.Replace(frame.Screen) is { } nextScreen)
+                            frames[i] = frame with { Screen = nextScreen };
+                }
                 if (next == topology.Key)
                 {
                     PreserveHardwareIds(projected, topology.Monitors);
@@ -133,7 +145,7 @@ internal sealed partial class WidgetTopologyLayoutService
         foreach (var widget in layout.Widgets)
         {
             (widget.BoundScreenId, widget.ScreenBindingMode, widget.BoundScreenLabel) =
-                matches.ResolveHome(widget.BoundScreenId, widget.ScreenBindingMode, widget.BoundScreenLabel);
+                matches.ResolveHome(widget.BoundScreenId, widget.ScreenBindingMode, widget.BoundScreenLabel, widget.OnlyOnBoundScreen);
             widget.DisconnectCollapsedForScreenId = matches.ResolveBinding(widget.DisconnectCollapsedForScreenId);
             widget.PositionMonitorStableId = matches.Replace(widget.PositionMonitorStableId);
             widget.LastUserPlacementTopologyKey = ReKey(widget.LastUserPlacementTopologyKey);
@@ -143,7 +155,7 @@ internal sealed partial class WidgetTopologyLayoutService
         foreach (var group in layout.WidgetGroups)
         {
             (group.BoundScreenId, group.ScreenBindingMode, group.BoundScreenLabel) =
-                matches.ResolveHome(group.BoundScreenId, group.ScreenBindingMode, group.BoundScreenLabel);
+                matches.ResolveHome(group.BoundScreenId, group.ScreenBindingMode, group.BoundScreenLabel, group.OnlyOnBoundScreen);
             group.DisconnectCollapsedForScreenId = matches.ResolveBinding(group.DisconnectCollapsedForScreenId);
             group.PositionMonitorStableId = matches.Replace(group.PositionMonitorStableId);
             group.LastUserPlacementTopologyKey = ReKey(group.LastUserPlacementTopologyKey);

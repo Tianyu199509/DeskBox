@@ -4661,13 +4661,21 @@ public abstract partial class WidgetWindowBase
             Math.Max(1, (int)Math.Round(maximumWidth * scale)));
     }
 
-    protected void PersistCompletedWidgetResize(RectInt32 bounds)
+    protected void PersistCompletedWidgetResize(RectInt32 bounds) =>
+        PersistCompletedWidgetResize(bounds, InitialWindowSize.Height,
+            ResizeDirection.Contains("Top") || ResizeDirection.Contains("Bottom"));
+
+    protected void PersistCompletedWidgetResize(RectInt32 bounds, int initialHeight, bool vertical)
     {
         if (_isDisplayTopologyTransitionActive)
         {
             return;
         }
 
+        var app = App.Current;
+        var manager = app?.WidgetManager;
+        if (manager is not null && !TrySettleGesture(manager,
+            IsCompactBoundsStateActive || _resizeStartedInCompactBoundsState, ref bounds)) return;
         // Follows the state the gesture started in, not the live one: a capsule
         // resize stays a capsule resize even if the state flipped mid-gesture.
         if (IsCompactBoundsStateActive || _resizeStartedInCompactBoundsState)
@@ -4750,13 +4758,14 @@ public abstract partial class WidgetWindowBase
         // Resize keeps its specialized anchor capture above; this commit only
         // updates the surface home / entry authority (usually a no-op for
         // home since a resize rarely crosses displays).
-        var manager = App.Current?.WidgetManager;
         manager?.CommitUserPlacement(
             Config,
             CollapseHostBoundsToContent(bounds),
             bounds,
             WidgetPlacementSource.Resize,
-            captureIntent: false);
+            captureIntent: false,
+            snapEdges: app?.ResizeGuideOverlay.LastSpacingEdges,
+            resizedHeight: vertical && initialHeight > 0 && bounds.Height != initialHeight);
         manager?.RefreshCapsuleBarLayout();
     }
 
@@ -5102,7 +5111,8 @@ public abstract partial class WidgetWindowBase
             compactHeight: WidgetCompactBoundsCalculator.EffectiveHeight(SettingsService.Settings.WidgetShell),
             heightContentMode: SettingsService.Settings.WidgetCompactContentMode,
             expansionDirection: EffectiveCompactExpansionDirection);
-        if (_compactArrangementSizeOverride is { } arrangedSize)
+        if (SettingsService.Settings.WidgetShell.WidgetCapsuleArrangementMode == SettingsService.WidgetCapsuleArrangementBar &&
+            _compactArrangementSizeOverride is { } arrangedSize)
         {
             resolved = new RectInt32(
                 resolved.X,

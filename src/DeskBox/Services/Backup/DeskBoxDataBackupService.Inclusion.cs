@@ -50,6 +50,7 @@ public sealed partial class DeskBoxDataBackupService
             relativePath.StartsWith("clipboard/thumbnails/", StringComparison.OrdinalIgnoreCase) ||
             relativePath.StartsWith("clipboard/exports/", StringComparison.OrdinalIgnoreCase) ||
             relativePath.StartsWith("cache/", StringComparison.OrdinalIgnoreCase) ||
+            relativePath.Equals("local-cache/layout-learning-v1.json", StringComparison.OrdinalIgnoreCase) ||
             relativePath.StartsWith("sync/", StringComparison.OrdinalIgnoreCase) ||
             relativePath.StartsWith("custom-widgets/_studio-draft/", StringComparison.OrdinalIgnoreCase) ||
             relativePath.StartsWith("custom-widgets/__studio_template_", StringComparison.OrdinalIgnoreCase) ||

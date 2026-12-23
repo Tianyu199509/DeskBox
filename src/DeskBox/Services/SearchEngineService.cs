@@ -1696,11 +1696,11 @@ public sealed class SearchEngineService : IDisposable
                 continue;
             }
 
-            DateTime today = DateTime.Today;
+            DateTimeOffset now = DateTimeOffset.Now;
             foreach (TodoItem item in data.Items)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (item.IsDeleted || TodoRecurrenceService.IsDeferredOccurrence(item, today))
+                if (item.IsDeleted || TodoRecurrenceService.IsDeferredOccurrence(item, now))
                 {
                     continue;
                 }

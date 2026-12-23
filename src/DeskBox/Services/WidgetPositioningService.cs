@@ -729,7 +729,7 @@ public static class WidgetPositioningService
             : 0;
     }
 
-    private static int ToPhysicalMargin(double logicalPixels, double scale)
+    internal static int ToPhysicalMargin(double logicalPixels, double scale)
     {
         double normalized = double.IsFinite(logicalPixels) ? Math.Max(0, logicalPixels) : 0;
         double normalizedScale = double.IsFinite(scale) && scale > 0 ? scale : 1.0;

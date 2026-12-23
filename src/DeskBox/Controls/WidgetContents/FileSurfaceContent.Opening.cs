@@ -58,13 +58,23 @@ public sealed partial class FileSurfaceContent
             // block the same UI queue before the toast is painted.
             await Task.Yield();
 
-            FileService.OpenItemResult result = await RunWithDialogOwnerAsync(
+            var opening = RunWithDialogOwnerAsync(
                 item,
                 async ownerHwnd => await ViewModel.OpenItemAsync(
                     item,
                     ownerHwnd,
                     _lifetimeCancellation.Token));
-            dispatched = result == FileService.OpenItemResult.OpenedOrHandled;
+            if (!opening.IsCompleted)
+            {
+                using var delay = new CancellationTokenSource();
+                if (await Task.WhenAny(opening, Task.Delay(TimeSpan.FromSeconds(3), delay.Token)) != opening &&
+                    !opening.IsCompleted && !_isDisposed && generation == _openStateGeneration)
+                    ShowFeedback(new WidgetFeedbackRequest(OpeningStatusText,
+                        WidgetFeedbackSeverity.Info, "file-open-waiting"));
+                delay.Cancel();
+            }
+            FileService.OpenItemResult result = await opening;
+            dispatched = result is FileService.OpenItemResult.OpenedOrHandled or FileService.OpenItemResult.Unconfirmed;
 
             if (_isDisposed || generation != _openStateGeneration)
             {
@@ -92,6 +102,11 @@ public sealed partial class FileSurfaceContent
                         : T("Widget.LongShortcutLaunchFailed"),
                     WidgetFeedbackSeverity.Error,
                     "file-open-long-shortcut"));
+            }
+            else if (result == FileService.OpenItemResult.Unconfirmed)
+            {
+                ShowFeedback(new WidgetFeedbackRequest(T("Widget.OpenItemUnconfirmed"),
+                    WidgetFeedbackSeverity.Warning, "file-open-unconfirmed"));
             }
             else if (result == FileService.OpenItemResult.Busy)
             {

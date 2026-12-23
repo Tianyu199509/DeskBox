@@ -569,6 +569,7 @@ impl IExplorerCommand_Impl for BackgroundSubCommand_Impl {
             BackgroundSubCommandSpec::OrganizeDesktopNow { title }
             | BackgroundSubCommandSpec::CreateManagedWidget { title }
             | BackgroundSubCommandSpec::ToggleAllWidgets { title }
+            | BackgroundSubCommandSpec::DisplayRecovery { title }
             | BackgroundSubCommandSpec::MapCurrentFolderAsWidget { title, .. }
             | BackgroundSubCommandSpec::OpenSettings { title } => alloc_pwstr(title),
             BackgroundSubCommandSpec::Separator => Ok(PWSTR::null()),
@@ -605,6 +606,9 @@ impl IExplorerCommand_Impl for BackgroundSubCommand_Impl {
                     None,
                     &[],
                 );
+            }
+            BackgroundSubCommandSpec::DisplayRecovery { .. } => {
+                dispatch_command_to_deskbox(self.channel, &state, "display_recovery", None, &[]);
             }
             BackgroundSubCommandSpec::ToggleAllWidgets { .. } => {
                 dispatch_command_to_deskbox(self.channel, &state, "toggle_widgets", None, &[]);

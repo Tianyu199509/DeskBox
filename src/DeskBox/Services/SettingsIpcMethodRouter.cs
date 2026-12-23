@@ -821,6 +821,14 @@ public sealed class SettingsIpcMethodRouter
                     recalibrated.ToString(System.Globalization.CultureInfo.InvariantCulture) + "\n" + SerializeLayout(_settings),
                     null);
 
+            case SettingsIpcMethods.WidgetDisplayRule:
+                if (_widget is null) return unavailable(method);
+                if (SettingsIpcPayload.Decode(payload, SettingsIpcJsonContext.Default.DisplayRuleChange)
+                    is not { } rule || !Enum.IsDefined(rule.Action)) return (false, null, "invalid display action");
+                var state = await _widget.DisplayRuleAsync(rule);
+                if (rule.Action != DisplayRuleAction.Query) state = state with { Layout = SerializeLayout(_settings) };
+                return (true, SettingsIpcPayload.Encode(state, SettingsIpcJsonContext.Default.DisplayRuleState), null);
+
             case SettingsIpcMethods.WidgetApplyScreenBinding:
                 if (_widget is null) return unavailable(method);
                 if (SettingsIpcPayload.Decode(payload, SettingsIpcJsonContext.Default.SettingsIpcScreenBinding)

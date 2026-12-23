@@ -172,35 +172,35 @@ internal static class StoreUserAssetMigrationFileOps
         Rebase(quickCaptureJson);
         Rebase(quickCaptureJson + ".bak");
 
-        string widgetsDir = Path.Combine(durableDataDir, "widgets");
-        if (Directory.Exists(widgetsDir))
+        // Only DeskBox stores are path-bearing documents. A user can attach
+        // a file named todo.json, store.json.bak, etc. at any depth below them.
+        void RebaseWidgetStores(string folder, string document)
         {
-            foreach (string todoJson in Directory.EnumerateFiles(widgetsDir, "todo.json*", SearchOption.AllDirectories))
+            string root = Path.Combine(durableDataDir, folder);
+            if (!Directory.Exists(root)) return;
+            foreach (string widget in Directory.EnumerateDirectories(root))
             {
-                Rebase(todoJson);
+                string file = Path.Combine(widget, document);
+                Rebase(file);
+                Rebase(file + ".bak");
             }
         }
-
-        string customWidgetsDir = Path.Combine(durableDataDir, "custom-widgets");
-        if (Directory.Exists(customWidgetsDir))
-        {
-            foreach (string storeJson in Directory.EnumerateFiles(customWidgetsDir, "store.json*", SearchOption.AllDirectories))
-            {
-                Rebase(storeJson);
-            }
-        }
+        RebaseWidgetStores("widgets", "todo.json");
+        RebaseWidgetStores("custom-widgets", "store.json");
 
         string glanceCacheCatalogJson = Path.Combine(durableDataDir, "cache", "glance", "catalog.json");
         Rebase(glanceCacheCatalogJson);
         Rebase(glanceCacheCatalogJson + ".bak");
 
         string glanceDir = Path.Combine(durableDataDir, "glance");
-        if (Directory.Exists(glanceDir))
+        Rebase(Path.Combine(glanceDir, "glance.json"));
+        Rebase(Path.Combine(glanceDir, "glance.json.bak"));
+        string glanceWidgets = Path.Combine(glanceDir, "widgets");
+        if (Directory.Exists(glanceWidgets))
         {
-            foreach (string glanceJson in Directory.EnumerateFiles(glanceDir, "*.json*", SearchOption.AllDirectories))
-            {
-                Rebase(glanceJson);
-            }
+            foreach (string file in Directory.EnumerateFiles(glanceWidgets, "*.json*"))
+                if (file.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ||
+                    file.EndsWith(".json.bak", StringComparison.OrdinalIgnoreCase)) Rebase(file);
         }
 
         RebaseClipboardStoreFiles(durableDataDir, finalDataDir ?? durableDataDir, oldPrefixes, tryUseMigratedHmacKey: true, strict: finalDataDir is not null);
@@ -434,7 +434,7 @@ internal static class StoreUserAssetMigrationFileOps
 
     private static void WriteTextAtomically(string filePath, string updated)
     {
-        string tempPath = $"{filePath}.{Guid.NewGuid():N}.tmp";
+        string tempPath = Path.Combine(Path.GetDirectoryName(filePath)!, Path.GetRandomFileName());
         try
         {
             File.WriteAllText(tempPath, updated, Encoding.UTF8);
@@ -466,9 +466,7 @@ internal static class StoreUserAssetMigrationFileOps
                 return;
             }
 
-            string tempPath = $"{filePath}.{Guid.NewGuid():N}.tmp";
-            File.WriteAllText(tempPath, updated, Encoding.UTF8);
-            File.Move(tempPath, filePath, overwrite: true);
+            WriteTextAtomically(filePath, updated);
         }
         catch when (!strict)
         {

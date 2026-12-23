@@ -94,6 +94,12 @@ public static class WidgetGroupChromePolicy
             : decision;
     }
 
+    public static WidgetChromeMode ResolvePresentationMode(Models.WidgetGroupConfig group, string defaultStyle) =>
+        Models.WidgetGroupNavigationStyles.Resolve(group.NavigationStyle, defaultStyle) ==
+            Models.WidgetGroupNavigationStyles.DotStack
+            ? WidgetChromeMode.Hidden
+            : NormalizePersistedMode(group.ChromeMode);
+
     public static bool IsSupportedGroupMode(WidgetChromeMode mode)
     {
         return mode is WidgetChromeMode.Standard or WidgetChromeMode.Compact;
