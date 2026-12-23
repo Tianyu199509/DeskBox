@@ -4505,13 +4505,8 @@ settings.FocusClickedWidgetOnRaise = false;
             changed = true;
         }
 
-        // The Clipboard widget cannot work without recording: a profile with the
-        // widget on but recording off that the user did not turn off gets recording
-        // back on. A hand-set off is respected.
-        if (reconcileRecording && ClipboardRecordingPolicy.RepairClipboardWidgetRequiresRecording(settings))
-        {
-            changed = true;
-        }
+        // On startup, reconcile only after the device layout is loaded.
+        changed |= reconcileRecording && ClipboardRecordingPolicy.RepairClipboardWidgetRequiresRecording(settings);
 
         if (!Enum.IsDefined(clipboard.ClipboardHotkeyActivationKind))
         {
