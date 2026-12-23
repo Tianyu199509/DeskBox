@@ -621,9 +621,9 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
         }
 
         var nextItem = GetNextCompactTodoItem(todo);
-        DateTime today = DateTime.Today;
+        DateTimeOffset now = DateTimeOffset.Now;
         int overdueCount = todo.ViewModel.Items.Count(
-            item => item.IsOverdue && !TodoRecurrenceService.IsDeferredOccurrence(item.Item, today));
+            item => item.IsOverdue && !TodoRecurrenceService.IsDeferredOccurrence(item.Item, now));
         string countSummary = localization.Format(
             "Widget.Compact.TodoSummary",
             todo.ViewModel.TodayDueOnlyCount,
@@ -709,7 +709,7 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
         }
 
         DateTimeOffset localDueDate = dueDate.ToLocalTime();
-        DateTime today = DateTime.Today;
+        DateTime today = TodoRecurrenceService.ScheduleDate(item.Item, DateTimeOffset.Now);
         if (localDueDate.Date == today)
         {
             return item.HasDueTime
@@ -729,9 +729,9 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
 
     private static TodoItemViewModel? GetNextCompactTodoItem(TodoWidgetContentAdapter todo)
     {
-        DateTime today = DateTime.Today;
+        DateTimeOffset now = DateTimeOffset.Now;
         return todo.ViewModel.Items
-            .Where(item => !item.IsCompleted && !TodoRecurrenceService.IsDeferredOccurrence(item.Item, today))
+            .Where(item => !item.IsCompleted && !TodoRecurrenceService.IsDeferredOccurrence(item.Item, now))
             .OrderByDescending(item => item.IsOverdue)
             .ThenByDescending(item => item.IsImportant)
             .ThenBy(item => item.DueDate ?? DateTimeOffset.MaxValue)

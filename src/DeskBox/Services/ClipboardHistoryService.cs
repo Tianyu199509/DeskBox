@@ -356,14 +356,21 @@ public sealed partial class ClipboardHistoryService : IDisposable
     public async Task<ClipboardHistoryItem?> IngestItemAsync(
         ClipboardHistoryItem candidate,
         ClipboardObservedApp? sourceApp = null,
-        bool fromExternalCapture = false)
+        bool fromExternalCapture = false,
+        CancellationToken captureToken = default)
     {
         ArgumentNullException.ThrowIfNull(candidate);
 
-        await _storeLock.WaitAsync().ConfigureAwait(false);
+        await _storeLock.WaitAsync(captureToken).ConfigureAwait(false);
         try
         {
             ClipboardStoreDocument doc = await EnsureLoadedLockedAsync().ConfigureAwait(false);
+            // StopMonitoring cancels the original listener token even when a
+            // second listener has already started by the time the lock opens.
+            if (captureToken.IsCancellationRequested ||
+                (fromExternalCapture && captureToken.CanBeCanceled &&
+                 !ClipboardRuntimePolicy.IsMonitoringActive(_settingsService.Settings)))
+                return null;
             long nowTicks = DateTime.UtcNow.Ticks;
 
             if (sourceApp is not null && !string.IsNullOrWhiteSpace(sourceApp.AppPath))
@@ -1704,7 +1711,15 @@ public sealed partial class ClipboardHistoryService : IDisposable
                 while (!_isDisposed && _isMonitoring && !IsPaused)
                 {
                     Interlocked.Exchange(ref _capturePendingAfterInFlight, 0);
-                    CancellationToken executionToken = _monitoringCts?.Token ?? CancellationToken.None;
+                    CancellationToken executionToken;
+                    try
+                    {
+                        // StopMonitoring may dispose this source between the
+                        // loop guard and the token read. Fail closed.
+                        if (_monitoringCts is not { } listener) break;
+                        executionToken = listener.Token;
+                    }
+                    catch (ObjectDisposedException) { break; }
                     if (executionToken.IsCancellationRequested)
                     {
                         break;
@@ -1840,7 +1855,7 @@ public sealed partial class ClipboardHistoryService : IDisposable
                     ClipboardHistoryItem filesItem = BuildFilesHistoryItem(droppedFiles, effectiveSourceApp, _store.GetOrCreateContentHashKey());
                     if (!DeskBoxClipboardWriteScope.ShouldIgnoreContentHash(filesItem.ContentHash))
                     {
-                        await IngestItemAsync(filesItem, observedApp, fromExternalCapture: true).ConfigureAwait(false);
+                        await IngestItemAsync(filesItem, observedApp, fromExternalCapture: true, captureToken: token).ConfigureAwait(false);
                     }
                 }
             }
@@ -1928,7 +1943,7 @@ public sealed partial class ClipboardHistoryService : IDisposable
 
             if (!DeskBoxClipboardWriteScope.ShouldIgnoreContentHash(textItem.ContentHash))
             {
-                ClipboardHistoryItem? ingested = await IngestItemAsync(textItem, observedApp, fromExternalCapture: true).ConfigureAwait(false);
+                ClipboardHistoryItem? ingested = await IngestItemAsync(textItem, observedApp, fromExternalCapture: true, captureToken: token).ConfigureAwait(false);
                 if (ingested is { SubKind: ClipboardTextSubKind.Url, IsSensitive: false } &&
                     _settingsService.Settings.Clipboard.ClipboardFetchUrlTitles &&
                     string.IsNullOrWhiteSpace(ingested.UrlTitle))
@@ -2676,7 +2691,7 @@ public sealed partial class ClipboardHistoryService : IDisposable
                 SourceAppPath = effectiveSourceApp?.ExecutablePath
             };
 
-            _ = await IngestItemAsync(imageItem, observedApp, fromExternalCapture: true).ConfigureAwait(false);
+            _ = await IngestItemAsync(imageItem, observedApp, fromExternalCapture: true, captureToken: token).ConfigureAwait(false);
         }
         finally
         {

@@ -471,33 +471,15 @@ public sealed partial class QuickCaptureSurfaceContent
         try
         {
             DroppedFilePath[] attachments = _pendingInlineAttachments.ToArray();
-            if (attachments.Length > 0)
-            {
-                QuickCaptureItemViewModel? createdWithFiles =
-                    await ViewModel.AddItemWithAttachmentsAsync(attachments);
-                if (createdWithFiles is not null && !string.IsNullOrWhiteSpace(body))
-                {
-                    QuickCaptureWriteResult res = await ViewModel.EditItemDetailsWithResultAsync(
-                        createdWithFiles,
-                        createdWithFiles.Title,
-                        body,
-                        QuickCaptureAppearancePreset.Default,
-                        ViewModel.EditorContentFormat);
-                    ReportBodyTruncation(res);
-                }
-            }
-            else
-            {
-                QuickCaptureWriteResult res = await ViewModel.AddDetailedItemWithResultAsync(
-                    null,
-                    body,
-                    QuickCaptureAppearancePreset.Default,
-                    ViewModel.EditorContentFormat);
-                ReportBodyTruncation(res);
-            }
-
-            InlineComposerTextBox.Text = string.Empty;
-            _pendingInlineAttachments.Clear();
+            var result = await ViewModel.SaveComposerAsync(body, attachments,
+                QuickCaptureAppearancePreset.Default, ViewModel.EditorContentFormat);
+            if (!result.Saved || result.Item is null) throw new IOException("Quick Capture write failed.");
+            ReportBodyTruncation(result);
+            if (_isDisposed) return;
+            if (InlineComposerTextBox.Text?.Trim() == body) InlineComposerTextBox.Text = string.Empty;
+            foreach (var saved in attachments) _pendingInlineAttachments.Remove(saved);
+            if (ViewModel.Items.FirstOrDefault(i => i.Id == result.Item.Id) is { } row)
+                ItemsList.ScrollIntoView(row);
             RefreshInlineComposerAttachments();
             RaiseFeedback(
                 T("QuickCapture.Saved"),

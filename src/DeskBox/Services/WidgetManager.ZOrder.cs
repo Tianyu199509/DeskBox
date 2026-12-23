@@ -60,6 +60,13 @@ public sealed partial class WidgetManager
     // no-op transaction set when nothing is wrong.
     private DispatcherQueueTimer? _desktopPinnedBeddingWatchdog;
     private bool _desktopPinnedBeddingWatchdogArmed;
+    private readonly DesktopRepairHistory _repairHistory = new();
+    private static DesktopRepairHistory.Identity WitnessIdentity(IntPtr window)
+    {
+        _ = Win32Helper.GetWindowThreadProcessId(window, out uint process);
+        return new(window, process);
+    }
+
     private BeddingLeakConfirmationPolicy.LeakTracking _beddingLeakTracking =
         BeddingLeakConfirmationPolicy.LeakTracking.Empty;
     private static readonly TimeSpan DesktopPinnedBeddingWatchdogInterval =
@@ -884,19 +891,15 @@ public sealed partial class WidgetManager
             }
         }
 
-        if (witness == IntPtr.Zero)
-        {
-            ResetBeddingLeakTracking();
-            return;
-        }
+        if (_repairHistory.ChangeHost(WidgetLayerService.FindDesktopIconView()) || witness == IntPtr.Zero)
+            _beddingLeakTracking = BeddingLeakConfirmationPolicy.LeakTracking.Empty;
+        if (witness == IntPtr.Zero) return;
 
         if (requireConfirmation)
         {
-            if (BeddingLeakConfirmationPolicy.IsRepairThrottled(
-                    _beddingLeakTracking,
-                    witness,
-                    Environment.TickCount64))
+            if (_repairHistory.ShouldDelay(WitnessIdentity(witness), Environment.TickCount64))
             {
+                _beddingLeakTracking = BeddingLeakConfirmationPolicy.LeakTracking.Empty;
                 return;
             }
 
@@ -920,10 +923,8 @@ public sealed partial class WidgetManager
 
     private void RebedDesktopPinnedWidgetGroup(string reason, IntPtr witness)
     {
-        _beddingLeakTracking = BeddingLeakConfirmationPolicy.RecordRepairAttempt(
-            _beddingLeakTracking,
-            witness,
-            Environment.TickCount64);
+        _beddingLeakTracking = BeddingLeakConfirmationPolicy.LeakTracking.Empty;
+        var identity = WitnessIdentity(witness);
 
         IntPtr expandedLeaseOwner = HasActiveExpandedWidgetLayerLease()
             ? _expandedWidgetLayerLease.WindowHandle
@@ -955,24 +956,20 @@ public sealed partial class WidgetManager
         bool applied = WidgetLayerService.RestoreGroupPreservingForeground(
             handles,
             reason);
-        bool witnessStillBelow = witness != IntPtr.Zero &&
-            handles.Any(handle => WidgetLayerService.FindForeignWindowBelow(handle) == witness);
-        if (witnessStillBelow)
-        {
-            _beddingLeakTracking = BeddingLeakConfirmationPolicy.RecordUnrebeddableWitness(
-                _beddingLeakTracking,
-                witness,
-                Environment.TickCount64);
-        }
+        var remaining = handles.Select(WidgetLayerService.FindForeignWindowBelow)
+            .Where(hwnd => hwnd != IntPtr.Zero).ToHashSet();
+        bool witnessStillBelow = remaining.Contains(witness);
+        _repairHistory.Record(identity, Environment.TickCount64, witnessStillBelow, remaining.Count > 0);
 
         App.Log(
             $"[ZOrder] DesktopPinned group re-bedded reason={reason} " +
             $"witness=0x{witness.ToInt64():X} count={handles.Count} applied={applied} " +
-            $"unrebeddable={witnessStillBelow}");
+            $"unrebeddable={witnessStillBelow} remaining={remaining.Count}");
     }
 
     private void ResetBeddingLeakTracking()
     {
+        _repairHistory.Reset();
         _beddingLeakTracking = BeddingLeakConfirmationPolicy.LeakTracking.Empty;
     }
 

@@ -12,7 +12,8 @@ public sealed record AutomaticBackupOptions(
     bool IsEnabled,
     int IntervalMinutes,
     int RetentionCount,
-    string? CustomDirectory)
+    string? CustomDirectory,
+    bool IncludeClipboard = false)
 {
     public static AutomaticBackupOptions Default { get; } = new(
         DataBackupSettingsPolicy.DefaultEnabled,
@@ -54,7 +55,8 @@ public static class DataBackupSettingsPolicy
         settings.AutomaticBackupEnabled,
         NormalizeIntervalMinutes(settings.AutomaticBackupIntervalMinutes),
         NormalizeRetentionCount(settings.AutomaticBackupRetentionCount),
-        NormalizeCustomDirectory(settings.AutomaticBackupDirectory));
+        NormalizeCustomDirectory(settings.AutomaticBackupDirectory),
+        settings.Clipboard.ClipboardIncludeInAutomaticBackup);
 
     /// <summary>
     /// Reads the automatic-backup fields from a raw settings file before the
@@ -112,7 +114,9 @@ public static class DataBackupSettingsPolicy
                     root.TryGetProperty("automaticBackupDirectory", out JsonElement directory) &&
                     directory.ValueKind == JsonValueKind.String
                         ? directory.GetString()
-                        : null));
+                        : null),
+                root.TryGetProperty("clipboardIncludeInAutomaticBackup", out JsonElement history) &&
+                    history.ValueKind == JsonValueKind.True);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {

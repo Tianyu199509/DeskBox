@@ -6,6 +6,19 @@ namespace DeskBox.Platform;
 /// </summary>
 internal static class ClipboardStorageFileOps
 {
+    // The backup is already validated. Copy to a private sibling before the
+    // swap so interruption cannot turn a partial copy into a restore source.
+    internal static void PreserveHistoryWhenOmitted(string liveData, string stagedData)
+    {
+        string source = Path.Combine(liveData, "clipboard");
+        string destination = Path.Combine(stagedData, "clipboard");
+        if (Directory.Exists(destination) || !Directory.Exists(source)) return;
+
+        string stage = Path.Combine(Path.GetDirectoryName(stagedData)!, "history-" + Guid.NewGuid().ToString("N"));
+        StoreProfileUpgrade.CopyTree(source, stage, keepBoth: false);
+        Directory.Move(stage, destination);
+    }
+
     public static ReadOnlySpan<byte> DpapiMediaMagic => "DBXDPAPI1\0"u8;
 
     public static bool IsDpapiProtectedMediaFile(string? path)

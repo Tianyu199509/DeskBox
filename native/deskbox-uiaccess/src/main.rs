@@ -60,12 +60,12 @@ mod windows_app {
                     AllowSetForegroundWindow, CallNextHookEx, CreateWindowExW, DefWindowProcW,
                     DestroyWindow, DispatchMessageW, GetClassNameW, GetForegroundWindow,
                     GetMessageW, GetWindowThreadProcessId, HHOOK, HWND_MESSAGE, IsWindow,
-                    IsWindowVisible, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, MSLLHOOKSTRUCT,
-                    PM_NOREMOVE, PeekMessageW, PostMessageW, PostThreadMessageW, RegisterClassW,
-                    SetForegroundWindow, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
-                    WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_HOTKEY,
-                    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
-                    WNDCLASSW,
+                    IsWindowVisible, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, LLKHF_INJECTED, MSG,
+                    MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostMessageW, PostThreadMessageW,
+                    RegisterClassW, SetForegroundWindow, SetWindowsHookExW, TranslateMessage,
+                    UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOW_EX_STYLE,
+                    WINDOW_STYLE, WM_APP, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_QUIT,
+                    WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW,
                 },
             },
         },
@@ -1560,8 +1560,12 @@ mod windows_app {
                     continue;
                 }
 
-                let disposition =
-                    state.reserved_slots[idx].process(vk_code, is_key_down, event_time);
+                let disposition = state.reserved_slots[idx].process_hook(
+                    vk_code,
+                    is_key_down,
+                    event_time,
+                    kb.flags.contains(LLKHF_ALTDOWN),
+                );
                 let needs_mask = matches!(
                     disposition,
                     ReservedHotkeyDisposition::TriggerAndSuppress

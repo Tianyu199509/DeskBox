@@ -569,7 +569,7 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
         }
 
         DateTime now = DateTime.Now;
-        TimeSpan untilNextMidnight = now.Date.AddDays(1).AddSeconds(1) - now;
+        TimeSpan untilNextMidnight = now.Date.AddHours(now.Hour + 1).AddSeconds(1) - now;
         if (untilNextMidnight < TimeSpan.FromSeconds(1))
         {
             untilNextMidnight = TimeSpan.FromSeconds(1);
@@ -1162,6 +1162,7 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
         {
             flyout.Items.Add(CreateRecurrenceItem(item, recurrenceMode));
         }
+        AddDailyBoundaryMenu(flyout, item);
 
         flyout.ShowAt(button, new FlyoutShowOptions { Placement = FlyoutPlacementMode.Bottom });
     }

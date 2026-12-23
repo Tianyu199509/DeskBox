@@ -295,11 +295,14 @@ internal sealed partial class ElementBackdropTargetBridge : SystemBackdrop, IDis
         ICompositionSupportsSystemBackdrop target,
         XamlRoot xamlRoot)
     {
-        base.OnDefaultSystemBackdropConfigurationChanged(target, xamlRoot);
-        if (_isDisposed)
+        if (!BackdropCallback.IsCurrent(_isDisposed, _rawTarget, target, _xamlRoot, xamlRoot)) return;
+        try { base.OnDefaultSystemBackdropConfigurationChanged(target, xamlRoot); }
+        catch (Exception ex) when (BackdropCallback.IsDisconnected(ex))
         {
+            if (!_isDisposed && ReferenceEquals(target, _rawTarget)) _requestBrushRefresh?.Invoke();
             return;
         }
+        if (!BackdropCallback.IsCurrent(_isDisposed, _rawTarget, target, _xamlRoot, xamlRoot)) return;
 
         if (xamlRoot is { RasterizationScale: > 0 } validRoot)
         {
@@ -476,7 +479,7 @@ internal sealed partial class ElementBackdropTargetBridge : SystemBackdrop, IDis
 
     private void XamlRoot_Changed(XamlRoot sender, XamlRootChangedEventArgs args)
     {
-        if (_isDisposed || sender.RasterizationScale <= 0)
+        if (_isDisposed || !ReferenceEquals(_xamlRoot, sender) || sender.RasterizationScale <= 0)
         {
             return;
         }
@@ -606,7 +609,10 @@ internal sealed partial class WidgetMaterialSystemBackdrop : SystemBackdrop, IDi
         ICompositionSupportsSystemBackdrop target,
         XamlRoot xamlRoot)
     {
-        base.OnDefaultSystemBackdropConfigurationChanged(target, xamlRoot);
+        if (!BackdropCallback.IsCurrent(_isDisposed, _rawTarget, target, _xamlRoot, xamlRoot)) return;
+        try { base.OnDefaultSystemBackdropConfigurationChanged(target, xamlRoot); }
+        catch (Exception ex) when (BackdropCallback.IsDisconnected(ex)) { return; }
+        if (!BackdropCallback.IsCurrent(_isDisposed, _rawTarget, target, _xamlRoot, xamlRoot)) return;
         if (xamlRoot is { RasterizationScale: > 0 } validRoot)
         {
             _rasterizationScale = validRoot.RasterizationScale;
@@ -699,7 +705,7 @@ internal sealed partial class WidgetMaterialSystemBackdrop : SystemBackdrop, IDi
 
     private void XamlRoot_Changed(XamlRoot sender, XamlRootChangedEventArgs args)
     {
-        if (_isDisposed || sender.RasterizationScale <= 0)
+        if (_isDisposed || !ReferenceEquals(_xamlRoot, sender) || sender.RasterizationScale <= 0)
         {
             return;
         }

@@ -93,6 +93,19 @@ internal sealed class WinSpaceHotkeyStateMachine
         _mode = mode;
     }
 
+    // Use the event's own Alt context. GetAsyncKeyState inside WH_KEYBOARD_LL
+    // refers to the preceding event and can swallow ordinary typing.
+    internal ReservedHotkeyEventDisposition ProcessHook(uint virtualKey, bool isKeyDown, bool altDown)
+    {
+        if (_mode == ReservedHotkeyMode.AltSpace && virtualKey == VirtualKeySpace &&
+            isKeyDown && !altDown)
+        {
+            _pressedModifiers &= ~AltModifiers;
+            _suppressSpaceUp = false;
+        }
+        return Process(virtualKey, isKeyDown);
+    }
+
     public ReservedHotkeyEventDisposition Process(uint virtualKey, bool isKeyDown)
     {
         if (TryGetModifier(virtualKey, out PressedModifiers modifier))

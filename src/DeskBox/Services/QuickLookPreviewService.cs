@@ -238,6 +238,26 @@ public sealed class QuickLookPreviewService
         return true;
     }
 
+    // A successful pipe write is not a session lease: Esc or a click
+    // outside QuickLook may already have dismissed the last preview.
+    internal static bool HasVisibleWindow()
+    {
+        int pid = Volatile.Read(ref s_cachedRunningPid);
+        if (pid <= 0) return false;
+        bool visible = false;
+        Win32Helper.EnumWindows((hwnd, _) =>
+        {
+            Win32Helper.GetWindowThreadProcessId(hwnd, out uint owner);
+            if (owner != pid || !Win32Helper.IsWindowVisible(hwnd) ||
+                MonitorAndBackdropInterop.IsIconic(hwnd) != 0 || Win32Helper.IsWindowCloaked(hwnd) ||
+                !Win32Helper.GetWindowRect(hwnd, out var bounds) ||
+                bounds.Right - bounds.Left <= 1 || bounds.Bottom - bounds.Top <= 1) return true;
+            visible = true;
+            return false;
+        }, IntPtr.Zero);
+        return visible;
+    }
+
     private static bool IsQuickLookRunning()
     {
         int cachedPid = Volatile.Read(ref s_cachedRunningPid);

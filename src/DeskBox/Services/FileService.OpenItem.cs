@@ -42,6 +42,11 @@ public sealed partial class FileService
         ArgumentNullException.ThrowIfNull(item);
 
         string itemPath = item.Path;
+        // One outstanding request per physical path across search, the
+        // widget and stack popovers. Cancellation of a view does not release
+        // a worker already inside the Shell.
+        using var admission = FileOpenAdmission.TryAcquire(itemPath);
+        if (admission is null) return OpenItemResult.Busy;
         string targetPath = item.TargetPath;
         bool isShortcut = item.IsShortcut;
         string kind = FileOpenTrace.GetPathKind(itemPath, isShortcut);
@@ -60,6 +65,10 @@ public sealed partial class FileService
                 trace,
                 out _),
             cancellationToken).ConfigureAwait(false);
+        if (runStopwatch.ElapsedMilliseconds >= 2000)
+            App.Log($"[OpenItem] id={admission.Id} kind={kind} started={operation.Started} " +
+                $"queuedMs={(long)operation.QueueWait.TotalMilliseconds} elapsedMs={runStopwatch.ElapsedMilliseconds} " +
+                $"result={(operation.Started ? operation.Value : OpenItemResult.Busy)}");
         trace?.Mark(
             "admission",
             $"started={operation.Started} queueWaitMs={operation.QueueWait.TotalMilliseconds:F1} " +
@@ -305,9 +314,12 @@ public sealed partial class FileService
                     var outcome = DispatchLocal(OpenDefault, OpenAlternate,
                         preferAlternate: shellLink && HasBrokenShortcutWorkingDirectory(shortcutMetadata));
 
-                    result = outcome.Handled()
-                        ? OpenItemResult.OpenedOrHandled
-                        : OpenItemResult.Failed;
+                    result = outcome switch
+                    {
+                        ShellLaunchOutcome.Unconfirmed => OpenItemResult.Unconfirmed,
+                        _ when outcome.Handled() => OpenItemResult.OpenedOrHandled,
+                        _ => OpenItemResult.Failed
+                    };
                 }
 
                 trace?.Mark("local-default-verb", $"result={result}");

@@ -1767,11 +1767,27 @@ public sealed class ClipboardWidgetTests
         FeatureWidgetSettings.SetEnabled(settingsService.Settings, WidgetKind.Clipboard, false);
         settingsService.Settings.Clipboard.ClipboardHotkeyEnabled = false;
         Assert.True(settingsService.Settings.Clipboard.ClipboardRecordingEnabled); // set by hand: the widget cannot switch it off
-        Assert.False(ClipboardRuntimePolicy.IsMonitoringActive(settingsService.Settings));
-        Assert.False(ClipboardRuntimePolicy.IsRuntimeNeeded(settingsService.Settings));
+        Assert.True(ClipboardRuntimePolicy.IsMonitoringActive(settingsService.Settings));
+        Assert.True(ClipboardRuntimePolicy.IsRuntimeNeeded(settingsService.Settings));
         Assert.False(ClipboardRuntimePolicy.IsQuickPasteHotkeyActive(settingsService.Settings));
         Assert.False(hotkeyService.IsRegistered);
         Assert.False(((IHookRegistrationMaintenanceTarget)hotkeyService).RegistrationMaintenanceWanted);
+    }
+
+    [Fact]
+    public void DormantLegacyRecordingDoesNotBecomeStandaloneWithoutConsent()
+    {
+        var settings = new AppSettings();
+        FeatureWidgetSettings.SetEnabled(settings, WidgetKind.Clipboard, false);
+        settings.ClipboardHotkeyEnabled = false;
+        settings.ClipboardRecordingEnabled = settings.ClipboardRecordingPinnedByUser = true;
+        Assert.False(ClipboardRuntimePolicy.IsMonitoringActive(settings));
+        Assert.True(ClipboardRecordingPolicy.RepairClipboardWidgetRequiresRecording(settings));
+        Assert.False(settings.ClipboardRecordingEnabled);
+        ClipboardRecordingPolicy.SetRecordingByUser(settings.Clipboard, true);
+        Assert.True(ClipboardRuntimePolicy.IsMonitoringActive(settings));
+        ClipboardRecordingPolicy.SetRecordingByUser(settings.Clipboard, false);
+        Assert.False(ClipboardRuntimePolicy.IsRuntimeNeeded(settings));
     }
 
     [Fact]

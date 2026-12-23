@@ -121,7 +121,9 @@ public sealed partial class ThemedMenuAcrylicBackdrop : SystemBackdrop
         ICompositionSupportsSystemBackdrop target,
         XamlRoot xamlRoot)
     {
-        base.OnDefaultSystemBackdropConfigurationChanged(target, xamlRoot);
+        if (!_sessions.ContainsKey(target)) return;
+        try { base.OnDefaultSystemBackdropConfigurationChanged(target, xamlRoot); }
+        catch (Exception ex) when (DeskBox.Services.BackdropCallback.IsDisconnected(ex)) { return; }
 
         if (_sessions.TryGetValue(target, out TargetSession? session))
         {

@@ -231,7 +231,7 @@ public sealed partial class WidgetViewModel : ObservableObject, IDisposable
     public Visibility ListItemDetailVisibility =>
         (DisplayMode == ExplorerView.Tiles ||
          (DisplayMode == ExplorerView.Details && !ShowDetailSize) ||
-         (DisplayMode == ExplorerView.List && ShowListItemDetails && !Config.Metadata.ContainsKey("ExplorerView")))
+         (DisplayMode == ExplorerView.List && ShowListItemDetails))
             ? Visibility.Visible : Visibility.Collapsed;
 
     public bool ShowFileItemPathTooltips

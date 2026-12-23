@@ -166,7 +166,7 @@ internal static class TodoCapabilityMutations
                     item.SnoozeLastNotifiedAt = null;
                     item.GeneratedNextItemId = null;
 
-                    if (TodoRecurrenceService.TryCreateNextOccurrence(item, nowUtc, out TodoItem? nextItem) &&
+                    if (TodoRecurrenceService.TryCreateNextOccurrence(item, nowUtc, out TodoItem? nextItem, data.Items) &&
                         nextItem is not null)
                     {
                         item.GeneratedNextItemId = nextItem.Id;
@@ -225,7 +225,7 @@ internal static class TodoCapabilityMutations
                 TodoItem? deferred = FindDeferredGeneratedOccurrenceInStore(
                     data.Items,
                     item,
-                    DateTimeOffset.Now.Date);
+                    DateTimeOffset.Now);
                 TombstoneOfflineItem(item, nowUtc);
                 if (deferred is not null)
                 {
@@ -268,7 +268,7 @@ internal static class TodoCapabilityMutations
                 item.UpdatedAt = nowUtc;
                 item.DeviceId = DeviceIdentity.Id;
 
-                if (FindDeferredGeneratedOccurrenceInStore(data.Items, item, DateTimeOffset.Now.Date) is { } deferred)
+                if (FindDeferredGeneratedOccurrenceInStore(data.Items, item, DateTimeOffset.Now) is { } deferred)
                 {
                     deferred.IsImportant = isImportant;
                     deferred.ColorMarker = colorMarker;
@@ -325,7 +325,7 @@ internal static class TodoCapabilityMutations
 
             int clearedCount = 0;
             DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
-            DateTime localToday = DateTimeOffset.Now.Date;
+            DateTimeOffset localToday = DateTimeOffset.Now;
 
             foreach ((string widgetId, _) in candidates)
             {
@@ -469,7 +469,7 @@ internal static class TodoCapabilityMutations
                     (bool isImportant, string? colorMarker) = MapPriorityEnum(parsedPriority.Value);
                     item.IsImportant = isImportant;
                     item.ColorMarker = colorMarker;
-                    if (FindDeferredGeneratedOccurrenceInStore(data.Items, item, DateTimeOffset.Now.Date) is { } deferred)
+                    if (FindDeferredGeneratedOccurrenceInStore(data.Items, item, DateTimeOffset.Now) is { } deferred)
                     {
                         deferred.IsImportant = isImportant;
                         deferred.ColorMarker = colorMarker;
@@ -554,7 +554,7 @@ internal static class TodoCapabilityMutations
                     }
 
                     DateOnly itemLocalDate = DateOnly.FromDateTime(item.DueDate.Value.ToLocalTime().DateTime);
-                    if (itemLocalDate >= localToday)
+                    if (itemLocalDate >= DateOnly.FromDateTime(TodoRecurrenceService.ScheduleDate(item, nowUtc)))
                     {
                         continue;
                     }
@@ -739,7 +739,7 @@ internal static class TodoCapabilityMutations
     private static TodoItem? FindDeferredGeneratedOccurrenceInStore(
         IList<TodoItem> items,
         TodoItem item,
-        DateTime localToday)
+        DateTimeOffset localToday)
     {
         if (!item.IsCompleted || string.IsNullOrWhiteSpace(item.GeneratedNextItemId))
         {

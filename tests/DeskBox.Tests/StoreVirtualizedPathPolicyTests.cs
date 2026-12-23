@@ -234,7 +234,19 @@ public sealed class StoreVirtualizedPathPolicyTests : IDisposable
         string windowsFile = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.Windows),
             "notepad.exe");
-        string benignLink = Path.Combine(_sandbox, "benign-link.exe");
+        // The normal test temp directory is under LocalAppData on Windows.
+        // Store correctly treats it as copy-only. This non-existent path
+        // models an ordinary document outside the virtualized namespace.
+        string benignLink = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            "DeskBox-Test-" + Guid.NewGuid().ToString("N"), "benign-link.exe");
+        string virtualized = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "DeskBox-Test-" + Guid.NewGuid().ToString("N"), "cached.exe");
+        Assert.True(StoreVirtualizedPathPolicy.IsCopyOnlyVirtualizedSource(
+            [virtualized], isPackagedOverride: true));
+        Assert.False(StoreVirtualizedPathPolicy.IsCopyOnlyVirtualizedSource(
+            [benignLink], isPackagedOverride: true));
 
         var resultWithProtectedPhysical = new FileItemDragPackageResult(
             SourcePaths: [benignLink],

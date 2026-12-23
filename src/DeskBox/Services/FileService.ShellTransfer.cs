@@ -85,6 +85,8 @@ public sealed partial class FileService
     private static readonly TimeSpan HeadlessShellTransferInactivityTimeout =
         TimeSpan.FromSeconds(60);
 
+    private static long s_transferSequence;
+
     private async Task<IReadOnlyList<FileTransferResult>>
         ExecuteModernShellTransferPlanAsync(
             IReadOnlyList<TransferOperation> operations,
@@ -103,6 +105,7 @@ public sealed partial class FileService
             return [];
         }
 
+        long transferId = Interlocked.Increment(ref s_transferSequence);
         bool leaseTransferredToSta = false;
         try
         {
@@ -128,7 +131,7 @@ public sealed partial class FileService
 
             var stopwatch = Stopwatch.StartNew();
             App.Log(
-                $"[FileTransfer] Windows shell transfer start " +
+                $"[FileTransfer] Windows shell transfer start id={transferId} " +
                 $"count={operations.Count} move={move} " +
                 $"owner=0x{ownerWindowHandle.ToInt64():X}");
 
@@ -158,7 +161,7 @@ public sealed partial class FileService
 #endif
                 leaseTransferredToSta = true;
                 outcome = await RunShellTransferOnStaThreadAsync(
-                    operations,
+                    transferId, operations,
                     move,
                     ownerWindowHandle,
                     cancellationToken, keepBoth, itemCompleted, showElevationPrompt,
@@ -215,7 +218,7 @@ public sealed partial class FileService
             NotifyCompletedMoveShellViews(operations, completedResults, move);
 
             App.Log(
-                $"[FileTransfer] Windows shell transfer returned " +
+                $"[FileTransfer] Windows shell transfer returned id={transferId} " +
                 $"count={operations.Count} completed={completedResults.Count} " +
                 $"skipped={outcome.SkippedSourcePaths.Count} unaccounted={outcome.UnaccountedOperationCount} " +
                 $"move={move} aborted={outcome.Aborted} " +
@@ -261,6 +264,11 @@ public sealed partial class FileService
                 completedResults.Count);
 #endif
             return new FileTransferBatchResult(completedResults, outcome.SkippedSourcePaths);
+        }
+        catch (Exception error)
+        {
+            App.Log($"[FileTransfer] id={transferId} stage=interrupted type={error.GetType().Name} hr=0x{error.HResult:X8}");
+            throw;
         }
         finally
         {
@@ -471,7 +479,7 @@ public sealed partial class FileService
     }
 
     private static async Task<ShellTransferOutcome> RunShellTransferOnStaThreadAsync(
-        IReadOnlyList<TransferOperation> operations,
+        long transferId, IReadOnlyList<TransferOperation> operations,
         bool move,
         IntPtr ownerWindowHandle,
         CancellationToken cancellationToken,
@@ -491,7 +499,7 @@ public sealed partial class FileService
                 watchdog,
                 activeSessionLease,
                 () => ExecuteShellTransferOnCurrentThread(
-                    operations,
+                    transferId, operations,
                     move,
                     ownerWindowHandle,
                     cancellationToken,
@@ -628,7 +636,7 @@ public sealed partial class FileService
     }
 
     private static ShellTransferOutcome ExecuteShellTransferOnCurrentThread(
-        IReadOnlyList<TransferOperation> operations,
+        long transferId, IReadOnlyList<TransferOperation> operations,
         bool move,
         IntPtr ownerWindowHandle,
         CancellationToken cancellationToken,
@@ -680,7 +688,11 @@ public sealed partial class FileService
                 fileOperation.SetOperationFlags(
                     ResolveShellTransferFlags(keepBoth, showElevationPrompt)),
                 cancellationToken);
-            ownerWindowHandle = SanitizeShellOwnerWindow(ownerWindowHandle);
+            // Win10 CopyEngine can join the worker STA to a widget which
+            // returns to the desktop owner band mid-operation.
+            ownerWindowHandle = WindowsCompatibilityService.IsWindows11OrLater
+                ? SanitizeShellOwnerWindow(ownerWindowHandle) : IntPtr.Zero;
+            App.Log($"[FileTransfer] id={transferId} stage=sta owner=0x{ownerWindowHandle:X}");
             if (ownerWindowHandle != IntPtr.Zero)
             {
                 ThrowForShellHResult(
@@ -718,7 +730,9 @@ public sealed partial class FileService
 
             watchdog.Pulse();
             sink.CapturePreExistingDestinationState();
+            App.Log($"[FileTransfer] id={transferId} stage=perform");
             int performResult = fileOperation.PerformOperations();
+            App.Log($"[FileTransfer] id={transferId} stage=returned hr=0x{performResult:X8}");
             int abortedResult = fileOperation.GetAnyOperationsAborted(
                 out bool aborted);
             if (abortedResult < 0 && performResult >= 0)

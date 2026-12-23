@@ -1466,6 +1466,13 @@ public sealed partial class WidgetManager
                 await persistentWindow.WaitForFirstPresentedFrameAsync(
                     frameTimeout.Token,
                     ResolveGroupSwitchFirstFrameCount(group, hadMaterializedView, request));
+                while (group.IsVisible && persistentWindow.Visible &&
+                       !persistentWindow.IsSettledCollapsedCapsule &&
+                       !persistentWindow.HasIncomingFrame(transition.IncomingContent))
+                {
+                    frameTimeout.Token.ThrowIfCancellationRequested();
+                    await Task.Delay(16, frameTimeout.Token);
+                }
                 timeline.MarkFirstFrame(System.Diagnostics.Stopwatch.GetTimestamp());
             }
             catch (OperationCanceledException)
@@ -1545,6 +1552,13 @@ public sealed partial class WidgetManager
         }
 
         _contentWindowRegistration.Rebind(targetConfig.Id, persistentWindow);
+        if (persistentWindow.Visible && !persistentWindow.IsSettledCollapsedCapsule &&
+            persistentWindow.CurrentContent is FileWidgetContentAdapter activeFile)
+        {
+            // Recompute viewport coverage after the transition clip is gone;
+            // prewarming only saw the old tab's bounds.
+            activeFile.RefreshAfterGroupSwitch();
+        }
         RestoreWidgetGroupTransientState(targetConfig.Id);
         SaveWidgetGroupActiveMemberDeferred();
 

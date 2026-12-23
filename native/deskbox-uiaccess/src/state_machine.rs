@@ -530,6 +530,24 @@ impl ReservedSlotEngine {
         }
     }
 
+    pub fn process_hook(
+        &mut self,
+        vk: u32,
+        is_key_down: bool,
+        event_time: u32,
+        alt_down: bool,
+    ) -> ReservedHotkeyDisposition {
+        if self.mode == ReservedHotkeyWireMode::AltSpace
+            && vk == VK_SPACE
+            && is_key_down
+            && !alt_down
+        {
+            self.alt_space.pressed_modifiers &= !ALT_MODS;
+            self.alt_space.suppress_space_up = false;
+        }
+        self.process(vk, is_key_down, event_time)
+    }
+
     pub fn process(&mut self, vk: u32, is_key_down: bool, event_time: u32) -> ReservedHotkeyDisposition {
         match self.mode {
             ReservedHotkeyWireMode::None => ReservedHotkeyDisposition::PassThrough,
@@ -548,6 +566,22 @@ impl ReservedSlotEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lost_alt_up_does_not_swallow_plain_space() {
+        let mut engine = ReservedSlotEngine::new();
+        engine.configure(ReservedHotkeyWireMode::AltSpace);
+        engine.process_hook(0xa4, true, 10, false);
+        assert_eq!(
+            engine.process_hook(VK_SPACE, true, 20, true),
+            ReservedHotkeyDisposition::TriggerAndSuppress
+        );
+        engine.process_hook(VK_SPACE, false, 30, true);
+        assert_eq!(
+            engine.process_hook(VK_SPACE, true, 40, false),
+            ReservedHotkeyDisposition::PassThrough
+        );
+    }
 
     #[test]
     fn win_space_triggers_and_suppresses_space_chord_only() {

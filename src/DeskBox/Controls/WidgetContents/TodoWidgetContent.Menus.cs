@@ -259,6 +259,7 @@ public sealed partial class TodoWidgetContent
             {
                 menu.Items.Add(CreateRecurrenceItem(item, recurrenceMode));
             }
+            AddDailyBoundaryMenu(menu, item);
         });
         flyout.Items.Add(CreateTodoContextSubmenu(
             "Todo.Menu.Recurrence", "\uE823", recurrenceMenu, flyout));
@@ -674,6 +675,29 @@ public sealed partial class TodoWidgetContent
             }
         };
         return dueItem;
+    }
+
+    private void AddDailyBoundaryMenu(MenuFlyout menu, TodoItemViewModel item)
+    {
+        if (ViewModel is not { } model || item.IsCompleted ||
+            item.Recurrence is not { Mode: TodoRecurrenceMode.Daily } rule) return;
+        var start = new MenuFlyoutSubItem { Text = model.Localization.T("Todo.Schedule.DayStart") };
+        for (int hour = 0; hour < 24; hour++)
+        {
+            int selected = hour;
+            var option = new MenuFlyoutItem
+            {
+                Text = $"{hour:00}:00",
+                Icon = rule.DayStartHour == hour ? new FontIcon { Glyph = "\uE73E" } : null
+            };
+            option.Click += async (_, _) =>
+            {
+                if (ReferenceEquals(ViewModel, model))
+                    await model.SetDailyBoundaryAsync(item.Id, selected);
+            };
+            start.Items.Add(option);
+        }
+        menu.Items.Add(start);
     }
 
     private MenuFlyoutItem CreateRecurrenceItem(TodoItemViewModel item, string recurrenceMode)

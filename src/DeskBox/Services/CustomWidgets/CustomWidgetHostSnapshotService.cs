@@ -352,8 +352,7 @@ public static class CustomWidgetHostSnapshotService
         }
 
         DateTimeOffset nowLocal = DateTimeOffset.Now;
-        DateOnly today = DateOnly.FromDateTime(nowLocal.DateTime);
-        allItems.RemoveAll(entry => TodoRecurrenceService.IsDeferredOccurrence(entry.Item, nowLocal.Date));
+        allItems.RemoveAll(entry => TodoRecurrenceService.IsDeferredOccurrence(entry.Item, nowLocal));
         if (allItems.Count == 0)
         {
             return CustomWidgetTodoSnapshot.Empty;
@@ -369,11 +368,12 @@ public static class CustomWidgetHostSnapshotService
 
         foreach ((TodoItem item, _, _) in allItems)
         {
+            DateOnly today = DateOnly.FromDateTime(TodoRecurrenceService.ScheduleDate(item, nowLocal));
             bool isDueToday = item.DueDate.HasValue &&
                               DateOnly.FromDateTime(item.DueDate.Value.ToLocalTime().DateTime) == today;
             bool isCompletedToday = item.IsCompleted &&
                                     item.CompletedAt.HasValue &&
-                                    DateOnly.FromDateTime(item.CompletedAt.Value.ToLocalTime().DateTime) == today;
+                                    DateOnly.FromDateTime(TodoRecurrenceService.ScheduleDate(item, item.CompletedAt.Value)) == today;
 
             if (item.IsCompleted)
             {
@@ -396,7 +396,7 @@ public static class CustomWidgetHostSnapshotService
                     todayPendingCount++;
                 }
 
-                if (IsItemOverdue(item, nowLocal, today))
+                if (TodoExportService.IsItemOverdue(item, nowLocal))
                 {
                     overdueCount++;
                 }
@@ -409,7 +409,7 @@ public static class CustomWidgetHostSnapshotService
 
         List<(TodoItem Item, string WidgetId, string ListName)> ordered = allItems
             .OrderBy(static x => x.Item.IsCompleted ? 1 : 0)
-            .ThenBy(x => !x.Item.IsCompleted && IsItemOverdue(x.Item, nowLocal, today) ? 0 : 1)
+            .ThenBy(x => !x.Item.IsCompleted && TodoExportService.IsItemOverdue(x.Item, nowLocal) ? 0 : 1)
             .ThenBy(static x => !x.Item.IsCompleted && x.Item.IsImportant ? 0 : 1)
             .ThenBy(static x => x.Item.DueDate ?? DateTimeOffset.MaxValue)
             .ThenBy(static x => x.Item.SortOrder)
@@ -423,7 +423,7 @@ public static class CustomWidgetHostSnapshotService
         var records = new List<CustomWidgetRecord>(Math.Min(boundedMax, ordered.Count));
         foreach ((TodoItem item, string widgetId, string listName) in ordered.Take(boundedMax))
         {
-            bool overdue = !item.IsCompleted && IsItemOverdue(item, nowLocal, today);
+            bool overdue = !item.IsCompleted && TodoExportService.IsItemOverdue(item, nowLocal);
             int totalSteps = item.Steps?.Count ?? 0;
             int doneSteps = totalSteps > 0 ? item.Steps!.Count(static s => s.IsCompleted) : 0;
             string stepsSummary = totalSteps > 0
@@ -572,22 +572,6 @@ public static class CustomWidgetHostSnapshotService
         }
 
         return ids;
-    }
-
-    private static bool IsItemOverdue(TodoItem item, DateTimeOffset nowLocal, DateOnly today)
-    {
-        if (item.IsCompleted || !item.DueDate.HasValue)
-        {
-            return false;
-        }
-
-        DateTimeOffset dueLocal = item.DueDate.Value.ToLocalTime();
-        if (item.HasDueTime)
-        {
-            return dueLocal < nowLocal;
-        }
-
-        return DateOnly.FromDateTime(dueLocal.DateTime) < today;
     }
 
     private static string FormatDueText(TodoItem item)

@@ -96,7 +96,7 @@ public sealed class TodoRecurrenceServiceTests
     }
 
     [Fact]
-    public void TryGetNextDueDate_OverdueAllDayAndTimedDailyItemsAdvanceToTomorrow()
+    public void TryGetNextDueDate_LateCompletionPreservesTodayForAllDayAndTimedDailyItems()
     {
         var allDayYesterday = new DateTimeOffset(new DateTime(2026, 11, 8, 0, 0, 0, DateTimeKind.Local));
         var completedTodayMorning = new DateTimeOffset(new DateTime(2026, 11, 9, 10, 0, 0, DateTimeKind.Local));
@@ -104,14 +104,76 @@ public sealed class TodoRecurrenceServiceTests
         allDayItem.HasDueTime = false;
 
         Assert.True(TodoRecurrenceService.TryGetNextDueDate(allDayItem, completedTodayMorning, out DateTimeOffset nextAllDay));
-        Assert.Equal(new DateTime(2026, 11, 10, 0, 0, 0), nextAllDay.LocalDateTime);
+        Assert.Equal(new DateTime(2026, 11, 9, 0, 0, 0), nextAllDay.LocalDateTime);
 
         var timedYesterdayEvening = new DateTimeOffset(new DateTime(2026, 11, 8, 18, 0, 0, DateTimeKind.Local));
         var timedItem = CreateRecurringItem(TodoRecurrenceMode.Daily, timedYesterdayEvening);
         timedItem.HasDueTime = true;
 
         Assert.True(TodoRecurrenceService.TryGetNextDueDate(timedItem, completedTodayMorning, out DateTimeOffset nextTimed));
-        Assert.Equal(new DateTime(2026, 11, 10, 18, 0, 0), nextTimed.LocalDateTime);
+        Assert.Equal(new DateTime(2026, 11, 9, 18, 0, 0), nextTimed.LocalDateTime);
+    }
+
+    [Fact]
+    public void DailyRolloverHonorsLocalBoundaryAndDoesNotDuplicateOrOwnExistingRound()
+    {
+        var yesterday = new DateTimeOffset(new DateTime(2026, 12, 20, 0, 0, 0, DateTimeKind.Local));
+        var item = CreateRecurringItem(TodoRecurrenceMode.Daily, yesterday);
+        item.RecurrenceSeriesId = "series";
+        item.Recurrence!.DayStartHour = 4;
+        item.HasDueTime = false;
+        var boundary = yesterday.AddHours(28);
+        Assert.Equal(yesterday.Date, TodoRecurrenceService.ScheduleDate(item, boundary.AddMinutes(-1)));
+        Assert.Equal(yesterday.Date.AddDays(1), TodoRecurrenceService.ScheduleDate(item, boundary));
+        Assert.True(TodoRecurrenceService.TryCreateNextOccurrence(item, boundary.AddMinutes(-1), out var next));
+        Assert.Equal(4, next!.Recurrence!.DayStartHour);
+        Assert.True(TodoRecurrenceService.IsDeferredOccurrence(next, boundary.AddMinutes(-1)));
+        Assert.False(TodoRecurrenceService.IsDeferredOccurrence(next, boundary));
+        Assert.False(TodoExportService.IsItemOverdue(item, boundary.AddMinutes(-1)));
+        Assert.True(TodoExportService.IsItemOverdue(item, boundary));
+        Assert.Equal(yesterday.Date.AddDays(1), next.DueDate!.Value.LocalDateTime.Date);
+        Assert.False(TodoRecurrenceService.TryCreateNextOccurrence(item, boundary, out _, [next]));
+        Assert.False(TodoRecurrenceService.ShouldRemoveGeneratedOccurrence(item, next));
+        next.IsDeleted = true;
+        Assert.True(TodoRecurrenceService.TryCreateNextOccurrence(item, boundary, out _, [next]));
+    }
+
+    [Fact]
+    public void TimedTaskBeforeBoundaryRemainsVisibleAndNeverSchedulesAPastSlot()
+    {
+        var due = new DateTimeOffset(new DateTime(2026, 12, 20, 1, 0, 0, DateTimeKind.Local));
+        var item = CreateRecurringItem(TodoRecurrenceMode.Daily, due);
+        item.Recurrence!.DayStartHour = 4;
+        item.IsGeneratedOccurrence = true;
+        item.HasDueTime = true;
+        Assert.False(TodoRecurrenceService.IsDeferredOccurrence(item, due.AddMinutes(-15)));
+        Assert.True(TodoReminderService.ShouldNotify(item, due, 0, true, 540));
+        var late = due.AddDays(3).AddMinutes(45);
+        Assert.True(TodoRecurrenceService.TryGetNextDueDate(item, late, out var next));
+        Assert.Equal(due.AddDays(4), next);
+    }
+
+    [Fact]
+    public void AllDayAlarmCannotScheduleARepeatedWakeupBeforeTheCustomBoundary()
+    {
+        var due = new DateTimeOffset(new DateTime(2026, 12, 20, 0, 0, 0, DateTimeKind.Local));
+        var item = CreateRecurringItem(TodoRecurrenceMode.Daily, due);
+        item.Recurrence!.DayStartHour = 4;
+        item.IsGeneratedOccurrence = true;
+        item.HasDueTime = false;
+        item.CreatedAt = due.AddDays(-1);
+        Assert.Equal(due.AddHours(4), TodoReminderService.FindEarliestNextWakeup(
+            "test", [item], due.AddHours(2), 0, allDayReminderTimeMinutes: 60));
+    }
+
+    [Fact]
+    public void EveryThirdDayKeepsAnchorAfterLongAbsence()
+    {
+        var due = new DateTimeOffset(new DateTime(2026, 12, 10, 18, 0, 0, DateTimeKind.Local));
+        var item = CreateRecurringItem(TodoRecurrenceMode.Daily, due);
+        item.Recurrence!.IntervalDays = 3;
+        Assert.True(TodoRecurrenceService.TryGetNextDueDate(item, due.AddDays(8), out var next));
+        Assert.Equal(due.AddDays(9), next);
     }
 
     [Fact]

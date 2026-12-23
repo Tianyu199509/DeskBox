@@ -6,7 +6,7 @@ namespace DeskBox.Services;
 /// Central policy deciding whether the clipboard shell and its capture
 /// listener run. The shell (history service plus quick-paste hotkey) stays
 /// alive while the Clipboard widget is enabled or the quick-paste hotkey is
-/// on; only the recording switch starts the capture listener.
+/// on, or while the user has explicitly opted in to standalone monitoring.
 /// </summary>
 internal static class ClipboardRuntimePolicy
 {
@@ -14,7 +14,9 @@ internal static class ClipboardRuntimePolicy
     {
         ArgumentNullException.ThrowIfNull(settings);
         return FeatureWidgetSettings.IsEnabled(settings, WidgetKind.Clipboard) ||
-               settings.Clipboard.ClipboardHotkeyEnabled;
+               settings.Clipboard.ClipboardHotkeyEnabled ||
+               (settings.Clipboard.ClipboardRecordingEnabled &&
+                settings.Clipboard.ClipboardStandaloneRecordingAllowed);
     }
 
     /// <summary>The user's recording switch; the single source of truth for capturing.</summary>
@@ -58,6 +60,7 @@ internal static class ClipboardRecordingPolicy
         ArgumentNullException.ThrowIfNull(clipboard);
         clipboard.ClipboardRecordingEnabled = enabled;
         clipboard.ClipboardRecordingPinnedByUser = true;
+        clipboard.ClipboardStandaloneRecordingAllowed = enabled;
     }
 
     /// <summary>
@@ -111,6 +114,13 @@ internal static class ClipboardRecordingPolicy
     public static bool RepairClipboardWidgetRequiresRecording(AppSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
+        if (settings.Clipboard.ClipboardRecordingEnabled && !ClipboardRuntimePolicy.IsRuntimeNeeded(settings))
+        {
+            settings.Clipboard.ClipboardRecordingEnabled = false;
+            settings.Clipboard.ClipboardRecordingPinnedByUser = true;
+            return true;
+        }
+
         if (!FeatureWidgetSettings.IsEnabled(settings, WidgetKind.Clipboard) ||
             settings.Clipboard.ClipboardRecordingEnabled ||
             settings.Clipboard.ClipboardRecordingPinnedByUser)

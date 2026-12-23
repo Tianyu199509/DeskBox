@@ -144,4 +144,32 @@ public sealed class BeddingLeakConfirmationPolicyTests
             WitnessA,
             now + 2_000 + BeddingLeakConfirmationPolicy.UnrebeddableWitnessCooldownMs));
     }
+
+    [Fact]
+    public void RotationOfForeignWindowsCannotEraseAnUnrepairableWitness()
+    {
+        var history = new DesktopRepairHistory();
+        history.ChangeHost(11);
+        var a = new DesktopRepairHistory.Identity(1, 10);
+        var b = new DesktopRepairHistory.Identity(2, 20);
+        history.Record(a, 0, true, true);
+        history.Record(b, 20_000, false, false);
+        Assert.True(history.ShouldDelay(a, 30_000));
+        Assert.False(history.ShouldDelay(a with { Process = 11 }, 30_000));
+        Assert.False(history.ShouldDelay(b, 30_000));
+        history.ChangeHost(12);
+        Assert.False(history.ShouldDelay(a, 31_000));
+    }
+
+    [Fact]
+    public void ThreeNoProgressRepairsDelayTheGroupButAllowRecovery()
+    {
+        var history = new DesktopRepairHistory();
+        for (int i = 1; i <= 3; i++) history.Record(new(i, 10), i * 1000, false, true);
+        Assert.True(history.ShouldDelay(new(4, 10), 4000));
+        Assert.False(history.ShouldDelay(new(4, 10), 19000));
+        Assert.True(BeddingLeakConfirmationPolicy.IsVisuallyInsignificantWindow(1, 1, 0x08000080, 32, 524288));
+        Assert.False(BeddingLeakConfirmationPolicy.IsVisuallyInsignificantWindow(1, 1, 0, 32, 524288));
+        Assert.False(BeddingLeakConfirmationPolicy.IsVisuallyInsignificantWindow(120, 90, 0x08000080, 32, 524288));
+    }
 }
