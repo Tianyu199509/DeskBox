@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text.Json;
 using DeskBox.Core.Persistence;
 using DeskBox.Services;
@@ -9,7 +8,7 @@ namespace DeskBox.Platform;
 /// Runs before the Store host opens its settings. The old tree stays in place
 /// for rollback. A completion marker is never authority to delete a source.
 /// </summary>
-internal static class StoreProfileUpgrade
+internal static partial class StoreProfileUpgrade
 {
     private const string SplitReceipt = ".store-profile-verified.v3";
     private const string CacheReceipt = ".store-cache-verified.v3";
@@ -19,15 +18,31 @@ internal static class StoreProfileUpgrade
     // During a replacement there is a crash window between two same-volume
     // renames. Only accept a locally named prior directory, never an absolute
     // path from the journal. Run before deciding which channel owns the data.
-    internal static void RecoverInterruptedSwap(string root)
+    internal static void RecoverInterruptedSwap(string root, string? legacyStore = null)
     {
         string journal = Path.Combine(root, Swap);
         if (!Exists(journal)) return;
         CheckAncestors(root);
-        if (!Guid.TryParseExact(File.ReadAllText(journal), "N", out var token))
-            throw new InvalidDataException("Unknown Store migration journal.");
-        string previous = Path.Combine(root, ".store-previous-" + token.ToString("N"));
         string live = Path.Combine(root, "data");
+        if (!Guid.TryParseExact(ReadRequired(journal), "N", out var token))
+        {
+            // Never guess which previous directory is authoritative. A validated
+            // committed profile or an intact, unopposed old Store profile is safe.
+            bool canContinue = Exists(Path.Combine(root, SelectedProfile)) && Exists(live) && HasUsableSettings(live);
+            if (!canContinue && legacyStore != null && !Exists(live) &&
+                !Exists(Path.Combine(root, SelectedProfile)) &&
+                !Directory.EnumerateFileSystemEntries(root, ".store-previous-*").Any())
+            {
+                string original = Path.Combine(legacyStore, "data");
+                CheckAncestors(original);
+                canContinue = HasUsableSettings(original) || IsLayout(Path.Combine(original, "widget-layout.json"));
+            }
+            if (!canContinue)
+                throw new InvalidDataException("Unknown Store migration journal.") { Data = { ["StoreEntry"] = Swap } };
+            File.Move(journal, journal + ".invalid-" + Guid.NewGuid().ToString("N"));
+            return;
+        }
+        string previous = Path.Combine(root, ".store-previous-" + token.ToString("N"));
         if (!Exists(live))
         {
             if (!Exists(previous)) throw new IOException("Missing previous profile.");
@@ -59,193 +74,220 @@ internal static class StoreProfileUpgrade
         return false;
     }
 
-    private static bool TryArchive(string source, string destination)
+    internal enum PendingSource { None, Store, Cache, Direct }
+
+    internal static PendingSource ResolvePendingSource(string root, string? legacy, string? cache, string direct)
     {
-        try
+        if (HasSelectedProfile(root)) return PendingSource.None;
+        string split = Path.Combine(root, SplitReceipt + ".pending");
+        string other = Path.Combine(root, CacheReceipt + ".pending");
+        if (Exists(split))
         {
-            CopyTree(source, destination, keepBoth: true);
-            return true;
+            if (!Exists(other) && legacy != null && Same(ReadRequired(split), Normalize(legacy)))
+                return PendingSource.Store;
+            throw MissingSource();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // Do not stamp a receipt. A later boot retries using verified,
-            // non-overwriting copies. This is never used for the active data.
-            App.Log($"[StoreMigration] Archive deferred: {ex.Message}");
-            return false;
-        }
+        if (!Exists(other)) return PendingSource.None;
+        string owner = ReadRequired(other);
+        if (cache != null && Same(owner, Normalize(cache))) return PendingSource.Cache;
+        if (Same(owner, Normalize(direct))) return PendingSource.Direct;
+        throw MissingSource();
     }
 
+    private static IOException MissingSource() =>
+        new("The previous profile is unavailable.") { Data = { ["MissingSource"] = true } };
+
+    internal static string DescribeFailure(Exception ex, string culture)
+    {
+        string T(string key) => LocalizationService.TranslateForCulture(culture, key);
+        string reason = ex switch
+        {
+            InvalidDataException => "Store.Upgrade.Invalid",
+            UnauthorizedAccessException => "Settings.Dialog.MigrateReasonAccessDenied",
+            PathTooLongException => "Settings.Dialog.MigrateReasonPathTooLong",
+            IOException when ex.Data.Contains("StoreRedirect") => "DesktopOrganization.Exclusion.ReparsePoint",
+            IOException when (ex.HResult & 0xffff) is 32 or 33 => "DesktopOrganization.Layout.RetentionHelp.InUse",
+            IOException when (ex.HResult & 0xffff) is 39 or 112 => "Settings.Dialog.MigrateReasonDiskFull",
+            IOException when ex is FileNotFoundException or DirectoryNotFoundException ||
+                ex.Data.Contains("MissingSource") => "Settings.Dialog.MigrateReasonNotFound",
+            _ => "Settings.Dialog.MigrateReasonUnknown"
+        };
+        // Never put exception messages, usernames, paths or user text in
+        // the copyable diagnostics. The local log keeps the full exception.
+        return $"{T("Store.Upgrade.Paused")}\n\n{T(reason)}\n{ex.Data["StoreEntry"] ?? "data"} · " +
+            $"0x{ex.HResult:X8}\n\n{T("Store.Upgrade.Actions")}";
+    }
+
+    // The pending file belongs to the source, never to the collection of
+    // optional archives. It stays in place until a usable profile is live.
     internal static bool Import(string source, string? recovery, string target, string? targetRecovery,
-        bool split, bool replace = false, string? logicalData = null)
+        bool split, bool replace = false, string? logicalData = null,
+        Func<StoreRecoveryOffer, bool>? approveRecovery = null)
     {
         source = Normalize(source);
         target = Normalize(target);
         if (Same(source, target)) return false;
-        RecoverInterruptedSwap(target);
-        string from = Path.Combine(source, "data");
-        string to = Path.Combine(target, "data");
-        string selected = Path.Combine(target, SelectedProfile);
-        bool established = Exists(selected);
-        // A missing active tree is handled by startup snapshot recovery or
-        // by an explicit reset, never an automatic rollback to a retained source.
-        if (established && !HasProfileFiles(to) && !replace) return false;
-        string receipt = Path.Combine(target, split ? SplitReceipt : CacheReceipt);
-        string pending = receipt + ".pending";
-        string oldPending = Path.Combine(target, split ? StoreUserAssetMigrationFileOps.RootSplitMigrationInProgressMarkerFileName
-            : StoreUserAssetMigrationFileOps.MigrationInProgressMarkerFileName);
-        if (!replace && Exists(receipt) && !Exists(oldPending) && !Exists(pending) &&
-            Same(File.ReadAllText(receipt), source) && HasProfileFiles(to))
-            return false;
-
-        bool hasData = Exists(from);
-        bool hasRecovery = !string.IsNullOrWhiteSpace(recovery) && Exists(recovery);
-        string backups = Path.Combine(source, "backups");
-        bool hasBackups = Exists(backups);
-        string[] retired = logicalData is not null && Exists(source)
-            ? Directory.GetDirectories(source, "data.migrated-to-appdata*") : [];
-        if (!hasData && !hasRecovery && !hasBackups && retired.Length == 0)
-        {
-            if (Exists(pending) && File.ReadAllText(pending) == source)
-                throw new IOException("The previous profile is unavailable.");
-            return false;
-        }
-
         CheckDistinct(source, target);
-        if (hasRecovery)
-        {
-            CheckDistinct(recovery!, target);
-            CheckAncestors(recovery!);
-        }
         if (targetRecovery is not null)
         {
             CheckDistinct(source, targetRecovery);
             CheckDistinct(target, targetRecovery);
+            if (!string.IsNullOrWhiteSpace(recovery)) CheckDistinct(recovery, targetRecovery);
         }
-        CheckAncestors(source);
+        if (!string.IsNullOrWhiteSpace(recovery)) CheckDistinct(recovery, target);
+        RecoverInterruptedSwap(target);
+        string from = Path.Combine(source, "data");
+        string to = Path.Combine(target, "data");
+        string selected = Path.Combine(target, SelectedProfile);
+        string receipt = Path.Combine(target, split ? SplitReceipt : CacheReceipt);
+        string pending = receipt + ".pending";
+        string oldPending = Path.Combine(target, split ? StoreUserAssetMigrationFileOps.RootSplitMigrationInProgressMarkerFileName
+            : StoreUserAssetMigrationFileOps.MigrationInProgressMarkerFileName);
         CheckAncestors(target);
-        Directory.CreateDirectory(target);
         _ = Exists(to);
+        bool established = Exists(selected);
+        if (established && !HasProfileFiles(to) && !replace) return false;
         bool resume = !established && Exists(oldPending);
-        bool targetHasProfile = established || HasIndependentData(to) || HasUsableSettings(to);
-        bool inspectSource = hasData && (replace || !targetHasProfile || resume);
-        bool sourceHasSettings = inspectSource && HasUsableSettings(from);
-        bool independentStore = inspectSource && (split || logicalData is not null) && HasIndependentData(from);
-        bool canAdopt = (sourceHasSettings || independentStore) && (replace || !targetHasProfile);
+        bool interrupted = Exists(pending);
+        if (!replace && !resume && !interrupted && HasProfileFiles(to) && ReceiptMatches(receipt, source))
+            return false;
 
-        // A v1/v2 build could have published settings before the last file.
-        // A new valid profile is authoritative, including edits after a crash.
-        // Only fill missing files when the old in-progress marker proves this
-        // is the same migration. Never mix two independent sets of databases.
-        if (!targetHasProfile && !sourceHasSettings && !independentStore && hasData &&
-            (Exists(Path.Combine(from, "settings.json")) || Exists(Path.Combine(from, "settings.json.bak"))))
-            throw new InvalidDataException("Neither the old settings nor their backup can be read.");
-        if (replace && !sourceHasSettings) throw new InvalidDataException("No usable source settings.");
-
-        // Some early Store releases renamed LocalCache data after migrating.
-        // Preserve those snapshots outside MSIX without making them live again.
-        bool archived = true;
-        if (targetRecovery is not null)
-            foreach (string saved in retired)
-                archived &= TryArchive(saved, Path.Combine(targetRecovery, "legacy-cache", Path.GetFileName(saved)));
-        if (hasBackups) archived &= TryArchive(backups, Path.Combine(target, "backups"));
-        if (hasRecovery && !string.IsNullOrWhiteSpace(targetRecovery))
+        bool hasProfile = established || HasIndependentData(to) || HasUsableSettings(to);
+        bool adopted = false;
+        if (!hasProfile || replace || resume)
         {
-            CheckDistinct(recovery!, targetRecovery);
-            archived &= TryArchive(recovery!, targetRecovery);
-        }
+            if (interrupted && !Same(ReadRequired(pending), source))
+                throw MissingSource();
+            CheckAncestors(source);
+            bool hasData = Exists(from);
+            bool hasSettings = hasData && HasSettingsFiles(from);
+            bool independent = hasData && (split || logicalData is not null) && HasIndependentData(from);
+            if (interrupted && !hasSettings && !independent)
+                throw MissingSource();
+            if (replace && !hasSettings) throw new InvalidDataException("No usable source settings.");
 
-        if (split)
-        {
-            foreach (var name in new[] { ".direct-sync-watermark.v1", StoreUserAssetMigrationFileOps.MigrationSentinelFileName })
+            if (hasSettings || independent || (resume && hasData))
             {
-                string path = Path.Combine(source, name);
-                if (Exists(path) && !Exists(Path.Combine(target, name))) CopyFile(path, Path.Combine(target, name), false);
+                Directory.CreateDirectory(target);
+                if (!interrupted) WriteMarker(pending, source);
+                string inventory = pending + ".required";
+                if (!interrupted || !Exists(inventory))
+                    WriteMarker(inventory, string.Join('\n', RequiredEntries(from)));
+                adopted = replace || !hasProfile;
+                StageAndPublish(from, to, target, logicalData, recovery, adopted, independent && !replace,
+                    inventory, approveRecovery);
+                if (adopted) WriteMarker(selected, source);
             }
         }
 
-        if (canAdopt || (hasData && resume && targetHasProfile))
+        // A committed profile must never become unbootable just because
+        // probing an obsolete tree (including its ancestors) fails.
+        bool activeSource = adopted || (established && ReceiptMatches(selected, source));
+        if (adopted || hasProfile)
         {
-            WriteMarker(pending, source);
-            string stage = Path.Combine(target, ".store-stage-" + Guid.NewGuid().ToString("N"));
-            try
+            StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(oldPending);
+            if (interrupted || adopted || resume)
             {
-                CopyTree(from, stage, keepBoth: false);
-                StoreUserAssetMigrationFileOps.RebaseMigratedJsonStorePaths(from, stage, to, logicalData);
-                SelectReadableDocument(stage, "widget-layout.json", IsLayout);
-                if (sourceHasSettings || !independentStore)
-                    SelectReadableDocument(stage, "settings.json", IsSettings);
-                // Keep damaged settings for ResilientJsonStore. A valid layout
-                // still loads on its own and must not be replaced with Direct.
-                if (canAdopt)
-                {
-                    // Promote a complete directory in one filesystem rename.
-                    // A prior incomplete/corrupt destination is kept intact.
-                    string? previous = null;
-                    if (Exists(to))
-                    {
-                        string token = Guid.NewGuid().ToString("N");
-                        previous = Path.Combine(target, ".store-previous-" + token);
-                        WriteMarker(Path.Combine(target, Swap), token);
-                        Directory.Move(to, previous);
-                    }
-                    try { Directory.Move(stage, to); }
-                    catch
-                    {
-                        if (previous is not null && !Directory.Exists(to)) Directory.Move(previous, to);
-                        throw;
-                    }
-                    if (previous is not null)
-                        StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(Path.Combine(target, Swap));
-                }
-                else
-                {
-                    CopyTree(stage, to, keepBoth: false, fillMissing: true);
-                }
+                StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(pending);
+                StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(pending + ".required");
             }
-            finally
-            {
-                // Only this invocation's private scratch copy can be removed.
-                try { if (Directory.Exists(stage)) Directory.Delete(stage, recursive: true); }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-            }
-        }
-        else if (hasData && targetRecovery is not null &&
-            !(established && Same(File.ReadAllText(selected), source)))
-        {
-            // In particular LocalCache can disappear at uninstall. Preserve
-            // the entire alternate profile without overwriting the live one.
-            archived &= TryArchive(from, Path.Combine(targetRecovery, split ? "legacy-store" : "legacy-cache", "data"));
         }
 
-        if (canAdopt && sourceHasSettings && !HasUsableSettings(to)) throw new InvalidDataException("Missing migrated settings.");
-        if (canAdopt) WriteMarker(selected, source);
-        if (archived) WriteMarker(receipt, source);
-        WriteMarker(Path.Combine(target, split ? StoreUserAssetMigrationFileOps.RootSplitMigrationSentinelFileName
-            : StoreUserAssetMigrationFileOps.MigrationSentinelFileName), split ? "v2\n" : "v1\n");
-        StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(oldPending);
-        if (Exists(pending) && File.ReadAllText(pending) == source)
-            StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(pending);
-        return canAdopt;
+        bool archived = ArchivePriorData(source, recovery, target, targetRecovery, split,
+            logicalData is not null, activeSource || resume, out bool found);
+        if (adopted || found || resume)
+        {
+            if (archived) TryOptional(() => WriteMarker(receipt, source));
+            string sentinel = Path.Combine(target, split ? StoreUserAssetMigrationFileOps.RootSplitMigrationSentinelFileName
+                : StoreUserAssetMigrationFileOps.MigrationSentinelFileName);
+            TryOptional(() => WriteMarker(sentinel, split ? "v2\n" : "v1\n"));
+        }
+        return adopted;
     }
 
-    private static void SelectReadableDocument(string stage, string name, Func<string, bool> valid)
+    private static bool HasSettingsFiles(string data) =>
+        Exists(Path.Combine(data, "settings.json")) || Exists(Path.Combine(data, "settings.json.bak"));
+
+    // Save only relative names. Treat the manifest as comparison data,
+    // never as paths to open. An old v3 pending file acquires this on retry.
+    private static IEnumerable<string> RequiredEntries(string data, bool includeBackups = false)
     {
-        string path = Path.Combine(stage, name);
-        if (valid(path)) return;
-        if (!valid(path + ".bak"))
+        foreach (string entry in Directory.EnumerateFileSystemEntries(data))
         {
-            if (Exists(path) || Exists(path + ".bak")) throw new InvalidDataException("Invalid " + name);
-            return;
+            string name = Path.GetFileName(entry);
+            if (Same(name, "cache") && Directory.Exists(entry)) continue;
+            if (!includeBackups && (Same(name, "settings.json.bak") || Same(name, "widget-layout.json.bak")) &&
+                File.Exists(entry[..^4])) continue;
+            yield return name;
+            if (!Attributes(entry).HasFlag(FileAttributes.Directory)) continue;
+            foreach (string child in Directory.EnumerateFiles(entry, "*", new EnumerationOptions
+            {
+                RecurseSubdirectories = true, IgnoreInaccessible = false, AttributesToSkip = FileAttributes.ReparsePoint
+            }))
+                yield return Path.GetRelativePath(data, child);
         }
-        if (Exists(path)) File.Move(path, path + ".invalid-" + Guid.NewGuid().ToString("N"));
-        CopyFile(path + ".bak", path, false);
+    }
+
+    private static void StageAndPublish(string from, string to, string target, string? logicalData,
+        string? recovery, bool adopt, bool independent, string inventory, Func<StoreRecoveryOffer, bool>? approve)
+    {
+        string stage = Path.Combine(target, ".store-stage-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            CopyProfile(from, stage);
+            var copied = RequiredEntries(stage, includeBackups: true).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (File.ReadLines(inventory).Any(name => !copied.Contains(name))) throw MissingSource();
+            ValidateDocuments(from, stage, recovery, independent, approve);
+            bool hadSettings = IsSettings(Path.Combine(stage, "settings.json"));
+            bool hadLayout = IsLayout(Path.Combine(stage, "widget-layout.json"));
+            StoreUserAssetMigrationFileOps.RebaseMigratedJsonStorePaths(from, stage, to, logicalData);
+            if ((hadSettings && !IsSettings(Path.Combine(stage, "settings.json"))) ||
+                (hadLayout && !IsLayout(Path.Combine(stage, "widget-layout.json"))))
+                throw new InvalidDataException("Rebased Store profile did not pass validation.");
+            if (adopt)
+            {
+                if (!HasProfileFiles(stage)) throw new InvalidDataException("Empty migration staging directory.");
+                Promote(target, stage, to);
+            }
+            else
+            {
+                // Only the old v1/v2 progress flag permits filling holes.
+                CopyTree(stage, to, keepBoth: false, fillMissing: true);
+            }
+        }
+        finally { RemoveScratch(stage); }
+    }
+
+    private static void Promote(string target, string stage, string to)
+    {
+        string? previous = null;
+        if (Exists(to))
+        {
+            string token = Guid.NewGuid().ToString("N");
+            previous = Path.Combine(target, ".store-previous-" + token);
+            WriteMarker(Path.Combine(target, Swap), token);
+            Directory.Move(to, previous);
+        }
+        try { Directory.Move(stage, to); }
+        catch
+        {
+            if (previous is not null && !Directory.Exists(to)) Directory.Move(previous, to);
+            throw;
+        }
+        if (previous is not null)
+            StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(Path.Combine(target, Swap));
+    }
+
+    private static void RemoveScratch(string stage)
+    {
+        try { if (Directory.Exists(stage)) Directory.Delete(stage, recursive: true); }
+        catch (Exception ex) when (IsFileError(ex)) { App.Log($"[StoreMigration] Staging cleanup deferred: {ex.Message}"); }
     }
 
     private static bool IsLayout(string path)
     {
         if (!Exists(path)) return false;
-        try { _ = WidgetLayoutStore.ParseLayoutDocument(File.ReadAllText(path)); return true; }
+        try { _ = WidgetLayoutStore.ParseLayoutDocument(ReadRequired(path)); return true; }
         catch (Exception ex) when (ex is JsonException or InvalidDataException) { return false; }
     }
 
@@ -255,110 +297,11 @@ internal static class StoreProfileUpgrade
     private static bool IsSettings(string path)
     {
         if (!Exists(path)) return false;
-        string json = File.ReadAllText(path);
+        string json = ReadRequired(path);
         if (ResilientJsonStore.TryReadSchemaVersion(json, out int schema) &&
             schema > SettingsMigrationPipeline.CurrentSchemaVersion)
             return true; // SettingsService opens future schemas read-only.
         try { return JsonSerializer.Deserialize(json, SettingsJsonContext.Default.AppSettings) is not null; }
         catch (JsonException) { return false; }
-    }
-
-    internal static void CopyTree(string from, string to, bool keepBoth, bool fillMissing = false)
-    {
-        CheckDistinct(from, to);
-        CheckAncestors(from);
-        CheckAncestors(to);
-        CopyDirectory(from, to, keepBoth, fillMissing);
-    }
-
-    private static void CopyDirectory(string from, string to, bool keepBoth, bool fillMissing)
-    {
-        Directory.CreateDirectory(to);
-        foreach (string entry in Directory.EnumerateFileSystemEntries(from))
-        {
-            string dest = Path.Combine(to, Path.GetFileName(entry));
-            FileAttributes attrs = Attributes(entry);
-            if (Exists(dest) && fillMissing && !attrs.HasFlag(FileAttributes.Directory)) continue;
-            if (attrs.HasFlag(FileAttributes.Directory)) CopyDirectory(entry, dest, keepBoth, fillMissing);
-            else CopyFile(entry, dest, keepBoth);
-        }
-    }
-
-    private static void CopyFile(string from, string to, bool keepBoth)
-    {
-        using var input = new FileStream(from, FileMode.Open, FileAccess.Read, FileShare.Read);
-        byte[] hash = SHA256.HashData(input);
-        if (Exists(to))
-        {
-            if (Matches(to, hash)) return;
-            if (!keepBoth) throw new IOException("Destination changed while copying.");
-            to = Path.Combine(Path.GetDirectoryName(to)!, Path.GetFileNameWithoutExtension(to) +
-                "-legacy-" + Convert.ToHexString(hash.AsSpan(0, 8)) + Path.GetExtension(to));
-            if (Exists(to) && Matches(to, hash)) return;
-        }
-
-        string tmp = to + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            using (var output = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                input.Position = 0;
-                input.CopyTo(output);
-                output.Flush(flushToDisk: true);
-            }
-            if (!Matches(tmp, hash)) throw new IOException("Profile copy verification failed.");
-            File.SetLastWriteTimeUtc(tmp, File.GetLastWriteTimeUtc(from));
-            File.Move(tmp, to);
-        }
-        finally { StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(tmp); }
-    }
-
-    private static bool Matches(string file, byte[] hash)
-    {
-        using var stream = File.OpenRead(file);
-        return SHA256.HashData(stream).AsSpan().SequenceEqual(hash);
-    }
-
-    private static void WriteMarker(string path, string value)
-    {
-        string temp = path + "." + Guid.NewGuid().ToString("N");
-        try
-        {
-            File.WriteAllText(temp, value);
-            File.Move(temp, path, overwrite: true);
-        }
-        finally { StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(temp); }
-    }
-
-    private static FileAttributes Attributes(string path)
-    {
-        FileAttributes attributes = File.GetAttributes(path);
-        if (attributes.HasFlag(FileAttributes.ReparsePoint))
-            throw new IOException("Cannot migrate a redirected profile entry: " + path);
-        return attributes;
-    }
-
-    private static bool Exists(string path)
-    {
-        try { _ = Attributes(path); return true; }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return false; }
-    }
-
-    private static void CheckAncestors(string path)
-    {
-        for (DirectoryInfo? dir = new(path); dir is not null; dir = dir.Parent)
-            _ = Exists(dir.FullName);
-    }
-
-    private static string Normalize(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-    private static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
-
-    private static void CheckDistinct(string a, string b)
-    {
-        string first = Normalize(a) + Path.DirectorySeparatorChar;
-        string second = Normalize(b) + Path.DirectorySeparatorChar;
-        if (first.StartsWith(second, StringComparison.OrdinalIgnoreCase) ||
-            second.StartsWith(first, StringComparison.OrdinalIgnoreCase))
-            throw new IOException("Overlapping profile directories.");
     }
 }

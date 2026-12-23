@@ -220,30 +220,29 @@ public partial class App
 
         EnsureCustomDataRootAccessibleBeforeSettingsLoad(ref dataPaths, isInteractiveLaunch);
 
-        try
+        while (true)
         {
-            _startupChannelMigrationOutcome = ChannelMigrationService.RunStartupChannelMigration(
-                dataPaths,
-                DistributionService.CurrentChannel,
-                isInteractiveLaunch,
-                log: Log);
-        }
-        catch (Exception ex) when (DistributionService.IsMicrosoftStore)
-        {
-            // A default settings write here would turn an interrupted upgrade
-            // into an apparently successful clean install on the next launch.
-            Log($"[StoreMigration] Startup paused. {ex}");
-            DrainLogQueue();
-            if (isInteractiveLaunch)
+            try
             {
-                string culture = global::DeskBox.Services.LocalizationService.ResolvePersistedOrAmbientCultureName();
-                SingleInstanceAndActivationInterop.ShowPreUiConfirmation(
-                    "DeskBox",
-                    global::DeskBox.Services.LocalizationService.TranslateForCulture(culture, "Store.Upgrade.Paused"),
-                    yesNo: false,
-                    isRtl: CustomWidgetLocaleCatalog.IsRightToLeftCulture(culture));
+                _startupChannelMigrationOutcome = ChannelMigrationService.RunStartupChannelMigration(
+                    dataPaths, DistributionService.CurrentChannel, isInteractiveLaunch, log: Log);
+                return;
             }
-            Environment.Exit(0);
+            catch (Exception ex) when (DistributionService.IsMicrosoftStore)
+            {
+                // Never open settings on a failed upgrade, including unattended startup.
+                Log($"[StoreMigration] Startup paused. {ex}");
+                DrainLogQueue();
+                if (isInteractiveLaunch)
+                {
+                    string culture = global::DeskBox.Services.LocalizationService.ResolvePersistedOrAmbientCultureName();
+                    if (SingleInstanceAndActivationInterop.RetryStoreUpgrade(
+                        StoreProfileUpgrade.DescribeFailure(ex, culture), dataPaths.LogFilePath,
+                        CustomWidgetLocaleCatalog.IsRightToLeftCulture(culture))) continue;
+                }
+                Environment.Exit(_processStartupLaunchDetected ? 1 : 0);
+                return;
+            }
         }
     }
 

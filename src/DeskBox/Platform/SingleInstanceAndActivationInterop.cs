@@ -674,6 +674,18 @@ internal static partial class SingleInstanceAndActivationInterop
         return !yesNo || result == DialogResultYes;
     }
 
+    // Native message boxes support Ctrl+C even before WinUI initialization.
+    internal static bool RetryStoreUpgrade(string message, string logPath, bool isRtl)
+    {
+        const uint yesNoCancel = 0x03;
+        const int no = 7;
+        uint flags = yesNoCancel | MessageBoxIconInformation | MessageBoxSetForeground | MessageBoxTopMost;
+        if (isRtl) flags |= MessageBoxRight | MessageBoxRtlReading;
+        int result = MessageBoxW(IntPtr.Zero, message, "DeskBox", flags);
+        if (result == no) Win32Helper.ShowInExplorer(logPath);
+        return result == DialogResultYes;
+    }
+
     public static bool ShowPreUiRetryPrompt(
         string title,
         string message,

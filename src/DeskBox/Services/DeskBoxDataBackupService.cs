@@ -2422,6 +2422,22 @@ public sealed partial class DeskBoxDataBackupService
         return config;
     }
 
+    // Pre-UI Store upgrades must not call PrepareRestoreAsync: that writes
+    // a whole-profile pending restore and replaces any existing user request.
+    internal async Task<RecoverySnapshotPeek?> ValidateUpgradeSnapshotAsync(string path, string scratch)
+    {
+        // Hold the same file against writes/deletes between peek and full extraction.
+        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var zip = new ZipArchive(input, ZipArchiveMode.Read, leaveOpen: true);
+        RecoverySnapshotPeek peek = RecoverySnapshotPeekReader.Read(zip);
+        if (RecoverySnapshotCandidatePolicy.Evaluate(peek) != RecoverySnapshotCandidateVerdict.Valid ||
+            IsBackupFromNewerApp(peek.AppVersion)) return null;
+        var info = await ExtractAndValidateRestoreArchiveAsync(path, scratch, CancellationToken.None)
+            .ConfigureAwait(false);
+        if (info.Manifest.Domains is { Count: > 0 } || info.Manifest.Kind != "automatic") return null;
+        return peek;
+    }
+
     private async Task<RestoreArchiveInfo> ExtractAndValidateRestoreArchiveAsync(
         string archivePath,
         string stagingRoot,
