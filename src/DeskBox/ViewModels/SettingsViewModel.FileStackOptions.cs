@@ -63,10 +63,11 @@ public partial class SettingsViewModel
                          .Where(path => !string.IsNullOrWhiteSpace(path))
                          .Distinct(StringComparer.OrdinalIgnoreCase))
             {
+                if (Directory.Exists(path)) continue;
                 entries.Add(new FileStackPreviewEntry(
                     widget.Name,
                     path,
-                    Directory.Exists(path) ? string.Empty : Path.GetExtension(path)));
+                    Path.GetExtension(path)));
             }
         }
 
@@ -89,7 +90,7 @@ public partial class SettingsViewModel
             try
             {
                 paths.AddRange(Directory
-                    .EnumerateFileSystemEntries(folder)
+                    .EnumerateFiles(folder)
                     .Where(IsVisibleFileStackPreviewPath));
             }
             catch (IOException)

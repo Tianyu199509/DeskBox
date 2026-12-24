@@ -16,7 +16,7 @@
 
     <UserControl.Resources>
         <ItemsPanelTemplate x:Key="ExplorerTilesPanel">
-            <ItemsWrapGrid Orientation="Horizontal" Loaded="ExplorerTiles_Loaded" />
+            <ItemsWrapGrid Orientation="Horizontal" CacheLength="0.75" Loaded="ExplorerTiles_Loaded" />
         </ItemsPanelTemplate>
         <!-- The button owns the 32/40 DIP hit target. Only the centered ink
              receives a background, including in the shell's title slot. -->
@@ -222,10 +222,10 @@
              vertically) instead of assigning null and falling back to a plain
              StackPanel. -->
         <ItemsPanelTemplate x:Key="StackPopoverIconItemsPanelTemplate">
-            <ItemsWrapGrid Orientation="Horizontal" />
+            <ItemsWrapGrid Orientation="Horizontal" CacheLength="0.75" />
         </ItemsPanelTemplate>
         <ItemsPanelTemplate x:Key="StackPopoverListItemsPanelTemplate">
-            <ItemsStackPanel Orientation="Vertical" />
+            <ItemsStackPanel Orientation="Vertical" CacheLength="0.75" />
         </ItemsPanelTemplate>
 
         <DataTemplate x:Key="SurfaceFileIconTemplate">
@@ -716,6 +716,7 @@
                 <GridView.ItemsPanel>
                     <ItemsPanelTemplate>
                         <ItemsWrapGrid
+                            CacheLength="0.25"
                             Orientation="Horizontal" />
                     </ItemsPanelTemplate>
                 </GridView.ItemsPanel>
@@ -747,6 +748,11 @@
                 ItemTemplateSelector="{StaticResource SurfaceListTemplateSelector}"
                 SelectionMode="Extended"
                 Visibility="{Binding ListViewVisibility}">
+                <ListView.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <ItemsStackPanel Orientation="Vertical" CacheLength="0.25" />
+                    </ItemsPanelTemplate>
+                </ListView.ItemsPanel>
                 <ListView.ItemContainerTransitions>
                     <TransitionCollection>
                         <RepositionThemeTransition IsStaggeringEnabled="False" />

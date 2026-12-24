@@ -3,7 +3,7 @@ namespace DeskBox.Tests;
 public sealed class StackPopoverFirstFrameContractTests
 {
     [Fact]
-    public void SwitchingStacks_WaitsForTwoCompositionFramesBeforeReveal()
+    public void SwitchingStacks_DiscardsParkedFrameAndWaitsForNewPresentation()
     {
         string source = ReadRepositoryFile(
             "src/DeskBox/Controls/WidgetContents/FileSurfaceContent.StackPopover.cs");
@@ -21,7 +21,7 @@ public sealed class StackPopoverFirstFrameContractTests
             source,
             StringComparison.Ordinal);
         Assert.Contains(
-            "if (++_stackPopoverRevealFrameCount < 2)",
+            "if (++_stackPopoverRevealFrameCount < 3)",
             source,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -29,31 +29,16 @@ public sealed class StackPopoverFirstFrameContractTests
             source,
             StringComparison.Ordinal);
 
-        int rebuildContent = source.IndexOf(
-            "RebuildStackPopoverContentForHost(",
-            StringComparison.Ordinal);
-        int reconcileItems = source.IndexOf(
-            "ReconcileStackPopoverItems(_stackPopoverMembers);",
-            rebuildContent,
-            StringComparison.Ordinal);
-        int updateLayout = source.IndexOf(
-            "_stackPopoverSurface.UpdateLayout();",
-            reconcileItems,
-            StringComparison.Ordinal);
-        int prepareOffscreen = source.IndexOf(
-            "host.PrepareForShow(_stackPopoverScreenBounds);",
-            updateLayout,
-            StringComparison.Ordinal);
-        int queueCommitGate = source.IndexOf(
-            "QueueStackPopoverRevealAfterContentCommit(",
-            prepareOffscreen,
-            StringComparison.Ordinal);
-
-        Assert.True(rebuildContent >= 0);
-        Assert.True(reconcileItems > rebuildContent);
-        Assert.True(updateLayout > reconcileItems);
-        Assert.True(prepareOffscreen > updateLayout);
-        Assert.True(queueCommitGate > prepareOffscreen);
+        int discard = source.IndexOf("host.BeginSnapshotChange();", StringComparison.Ordinal);
+        var host = ReadRepositoryFile("src/DeskBox/Views/StackPopoverHostWindow.cs");
+        var invalidate = SliceBetween(host, "internal void BeginSnapshotChange()", "internal void PrepareForShow(");
+        Assert.Contains("_parkTimer?.Stop();", invalidate);
+        Assert.Contains("_appWindow.Hide();", invalidate);
+        int replace = source.IndexOf("_stackPopoverItemsView.ItemsSource = _stackPopoverItems;", StringComparison.Ordinal);
+        int prepare = source.IndexOf("host.PrepareForShow(_stackPopoverScreenBounds);", StringComparison.Ordinal);
+        int fence = source.IndexOf("QueueStackPopoverRevealAfterContentCommit(", StringComparison.Ordinal);
+        Assert.True(discard >= 0 && replace > discard && prepare > replace && fence > prepare);
+        Assert.DoesNotContain("_stackPopoverSurface.UpdateLayout();", source);
     }
 
     [Fact]
@@ -137,7 +122,7 @@ public sealed class StackPopoverFirstFrameContractTests
     }
 
     [Fact]
-    public void ShowStackPopover_DecouplesAnchorFallbackRebuildsContentAcrossStacksAndArmsRevealFallback()
+    public void ShowStackPopover_ResetsHiddenSelectorWithoutRebuildingAndArmsRevealFallback()
     {
         string popoverSource = ReadRepositoryFile(
             "src/DeskBox/Controls/WidgetContents/FileSurfaceContent.StackPopover.cs");
@@ -150,10 +135,8 @@ public sealed class StackPopoverFirstFrameContractTests
             "ResolveStackPopoverAnchorHint(currentStack.StackKey)",
             popoverSource,
             StringComparison.Ordinal);
-        Assert.Contains(
-            "RebuildStackPopoverContentForHost(",
-            popoverSource,
-            StringComparison.Ordinal);
+        Assert.DoesNotContain("RebuildStackPopoverContentForHost(", popoverSource);
+        Assert.Contains("!ReferenceEquals(_boundPopoverMembers, _stackPopoverMembers)", popoverSource);
         Assert.Contains(
             "DetachStackPopoverContentTree();",
             popoverSource,
@@ -171,17 +154,9 @@ public sealed class StackPopoverFirstFrameContractTests
             popoverSource,
             StringComparison.Ordinal);
 
-        string rebuildMethod = SliceBetween(
-            popoverSource,
-            "private void RebuildStackPopoverContentForHost(",
-            "private void DetachStackPopoverContentTree()");
-        int detachCallIndex = rebuildMethod.IndexOf(
-            "DetachStackPopoverContentTree();",
-            StringComparison.Ordinal);
-        int clearItemsIndex = rebuildMethod.IndexOf(
-            "_stackPopoverItems.Clear();",
-            StringComparison.Ordinal);
-        Assert.True(detachCallIndex >= 0 && clearItemsIndex > detachCallIndex);
+        Assert.Contains("_boundPopoverMembers = null;", popoverSource);
+        Assert.Contains("host.BeginSnapshotChange();", popoverSource);
+        Assert.Contains("ChangeView(0, 0, null, true)", popoverSource);
 
         Assert.Contains(
             "selectorItem.DragStarting -= Items_DragStarting;",

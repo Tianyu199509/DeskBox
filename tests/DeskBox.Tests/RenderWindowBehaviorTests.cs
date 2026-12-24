@@ -318,6 +318,48 @@ public sealed class RenderWindowBehaviorTests
             WidgetViewModel.ComputeViewportRenderMinimum(1100, 800, 75, 0, 2));
     }
 
+    [Fact]
+    public void LargeScrollAppendsOnlyNewItemsAndKeepsBindingsStable()
+    {
+        var items = CreateItems(10000);
+        var rendered = new ObservableCollection<WidgetItem>(items.Take(30));
+        int notifications = 0;
+        rendered.CollectionChanged += (_, change) =>
+        {
+            Assert.Equal(System.Collections.Specialized.NotifyCollectionChangedAction.Add, change.Action);
+            Assert.Equal(30 + notifications++, change.NewStartingIndex);
+        };
+        int steps = 0;
+        while (rendered.Count < items.Count)
+        {
+            int target = WidgetViewModel.NextScrollTarget(rendered.Count, items.Count);
+            Assert.InRange(target - rendered.Count, 1, 1600);
+            WidgetViewModel.AppendRenderedRange(items, rendered, target);
+            Assert.Equal(target, rendered.Count);
+            ++steps;
+        }
+        Assert.InRange(steps, 2, 12);
+        Assert.Equal(9970, notifications);
+        Assert.Equal(items, rendered);
+        Assert.Equal(630, WidgetViewModel.NextScrollTarget(30, 10000, 600));
+        Assert.Equal(10000, WidgetViewModel.NextScrollTarget(10000, 10000));
+    }
+
+    [Fact]
+    public void WindowGrowthNeverRendersPastTheTargetWhenSourceIsAlreadyIndexed()
+    {
+        var items = CreateItems(10000);
+        var shown = new ObservableCollection<WidgetItem>(items.Take(2030));
+        var first = shown[0];
+        WidgetViewModel.ReconcileRenderWindowPrefix(items, shown, 30, items.Count);
+        Assert.Equal(30, shown.Count);
+        Assert.Same(first, shown[0]);
+        Assert.Equal(items.Take(30), shown);
+        WidgetViewModel.ReconcileRenderWindowPrefix(items.Where((_,i) => i % 2 == 1), shown, 30, 5000);
+        Assert.Equal(30, shown.Count);
+        Assert.Same(items[59], shown[29]);
+    }
+
     private static List<WidgetItem> CreateItems(int count)
     {
         var items = new List<WidgetItem>(count);

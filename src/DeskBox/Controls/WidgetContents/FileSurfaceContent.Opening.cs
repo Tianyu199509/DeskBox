@@ -343,6 +343,10 @@ public sealed partial class FileSurfaceContent
     {
         if (!_isDisposed && sender is FileItemSurface surface)
         {
+            // Popover cells have no parent ItemsGrid/ItemsList binding.
+            // Supply metrics before measure, not one presented frame later.
+            if (!surface.UseStackChildIndent && args.NewValue is WidgetItem)
+                surface.LayoutContext ??= ViewModel;
             ApplyOpeningStateToSurface(surface);
             // A recycled container can strand the expansion suppression: the
             // hidden label would stay hidden on whichever item inherits it.

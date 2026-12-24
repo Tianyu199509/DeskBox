@@ -28,6 +28,9 @@ internal sealed class AppLifecycleRecoveryWatcher : IDisposable
     private bool _sessionNotificationRegistered;
     private IntPtr _powerNotifyHandle;
     private string _pendingReasons = string.Empty;
+    private readonly DisplayRecoveryState _display = new();
+
+    internal void FinishStartup() => _display.FinishRegistration();
 
     /// <summary>
     /// Optional gate-event sink (spec 5.6): receives "session-locked" /
@@ -131,14 +134,11 @@ internal sealed class AppLifecycleRecoveryWatcher : IDisposable
             }
         }
 
-        if (recoveryReason == "display-power-off")
+        if (recoveryReason is not null)
         {
-            // Screen-off is a gate signal only: topology churn while the
-            // display is off must not schedule a restore (spec 5.6).
-        }
-        else if (recoveryReason is not null)
-        {
-            QueueRecovery(recoveryReason);
+            if (_display.RequiresRecovery(recoveryReason)) QueueRecovery(recoveryReason);
+            else if (recoveryReason == "display-power-on")
+                App.LogVerbose("[Lifecycle] Initial display state recorded without a wake recovery.");
         }
         else if (message == WmQueryEndSession)
         {

@@ -12,6 +12,30 @@ namespace DeskBox.Views;
 
 public sealed partial class SearchPopupWindow
 {
+    private bool AutoHideEnabled => _settingsService.Settings.Search.SearchPopupAutoHide;
+
+    // Completed commands respect the preference. Explicit dismissal and session lock always hide.
+    internal void AutoHidePopup()
+    {
+        if (AutoHideEnabled) HidePopup();
+    }
+
+    private bool TryDismissManualPopup(KeyRoutedEventArgs e)
+    {
+        // In manual mode a single Escape dismisses even a populated search box.
+        // Nested editors and menus retain their own Escape handling.
+        if (e.Key == Windows.System.VirtualKey.Escape && !AutoHideEnabled &&
+            !IsCategoryWindowOpen && !_commandPalette.IsOpen && !RecommendationOverlays.IsAnyOverlayOpen &&
+            !RecommendedAppsGrid.IsEditMode && _multiSelectedItems.Count == 0)
+        {
+            HidePopup();
+            e.Handled = true;
+            return true;
+        }
+
+        return false;
+    }
+
     // Borderless drag, horizontal-only resize, and custom width/position persistence.
 
     private void PersistCustomBounds(bool persistWidth)

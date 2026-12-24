@@ -58,7 +58,16 @@ public sealed class RenderWindowContractTests
         string source = File.ReadAllText(GetRepoFile(
             "src/DeskBox/ViewModels/WidgetViewModel.ItemHydration.cs"));
 
-        Assert.Equal(6, CountOccurrences(source, "HydrationUniverseItems"));
+        Assert.Contains("PendingIcons(cooling, retryCooling).Distinct()", source);
+        Assert.Contains("var folders = IconCandidates().Distinct()", source);
+        Assert.Contains("var shortcuts = IconCandidates().Distinct()", source);
+        Assert.DoesNotContain("HydrateShellKindsAsync", source);
+        var separate = File.ReadAllText(GetRepoFile(
+            "src/DeskBox/ViewModels/WidgetViewModel.FileClassification.cs"));
+        Assert.Contains("DispatcherQueuePriority.Low", separate);
+        Assert.Contains("UsesStackProjection && AutoStacking", separate);
+        Assert.DoesNotContain("await FileService.ReadInstanceKindAsync", source);
+        Assert.DoesNotContain("Items.OrderByDescending(item => item.IsShortcut)", source);
     }
 
     [Fact]

@@ -495,8 +495,8 @@ public sealed partial class FileSurfaceContent
             _itemSurfaces.Add(border);
             ApplyItemSurfaceVisual(
                 border,
-                FileItemSurface.FindOwner(border)?.VisualState ??
-                    FileItemSurfaceVisualState.Normal);
+                (sender as FileItemSurface)?.VisualState ?? FileItemSurfaceVisualState.Normal,
+                sender as FileItemSurface);
         }
     }
 
@@ -528,7 +528,7 @@ public sealed partial class FileSurfaceContent
 
         if (FileItemSurface.TryGetInteractiveBorder(sender) is { } border)
         {
-            ApplyItemSurfaceVisual(border, e.State);
+            ApplyItemSurfaceVisual(border, e.State, sender as FileItemSurface);
         }
     }
 
@@ -2768,6 +2768,8 @@ public sealed partial class FileSurfaceContent
         if (sender is Border border)
         {
             RestoreStackAnimationElement(border);
+            if (_stackSurfaceDataContextSubscriptions.Remove(border))
+                border.DataContextChanged -= StackSurface_DataContextChanged;
             UnsubscribeStackSurfacePropertyChanges(border);
             if (ReferenceEquals(border, _stackMemberDropTarget))
             {
@@ -3713,8 +3715,10 @@ public sealed partial class FileSurfaceContent
 
     private void ApplyItemSurfaceVisual(
         Border border,
-        FileItemSurfaceVisualState state)
+        FileItemSurfaceVisualState state,
+        FileItemSurface? surface = null)
     {
+        surface ??= FileItemSurface.FindOwner(border);
         // While the expansion overlay owns this tile's selected look, the
         // tile itself stays blank: overlaying the two selected backgrounds,
         // rings, and labels reads as doubled strokes. Any state refresh that
@@ -3727,7 +3731,7 @@ public sealed partial class FileSurfaceContent
             WidgetItem? suppressedItem = border.DataContext as WidgetItem;
             FileTransferPathState suppressedTransfer =
                 GetTransferState(suppressedItem);
-            FileItemSurface.FindOwner(border)?.SetTransferState(
+            surface?.SetTransferState(
                 suppressedTransfer,
                 GetTransferStatusText(suppressedTransfer));
             return;
@@ -3742,10 +3746,7 @@ public sealed partial class FileSurfaceContent
             state = FileItemSurfaceVisualState.DropTarget;
         }
 
-        WidgetItem? item =
-            FileItemSurface.FindOwner(border)?.DataContext as WidgetItem ??
-            border.DataContext as WidgetItem;
-        FileItemSurface? surface = FileItemSurface.FindOwner(border);
+        WidgetItem? item = surface?.DataContext as WidgetItem ?? border.DataContext as WidgetItem;
         FileTransferPathState transferState = GetTransferState(item);
         surface?.SetTransferState(
             transferState,

@@ -244,6 +244,7 @@ public sealed class SettingsSliceContractBaselineTests
         Assert.False(s.SearchEverythingAdvancedSyntaxEnabled);
         Assert.True(s.SearchShowRecommendations);
         Assert.True(s.SearchShowResumeBubble);
+        Assert.True(s.SearchPopupAutoHide);
         Assert.True(s.SearchSaveHistory);
         Assert.Equal(100, s.SearchMaxResults);
         Assert.Equal("all", s.SearchDefaultTab);
@@ -598,6 +599,7 @@ public sealed class SettingsSliceContractBaselineTests
         "searchEverythingAdvancedSyntaxEnabled",
         "searchShowRecommendations",
         "searchShowResumeBubble",
+        "searchPopupAutoHide",
         "searchSaveHistory",
         "searchMaxResults",
         "searchDefaultTab",

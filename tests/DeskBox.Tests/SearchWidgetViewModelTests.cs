@@ -73,6 +73,24 @@ public sealed class SearchWidgetViewModelTests : IDisposable
     }
 
     [Fact]
+    public void NumericDraftSurvivesHandoff_AndLeavingNoteModeRetainsBody()
+    {
+        string? query = null;
+        using var vm = CreateViewModel(openSearchPopupWithQuery: text => query = text);
+        vm.QueryText = "+";
+        vm.QueryText = "1+2";
+        Assert.False(vm.HasCalcResult);
+        vm.OpenFullPopup();
+        Assert.Equal(WidgetKind.Todo, SearchQuerySyntaxParser.SplitQuickCreateInput(query!, out var body));
+        Assert.Equal("1+2", body);
+
+        vm.QueryText = "；正文";
+        vm.ClearQuickMode();
+        Assert.Equal(SearchQuickMode.None, vm.ActiveQuickMode);
+        Assert.Equal("正文", vm.QueryText);
+    }
+
+    [Fact]
     public async Task FailedCalculatorCopyDoesNotAnnounceSuccess()
     {
         using var vm = CreateViewModel(copyText: _ => false);

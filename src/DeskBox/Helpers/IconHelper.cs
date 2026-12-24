@@ -222,29 +222,42 @@ public static partial class IconHelper
         }
         string bitmapCacheKey = $"{normalizedCacheScope}|{cacheKey}:decode={normalizedDecodePixelWidth}";
         Task<ResolvedWidgetIconResult> bitmapTask;
-        if (s_bitmapImageCache.TryGetValue(bitmapCacheKey, out bitmapTask!))
+        // ConcurrentDictionary.GetOrAdd can run an async factory twice.
+        // Publish a promise before starting any native work. Even a search
+        // and a widget racing on different threads now share one decode.
+        TaskCompletionSource<ResolvedWidgetIconResult>? owner = null;
+        lock (s_bitmapCacheLock)
         {
-            PerformanceLogger.RecordDecodedBitmapCacheLookup(hit: true);
+            if (!s_bitmapImageCache.TryGetValue(bitmapCacheKey, out bitmapTask!))
+            {
+                owner = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                bitmapTask = owner.Task;
+                s_bitmapImageCache[bitmapCacheKey] = bitmapTask;
+            }
         }
-        else
-        {
-            PerformanceLogger.RecordDecodedBitmapCacheLookup(hit: false);
-            bitmapTask = s_bitmapImageCache.GetOrAdd(
-                bitmapCacheKey,
-                _ => LoadBitmapImageWithDiagnosticsAsync(
-                    dispatcher,
-                    iconSource,
-                    iconBytesCacheKey,
-                    bitmapCacheKey,
-                    NormalizeSourcePath(path),
-                    hideShortcutArrowOverlay,
-                    isShortcutPath,
-                    resolvedIconSource.InternetShortcut,
-                    normalizedDecodePixelWidth));
-        }
+        PerformanceLogger.RecordDecodedBitmapCacheLookup(hit: owner is null);
         TrackDecodedBitmap(
             bitmapCacheKey,
             EstimateDecodedBitmapBytes(normalizedDecodePixelWidth));
+        if (owner is not null)
+        {
+            try
+            {
+                owner.SetResult(await LoadBitmapImageWithDiagnosticsAsync(
+                    dispatcher, iconSource, iconBytesCacheKey, bitmapCacheKey,
+                    NormalizeSourcePath(path), hideShortcutArrowOverlay, isShortcutPath,
+                    resolvedIconSource.InternetShortcut, normalizedDecodePixelWidth));
+            }
+            catch (Exception ex)
+            {
+                lock (s_bitmapCacheLock)
+                {
+                    if (s_bitmapImageCache.TryGetValue(bitmapCacheKey, out var current) &&
+                        ReferenceEquals(current, bitmapTask)) RemoveDecodedBitmapCore(bitmapCacheKey);
+                }
+                owner.SetException(ex);
+            }
+        }
         var resolved = await bitmapTask;
         if (resolved.Icon is null || resolved.Retryable)
         {
@@ -717,6 +730,7 @@ public static partial class IconHelper
             return;
         }
 
+        WidgetIconService.Shared.Invalidate(path);
         // Remove both media and isolated Shell thumbnail entries for this path.
         string pathMarker = $"|{path}:";
         lock (s_thumbLock)
@@ -810,6 +824,7 @@ public static partial class IconHelper
             PerformanceLogger.ThumbnailEstimatedBytes = 0;
         }
 
+        WidgetIconService.Shared.Trim();
         s_genericShellIcons.Clear();
         ShellThumbnailProxy.ClearTransientFailures();
         ShellNoThumbnailLedger.Current.Clear();
@@ -940,6 +955,8 @@ public static partial class IconHelper
     /// </summary>
     internal static IdleIconCacheReleaseResult ReleaseHiddenCaches()
     {
+        ShellThumbnailProxy.ReleaseIdleWorkers();
+        WidgetIconService.Shared.Trim();
         int thumbnailCountBefore;
         int thumbnailCountAfter;
         long thumbnailBytesBefore;
@@ -1174,7 +1191,21 @@ public static partial class IconHelper
             return result.Bytes;
         }
 
-        if (!TryGetCachedIconBytes(iconBytesCacheKey, out var bytes))
+        string? diskKey = null;
+        if (!TryGetCachedIconBytes(iconBytesCacheKey, out var bytes) &&
+            bitmapCacheKey.StartsWith(SharedCacheScope + "|", StringComparison.Ordinal) &&
+            IconArtworkStore.Eligible(originalSourcePath, iconSource.Path, iconBytesCacheKey))
+        {
+            diskKey = $"{iconBytesCacheKey}:overlay={!hideShortcutArrowOverlay}";
+            bytes = await Task.Run(() => IconArtworkStore.Current.Value.Read(diskKey)).ConfigureAwait(false);
+            if (bytes is not null)
+            {
+                StoreCachedIconBytes(iconBytesCacheKey, bytes);
+                EvictIconCachesIfNeeded();
+                diskKey = null;
+            }
+        }
+        if (bytes is null)
         {
             bool shortcutProxyAttempted = false;
             IconSource loadIconSource = iconSource;
@@ -1443,6 +1474,8 @@ public static partial class IconHelper
         // allowing WIC to perform a high-quality downsample for compact icon layouts
         // instead of asking the compositor to shrink a 256 px bitmap to ~24 px.
         var image = await CreateBitmapImageAsync(dispatcher, bytes, decodePixelWidth);
+        if (image is not null && bytes is not null && diskKey is not null && status == IconLoadStatus.Ready)
+            IconArtworkStore.Current.Value.QueueWrite(diskKey, bytes);
         if (image is null)
         {
             if (status == IconLoadStatus.Ready) status = IconLoadStatus.NoImage;
@@ -1797,6 +1830,16 @@ public static partial class IconHelper
                 Marshal.Release(imageListPtr);
             }
         }
+    }
+
+    internal static async Task<BitmapImage?> CreateTypePreviewAsync(string extension, bool folder)
+    {
+        try
+        {
+            var bytes = LoadIconBytesFromShGetFileInfo(folder ? "Folder" : "item" + extension, isExistingDirectory: folder);
+            return await CreateBitmapImageAsync(App.UiDispatcherQueue, bytes, 32);
+        }
+        catch (Exception) { return null; }
     }
 
     private static byte[]? LoadIconBytesFromShGetFileInfo(

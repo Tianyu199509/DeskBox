@@ -278,8 +278,10 @@ public sealed partial class SearchSettingsSection : UserControl
 
             SearchRecommendationsToggle.IsOn = settings.ShowRecommendations;
             SearchResumeBubbleToggle.IsOn = settings.ShowResumeBubble;
+            SearchPopupAutoHideToggle.IsOn = settings.PopupAutoHide;
             SearchRecommendationsCard.IsEnabled = featureEnabled;
             SearchResumeBubbleCard.IsEnabled = featureEnabled;
+            SearchPopupAutoHideCard.IsEnabled = featureEnabled;
             RebuildDefaultTabComboBox(_viewModel.State);
             RefreshSearchHotkeyControls();
             UpdateEverythingDashboard(_viewModel.Connection);
@@ -698,6 +700,12 @@ public sealed partial class SearchSettingsSection : UserControl
     {
         if (!_isLoading)
             _viewModel?.UpdatePreferences(new(ShowResumeBubble: SearchResumeBubbleToggle.IsOn));
+    }
+
+    private void SearchPopupAutoHideToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (!_isLoading)
+            _viewModel?.UpdatePreferences(new(PopupAutoHide: SearchPopupAutoHideToggle.IsOn));
     }
 
     private void SearchDefaultTabComboBox_DropDownClosed(object sender, object e)

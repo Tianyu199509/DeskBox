@@ -46,6 +46,9 @@ internal sealed partial class StackPopoverHostWindow : Window
     private bool _closed;
     private bool _isShown;
     private bool _isPreparing;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _parkTimer;
+    private bool _layoutDirty = true;
+
     private bool _externalDragPassthroughApplied;
     private long _showSessionId;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _unactivatedOutsideClickTimer;
@@ -66,6 +69,10 @@ internal sealed partial class StackPopoverHostWindow : Window
 
         _inputSubclassProc = CallbackDepth.WrapSubclassProc(InputSubclassProc);
         WindowHandle = WindowNative.GetWindowHandle(this);
+        // A transient panel should follow its anchor without the shell's
+        // independent window-open/close animation.
+        int disabled = 1;
+        Win32Helper.TrySetDwmWindowAttribute(WindowHandle, Win32Helper.DWMWA_TRANSITIONS_FORCEDISABLED, ref disabled);
         _wheelAndFocusGuard = WindowWheelAndFocusGuard.Attach(this, WindowHandle, () => _hostRoot);
         WindowId windowId = Win32Interop.GetWindowIdFromWindow(WindowHandle);
         _appWindow = AppWindow.GetFromWindowId(windowId);
@@ -220,6 +227,7 @@ internal sealed partial class StackPopoverHostWindow : Window
     internal Win32Helper.POINT? LastDeactivationCursorPoint { get; private set; }
 
     internal bool IsVisible => !_closed && _isShown;
+    internal bool HasPresented { get; private set; }
 
     internal void SetContent(FrameworkElement content)
     {
@@ -243,6 +251,7 @@ internal sealed partial class StackPopoverHostWindow : Window
         }
 
         _content = content;
+        _layoutDirty = true;
         _previewKeyDownHandler = new KeyEventHandler(Content_PreviewKeyDown);
         _keyDownHandler = new KeyEventHandler(Content_KeyDown);
         content.AddHandler(
@@ -302,6 +311,17 @@ internal sealed partial class StackPopoverHostWindow : Window
         RevealPrepared(bounds);
     }
 
+    internal void BeginSnapshotChange()
+    {
+        _layoutDirty = true;
+        // A parked swap chain is valid only for the same member snapshot.
+        // Discard it before rebinding, otherwise DWM can expose its old
+        // title/tiles for a frame even after XAML has arranged new cells.
+        _parkTimer?.Stop();
+        if (!_closed && !_isShown && !_isPreparing && _appWindow.IsVisible)
+            _appWindow.Hide();
+    }
+
     internal void PrepareForShow(RectInt32 bounds)
     {
         if (_closed)
@@ -309,6 +329,7 @@ internal sealed partial class StackPopoverHostWindow : Window
             return;
         }
 
+        _parkTimer?.Stop();
         ++_showSessionId;
         LastDeactivationCursorPoint = null;
         _isPreparing = true;
@@ -318,52 +339,54 @@ internal sealed partial class StackPopoverHostWindow : Window
         }
 
         EnsureBackdropAttached();
-        _appWindow.MoveAndResize(bounds);
+        MoveIfNeeded(bounds);
         if (!_appWindow.IsVisible)
         {
             _ = ShowWindow(WindowHandle, SwShowNoActivate);
         }
 
-        _content?.UpdateLayout();
+        if (_content is { } content && (content.ActualWidth <= 0 ||
+            content.ActualHeight <= 0 || _layoutDirty))
+            _content?.UpdateLayout();
+        _layoutDirty = false;
     }
 
-    internal void RevealPrepared(RectInt32 bounds)
+    internal void RevealPrepared(RectInt32 bounds) => Reveal(bounds, activate: true);
+
+    internal void RevealPreparedWithoutActivation(RectInt32 bounds) => Reveal(bounds, activate: false);
+
+    private void MoveIfNeeded(RectInt32 bounds)
     {
-        if (_closed)
-        {
-            return;
-        }
-
-        EnsureBackdropAttached();
-        _ = Win32Helper.SetWindowPos(
-            WindowHandle,
-            Win32Helper.HWND_TOPMOST,
-            0,
-            0,
-            0,
-            0,
-            Win32Helper.SWP_NOMOVE |
-                Win32Helper.SWP_NOSIZE |
-                Win32Helper.SWP_NOACTIVATE |
-                Win32Helper.SWP_NOOWNERZORDER);
-
-        _appWindow.MoveAndResize(bounds);
-        if (_appWindow.Size.Width != bounds.Width ||
-            _appWindow.Size.Height != bounds.Height)
+        var position = _appWindow.Position;
+        var size = _appWindow.Size;
+        if (position.X != bounds.X || position.Y != bounds.Y ||
+            size.Width != bounds.Width || size.Height != bounds.Height)
         {
             _appWindow.MoveAndResize(bounds);
+            _layoutDirty = true;
         }
+    }
 
+    private void Reveal(RectInt32 bounds, bool activate)
+    {
+        if (_closed) return;
+        _ = Win32Helper.SetWindowPos(WindowHandle, Win32Helper.HWND_TOPMOST, 0, 0, 0, 0,
+            Win32Helper.SWP_NOMOVE | Win32Helper.SWP_NOSIZE |
+            Win32Helper.SWP_NOACTIVATE | Win32Helper.SWP_NOOWNERZORDER);
+        // Only correct geometry that actually changed during DPI negotiation.
+        MoveIfNeeded(bounds);
         if (!_appWindow.IsVisible)
         {
-            _appWindow.Show();
+            if (activate) _appWindow.Show();
+            else _ = ShowWindow(WindowHandle, SwShowNoActivate);
         }
 
         SetCloaked(false);
         _isPreparing = false;
         _isShown = true;
+        HasPresented = true;
         _nativeDropBridge?.EnsureRegistered();
-        ActivateInput();
+        if (activate) ActivateInput();
         EnsureOutsideClickWatchArmed();
     }
 
@@ -397,47 +420,8 @@ internal sealed partial class StackPopoverHostWindow : Window
     {
         if (!_closed)
         {
-            _appWindow.MoveAndResize(bounds);
+            MoveIfNeeded(bounds);
         }
-    }
-
-    internal void RevealPreparedWithoutActivation(RectInt32 bounds)
-    {
-        if (_closed)
-        {
-            return;
-        }
-
-        EnsureBackdropAttached();
-        _ = Win32Helper.SetWindowPos(
-            WindowHandle,
-            Win32Helper.HWND_TOPMOST,
-            0,
-            0,
-            0,
-            0,
-            Win32Helper.SWP_NOMOVE |
-                Win32Helper.SWP_NOSIZE |
-                Win32Helper.SWP_NOACTIVATE |
-                Win32Helper.SWP_NOOWNERZORDER);
-
-        _appWindow.MoveAndResize(bounds);
-        if (_appWindow.Size.Width != bounds.Width ||
-            _appWindow.Size.Height != bounds.Height)
-        {
-            _appWindow.MoveAndResize(bounds);
-        }
-
-        if (!_appWindow.IsVisible)
-        {
-            _ = ShowWindow(WindowHandle, SwShowNoActivate);
-        }
-
-        SetCloaked(false);
-        _isPreparing = false;
-        _isShown = true;
-        _nativeDropBridge?.EnsureRegistered();
-        EnsureOutsideClickWatchArmed();
     }
 
     private const uint WmNcHitTest = 0x0084;
@@ -500,7 +484,7 @@ internal sealed partial class StackPopoverHostWindow : Window
         _isShown = false;
         _isPreparing = false;
         StopOutsideClickWatch();
-        SetCloaked(true);
+        bool cloaked = SetCloaked(true);
 
         IntPtr foregroundBeforeHide = Win32Helper.GetForegroundWindow();
         if (restoreOwnerForeground &&
@@ -515,7 +499,23 @@ internal sealed partial class StackPopoverHostWindow : Window
             foregroundBeforeHide = _ownerWindowHandle;
         }
 
-        if (_appWindow.IsVisible)
+        // DWM can keep the last submitted surface for a quick re-open.
+        // Never park a foreground HWND or one without a confirmed cloak.
+        // Drop materials immediately, regardless of the parking decision.
+        _parkTimer?.Stop();
+        if (cloaked && _appWindow.IsVisible && Win32Helper.IsWindowCloaked(WindowHandle) &&
+            Win32Helper.GetForegroundWindow() != WindowHandle)
+        {
+            if (_parkTimer is null)
+            {
+                _parkTimer = DispatcherQueue.CreateTimer();
+                _parkTimer.IsRepeating = false;
+                _parkTimer.Interval = TimeSpan.FromMilliseconds(2500);
+                _parkTimer.Tick += EndParking;
+            }
+            _parkTimer.Start();
+        }
+        else if (_appWindow.IsVisible)
         {
             _appWindow.Hide();
         }
@@ -533,6 +533,12 @@ internal sealed partial class StackPopoverHostWindow : Window
         }
 
         ReleaseActiveBackdrop();
+    }
+
+    private void EndParking(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
+    {
+        if (!_closed && !_isPreparing && !_isShown && _appWindow.IsVisible)
+            _appWindow.Hide();
     }
 
     internal void UpdateAppearance(
@@ -730,10 +736,10 @@ internal sealed partial class StackPopoverHostWindow : Window
         Win32Helper.DisableTransparentWindowHost(WindowHandle);
     }
 
-    private void SetCloaked(bool cloaked)
+    private bool SetCloaked(bool cloaked)
     {
         int value = cloaked ? 1 : 0;
-        Win32Helper.TrySetDwmWindowAttribute(WindowHandle, DwmwaCloak, ref value);
+        return Win32Helper.TrySetDwmWindowAttribute(WindowHandle, DwmwaCloak, ref value) == 0;
     }
 
     internal void Destroy()
@@ -744,6 +750,12 @@ internal sealed partial class StackPopoverHostWindow : Window
         }
 
         _closed = true;
+        if (_parkTimer is { } parking)
+        {
+            parking.Stop();
+            parking.Tick -= EndParking;
+            _parkTimer = null;
+        }
         _isShown = false;
         _isPreparing = false;
         StopOutsideClickWatch();
@@ -792,7 +804,7 @@ internal sealed partial class StackPopoverHostWindow : Window
         object sender,
         KeyRoutedEventArgs args)
     {
-        if (_closed ||
+        if (_closed || !_isShown ||
             DeskBox.Helpers.ImeCompositionGuard.IsImeCompositionKeyEvent(args))
         {
             return;
@@ -831,7 +843,7 @@ internal sealed partial class StackPopoverHostWindow : Window
     {
         if (args.Key != Windows.System.VirtualKey.Escape ||
             args.Handled ||
-            _closed ||
+            _closed || !_isShown ||
             DeskBox.Helpers.ImeCompositionGuard.IsImeCompositionKeyEvent(args))
         {
             return;

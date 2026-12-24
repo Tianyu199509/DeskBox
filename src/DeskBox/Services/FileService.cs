@@ -97,7 +97,8 @@ public sealed partial class FileService
         int? FolderItemCount,
         bool IsFiltered = false,
         long LastWriteTimeUtcTicks = 0,
-        bool IsCloudUnhydrated = false);
+        bool IsCloudUnhydrated = false,
+        bool IsReparsePoint = false);
 
     /// <summary>
     /// A source file that a directory move copied to the destination, with
@@ -469,28 +470,36 @@ public sealed partial class FileService
         // showing a torn snapshot. Both sets are unfiltered; hidden entries
         // participate in the comparison and are dropped when items build.
         FolderPathSnapshot after = await CaptureDirectChildSnapshotAsync(directoryPath);
-        bool partial =
-            !FolderSnapshotStatusPolicy.IsSuccessful(after.Status) ||
-            !enumeration.Entries.Select(entry => entry.Path)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase)
-                .SetEquals(after.Paths);
+        bool partial = !FolderSnapshotStatusPolicy.IsSuccessful(after.Status) ||
+            !after.Paths.SetEquals(enumeration.Entries.Select(static entry => entry.Path));
 
         var items = new List<WidgetItem>(enumeration.Entries.Count);
-        int sortOrder = 0;
-        foreach (FileSystemEntrySnapshot entry in enumeration.Entries
-                     .Where(entry => !entry.IsFiltered)
-                     .OrderBy(entry => !entry.IsFolder)
-                     .ThenBy(entry => entry.Name, NaturalStringComparer.CurrentCultureIgnoreCase))
+        var entries = enumeration.Entries;
+        entries.RemoveAll(static entry => entry.IsFiltered);
+        // NTFS often supplies a naturally sorted stream. Check it in linear
+        // time; keep stable ordering of ties when the provider did not.
+        IEnumerable<FileSystemEntrySnapshot> ordered = entries;
+        for (int i = 1; i < entries.Count; i++)
         {
-            WidgetItem item = await CreateWidgetItemAsync(
-                entry,
-                hideShortcutArrowOverlay,
-                showImageFilesAsIcons,
-                showFileExtensions,
-                hideShortcutExtensionWhenShowingFileExtensions,
-                loadIcons,
-                loadShortcutTarget: false);
-            item.SortOrder = sortOrder++;
+            var left = entries[i - 1];
+            var right = entries[i];
+            if (left.IsFolder != right.IsFolder ? left.IsFolder :
+                NaturalStringComparer.CurrentCultureIgnoreCase.Compare(left.Name, right.Name) <= 0) continue;
+            ordered = entries.OrderBy(static entry => !entry.IsFolder)
+                .ThenBy(static entry => entry.Name, NaturalStringComparer.CurrentCultureIgnoreCase);
+            break;
+        }
+
+        foreach (var entry in ordered)
+        {
+            // Browsing never needs a state machine or a log message per
+            // entry. The caller schedules icons once the viewport is known.
+            var item = loadIcons
+                ? await CreateWidgetItemAsync(entry, hideShortcutArrowOverlay, showImageFilesAsIcons,
+                    showFileExtensions, hideShortcutExtensionWhenShowingFileExtensions,
+                    loadIcon: true, loadShortcutTarget: false)
+                : CreateSnapshotItem(entry, showFileExtensions, hideShortcutExtensionWhenShowingFileExtensions);
+            item.SortOrder = items.Count;
             items.Add(item);
         }
 
@@ -507,10 +516,8 @@ public sealed partial class FileService
     /// <summary>
     /// Materializes direct-child snapshots from a single NTFS directory
     /// stream. The stream already carries attributes, sizes, and timestamps,
-    /// so no per-entry re-stat is needed for files. Folders keep the previous
-    /// per-folder stat behavior (junction-resolved timestamps and, when
-    /// requested, child counts), which is why they are re-read here — folders
-    /// are a small minority of a large directory.
+    /// including ordinary folders. A junction needs the timestamps of its
+    /// target. Do not walk and re-stat every sibling to find those junctions.
     /// </summary>
     private static (List<FileSystemEntrySnapshot> Entries, FolderSnapshotStatus Status)
         EnumerateSnapshotsFromDirectoryStream(
@@ -535,11 +542,7 @@ public sealed partial class FileService
                     // uninstalled) are deliberately NOT filtered: opening
                     // them launches Steam's install flow, so they remain
                     // useful and must stay visible in the box.
-                    bool isFiltered =
-                        entry.Attributes.HasFlag(System.IO.FileAttributes.Hidden) ||
-                        entry.FileName.Equals(
-                            "desktop.ini",
-                            StringComparison.OrdinalIgnoreCase);
+                    bool isFiltered = !IsVisibleEntry(entry.FileName, entry.Attributes);
                     return new FileSystemEntrySnapshot(
                         fullPath,
                         isFolder
@@ -554,7 +557,8 @@ public sealed partial class FileService
                         isFiltered,
                         LastWriteTimeUtcTicks: isFolder ? 0 : entry.LastWriteTimeUtc.UtcTicks,
                         IsCloudUnhydrated: !isFolder &&
-                            DriveMediaInterop.HasUnhydratedCloudFileAttributes((uint)entry.Attributes));
+                            DriveMediaInterop.HasUnhydratedCloudFileAttributes((uint)entry.Attributes),
+                        IsReparsePoint: (entry.Attributes & System.IO.FileAttributes.ReparsePoint) != 0);
                 },
                 new EnumerationOptions
                 {
@@ -574,7 +578,7 @@ public sealed partial class FileService
             for (int index = 0; index < entries.Count; index++)
             {
                 FileSystemEntrySnapshot entry = entries[index];
-                if (!entry.IsFolder || entry.IsFiltered)
+                if (!entry.IsFolder || entry.IsFiltered || (!loadFolderItemCounts && !entry.IsReparsePoint))
                 {
                     continue;
                 }
@@ -818,17 +822,10 @@ public sealed partial class FileService
             loadShortcutTarget);
     }
 
-    private async Task<WidgetItem> CreateWidgetItemAsync(
-        FileSystemEntrySnapshot entry,
-        bool hideShortcutArrowOverlay = false,
-        bool showImageFilesAsIcons = false,
-        bool showFileExtensions = false,
-        bool hideShortcutExtensionWhenShowingFileExtensions = true,
-        bool loadIcon = true,
-        bool loadShortcutTarget = true)
+    private static WidgetItem CreateSnapshotItem(
+        FileSystemEntrySnapshot entry, bool showFileExtensions, bool hideShortcutExtensionWhenShowingFileExtensions)
     {
-        using var perfScope = PerformanceLogger.Measure("FileService.CreateWidgetItem", $"path={entry.Path}");
-        var item = new WidgetItem
+        return new WidgetItem
         {
             Path = entry.Path,
             Name = GetDisplayName(
@@ -847,6 +844,19 @@ public sealed partial class FileService
             IsFolderItemCountLoaded = !entry.IsFolder || entry.FolderItemCount.HasValue,
             TargetPath = entry.IsShortcut ? string.Empty : entry.Path
         };
+    }
+
+    private async Task<WidgetItem> CreateWidgetItemAsync(
+        FileSystemEntrySnapshot entry,
+        bool hideShortcutArrowOverlay = false,
+        bool showImageFilesAsIcons = false,
+        bool showFileExtensions = false,
+        bool hideShortcutExtensionWhenShowingFileExtensions = true,
+        bool loadIcon = true,
+        bool loadShortcutTarget = true)
+    {
+        using var perfScope = PerformanceLogger.Measure("FileService.CreateWidgetItem", $"path={entry.Path}");
+        var item = CreateSnapshotItem(entry, showFileExtensions, hideShortcutExtensionWhenShowingFileExtensions);
 
         if (item.IsShortcut && loadShortcutTarget)
         {
@@ -901,6 +911,12 @@ public sealed partial class FileService
             loadShortcutTarget);
     }
 
+    // Folder badges and the directory snapshot use the very same visibility
+    // rule. Directory enumeration already supplies both inputs.
+    private static bool IsVisibleEntry(ReadOnlySpan<char> name, System.IO.FileAttributes attributes) =>
+        (attributes & System.IO.FileAttributes.Hidden) == 0 &&
+        !name.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase);
+
     public static bool ShouldDisplayEntry(string path)
     {
         if (string.IsNullOrWhiteSpace(path))
@@ -915,14 +931,7 @@ public sealed partial class FileService
                 return false;
             }
 
-            var name = Path.GetFileName(path);
-            if (name.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            var attr = File.GetAttributes(path);
-            return (attr & System.IO.FileAttributes.Hidden) == 0;
+            return IsVisibleEntry(Path.GetFileName(path), File.GetAttributes(path));
         }
         catch
         {
@@ -1097,55 +1106,50 @@ public sealed partial class FileService
 
     private static readonly string[] s_systemKindPropertyNames = ["System.Kind"];
 
-    public async Task<string> GetShellKindAsync(WidgetItem item)
+    private static readonly SemaphoreSlim KindReaders = new(2, 2);
+
+    // Only the exception path uses StorageFile. Callers supply immutable
+    // values and never carry a WinUI object into WinRT property retrieval.
+    internal static async Task<string> ReadInstanceKindAsync(string path, bool shortcutTarget,
+        string fallback, CancellationToken token)
     {
-        string path = item.IsShortcut && !string.IsNullOrWhiteSpace(item.TargetPath)
-            ? item.TargetPath
-            : item.Path;
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            return string.Empty;
-        }
-
-        if (!item.IsShortcut &&
-            TryResolveExistingPathForTraversal(path, out string resolvedPath))
-        {
-            path = resolvedPath;
-        }
-
-        if (await Task.Run(() => Directory.Exists(path)))
-        {
-            return "folder";
-        }
-
-        if (s_shellKindCache.TryGetValue(path, out string? cached))
-        {
-            return cached;
-        }
-
-        string kind = string.Empty;
+        await KindReaders.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            StorageFile file = await StorageFile.GetFileFromPathAsync(path);
-            var properties = await file.Properties.RetrievePropertiesAsync(s_systemKindPropertyNames);
-            if (properties.TryGetValue("System.Kind", out object? value))
+            token.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) ||
+                path.StartsWith(@"\\", StringComparison.Ordinal)) return fallback;
+            if (!shortcutTarget && TryResolveExistingPathForTraversal(path, out var resolved)) path = resolved;
+            var info = new FileInfo(path);
+            var attributes = info.Attributes;
+            if (DriveMediaInterop.HasUnhydratedCloudFileAttributes((uint)attributes)) return fallback;
+            if ((attributes & System.IO.FileAttributes.Directory) != 0) return "folder";
+            if (shortcutTarget)
             {
-                kind = value switch
-                {
-                    string text => text,
-                    IEnumerable<string> values => values.FirstOrDefault() ?? string.Empty,
-                    _ => string.Empty
-                };
+                var decision = FileKindCatalog.Read().Resolve(path);
+                if (!decision.RequiresInstance && decision.Kind.Length != 0) return decision.Kind;
             }
+            string key = $"{path}|{FileArtworkVersion.Read(info).CacheKey}";
+            if (s_shellKindCache.TryGetValue(key, out var cached)) return cached;
+            var file = await StorageFile.GetFileFromPathAsync(path).AsTask(token).ConfigureAwait(false);
+            var properties = await file.Properties.RetrievePropertiesAsync(s_systemKindPropertyNames)
+                .AsTask(token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            if (!properties.TryGetValue("System.Kind", out object? value)) return fallback;
+            string kind = value switch
+            {
+                string text => text,
+                IEnumerable<string> values => values.FirstOrDefault() ?? string.Empty,
+                _ => string.Empty
+            };
+            kind = kind.Trim().ToLowerInvariant();
+            if (kind.Length == 0) return fallback;
+            CacheShellKind(key, kind);
+            return kind;
         }
-        catch
-        {
-            // Some shell namespaces and protected paths do not expose WinRT properties.
-        }
-
-        kind = kind.Trim().ToLowerInvariant();
-        CacheShellKind(path, kind);
-        return kind;
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception) { return fallback; }
+        finally { KindReaders.Release(); }
     }
 
     internal static int ShellKindCacheEntryCount => s_shellKindCache.Count;
@@ -1187,13 +1191,15 @@ public sealed partial class FileService
         }
     }
 
-    public Task<int> CountVisibleChildrenAsync(string folderPath)
-    {
-        return Task.Run(() => CountVisibleChildren(folderPath));
-    }
+    public Task<int> CountVisibleChildrenAsync(string folderPath) =>
+        CountVisibleChildrenAsync(folderPath, CancellationToken.None);
 
-    private static int CountVisibleChildren(string folderPath)
+    internal Task<int> CountVisibleChildrenAsync(string folderPath, CancellationToken token) =>
+        Task.Run(() => CountVisibleChildren(folderPath, token), token);
+
+    private static int CountVisibleChildren(string folderPath, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         if (!TryResolveExistingPathForTraversal(
                 folderPath,
                 out string resolvedFolderPath))
@@ -1201,8 +1207,26 @@ public sealed partial class FileService
             throw new DirectoryNotFoundException(folderPath);
         }
 
-        return Directory.EnumerateFileSystemEntries(resolvedFolderPath)
-            .Count(ShouldDisplayEntry);
+        // Stream direct children without constructing full paths, opening
+        // individual children or following directory links below the target.
+        // Surface access failures so a transient outage isn't cached as zero.
+        var entries = new FileSystemEnumerable<bool>(
+            resolvedFolderPath,
+            static (ref FileSystemEntry entry) => IsVisibleEntry(entry.FileName, entry.Attributes),
+            new EnumerationOptions
+            {
+                IgnoreInaccessible = false,
+                AttributesToSkip = System.IO.FileAttributes.None,
+                RecurseSubdirectories = false,
+                ReturnSpecialDirectories = false
+            });
+        int count = 0;
+        foreach (bool visible in entries)
+        {
+            token.ThrowIfCancellationRequested();
+            if (visible) count++;
+        }
+        return count;
     }
 
     public async Task<IReadOnlyList<IStorageItem>> GetStorageItemsAsync(

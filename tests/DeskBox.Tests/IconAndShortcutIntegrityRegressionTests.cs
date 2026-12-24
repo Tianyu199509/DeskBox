@@ -165,15 +165,19 @@ public sealed class IconAndShortcutIntegrityRegressionTests : IDisposable
         string hydrationSource = File.ReadAllText(TestPaths.FromRepository(
             "src/DeskBox/ViewModels/WidgetViewModel.ItemHydration.cs"));
 
-        Assert.Contains("x:Key=\"FileIconLoadingPlaceholderStyle\"", surfaceXaml, StringComparison.Ordinal);
         var document = System.Xml.Linq.XDocument.Parse(surfaceXaml);
         var placeholders = document.Descendants().Where(node =>
-            (string?)node.Attribute("Style") == "{StaticResource FileIconLoadingPlaceholderStyle}").ToArray();
+            (string?)node.Attribute("Visibility") == "{Binding FallbackIconVisibility}").ToArray();
         Assert.Equal(2, placeholders.Length);
-        Assert.All(placeholders, node => Assert.Equal("{Binding FallbackGlyph}", (string?)node.Attribute("Content")));
-        Assert.Contains(document.Descendants(), node => node.Name.LocalName == "ContentPresenter" &&
-            (string?)node.Attribute("FontFamily") == "{ThemeResource SymbolThemeFontFamily}" &&
-            (string?)node.Attribute("Content") == "{TemplateBinding Content}");
+        Assert.All(placeholders, node =>
+        {
+            Assert.Equal("Viewbox", node.Name.LocalName);
+            var glyph = Assert.Single(node.Elements());
+            Assert.Equal("FontIcon", glyph.Name.LocalName);
+            Assert.Equal("{Binding FallbackGlyph}", (string?)glyph.Attribute("Glyph"));
+            Assert.Equal("{ThemeResource SymbolThemeFontFamily}", (string?)glyph.Attribute("FontFamily"));
+            Assert.Equal("False", (string?)node.Attribute("IsHitTestVisible"));
+        });
         Assert.Contains("EnsureProjectionAndRenderWindowSynchronizedForHydration()", hydrationSource, StringComparison.Ordinal);
         int loadStart = hydrationSource.IndexOf("Result)> HydrateIconAsync(", StringComparison.Ordinal);
         int loadEnd = hydrationSource.IndexOf("_fileService.GetIconDetailedAsync(", loadStart, StringComparison.Ordinal);

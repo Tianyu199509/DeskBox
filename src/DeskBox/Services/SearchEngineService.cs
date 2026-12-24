@@ -1381,19 +1381,8 @@ public sealed class SearchEngineService : IDisposable
     private bool CanOfferNoteQuickCreate(bool isExplicitPrefix) =>
         CanQuickCreate(WidgetKind.QuickCapture, isExplicitPrefix);
 
-    internal bool CanQuickCreate(WidgetKind kind, bool isExplicitPrefix)
-    {
-        AppSettings settings = _settingsService.Settings;
-        bool enabled = kind switch
-        {
-            WidgetKind.Todo => settings.Search.SearchQuickCreateTodoEnabled,
-            WidgetKind.QuickCapture => settings.Search.SearchQuickCreateNoteEnabled,
-            _ => false
-        };
-
-        return enabled && (FeatureWidgetSettings.IsEnabled(settings, kind) ||
-            (isExplicitPrefix && !settings.FeatureWidgetEnabledStates.ContainsKey(kind.ToString())));
-    }
+    internal bool CanQuickCreate(WidgetKind kind, bool isExplicitPrefix) =>
+        SearchQuickCreate.IsEnabled(_settingsService.Settings, kind, isExplicitPrefix);
 
     private SearchResultItem CreateQuickTodoActionItem(
         string todoText,

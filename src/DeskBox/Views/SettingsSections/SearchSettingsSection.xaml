@@ -169,6 +169,23 @@
                     svc:Localized.AutomationNameKey="Settings.Search.ResumeBubble.Title" />
             </toolkit:SettingsCard>
 
+            <toolkit:SettingsCard
+                x:Name="SearchPopupAutoHideCard"
+                HorizontalContentAlignment="Right"
+                svc:Localized.HeaderKey="Settings.Search.PopupAutoHide.Title"
+                svc:Localized.DescriptionKey="Settings.Search.PopupAutoHide.Description">
+                <toolkit:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xED1A;" />
+                </toolkit:SettingsCard.HeaderIcon>
+                <ToggleSwitch
+                    x:Name="SearchPopupAutoHideToggle"
+                    MinWidth="0"
+                    OffContent=""
+                    OnContent=""
+                    Toggled="SearchPopupAutoHideToggle_Toggled"
+                    svc:Localized.AutomationNameKey="Settings.Search.PopupAutoHide.Title" />
+            </toolkit:SettingsCard>
+
             <toolkit:SettingsExpander
                 x:Name="SearchLocalScopeExpander"
                 IsExpanded="False"

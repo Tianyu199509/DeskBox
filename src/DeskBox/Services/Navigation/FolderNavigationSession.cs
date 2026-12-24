@@ -1,3 +1,5 @@
+using DeskBox.Models;
+
 namespace DeskBox.Services;
 
 internal enum FolderVisit { New, Back, Forward, Recovery, Reset }
@@ -10,6 +12,49 @@ internal sealed record FolderViewport(
 /// <summary>Owned by one widget view model, independent of its XAML view and never persisted.</summary>
 internal sealed class FolderNavigationSession
 {
+    // Reuse ordering only after validating a new directory snapshot.
+    // Never hold WidgetItems, XAML trees or file handles for prior folders.
+    private sealed record Order(string Folder, WidgetSortMode Mode, bool Descending, string Culture,
+        Dictionary<string, (int Index, string Name, bool Folder, long Size, DateTime Modified)> Entries);
+    private readonly List<Order> _orders = new(3);
+
+    internal void RememberOrder(string? folder, List<WidgetItem> items, (WidgetSortMode Mode, bool Descending) sort)
+    {
+        if (folder is null || items.Count is < 48 or > 4096 || sort.Mode == WidgetSortMode.Manual) return;
+        var order = new Order(folder, sort.Mode, sort.Descending, System.Globalization.CultureInfo.CurrentCulture.Name,
+            new(items.Count, StringComparer.Ordinal));
+        for (int i = 0; i < items.Count; ++i)
+        {
+            var item = items[i];
+            if (!order.Entries.TryAdd(item.Path, (i, item.Name, item.IsFolder, item.FileSize, item.LastModified))) return;
+        }
+        _orders.RemoveAll(entry => entry.Folder == folder);
+        _orders.Insert(0, order);
+        while (_orders.Count > 3 || _orders.Sum(entry => entry.Entries.Count) > 6144)
+            _orders.RemoveAt(_orders.Count - 1);
+    }
+
+    internal bool TryRestoreOrder(string? folder, List<WidgetItem> items, (WidgetSortMode Mode, bool Descending) sort)
+    {
+        var order = _orders.Find(entry => entry.Folder == folder && entry.Mode == sort.Mode &&
+            entry.Descending == sort.Descending && entry.Entries.Count == items.Count &&
+            entry.Culture == System.Globalization.CultureInfo.CurrentCulture.Name);
+        if (order is null) return false;
+        var restored = new WidgetItem[items.Count];
+        foreach (var item in items)
+        {
+            if (!order.Entries.TryGetValue(item.Path, out var slot) || restored[slot.Index] is not null ||
+                slot.Name != item.Name || slot.Folder != item.IsFolder ||
+                slot.Size != item.FileSize || slot.Modified != item.LastModified) return false;
+            restored[slot.Index] = item;
+        }
+        items.Clear();
+        items.AddRange(restored);
+        _orders.Remove(order);
+        _orders.Insert(0, order);
+        return true;
+    }
+
     internal const int Capacity = 64;
     private readonly List<string> _back = [];
     private readonly List<string> _forward = [];
@@ -27,6 +72,7 @@ internal sealed class FolderNavigationSession
         _root = root;
         _back.Clear();
         _forward.Clear();
+        _orders.Clear();
         _positions.Clear();
         _saved.Clear();
     }

@@ -770,7 +770,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
     private void ArmUnfocusedAutoHideTimer()
     {
         _waitingForForeground = false;
-        if (!IsPopupVisible || _isWindowClosed || _dragOutInProgress || _isExternalFileDragActive)
+        if (!AutoHideEnabled || !IsPopupVisible || _isWindowClosed || _dragOutInProgress || _isExternalFileDragActive)
         {
             CancelUnfocusedAutoHideTimer();
             return;
@@ -837,7 +837,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         nint foreground = Win32Helper.GetForegroundWindow();
         SearchPopupFocusAction action = SearchPopupFocusPolicy.Evaluate(
             _hwnd, foreground, _isPopupInputActive, _dragOutInProgress || _isExternalFileDragActive,
-            HasActivePopupGesture() || HasOpenModalOrContextPopup(), _waitingForForeground);
+            HasActivePopupGesture() || HasOpenModalOrContextPopup(), _waitingForForeground, AutoHideEnabled);
         if (action == SearchPopupFocusAction.Recheck)
         {
             _waitingForForeground = foreground == IntPtr.Zero;
@@ -877,11 +877,11 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
     }
 
     /// <summary>
-    /// Toggles the popup visibility.
+    /// In manual mode, reuse the visible popup and focus its existing query.
     /// </summary>
     public void TogglePopup()
     {
-        if (IsPopupVisible)
+        if (IsPopupVisible && AutoHideEnabled)
         {
             HidePopup();
         }
@@ -1700,6 +1700,8 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         }
 
         if (IsQuickCreating) return;
+
+        if (TryDismissManualPopup(e)) return;
 
         if (e.Key == Windows.System.VirtualKey.Tab && TryResumeWithTab())
         {
@@ -3018,7 +3020,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
                     : _viewModel.ExecuteSelectedItem();
                 if (executed)
                 {
-                    HidePopup();
+                    AutoHidePopup();
                 }
                 break;
 
@@ -3085,7 +3087,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
                     : _viewModel.ExecuteSelectedItem();
                 if (opened)
                 {
-                    HidePopup();
+                    AutoHidePopup();
                 }
                 e.Handled = true;
                 break;
@@ -3261,7 +3263,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
     private void OnViewModelContentRequested(object? sender, SearchResultItem item)
     {
-        HidePopup();
+        AutoHidePopup();
         ContentRequested?.Invoke(this, item);
     }
 
@@ -3373,7 +3375,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
     bool ISearchRecommendationGridHost.IsDragOutInProgress => _dragOutInProgress;
     FrameworkElement ISearchRecommendationGridHost.PopupBoundsRoot => RootGrid;
     bool ISearchRecommendationGridHost.IsAnyOverlayOpen => RecommendationOverlays.IsAnyOverlayOpen;
-    void ISearchRecommendationGridHost.HidePopup() => HidePopup();
+    void ISearchRecommendationGridHost.HidePopup() => AutoHidePopup();
     void ISearchRecommendationGridHost.FocusSearchBox() => SearchTextBox.Focus(FocusState.Programmatic);
     void ISearchRecommendationGridHost.FocusPopupRoot() => SearchTextBox.Focus(FocusState.Programmatic);
     void ISearchRecommendationGridHost.OpenFolderOverlay(RecommendedGridEntry folderEntry, bool startRename) =>
@@ -3409,7 +3411,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
     IntPtr ISearchRecommendationOverlayHost.OwnerWindowHandle => _hwnd;
     FrameworkElement ISearchRecommendationOverlayHost.PopupBoundsRoot => RootGrid;
     FrameworkElement ISearchRecommendationOverlayHost.SearchHeaderElement => SearchBoxRow;
-    void ISearchRecommendationOverlayHost.HidePopup() => HidePopup();
+    void ISearchRecommendationOverlayHost.HidePopup() => AutoHidePopup();
     void ISearchRecommendationOverlayHost.FocusSearchBox() => SearchTextBox.Focus(FocusState.Programmatic);
     void ISearchRecommendationOverlayHost.FocusPopupRoot() => SearchTextBox.Focus(FocusState.Programmatic);
     void ISearchRecommendationOverlayHost.CancelRecommendedGridDrag() => RecommendedAppsGrid.CancelDrag();

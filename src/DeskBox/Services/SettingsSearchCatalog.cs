@@ -290,6 +290,7 @@ internal static class SettingsSearchCatalog
         new("SearchSettings", "Settings.Search.DesktopEntry.PrivacyMask.Title", "Settings.Search.DesktopEntry.PrivacyMask.Desc"),
         new("SearchSettings", "Settings.Search.Recommendations.Title", "Settings.Search.Recommendations.Description"),
         new("SearchSettings", "Settings.Search.ResumeBubble.Title", "Settings.Search.ResumeBubble.Description"),
+        new("SearchSettings", "Settings.Search.PopupAutoHide.Title", "Settings.Search.PopupAutoHide.Description"),
         new("SearchSettings", "Settings.Search.LocalScope.Title", "Settings.Search.CategoryLayout.Description"),
         new("SearchSettings", "Settings.Search.Scope.Calculator", "Settings.Search.Scope.Calculator.Description"),
         new("SearchSettings", "Settings.Search.DefaultTab.Title", "Settings.Search.DefaultTab.Description"),

@@ -182,8 +182,7 @@ public sealed partial class SearchPopupWindow
             bool todo = _viewModel.QuickCreateKind == WidgetKind.Todo;
             DefaultSearchIconGrid.Visibility = ScopePrefixBadge.Visibility = Visibility.Collapsed;
             ScopeHeaderCluster.Visibility = Visibility.Visible;
-            QuickCreateTitle.Text = _localizationService.T(todo
-                ? "Search.QuickCreate.BadgeTodo" : "Search.QuickCreate.BadgeNote");
+            QuickCreateTitle.Text = _localizationService.T(Services.SearchQuickCreate.TitleKey(todo));
             SearchTextBox.PlaceholderText = _localizationService.T(todo
                 ? "Search.Widget.TodoPlaceholder" : "Search.Widget.NotePlaceholder");
             return;
@@ -1000,8 +999,8 @@ public sealed partial class SearchPopupWindow
         {
             bool todo = _viewModel.QuickCreateKind == WidgetKind.Todo;
             UpdateQuickCreateEscapeHint();
-            string saveKey = todo ? "Search.QuickCreate.CmdSaveTodo" : "Search.QuickCreate.CmdSaveNote";
-            string viewKey = todo ? "Search.QuickCreate.CmdSaveAndOpenTodo" : "Search.QuickCreate.CmdSaveAndOpenNote";
+            string saveKey = Services.SearchQuickCreate.SaveKey(todo);
+            string viewKey = Services.SearchQuickCreate.SaveAndOpenKey(todo);
             CmdBarPrimaryLabel.Text = _localizationService.T(saveKey);
             CmdBarSecondaryLabel.Text = _localizationService.T(viewKey);
             Localized.SetAutomationNameKey(CmdBarPrimaryButton, saveKey);
@@ -1179,7 +1178,7 @@ public sealed partial class SearchPopupWindow
             ? (openAfterSave ? "quick-todo-open:" : "quick-todo:")
             : (openAfterSave ? "quick-note-open:" : "quick-note:");
         _viewModel.InvokeAction($"{prefix}{text}");
-        HidePopup();
+        AutoHidePopup();
         return true;
     }
 
@@ -1197,7 +1196,7 @@ public sealed partial class SearchPopupWindow
             {
                 if (!_fileRequests.IsCurrent(generation) || HasOpenModalOrContextPopup()) return;
                 if (admin) QueueRunItemAsAdministrator(item, hideOnLaunch: true);
-                else if (_viewModel.OpenSelectedLocation()) HidePopup();
+                else if (_viewModel.OpenSelectedLocation()) AutoHidePopup();
                 return;
             }
 
@@ -1269,7 +1268,7 @@ public sealed partial class SearchPopupWindow
         {
             if (hideOnLaunch)
             {
-                HidePopup();
+                AutoHidePopup();
             }
 
             return true;
@@ -1300,7 +1299,10 @@ public sealed partial class SearchPopupWindow
         if (!Controls.Todo.TodoSchedulePresenter.TryCommit(TodoScheduleHost)) return;
         if (_viewModel.TrySubmitQuickCreate(SearchTextBox.Text, openAfterSave))
         {
-            HidePopup();
+            if (AutoHideEnabled)
+                HidePopup();
+            else
+                SearchTextBox.Text = string.Empty;
         }
         else if (_viewModel.QuickCreateKind == WidgetKind.Todo)
         {
@@ -1317,7 +1319,7 @@ public sealed partial class SearchPopupWindow
         }
         if (_viewModel.ExecuteSelectedItem())
         {
-            HidePopup();
+            AutoHidePopup();
         }
     }
 
@@ -1330,7 +1332,7 @@ public sealed partial class SearchPopupWindow
         }
         if (ExecuteSecondaryCommandForSelectedItem())
         {
-            HidePopup();
+            AutoHidePopup();
         }
     }
 
@@ -1425,7 +1427,7 @@ public sealed partial class SearchPopupWindow
         {
             if (_viewModel.OpenSelectedLocation())
             {
-                HidePopup();
+                AutoHidePopup();
             }
 
             return true;
@@ -1502,7 +1504,7 @@ public sealed partial class SearchPopupWindow
         actions.Add(new("primary", ResolvePrimaryActionVerb(item), "\uE8E5", "↵",
             "open run execute launch copy primary save", () =>
             {
-                if (_viewModel.ExecuteItem(item)) HidePopup();
+                if (_viewModel.ExecuteItem(item)) AutoHidePopup();
                 return Task.CompletedTask;
             }, Controls.SearchResultRowControl.ResolveNativeWidgetSvgIcon(item)));
 
@@ -1526,7 +1528,7 @@ public sealed partial class SearchPopupWindow
                 canElevate || pending ? "Ctrl+Shift+E" : "Ctrl+↵", "folder explorer location reveal 目录 位置 文件夹", () =>
                 {
                     Services.ShellLaunchService.FireAndForgetRevealInExplorer(item.DetailPath!);
-                    HidePopup();
+                    AutoHidePopup();
                     return Task.CompletedTask;
                 }));
         }
@@ -1546,7 +1548,7 @@ public sealed partial class SearchPopupWindow
     private Task InvokeQuickActionAsync(string action)
     {
         _viewModel.InvokeAction(action);
-        HidePopup();
+        AutoHidePopup();
         return Task.CompletedTask;
     }
 
@@ -1570,7 +1572,7 @@ public sealed partial class SearchPopupWindow
                     ExecuteAsync: () =>
                     {
                         _viewModel.InvokeAction($"quick-todo:{quickText}");
-                        HidePopup();
+                        AutoHidePopup();
                         return Task.CompletedTask;
                     },
                     CustomIcon: Controls.SearchResultRowControl.GetTodoSvgIcon()));
@@ -1587,7 +1589,7 @@ public sealed partial class SearchPopupWindow
                     ExecuteAsync: () =>
                     {
                         _viewModel.InvokeAction($"quick-note:{quickText}");
-                        HidePopup();
+                        AutoHidePopup();
                         return Task.CompletedTask;
                     },
                     CustomIcon: Controls.SearchResultRowControl.GetQuickCaptureSvgIcon()));
@@ -1617,7 +1619,7 @@ public sealed partial class SearchPopupWindow
                 {
                     if (await SearchWebAndUrlEvaluator.TryLaunchSafeExternalUriAsync(webUri))
                     {
-                        HidePopup();
+                        AutoHidePopup();
                     }
                 }));
         }
@@ -1661,7 +1663,7 @@ public sealed partial class SearchPopupWindow
             Keywords: "settings preferences config 设置",
             ExecuteAsync: () =>
             {
-                HidePopup();
+                AutoHidePopup();
                 ActionRequested?.Invoke(this, "open-settings");
                 return Task.CompletedTask;
             }));

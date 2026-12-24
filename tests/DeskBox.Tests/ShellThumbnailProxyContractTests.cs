@@ -7,6 +7,38 @@ namespace DeskBox.Tests;
 public sealed class ShellThumbnailProxyContractTests
 {
     [Fact]
+    public async Task StreamWorker_ReusesApartmentAcrossErrorsAndStopsOnParentEof()
+    {
+        using var worker = Process.Start(new ProcessStartInfo(GetBuiltProxyPath(), "--extract-stream")
+        {
+            CreateNoWindow = true, UseShellExecute = false,
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
+        })!;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        using var stop = deadline.Token.Register(() => { try { worker.Kill(true); } catch { } });
+        try
+        {
+            foreach (var path in new[] { Environment.SystemDirectory,
+                Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")), Environment.SystemDirectory })
+            {
+                var request = new ShellThumbnailProxy.ProxyBatchRequest(ShellThumbnailProxy.ShellImageMode.Icon,
+                    path, 48, new(TaskCreationOptions.RunContinuationsAsynchronously));
+                ShellThumbnailProxy.WriteBatchManifest(worker.StandardInput.BaseStream, [request], leaveOpen: true);
+                bool[] delivered = [false];
+                var failed = await ShellThumbnailProxy.ReadBatchFramesAsync(worker.StandardOutput.BaseStream,
+                    [request], delivered, deadline.Token);
+                Assert.True(delivered[0]);
+                Assert.Equal(Directory.Exists(path) ? 0 : 1, failed);
+                Assert.Equal(failed == 0, (await request.Completion.Task).Bytes is { Length: > 0 });
+            }
+            worker.StandardInput.Close();
+            await worker.WaitForExitAsync(deadline.Token);
+            Assert.Equal(0, worker.ExitCode);
+        }
+        finally { if (!worker.HasExited) worker.Kill(true); }
+    }
+
+    [Fact]
     public void Diagnostics_DistinguishMissingProxyFromPresentBinary()
     {
         var directory = Directory.CreateTempSubdirectory("DeskBox-ProxyDiagnostic-");

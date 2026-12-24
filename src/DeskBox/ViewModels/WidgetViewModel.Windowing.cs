@@ -118,17 +118,6 @@ public partial class WidgetViewModel
 
     internal bool CanGrowRenderWindow => EffectiveRenderTarget < VisibleItemCount;
 
-    /// <summary>
-    /// Items eligible for metadata hydration (icons, folder counts, shortcut
-    /// targets, shell kinds). Stack grouping reads <c>ShellKind</c> from every
-    /// item, so the full list stays eligible while stacks are enabled;
-    /// otherwise a windowed folder hydrates only its rendered prefix and
-    /// picks the remaining items up as the window grows.
-    /// </summary>
-    internal IEnumerable<WidgetItem> HydrationUniverseItems => UsesStackProjection
-        ? Items
-        : RenderedItems;
-
     internal void SetOpenPopoverStackKey(string? stackKey)
     {
         if (string.Equals(_openPopoverStackKey, stackKey, StringComparison.Ordinal))
@@ -137,102 +126,132 @@ public partial class WidgetViewModel
         }
 
         _openPopoverStackKey = stackKey;
-        if (!string.IsNullOrWhiteSpace(stackKey))
-        {
-            TryApplyWarmIconsSynchronously();
-            if (FindStackByKey(stackKey) is { } stack &&
-                stack.Members.Any(member =>
-                    member.Icon is null ||
-                    member.IsProvisionalIcon ||
-                    (member.IsFolder && !member.IsFolderItemCountLoaded) ||
-                    (member.IsShortcut && !member.IsShortcutTargetLoaded)) &&
-                IsItemHydrationActive)
-            {
-                StartItemHydration();
-            }
-        }
+        _popupFirst = 0;
+        _popupLast = RenderWindowInitialSize - 1;
+        QueueIconViewportUpdate();
     }
 
     internal void ResumeIconHydrationFromDormancy() =>
         _isIconHydrationDormant = false;
 
-    internal IEnumerable<WidgetItem> ResolveIconHydrationItems(
-        IEnumerable<WidgetItem> fallbackUniverse)
+    private int _firstIconIndex;
+    private int _lastIconIndex = RenderWindowInitialSize - 1;
+    private int _iconBuffer = 12;
+    private int _popupFirst;
+    private int _popupLast = RenderWindowInitialSize - 1;
+    private bool _viewportUpdateQueued;
+    private HashSet<WidgetItem> _recentIconItems = [];
+    private HashSet<WidgetItem> _nextIconItems = [];
+    private readonly HashSet<WidgetItem> _visibleIconItems = [];
+
+    internal static (int First, int Last) EstimateIconViewport(
+        int count, double offset, double height, double extent)
     {
-        if (_isIconHydrationDormant)
-        {
-            return [];
-        }
+        if (count <= 0 || height <= 0 || extent <= 0 || !double.IsFinite(offset) ||
+            !double.IsFinite(height) || !double.IsFinite(extent)) return (-1, -1);
+        offset = Math.Clamp(offset, 0, Math.Max(0, extent - height));
+        int first = Math.Clamp((int)Math.Floor(count * (offset / extent)), 0, count - 1);
+        int last = Math.Clamp((int)Math.Ceiling(count * Math.Min(1, (offset + height) / extent)) - 1, first, count - 1);
+        return (first, last);
+    }
 
-        if (!UsesStackProjection)
+    internal static IEnumerable<int> PrioritizeViewport(int count, int first, int last, int buffer)
+    {
+        if (count <= 0) yield break;
+        first = Math.Clamp(first, 0, count - 1);
+        last = Math.Clamp(last, first, count - 1);
+        for (int i = first; i <= last; i++) yield return i;
+        for (int distance = 1; distance <= buffer; distance++)
         {
-            return fallbackUniverse;
+            if (last + distance < count) yield return last + distance;
+            if (first >= distance) yield return first - distance;
         }
+    }
 
-        HashSet<WidgetItem> displayed = ComputeDisplayedIconKeepSet(RenderedItems);
+    internal void SetIconViewport(int first, int last, int buffer)
+    {
+        if (_isDisposed || first < 0 || last < first || first >= RenderedItems.Count) return;
+        buffer = Math.Clamp(buffer, 2, 80);
+        if (_firstIconIndex == first && _lastIconIndex == last && _iconBuffer == buffer) return;
+        _firstIconIndex = first;
+        _lastIconIndex = last;
+        _iconBuffer = buffer;
+        QueueIconViewportUpdate();
+    }
+
+    internal void SetPopoverIconViewport(int first, int last)
+    {
+        if (_openPopoverStackKey is null || first < 0 || last < first ||
+            (first == _popupFirst && last == _popupLast)) return;
+        _popupFirst = first;
+        _popupLast = last;
+        QueueIconViewportUpdate();
+    }
+
+    private void QueueIconViewportUpdate()
+    {
+        if (_viewportUpdateQueued || _dispatcherQueue is null || _isIconHydrationDormant) return;
+        _viewportUpdateQueued = _dispatcherQueue.TryEnqueue(() =>
+        {
+            _viewportUpdateQueued = false;
+            if (_isDisposed || _isIconHydrationDormant) return;
+            TryApplyWarmIconsSynchronously();
+            if (HasMissingTargetIcons() || HasMissingDisplayedItemMetadata())
+                StartItemHydration();
+        });
+    }
+
+    private IEnumerable<WidgetItem> ViewportItems(int buffer)
+    {
+        foreach (int index in PrioritizeViewport(RenderedItems.Count, _firstIconIndex, _lastIconIndex, buffer))
+            yield return RenderedItems[index];
+    }
+
+    private IEnumerable<WidgetItem> IconCandidates(bool visibleOnly = false)
+    {
+        if (_isIconHydrationDormant) yield break;
         if (!string.IsNullOrWhiteSpace(_openPopoverStackKey) &&
-            FindStackByKey(_openPopoverStackKey) is { } popoverStack)
+            FindStackByKey(_openPopoverStackKey) is { } popover)
         {
-            foreach (WidgetItem member in popoverStack.Members)
-            {
-                displayed.Add(member);
-            }
+            foreach (int index in PrioritizeViewport(popover.Members.Count, _popupFirst, _popupLast, visibleOnly ? 0 : 12))
+                yield return popover.Members[index];
         }
+        foreach (var item in ViewportItems(visibleOnly ? 0 : _iconBuffer))
+        {
+            if (item is WidgetStackItem stack)
+            {
+                foreach (var member in stack.Members.Take(StackPreviewMemberKeepCount)) yield return member;
+            }
+            else yield return item;
+        }
+    }
 
-        return Items.Where(displayed.Contains);
+    // A model must not hold a strong reference after its tile and our
+    // adjacent buffer leave the viewport. Shared type bitmaps cost one
+    // surface per extension and are safe to keep.
+    private void AdvanceIconWindow()
+    {
+        _visibleIconItems.Clear();
+        _visibleIconItems.UnionWith(IconCandidates(visibleOnly: true));
+        var current = _nextIconItems;
+        current.UnionWith(IconCandidates());
+        foreach (var previous in _recentIconItems)
+        {
+            if (current.Contains(previous) || previous.IsSharedTypeIcon && !previous.IsProvisionalIcon) continue;
+            previous.Icon = null;
+            previous.IsSharedTypeIcon = false;
+            previous.IsProvisionalIcon = false;
+            previous.HydratedIconRequestSignature = 0;
+        }
+        _recentIconItems.Clear();
+        (_recentIconItems, _nextIconItems) = (current, _recentIconItems);
     }
 
     internal bool HasMissingTargetIcons() =>
-        ResolveIconHydrationItems(HydrationUniverseItems)
-            .Any(item => item.Icon is null || item.IsProvisionalIcon);
-
-    internal IEnumerable<WidgetItem> ResolveDisplayedMetadataHydrationItems(
-        IEnumerable<WidgetItem> fallbackUniverse)
-    {
-        if (!UsesStackProjection)
-        {
-            return fallbackUniverse;
-        }
-
-        HashSet<WidgetItem> displayed = ComputeDisplayedIconKeepSet(RenderedItems);
-        if (!string.IsNullOrWhiteSpace(_openPopoverStackKey) &&
-            FindStackByKey(_openPopoverStackKey) is { } popoverStack)
-        {
-            foreach (WidgetItem member in popoverStack.Members)
-            {
-                displayed.Add(member);
-            }
-        }
-
-        return Items.Where(displayed.Contains);
-    }
-
-    internal IEnumerable<WidgetItem> ResolveFolderCountHydrationItems(
-        IEnumerable<WidgetItem> fallbackUniverse) =>
-        ResolveDisplayedMetadataHydrationItems(fallbackUniverse);
-
-    internal IEnumerable<WidgetItem> ResolveShortcutHydrationItems(
-        IEnumerable<WidgetItem> fallbackUniverse) =>
-        ResolveDisplayedMetadataHydrationItems(fallbackUniverse);
-
-    internal IEnumerable<WidgetItem> ResolveShellKindHydrationItems(
-        IEnumerable<WidgetItem> fallbackUniverse)
-    {
-        if (UsesStackProjection &&
-            _settingsService.Settings.FileWidget.FileStackAutoStacking &&
-            string.Equals(
-                FileStackGroupBy,
-                Services.SettingsService.FileStackGroupByKind,
-                StringComparison.Ordinal))
-        {
-            return fallbackUniverse.Where(item => !item.IsFolder);
-        }
-
-        return ResolveDisplayedMetadataHydrationItems(fallbackUniverse);
-    }
+        IconCandidates().Any(item => item.Icon is null || item.IsProvisionalIcon);
 
     internal bool HasMissingDisplayedItemMetadata() =>
-        ResolveDisplayedMetadataHydrationItems(HydrationUniverseItems)
+        IconCandidates()
             .Any(item =>
                 (item.IsFolder && !item.IsFolderItemCountLoaded) ||
                 (item.IsShortcut && !item.IsShortcutTargetLoaded));
@@ -240,13 +259,14 @@ public partial class WidgetViewModel
     private void AttachRenderWindowTracking()
     {
         Items.CollectionChanged += OnItemsChangedForRenderWindow;
-        _stackDisplayItems.CollectionChanged += OnItemsChangedForRenderWindow;
     }
 
     private void OnItemsChangedForRenderWindow(
         object? sender,
         NotifyCollectionChangedEventArgs e)
     {
+        if (ReferenceEquals(sender, Items) && e.Action != NotifyCollectionChangedAction.Move)
+            InvalidateClassification();
         QueueRenderWindowReconcile();
     }
 
@@ -283,6 +303,8 @@ public partial class WidgetViewModel
         _renderWindowReconcileQueued = true;
         void ApplyRenderWindowReconcile()
         {
+            // Synchronous hydration may already have consumed this request.
+            if (!_renderWindowReconcileQueued && !_pendingPostBatchHydration) return;
             _renderWindowReconcileQueued = false;
             if (_isDisposed)
             {
@@ -293,7 +315,7 @@ public partial class WidgetViewModel
             RenderWindowSourceChanged?.Invoke();
             if (_pendingPostBatchHydration)
             {
-                // Hydration snapshots HydrationUniverseItems synchronously at
+                // Hydration snapshots visible items synchronously at
                 // startup, so the batch finalization defers its start to here
                 // — after this callback has applied the settled prefix —
                 // instead of starting it against the stale one at scope exit.
@@ -350,10 +372,24 @@ public partial class WidgetViewModel
     /// of a folder) so a window grown in a previous folder does not carry
     /// over. Folder refreshes intentionally keep the grown window.
     /// </summary>
-    internal void ResetRenderWindow()
+    internal void ResetRenderWindow() => ResetRenderWindow(leavingDirectory: false);
+
+    private void ResetRenderWindow(bool leavingDirectory)
     {
         CancelProgressiveRematerialization();
+        _firstIconIndex = 0;
+        _lastIconIndex = RenderWindowInitialSize - 1;
+        _recentIconItems.Clear();
+        _visibleIconItems.Clear();
         _renderWindowBudget = RenderWindowInitialSize;
+        if (leavingDirectory && RenderedItems.Count > RenderWindowActivationThreshold)
+        {
+            // The directory commit will supply a new source. Do not rebind the
+            // old first page and then marshal a removal for each departed row.
+            // Same-directory changes still keep selection via the prefix diff.
+            RenderedItems.Clear();
+            return;
+        }
         ReconcileRenderWindow();
     }
 
@@ -495,19 +531,46 @@ public partial class WidgetViewModel
         return Math.Max(RenderWindowInitialSize, columns * Math.Max(1, rows));
     }
 
-    internal void GrowRenderWindow(int chunk = RenderWindowGrowChunk)
+    // Keep the first layout small. When a user continues past the rendered
+    // edge, amortize scroll range changes without paying for the entire
+    // directory on the first wheel tick. Explicit keyboard steps stay exact.
+    internal static int NextScrollTarget(int current, int count, int? step = null)
     {
-        if (_isDisposed || !CanGrowRenderWindow)
+        if (current >= count) return count;
+        int chunk = step is int requested ? Math.Max(1, requested)
+            : Math.Clamp(current, RenderWindowGrowChunk, 1600);
+        return current + Math.Min(count - current, chunk);
+    }
+
+    internal void GrowRenderWindow(int? chunk = null)
+    {
+        if (_isDisposed || !CanGrowRenderWindow) return;
+        int count = VisibleItemCount;
+        int previous = EffectiveRenderTarget;
+        _renderWindowBudget = NextScrollTarget(previous, count, chunk);
+        if (_filterSourceChanged || _renderWindowReconcileQueued || _stackRebuildQueued ||
+            _progressiveRematerializationCap is not null || RenderedItems.Count != previous ||
+            DisplayedItems is not IReadOnlyList<WidgetItem> source || source.Count != count)
         {
-            return;
+            ReconcileRenderWindow();
+        }
+        else
+        {
+            // Growth alone never changes the existing prefix. Keep the
+            // WinUI-bound collection and all live container identities.
+            AppendRenderedRange(source, RenderedItems, EffectiveRenderTarget);
         }
 
-        _renderWindowBudget = _renderWindowBudget + Math.Max(1, chunk);
-        ReconcileRenderWindow();
-        // Hydration skips items that already resolved, so this pass only
-        // picks up the newly rendered prefix members — and, under the stack
-        // projection, any member whose icon was released while folded.
-        StartItemHydration();
+        // The visible range changes after layout. Let that single request
+        // own the icon pass instead of cancelling work for the previous page.
+        QueueIconViewportUpdate();
+    }
+
+    internal static void AppendRenderedRange(IReadOnlyList<WidgetItem> source,
+        ObservableCollection<WidgetItem> rendered, int limit)
+    {
+        int end = Math.Min(source.Count, limit);
+        for (int i = rendered.Count; i < end; ++i) rendered.Add(source[i]);
     }
 
     /// <summary>
@@ -620,20 +683,9 @@ public partial class WidgetViewModel
         int visibleItemCount)
     {
         int targetCount = Math.Min(renderTarget, visibleItemCount);
-        var desired = new List<WidgetItem>(targetCount);
-        int collected = 0;
-        foreach (WidgetItem item in visibleItems)
-        {
-            if (collected >= targetCount)
-            {
-                break;
-            }
-
-            desired.Add(item);
-            collected++;
-        }
-
-        for (int targetIndex = 0; targetIndex < desired.Count; targetIndex++)
+        var desired = visibleItems as IReadOnlyList<WidgetItem> ?? visibleItems.Take(targetCount).ToList();
+        targetCount = Math.Min(targetCount, desired.Count);
+        for (int targetIndex = 0; targetIndex < targetCount; targetIndex++)
         {
             WidgetItem desiredItem = desired[targetIndex];
             if (targetIndex < renderedItems.Count &&
@@ -658,7 +710,7 @@ public partial class WidgetViewModel
             }
         }
 
-        while (renderedItems.Count > desired.Count)
+        while (renderedItems.Count > targetCount)
         {
             renderedItems.RemoveAt(renderedItems.Count - 1);
         }

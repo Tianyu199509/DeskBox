@@ -29,7 +29,7 @@ public sealed partial class SearchPopupWindow
             Localize: _localizationService.T,
             OpenItemAsync: _ =>
             {
-                if (_viewModel.ExecuteItem(item)) HidePopup();
+                if (_viewModel.ExecuteItem(item)) AutoHidePopup();
                 return Task.CompletedTask;
             },
             CopySelectionToClipboardAsync: cut => CopyResultFilesAsync(selection.Paths,

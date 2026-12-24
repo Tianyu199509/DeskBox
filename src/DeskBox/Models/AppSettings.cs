@@ -870,6 +870,9 @@ public sealed class AppSettings
     /// <inheritdoc cref="SearchSettingsSlice.SearchShowResumeBubble"/>
     public bool SearchShowResumeBubble { get => Search.SearchShowResumeBubble; set => Search.SearchShowResumeBubble = value; }
 
+    /// <inheritdoc cref="SearchSettingsSlice.SearchPopupAutoHide"/>
+    public bool SearchPopupAutoHide { get => Search.SearchPopupAutoHide; set => Search.SearchPopupAutoHide = value; }
+
     /// <inheritdoc cref="SearchSettingsSlice.SearchSaveHistory"/>
     public bool SearchSaveHistory { get => Search.SearchSaveHistory; set => Search.SearchSaveHistory = value; }
 

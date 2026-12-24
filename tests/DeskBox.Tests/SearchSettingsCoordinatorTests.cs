@@ -142,6 +142,25 @@ public sealed class SearchSettingsCoordinatorTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task PopupAutoHide_DefaultsOnPersistsAndResets()
+    {
+        var coordinator = Create(() => null, () => null);
+        Assert.True(coordinator.Read().Preferences.PopupAutoHide);
+        coordinator.UpdatePreferences(new(PopupAutoHide: false));
+        coordinator.UpdatePreferences(new(ShowRecommendations: false));
+        Assert.False(coordinator.Read().Preferences.PopupAutoHide);
+        await _settings.FlushPendingSaveAsync();
+        var reloaded = new SettingsService(_root);
+        await reloaded.LoadAsync();
+        Assert.False(reloaded.Settings.Search.SearchPopupAutoHide);
+        SettingsService.ApplyDefaultPreferences(reloaded.Settings);
+        Assert.True(reloaded.Settings.Search.SearchPopupAutoHide);
+        coordinator.UpdatePreferences(new(PopupAutoHide: true));
+        Assert.True(coordinator.Read().Preferences.PopupAutoHide);
+        Assert.False(coordinator.Read().Preferences.ShowRecommendations);
+    }
+
+    [Fact]
     public async Task ResumeBubble_DefaultsOnAndPersistsIndependentlyOfRecommendations()
     {
         var coordinator = Create(() => null, () => null);

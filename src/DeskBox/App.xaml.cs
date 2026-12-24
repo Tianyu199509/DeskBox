@@ -220,7 +220,7 @@ public partial class App : Application
     private ReleaseNotesWindow? _appReleaseNotesWindow;
     private DateTimeOffset _lastSettingsPersistenceNotificationAt = DateTimeOffset.MinValue;
     private string _availableUpdateVersion = string.Empty;
-    private int _externalStateRecoveryScheduled;
+    private LifecycleRecovery? _externalRecovery;
     private bool _externalActivationReady;
     private bool _externalActivationRequestedWhileBusy;
     private bool _externalActivationHandling;
@@ -2640,7 +2640,7 @@ public partial class App : Application
         _diagnosticsService?.RecordLifecycleEvent(reason);
         if (string.Equals(reason, "time-change", StringComparison.Ordinal))
         {
-            ScheduleExternalStateRecovery();
+            ScheduleExternalStateRecovery(RecoveryScope.Calendar | RecoveryScope.Widgets);
             return;
         }
         // S6 instrumentation (silent freeze after explorer restart): the
@@ -4838,51 +4838,43 @@ public partial class App : Application
     /// restart, or a mapped-drive reconnection. Reconcile lightweight external
     /// state without rebuilding the whole application on every activation.
     /// </summary>
-    private void ScheduleExternalStateRecovery()
+    private LifecycleRecovery ExternalRecovery => _externalRecovery ??=
+        new LifecycleRecovery(RecoverExternalStateAsync, TimeSpan.FromMilliseconds(650));
+
+    private void ScheduleExternalStateRecovery(RecoveryScope scope = RecoveryScope.All)
     {
-        if (Interlocked.Exchange(ref _externalStateRecoveryScheduled, 1) != 0)
+        if (IsShuttingDown) return;
+        if (!UiDispatcherQueue.HasThreadAccess)
         {
+            UiDispatcherQueue.TryEnqueue(() => ScheduleExternalStateRecovery(scope));
             return;
         }
-
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await Task.Delay(650).ConfigureAwait(false);
-                UiDispatcherQueue?.TryEnqueue(() => _ = RecoverExternalStateAsync());
-            }
-            catch (Exception ex)
-            {
-                Log($"[Lifecycle] External state recovery scheduling failed: {ex.Message}");
-                Volatile.Write(ref _externalStateRecoveryScheduled, 0);
-            }
-        });
+        SafeFireAndForget(() => ExternalRecovery.Request(scope));
     }
 
-    private async Task RecoverExternalStateAsync()
+    private async Task RecoverExternalStateAsync(RecoveryScope scope)
     {
+        if (IsShuttingDown) return;
         try
         {
-            _quickCaptureSettings?.RefreshFromSettings();
-
-            if (WidgetManager is not null)
+            if ((scope & RecoveryScope.Widgets) != 0) _quickCaptureSettings?.RefreshFromSettings();
+            if (WidgetManager is { } manager)
             {
-                WidgetManager.RefreshTodoWidgetsForDateRollover();
-
-                string[] fileWidgetIds = SettingsService.Settings.Widgets
-                    .Where(widget => widget.WidgetKind == WidgetKind.File &&
-                                     !widget.IsDisabled &&
-                                     !SettingsService.Settings.DeletedWidgetIds.Contains(widget.Id))
-                    .Select(widget => widget.Id)
-                    .ToArray();
-
-                foreach (string widgetId in fileWidgetIds)
+                if ((scope & RecoveryScope.Calendar) != 0) manager.RefreshTodoWidgetsForDateRollover();
+                if ((scope & RecoveryScope.Files) != 0)
                 {
-                    await WidgetManager.RefreshFileWidgetAsync(widgetId);
+                    var ids = SettingsService.Settings.Widgets
+                        .Where(widget => widget.WidgetKind == WidgetKind.File && !widget.IsDisabled &&
+                            !SettingsService.Settings.DeletedWidgetIds.Contains(widget.Id))
+                        .Select(widget => widget.Id).ToArray();
+                    foreach (var id in ids)
+                    {
+                        if (IsShuttingDown) return;
+                        await manager.RefreshFileWidgetAsync(id);
+                    }
                 }
-
-                await WidgetManager.RefreshCustomWidgetsAfterResumeAsync();
+                if (!IsShuttingDown && (scope & RecoveryScope.Widgets) != 0)
+                    await manager.RefreshCustomWidgetsAfterResumeAsync();
             }
 
             Log("[Lifecycle] External state recovery completed.");
@@ -4890,10 +4882,6 @@ public partial class App : Application
         catch (Exception ex)
         {
             Log($"[Lifecycle] External state recovery failed: {ex.Message}");
-        }
-        finally
-        {
-            Volatile.Write(ref _externalStateRecoveryScheduled, 0);
         }
     }
 
@@ -4904,7 +4892,7 @@ public partial class App : Application
     /// </summary>
     public async Task ForceExternalStateRecoveryAsync()
     {
-        await RecoverExternalStateAsync();
+        await ExternalRecovery.Request(RecoveryScope.All, immediate: true);
         _displayAreaWatcher?.RefreshNow();
         if (_everythingSearchService is not null &&
             SettingsService.Settings.SearchEverythingEnabled)

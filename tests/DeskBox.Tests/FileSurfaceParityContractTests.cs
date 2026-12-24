@@ -1154,7 +1154,7 @@ public sealed class FileSurfaceParityContractTests
             stackPopover,
             StringComparison.Ordinal);
         Assert.Contains(
-            "UpdateStackPopoverScrollPolicy(_stackPopoverMembers.Length)",
+            "UpdateStackPopoverScrollPolicy(_stackPopoverMembers.Count)",
             stackPopover,
             StringComparison.Ordinal);
         Assert.Contains(

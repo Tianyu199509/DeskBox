@@ -23,10 +23,10 @@ public partial class WidgetViewModel
             FileWidgetFolderOpenBehaviorNames.Embedded,
             StringComparison.Ordinal);
 
-    public bool IsAtMappedRoot =>
-        PathsEqual(
-            CurrentFolderPath,
-            _mappedFolderTraversalPath ?? MappedFolderPath);
+    public bool IsAtMappedRoot => IsMappedRootPath(CurrentFolderPath);
+
+    private bool IsMappedRootPath(string? path) =>
+        PathsEqual(path, _mappedFolderTraversalPath ?? MappedFolderPath);
 
     // The configured open mode controls new activations. An existing child must
     // keep its way out until a root snapshot has actually replaced its contents.
@@ -426,7 +426,7 @@ public partial class WidgetViewModel
                         _mappedFolderTraversalPath = rootPath;
                     }
 
-                    SetCurrentFolderPath(targetPath);
+                    SetCurrentFolderPath(targetPath, replacingItems: true);
                 },
                 allowFolderPathTransition: true);
             if (!loaded)
@@ -635,7 +635,7 @@ public partial class WidgetViewModel
         return !_isDisposed && PathsEqual(CurrentFolderPath, refreshedRoot) ? CurrentFolderPath : null;
     }
 
-    private void SetCurrentFolderPath(string? folderPath)
+    private void SetCurrentFolderPath(string? folderPath, bool replacingItems = false)
     {
         string? normalized = string.IsNullOrWhiteSpace(folderPath)
             ? null
@@ -650,7 +650,9 @@ public partial class WidgetViewModel
 
         _currentFolderPath = normalized;
         if (IsAtMappedRoot) _browseOnce = false;
-        ResetRenderWindow();
+        ScheduleStackDateBoundaryRefresh();
+        if (replacingItems) ResetRenderWindow(leavingDirectory: true);
+        else ResetRenderWindow();
         UpdateFolderNavigationPresentation();
     }
 
