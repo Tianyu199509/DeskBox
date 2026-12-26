@@ -53,7 +53,7 @@ public sealed class DesktopOrganizationCoordinator
             _settingsService.Settings.DesktopOrganizationRules,
             ResolveCategoryName);
 
-        AssignNonOverlappingBounds(plan);
+        AssignCreationBounds(plan, plan.NewWidgetCount > 0 ? await WidgetManager.ReadCreationHintsAsync() : []);
         return plan;
     }
 
@@ -148,7 +148,7 @@ public sealed class DesktopOrganizationCoordinator
                 .ToList()
         };
 
-        AssignNonOverlappingBounds(executionPlan);
+        AssignCreationBounds(executionPlan);
         return executionPlan;
     }
 
@@ -187,7 +187,7 @@ public sealed class DesktopOrganizationCoordinator
             includePersonalDesktop ?? basePlan.IncludePersonalDesktop,
             includePublicDesktop ?? basePlan.IncludePublicDesktop,
             included);
-        AssignNonOverlappingBounds(plan);
+        AssignCreationBounds(plan);
         return plan;
     }
 
@@ -223,7 +223,9 @@ public sealed class DesktopOrganizationCoordinator
         IntPtr ownerWindowHandle = default)
     {
         // Preview may precede a monitor change. Fail before moving any file.
-        AssignNonOverlappingBounds(plan);
+        var cells = plan.NewWidgetCount > 0 ? await WidgetManager.ReadCreationHintsAsync() : [];
+        cancellationToken.ThrowIfCancellationRequested();
+        AssignCreationBounds(plan, cells);
         string[] existingTargetIds = plan.Targets
             .Where(target => !target.CreatesWidget)
             .Select(target => target.TargetWidgetId)
@@ -276,7 +278,7 @@ public sealed class DesktopOrganizationCoordinator
                 string.Equals(widget.MappedFolderPath, target.TargetDirectoryPath, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidOperationException(_localizationService.T("DesktopOrganization.Error.TargetUnavailable"));
         }
-        AssignNonOverlappingBounds(plan);
+        AssignCreationBounds(plan);
         return plan;
     }
 
@@ -361,7 +363,7 @@ public sealed class DesktopOrganizationCoordinator
             : localized;
     }
 
-    private void AssignNonOverlappingBounds(DesktopOrganizationPlan plan)
+    private void AssignCreationBounds(DesktopOrganizationPlan plan, RectInt32[]? iconCells = null)
     {
         if (plan.NewWidgetCount == 0)
         {
@@ -382,7 +384,7 @@ public sealed class DesktopOrganizationCoordinator
         double scale = targetScreen.EffectiveDpiScale;
         var shell = _settingsService.Settings.WidgetShell;
         if (!DesktopOrganizationPlacementPlanner.TryAssignPhysicalBounds(
-                plan, targetScreen.WorkArea, _widgetManager.CollectPlacementObstacles(screens),
+                plan, targetScreen.WorkArea, _widgetManager.CollectPlacementObstacles(screens, iconCells: iconCells),
                 shell.DefaultWidgetWidth * scale, shell.DefaultWidgetHeight * scale,
                 DesktopOrganizationPlacementPlanner.DefaultEdgeMargin * scale,
                 SettingsService.NormalizeWidgetSnapSpacing(shell.WidgetSnapSpacing) * scale,

@@ -12,10 +12,16 @@ namespace DeskBox.Services;
 /// </summary>
 public sealed record NewWidgetPlacementContext(
     RectInt32? ExplicitBounds = null,
-    string? SourceSurfaceId = null);
+    string? SourceSurfaceId = null)
+{
+    internal RectInt32[] IconCells { get; init; } = [];
+}
 
 public sealed partial class WidgetManager
 {
+    internal static Task<RectInt32[]> ReadCreationHintsAsync() =>
+        App.UiDispatcherQueue is null ? Task.FromResult(Array.Empty<RectInt32>()) : DesktopPlacementHints.ReadAsync();
+
     /// <summary>
     /// Applies the new-widget placement funnel (spec 5.8) BEFORE the config
     /// joins <c>Settings.Widgets</c>: resolves the target display, places the
@@ -90,7 +96,7 @@ public sealed partial class WidgetManager
             return;
         }
 
-        PlaceOnDisplay(config, target, screens);
+        PlaceOnDisplay(config, target, screens, iconCells: context.IconCells);
         ApplyNewWidgetHome(config, target, isRemoteSession);
         CommitInitialNewWidgetAuthority(config);
     }
@@ -129,7 +135,7 @@ public sealed partial class WidgetManager
 
     internal List<WidgetPlacementPlanner.Obstacle> CollectPlacementObstacles(
         IReadOnlyList<WidgetScreenInfo> screens, string? skip = null,
-        IReadOnlySet<string>? exclude = null, bool useSavedPositions = false)
+        bool useSavedPositions = false, RectInt32[]? iconCells = null)
     {
         var settings = _settingsService.Settings;
         var obstacles = new List<WidgetPlacementPlanner.Obstacle>();
@@ -137,35 +143,30 @@ public sealed partial class WidgetManager
         // would return with the batch, including configs awaiting a host.
         foreach (var peer in settings.WidgetLayout.Widgets)
         {
-            if (peer.Id == skip || peer.NeedsInitialPlacement || exclude?.Contains(peer.Id) == true ||
+            if (peer.Id == skip || peer.NeedsInitialPlacement ||
                 !IsSessionCandidate(peer)) continue;
             var surface = GetPlacementSurface(peer, screens, useSavedPositions || !HasUiThreadAccess());
             obstacles.Add(new(surface.Bounds));
             if (surface.Expanded is { } expanded) obstacles.Add(new(expanded, ExpandedPreview: true));
         }
+        if (iconCells is not null)
+            foreach (var cell in iconCells) obstacles.Add(new(cell, ExpandedPreview: true));
         return obstacles;
     }
 
     private void PlaceOnDisplay(WidgetConfig config, WidgetScreenInfo target,
-        IReadOnlyList<WidgetScreenInfo> screens, RectInt32? saved = null,
-        IReadOnlySet<string>? exclude = null, bool useSavedPositions = false)
+        IReadOnlyList<WidgetScreenInfo> screens, bool useSavedPositions = false, RectInt32[]? iconCells = null)
     {
         var settings = _settingsService.Settings;
         double scale = target.EffectiveDpiScale;
-        var obstacles = CollectPlacementObstacles(screens, config.Id, exclude, useSavedPositions);
-        var preferred = saved ?? InitialFileWidgetPlacementPolicy.CalculateRightAlignedBounds(
+        var obstacles = CollectPlacementObstacles(screens, config.Id, useSavedPositions, iconCells);
+        var preferred = InitialFileWidgetPlacementPolicy.CalculateRightAlignedBounds(
             target.WorkArea, config.Width, config.Height, scale);
         int gap = (int)Math.Round(SettingsService.NormalizeWidgetSnapSpacing(settings.WidgetShell.WidgetSnapSpacing) * scale);
         int title = WidgetPositioningService.ToPhysicalPixels(32, scale);
         var workspace = new Display.WorkspaceLayout(target.WorkArea, obstacles, gap, title);
         RectInt32 bounds;
-        if (saved.HasValue)
-        {
-            if (!workspace.TryCommit(preferred, config.IsSizeLocked, (int)Math.Round(140 * scale),
-                (int)Math.Round(96 * scale), out bounds))
-                bounds = WidgetPlacementPlanner.Place(target.WorkArea, preferred, obstacles, gap, title, restore: true);
-        }
-        else if (workspace.TryCreate(1, preferred, out var batch))
+        if (workspace.TryCreate(1, preferred, out var batch))
             bounds = batch[0];
         else
         {
@@ -174,14 +175,8 @@ public sealed partial class WidgetManager
             DisplayLayoutTrace.Write($"stage=noFreeSlot kind={config.WidgetKind}");
             bounds = WidgetPlacementPlanner.Place(target.WorkArea, preferred, obstacles, gap, title);
         }
-        bool moved = !saved.HasValue || !bounds.Equals(saved.Value);
-        if (moved)
-        {
-            WidgetPositioningService.CaptureOnDisplay(config, bounds, target);
-            config.NeedsInitialPlacement = false;
-        }
-        // Independent compact positions survive mode changes. Only replace
-        // one if the capsule itself would overlap a returning surface.
+        WidgetPositioningService.CaptureOnDisplay(config, bounds, target);
+        config.NeedsInitialPlacement = false;
         if (InitialCompactBounds(config, bounds, target) is { } compact)
         {
             var available = WidgetPlacementPlanner.Place(target.WorkArea, compact, obstacles,
@@ -189,19 +184,7 @@ public sealed partial class WidgetManager
             if (!available.Equals(compact))
             {
                 WidgetCompactBoundsCalculator.CapturePlacementCore(config, available, target.WorkArea, target);
-                moved = true;
             }
-        }
-        if (saved.HasValue && moved)
-        {
-            // Temporary displacement on re-enable must not replace an earlier
-            // hand-authored home. A subsequent user drag goes through normal commit.
-            var layout = settings.WidgetLayout;
-            if (layout.AdaptiveDisplayLayout && layout.ActiveWidgetTopologyKey is { } key &&
-                layout.WidgetTopologyLayouts.TryGetValue(key, out var profile) &&
-                profile.Surfaces.GetValueOrDefault(config.Id)?.Reference is not null) return;
-            CommitInitialNewWidgetAuthority(config);
-            MarkSurfaceEntryAuthoritative(config, authoredAtUtc: config.LastUserPlacementUtc);
         }
     }
 

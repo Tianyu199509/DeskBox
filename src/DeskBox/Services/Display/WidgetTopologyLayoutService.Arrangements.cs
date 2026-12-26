@@ -103,6 +103,12 @@ internal sealed partial class WidgetTopologyLayoutService
             members[id] = new(rect.Left, rect.Top, r.Width, r.Height, compact, mask ?? 0);
         }
         if (!members.ContainsKey(editedId)) return;
+        // Editing a neighbour while a widget is disabled must not discard
+        // its last hand-placed rectangle for this display mode.
+        if (prior?.Members is { } saved)
+            foreach (var (id, config, _) in EnumerateSurfaces(settings))
+                if (config.IsDisabled && saved.TryGetValue(id, out var box))
+                    members.TryAdd(id, box);
         var frame = new DisplayArrangement(monitor.StableId, mode, width, height,
             SettingsService.NormalizeWidgetSnapSpacing(shell.WidgetSnapSpacing), members);
         if (!ArrangementPlanner.Valid(frame, scale))
@@ -232,6 +238,8 @@ internal sealed partial class WidgetTopologyLayoutService
         }
         var original = new DisplayArrangement(monitor.StableId, mode ?? "original", width, height,
             recent.Spacing, members);
-        return ArrangementPlanner.Valid(original, NormalizeScale(monitor.DpiScale)) ? original : null;
+        // Reconstructed legacy entries were never confirmed together.
+        return ArrangementPlanner.Valid(original, NormalizeScale(monitor.DpiScale)) &&
+            !ArrangementPlanner.HasOverlap(original.Members.Values) ? original : null;
     }
 }

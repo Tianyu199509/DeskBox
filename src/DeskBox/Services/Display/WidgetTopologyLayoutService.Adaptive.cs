@@ -258,7 +258,7 @@ internal sealed partial class WidgetTopologyLayoutService
                     WorkspaceLayout.Valid(result, width, height))
                     ColumnHeightPlanner.Apply(columns, inputs, result, width, height, scale);
                 DisplayLayoutTrace.Write($"stage=arrangement source={frame?.Mode ?? "legacy"} fit={fit} matched={frame?.Members.Count ?? 0} target={AdaptiveMode(monitor)}");
-                if (!WorkspaceLayout.Valid(result, width, height))
+                if (!WorkspaceLayout.InBounds(result, width, height) || fit == AdaptiveFit.Conflict)
                     LayoutNoticeKey = "DisplayLayout.NoRoom";
                 else if (local.Where((item, i) => item.Locked && !item.Capsule &&
                          (result[i].Width < item.Preferred.Width || result[i].Height < item.Preferred.Height)).Any())

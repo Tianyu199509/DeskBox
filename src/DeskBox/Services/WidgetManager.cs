@@ -1115,6 +1115,7 @@ public sealed partial class WidgetManager
     /// </summary>
     public async Task CreateManagedWidgetAsync(string? name = null)
     {
+        var cells = await ReadCreationHintsAsync();
         WidgetConfig config = CreateManagedWidgetConfig(name);
 
         // Unified new-widget funnel (spec 5.8): resolves the target display
@@ -1122,7 +1123,7 @@ public sealed partial class WidgetManager
         // in available space, and homes the widget there. The old
         // first-run default-screen branch is gone — SpecificDisplay covers it
         // without implicitly pinning to a global default.
-        ApplyNewWidgetPlacement(config);
+        ApplyNewWidgetPlacement(config, new() { IconCells = cells });
         if (!config.NeedsInitialPlacement && !HasUsableWorkArea())
         {
             config.NeedsInitialPlacement = true;
@@ -1178,7 +1179,7 @@ public sealed partial class WidgetManager
                     Width = _settingsService.Settings.DefaultWidgetWidth,
                     Height = _settingsService.Settings.DefaultWidgetHeight
                 };
-                ApplyNewWidgetPlacement(config);
+                ApplyNewWidgetPlacement(config, new() { IconCells = await ReadCreationHintsAsync() });
                 if (!_settingsService.Settings.WidgetLayout.Widgets.Any(w => string.Equals(w.Id, config.Id, StringComparison.Ordinal)))
                 {
                     _settingsService.Settings.WidgetLayout.Widgets.Add(config);
@@ -1207,6 +1208,7 @@ public sealed partial class WidgetManager
         string folderPath,
         bool skipConflictCheck)
     {
+        var cells = await ReadCreationHintsAsync();
         string normalizedPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folderPath));
         if (!skipConflictCheck)
         {
@@ -1232,7 +1234,7 @@ public sealed partial class WidgetManager
         };
         _ = DeskBox.Services.Storage.WidgetFolderIdentityService.RefreshPersistedIdentityIfPresent(config);
 
-        ApplyNewWidgetPlacement(config);
+        ApplyNewWidgetPlacement(config, new() { IconCells = cells });
         _settingsService.Settings.Widgets.Add(config);
         await SyncMappedWidgetShortcutAsync(config);
         await _settingsService.SaveAsync();

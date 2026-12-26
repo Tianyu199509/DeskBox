@@ -22,7 +22,23 @@ internal static class ArrangementPlanner
                 b.X + b.Width <= f.Width + 1 && b.Y + b.Height <= f.Height + 1)) return false;
             if (checkPixels) boxes.Add(new(Px(b.X, scale), Px(b.Y, scale), Size(b.Width, scale), Size(b.Height, scale)));
         }
-        return !checkPixels || WorkspaceLayout.Valid(boxes, Px(f.Width, scale), Px(f.Height, scale));
+        return !checkPixels || WorkspaceLayout.InBounds(boxes, Px(f.Width, scale), Px(f.Height, scale));
+    }
+
+    // Only a single, explicitly captured display frame can express layering.
+    // Unrelated per-widget references are still repaired by the legacy solver.
+    internal static bool HasOverlap(IEnumerable<ArrangedSurface> members)
+    {
+        var boxes = members.ToArray();
+        for (int i = 0; i < boxes.Length; i++)
+        for (int j = 0; j < i; j++)
+        {
+            var a = boxes[i];
+            var b = boxes[j];
+            if (a.X < b.X + b.Width && b.X < a.X + a.Width &&
+                a.Y < b.Y + b.Height && b.Y < a.Y + a.Height) return true;
+        }
+        return false;
     }
 
     internal static AdaptiveFit Project(DisplayArrangement frame, AdaptiveItem[] live,
@@ -80,7 +96,13 @@ internal static class ArrangementPlanner
 
         var slots = projected.Select(p => p.Preferred).ToArray();
         var fit = AdaptiveFit.Exact;
-        if (!sameFrame || changedGap || projected.Any(p => p.WorkAreaEdges != 0) ||
+        if (HasOverlap(matched.Select(i => frame.Members[live[i].Id])))
+        {
+            // Preserve offsets within a stack, including on mixed DPI desktops.
+            // A stack that crosses the work area edge shifts as one unit first.
+            fit = FitLayeredFrame(projected, slots, width, height);
+        }
+        else if (!sameFrame || changedGap || projected.Any(p => p.WorkAreaEdges != 0) ||
             !WorkspaceLayout.Valid(slots, width, height))
             fit = AdaptiveDisplayPlan.Compute(projected, width, height, scale, snap, grow, out slots);
 
@@ -105,6 +127,43 @@ internal static class ArrangementPlanner
         return fit;
     }
 
+    private static AdaptiveFit FitLayeredFrame(AdaptiveItem[] items, RectInt32[] slots, int width, int height)
+    {
+        var roots = Enumerable.Range(0, items.Length).ToArray();
+        int Root(int i)
+        {
+            while (roots[i] != i) i = roots[i];
+            return i;
+        }
+        for (int i = 0; i < items.Length; i++)
+        for (int j = 0; j < i; j++)
+        {
+            var a = items[i].Source;
+            var b = items[j].Source;
+            if (a.Left < b.Right && b.Left < a.Right && a.Top < b.Bottom && b.Top < a.Bottom)
+                roots[Root(i)] = Root(j);
+        }
+        var fit = AdaptiveFit.Exact;
+        foreach (var stack in Enumerable.Range(0, slots.Length).GroupBy(Root))
+        {
+            int left = stack.Min(i => slots[i].X), top = stack.Min(i => slots[i].Y);
+            int right = stack.Max(i => slots[i].X + slots[i].Width);
+            int bottom = stack.Max(i => slots[i].Y + slots[i].Height);
+            int dx = right - left > width ? 0 : Math.Clamp(0, -left, width - right);
+            int dy = bottom - top > height ? 0 : Math.Clamp(0, -top, height - bottom);
+            foreach (int i in stack)
+            {
+                var r = slots[i];
+                int w = Math.Clamp(r.Width, 1, width), h = Math.Clamp(r.Height, 1, height);
+                if (w != r.Width || h != r.Height)
+                    fit = items[i].Locked || fit == AdaptiveFit.Limited ? AdaptiveFit.Limited : AdaptiveFit.Compressed;
+                slots[i] = new(Math.Clamp(r.X + (items[i].Pinned ? 0 : dx), 0, width - w),
+                    Math.Clamp(r.Y + (items[i].Pinned ? 0 : dy), 0, height - h), w, h);
+            }
+        }
+        return fit;
+    }
+
     private static bool[] FarAnchors(List<ElasticRect> members, double limit, bool vertical)
     {
         double Begin(ElasticRect r) => vertical ? r.Top : r.Left;
@@ -122,7 +181,7 @@ internal static class ArrangementPlanner
         {
             var a = members[i]; var b = members[j];
             double gap = Math.Max(Begin(a) - End(b), Begin(b) - End(a));
-            bool adjacent = gap is >= -1 and <= WidgetElasticLayout.SpacingThresholdDips &&
+            bool adjacent = gap <= WidgetElasticLayout.SpacingThresholdDips &&
                 Math.Min(CrossEnd(a), CrossEnd(b)) > Math.Max(CrossStart(a), CrossStart(b));
             if (adjacent)
                 roots[Root(i)] = Root(j);

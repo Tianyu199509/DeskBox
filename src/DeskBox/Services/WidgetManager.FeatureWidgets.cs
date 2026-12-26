@@ -147,6 +147,8 @@ public sealed partial class WidgetManager
     public async Task<ContentWidgetWindow> CreateOrShowQuickCaptureWidgetAsync(
         bool reveal = true, bool focusNewInput = false, bool? revealPeers = null)
     {
+        var cells = !_settingsService.Settings.Widgets.Any(w => w.WidgetKind == WidgetKind.QuickCapture)
+            ? await ReadCreationHintsAsync() : [];
         SetFeatureWidgetEnabledState(WidgetKind.QuickCapture, true);
         RestoreDeletedQuickCaptureConfigs();
 
@@ -164,7 +166,7 @@ public sealed partial class WidgetManager
                 Width = _settingsService.Settings.DefaultWidgetWidth,
                 Height = _settingsService.Settings.DefaultWidgetHeight
             };
-            ApplyNewWidgetPlacement(config);
+            ApplyNewWidgetPlacement(config, new() { IconCells = cells });
             _settingsService.Settings.Widgets.Add(config);
         }
 
@@ -231,6 +233,8 @@ public sealed partial class WidgetManager
     public async Task<ContentWidgetWindow> CreateTodoWidgetAsync(
         string? name = null, bool focusNewInput = false, bool? revealPeers = null)
     {
+        var cells = !_settingsService.Settings.Widgets.Any(w => w.WidgetKind == WidgetKind.Todo && !IsDeleted(w.Id))
+            ? await ReadCreationHintsAsync() : [];
         SetFeatureWidgetEnabledState(WidgetKind.Todo, true);
         CustomWidgetHostSnapshotService.RegisterTodoWidgetRefresher(RefreshTodoWidgetAsync);
         CustomWidgetHostSnapshotService.RegisterTodoLiveMutationBridge(CreateTodoLiveMutationBridge());
@@ -278,7 +282,7 @@ public sealed partial class WidgetManager
             Height = Math.Max(_settingsService.Settings.DefaultWidgetHeight, 420)
         };
 
-        ApplyNewWidgetPlacement(config);
+        ApplyNewWidgetPlacement(config, new() { IconCells = cells });
         _settingsService.Settings.Widgets.Add(config);
         await _settingsService.SaveAsync();
         await TryAdoptOrphanedTodoStoreAsync(config);
@@ -651,6 +655,8 @@ public sealed partial class WidgetManager
             throw new NotSupportedException($"Widget kind '{kind}' is not a content feature widget.");
         }
 
+        var cells = !_settingsService.Settings.Widgets.Any(w => w.WidgetKind == kind && !IsDeleted(w.Id))
+            ? await ReadCreationHintsAsync() : [];
         await CommitFeatureWidgetStateAsync(kind, true);
 
         var existingConfig = _settingsService.Settings.WidgetLayout.Widgets
@@ -701,7 +707,7 @@ public sealed partial class WidgetManager
         };
         ApplyDefaultFeatureWidgetChromeMode(config, kind);
 
-        ApplyNewWidgetPlacement(config);
+        ApplyNewWidgetPlacement(config, new() { IconCells = cells });
         _settingsService.Settings.Widgets.Add(config);
         await _settingsService.SaveAsync();
 
@@ -782,7 +788,7 @@ public sealed partial class WidgetManager
             : await GlanceWidgetStore.ForWidget(sourceConfig.Id).LoadAsync();
         await GlanceWidgetStore.ForWidget(config.Id).SaveAsync(data);
 
-        ApplyNewWidgetPlacement(config);
+        ApplyNewWidgetPlacement(config, new(SourceSurfaceId: sourceWidgetId) { IconCells = await ReadCreationHintsAsync() });
         _settingsService.Settings.Widgets.Add(config);
         await _settingsService.SaveAsync();
 
@@ -1169,7 +1175,7 @@ public sealed partial class WidgetManager
             await store.SaveAsync(initialPayload);
         }
 
-        ApplyNewWidgetPlacement(config);
+        ApplyNewWidgetPlacement(config, new() { IconCells = await ReadCreationHintsAsync() });
         _settingsService.Settings.WidgetLayout.Widgets.Add(config);
         await _settingsService.SaveAsync();
 

@@ -80,6 +80,15 @@ public sealed partial class DisplaySettingsSection
         };
         var host = new StackPanel { Orientation=Orientation.Horizontal,Spacing=6 };
         bool enabled = _widgetActions.IsHostAvailable && !_displayBusy;
+        if (!Blocked(row))
+        {
+            var locate = new Button { IsEnabled = enabled, Content = new FontIcon { Glyph = "\uE81D", FontSize = 16 } };
+            string label = T("DisplayScope.Locate");
+            AutomationProperties.SetName(locate, row.DisplayName + " · " + label);
+            ToolTipService.SetToolTip(locate, label);
+            locate.Click += (_, _) => _ = ChangeDisplayAsync(new(DisplayRuleAction.Locate, row.ApplyWidgetId));
+            host.Children.Add(locate);
+        }
         if (offline && Only(row))
         {
             var toggle = new Button { IsEnabled=enabled, Content=T(temporary ? "DisplayScope.End" : "DisplayScope.Show") };
@@ -117,6 +126,7 @@ public sealed partial class DisplaySettingsSection
         {
             var result = await _widgetActions.DisplayRuleAsync(request);
             _temporary = result.Temporary.ToHashSet(StringComparer.Ordinal);
+            if (request.Action == DisplayRuleAction.Locate) return;
             ShowStatus(InfoBarSeverity.Success, T(request.Action == DisplayRuleAction.Undo ?
                 "Settings.Displays.MoveAll.Undone" : "DisplayScope.Updated"),string.Empty);
             if (result.Undo != 0)

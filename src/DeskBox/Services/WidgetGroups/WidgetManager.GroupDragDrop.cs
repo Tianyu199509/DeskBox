@@ -240,7 +240,7 @@ public sealed partial class WidgetManager
             return false;
         }
 
-        // Alt: "this drag only moves" — no candidate, snapping stays on.
+        // Alt bypasses merging here and edge snapping in the drag gesture.
         if (Win32Helper.IsKeyDown(GroupDragVirtualKeyAlt))
         {
             _groupDragLastReadyTargetId = null;

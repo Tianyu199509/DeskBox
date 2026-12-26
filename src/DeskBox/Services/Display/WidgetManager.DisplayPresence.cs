@@ -167,7 +167,28 @@ public sealed partial class WidgetManager
         var settings = _settingsService.Settings;
         long undo = 0;
         if (request.Action == DisplayRuleAction.Query) RefreshDisconnectedCount();
-        if (request.Action == DisplayRuleAction.Undo)
+        if (request.Action == DisplayRuleAction.Locate)
+        {
+            var widget = FindConfig(request.WidgetId ?? "") ?? throw new InvalidOperationException("Widget unavailable");
+            string id = WidgetGroupSettings.FindByMember(settings, widget.Id)?.ActiveMemberId ?? widget.Id;
+            if (FindConfig(id) is not { } active || !IsSessionCandidate(active) ||
+                _sessionManager.IsInteractionActive || ScreenPresence.Hidden(settings, active))
+                throw new InvalidOperationException("Widget cannot be revealed");
+
+            // Reuse the temporary single-window raise and its auto-restore timer.
+            // A visible host needs no topology restore, rebind or group switch.
+            if (GetLoadedWindow(id)?.Visible != true &&
+                !await ShowWidgetAsync(id, reveal: false, autoRestoreOnReveal: false))
+                throw new InvalidOperationException("Widget unavailable");
+            if (GetLoadedWindow(id) is not ContentWidgetWindow { IsClosing: false } window ||
+                !IsSessionCandidate(active) || ScreenPresence.Hidden(settings, active))
+                throw new InvalidOperationException("Widget unavailable");
+            window.RevealFromTray(autoRestore: true);
+            if (WidgetAnimationSettings.NormalizeEffect(settings.WidgetShell.WidgetAnimationEffect)
+                != SettingsService.WidgetAnimationEffectNone)
+                window.EmphasizeNewPlacement();
+        }
+        else if (request.Action == DisplayRuleAction.Undo)
         {
             if (!long.TryParse(request.Target, out var token) || token != _displayEditSerial ||
                 _lastDisplayEdit is not { } snapshot || !await UndoMoveAllWidgetSurfacesAsync(snapshot))
