@@ -162,12 +162,14 @@ public sealed class ShowDesktopLayerBehaviorTests(ITestOutputHelper output)
     [Fact]
     public void DesktopForegroundRepairsBelowHostWithoutPromotingANormalWidget()
     {
+        // Establish the displacement before ownership. USER32 can decline to
+        // lower an already owned popup behind the owner while reporting success.
+        using var widget = new TestWindow();
         using var host = new TestWindow();
         using var view = new TestWindow(parent: host.Handle);
-        using var widget = new TestWindow();
+        PlaceAfter(widget.Handle, host.Handle);
         Win32Helper.SetWindowLongPtr(widget.Handle, Win32Helper.GWLP_HWNDPARENT, view.Handle);
-        Assert.True(Win32Helper.SetWindowPos(widget.Handle, host.Handle, 0, 0, 0, 0,
-            Win32Helper.SWP_NOMOVE | Win32Helper.SWP_NOSIZE | Win32Helper.SWP_NOACTIVATE | Win32Helper.SWP_NOOWNERZORDER));
+        Assert.Equal(view.Handle, Owner(widget.Handle));
         Assert.True(Above(host.Handle, widget.Handle));
 
         var log = new List<string>();
@@ -279,7 +281,7 @@ public sealed class ShowDesktopLayerBehaviorTests(ITestOutputHelper output)
         Assert.True(Above(widget.Handle, host.Handle));
 
         if (lateReorder) Observe(app.Handle, "foreground");
-        PlaceAfter(host.Handle, app.Handle);
+        CommitAppBetweenWidgetAndHost(app.Handle, widget.Handle, host.Handle);
         Observe(app.Handle, lateReorder ? "shell-settled" : "foreground");
         Assert.True(Above(app.Handle, widget.Handle));
         Assert.True(Above(widget.Handle, host.Handle));
@@ -397,7 +399,7 @@ public sealed class ShowDesktopLayerBehaviorTests(ITestOutputHelper output)
         Observe(app.Handle, "foreground");
         Observe(app.Handle, "shell-settled");
         Assert.True(session.NeedsRecheck);
-        PlaceAfter(host.Handle, app.Handle);
+        CommitAppBetweenWidgetAndHost(app.Handle, widget.Handle, host.Handle);
         Observe(app.Handle, "recheck");
         Assert.True(Above(app.Handle, widget.Handle));
         Assert.True(Above(widget.Handle, host.Handle));
@@ -454,6 +456,70 @@ public sealed class ShowDesktopLayerBehaviorTests(ITestOutputHelper output)
         Assert.False(Win32Helper.IsWindowVisible(hidden.Handle));
         Assert.True(Win32Helper.IsWindowTopMost(overlay.Handle));
         Assert.False(Win32Helper.IsWindowTopMost(preferred.Handle));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void AcceptedButUncommittedRestoreRevalidatesTheBandAndEligibility(bool blockBoth, bool startDragging)
+    {
+        using var widget = new TestWindow();
+        using var app = new TestWindow();
+        using var host = new TestWindow();
+        using var view = new TestWindow(parent: host.Handle);
+        var session = new ShowDesktopLayerSession();
+        bool movable = true;
+        void Observe(IntPtr fg, string reason) => session.Observe(view.Handle, fg,
+            () => [new(widget.Handle, movable)], reason, output.WriteLine);
+
+        Observe(host.Handle, "foreground");
+        CommitAppBetweenWidgetAndHost(app.Handle, widget.Handle, host.Handle);
+        int attempts = 0;
+        bool unsafeMove = false;
+        Win32Helper.SubclassProc filter = (hwnd, msg, wp, lp, _, _) =>
+        {
+            if (msg == Win32Helper.WM_WINDOWPOSCHANGING && Win32Helper.TryReadWindowPos(lp, out var pos) &&
+                (pos.flags & Win32Helper.SWP_NOZORDER) == 0)
+            {
+                attempts++;
+                const uint required = Win32Helper.SWP_NOACTIVATE | Win32Helper.SWP_NOOWNERZORDER;
+                unsafeMove |= (pos.flags & required) != required || (pos.flags & Win32Helper.SWP_SHOWWINDOW) != 0;
+                if (startDragging) movable = false;
+                if (attempts == 1 || blockBoth) Win32Helper.SuppressWindowPosZOrder(lp, pos);
+            }
+            return Win32Helper.DefSubclassProc(hwnd, msg, wp, lp);
+        };
+        Assert.True(Win32Helper.SetWindowSubclass(widget.Handle, filter, 7851, 0));
+        try
+        {
+            Observe(app.Handle, "shell-settled");
+            Assert.Equal(startDragging ? 1 : 2, attempts);
+            Assert.False(unsafeMove);
+            Assert.Equal(blockBoth || startDragging, session.NeedsRecheck);
+            Assert.Equal(!blockBoth && !startDragging, Above(app.Handle, widget.Handle));
+            Assert.True(Above(widget.Handle, host.Handle));
+            Assert.False(Win32Helper.IsWindowTopMost(widget.Handle));
+        }
+        finally
+        {
+            Win32Helper.RemoveWindowSubclass(widget.Handle, filter, 7851);
+            GC.KeepAlive(filter);
+        }
+        movable = true;
+        Observe(app.Handle, "recheck");
+        Assert.True(Above(app.Handle, widget.Handle));
+        Assert.True(Above(widget.Handle, host.Handle));
+        Assert.False(session.NeedsRecheck);
+    }
+
+    // Move the independent window, not an owner and its popup as a unit.
+    // Require the actual stranded state; the tested widget must still need repair.
+    private static void CommitAppBetweenWidgetAndHost(IntPtr app, IntPtr widget, IntPtr host)
+    {
+        PlaceAfter(app, widget);
+        Assert.True(Above(widget, app));
+        Assert.True(Above(app, host));
     }
 
     private static IntPtr Owner(IntPtr hwnd) =>

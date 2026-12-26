@@ -119,7 +119,10 @@ internal sealed class ShowDesktopLayerSession
             samples.Add((widget, before, action));
         }
 
-        if (displaced.Count > 0)
+        // USER32 can accept a placement without committing the requested
+        // order. Verify both sides of the normal band before yielding. Limit
+        // this to one fresh attempt, then let the settled observer take over.
+        for (int attempt = 0; displaced.Count > 0 && attempt < 2; attempt++)
         {
             RepairedOrder = true;
             WidgetLayerService.RepairShowDesktopOrder(desktopView, host, promoted, displaced);
@@ -137,6 +140,23 @@ internal sealed class ShowDesktopLayerSession
             checkPinned = phase == Phase.Resting && hasAppRank && appRank < hostRank &&
                 Win32Helper.IsWindowVisible(foreground) && MonitorAndBackdropInterop.IsIconic(foreground) == 0 &&
                 !Win32Helper.IsWindowCloaked(foreground);
+            if (promoted || attempt != 0 || !displaced.Any(w =>
+                ranks.TryGetValue(w.Handle, out int rank) &&
+                (rank > hostRank || (checkPinned && !w.KeepDetached && rank < appRank))))
+                break;
+
+            // The previous move can synchronously start a transition, close a
+            // widget or change its lease. Never repeat a stale group operation.
+            var eligible = windows().Where(w => w.CanRepair)
+                .Select(w => w with { KeepDetached = w.KeepDetached || w.Handle == foreground }).ToHashSet();
+            if (displaced.Any(w => !eligible.Contains(w) ||
+                    !ranks.ContainsKey(w.Handle) || !Win32Helper.IsWindowInCurrentProcess(w.Handle) ||
+                    !Win32Helper.IsWindowVisible(w.Handle) || MonitorAndBackdropInterop.IsIconic(w.Handle) != 0 ||
+                    Win32Helper.IsWindowCloaked(w.Handle) || Win32Helper.IsWindowTopMost(w.Handle)))
+            {
+                NeedsRecheck = true;
+                break;
+            }
         }
         string phaseName = promoted ? "show" : desktopForeground ? "desktop-foreground" : "restore";
         foreach ((ShowDesktopWidget widget, WindowFacts before, string action) in samples)
@@ -152,6 +172,7 @@ internal sealed class ShowDesktopLayerSession
                 hasAppRank && appRank < hostRank && ranks.TryGetValue(hwnd, out int finalRank) && finalRank < appRank)
             {
                 NeedsRecheck = true;
+                if (result == "rebed") result = "rebed-pending";
             }
             if (edge || action != "none" || !_last.TryGetValue(hwnd, out var last) || last != after || before != after)
             {

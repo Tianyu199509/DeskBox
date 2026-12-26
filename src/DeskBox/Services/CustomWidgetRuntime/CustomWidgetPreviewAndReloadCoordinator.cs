@@ -18,6 +18,7 @@ internal sealed class CustomWidgetPreviewAndReloadCoordinator : IDisposable
     private CancellationTokenSource? _reloadDebounceCts;
     private bool _pendingWorkspaceCodeReload;
     private bool _pendingReloadNotifyFeedback;
+    private bool _pendingPeerWrite;
     private string? _lastAutoLocalizedTitle;
 
     internal CustomWidgetPreviewAndReloadCoordinator(CustomWidgetViewModel vm) => _vm = vm;
@@ -534,15 +535,17 @@ internal sealed class CustomWidgetPreviewAndReloadCoordinator : IDisposable
 
     internal void OnStoreMutated(object? origin, bool isManifestChange)
     {
-        if (_vm.IsDisposedInternal || !_vm.IsInitializedInternal || ReferenceEquals(origin, _vm))
+        if (_vm.IsDisposedInternal || !_vm.IsInitializedInternal) return;
+        if (ReferenceEquals(origin, _vm))
         {
+            if (!isManifestChange) _vm.RememberAppliedStore();
             return;
         }
 
         ScheduleDebouncedReload(
             isWorkspaceCodeChange: isManifestChange,
             notifyFeedback: isManifestChange,
-            delayMs: 40);
+            delayMs: 40, peerWrite: !isManifestChange);
     }
 
     internal void OnManifestFileChanged(FileSystemEventArgs e)
@@ -576,23 +579,13 @@ internal sealed class CustomWidgetPreviewAndReloadCoordinator : IDisposable
             }
         }
 
-        if (isStoreChange)
-        {
-            string lastSavedHash = _vm.Store.LastSavedStoreContentHash;
-            if (!string.IsNullOrEmpty(lastSavedHash) &&
-                string.Equals(_vm.Store.ReadCurrentStoreContentHash(), lastSavedHash, StringComparison.Ordinal))
-            {
-                return;
-            }
-        }
-
         ScheduleDebouncedReload(
             isWorkspaceCodeChange: isWorkspaceCodeChange,
             notifyFeedback: isWorkspaceCodeChange,
             delayMs: isWorkspaceCodeChange ? 150 : 120);
     }
 
-    internal void ScheduleDebouncedReload(bool isWorkspaceCodeChange, bool notifyFeedback, int delayMs)
+    internal void ScheduleDebouncedReload(bool isWorkspaceCodeChange, bool notifyFeedback, int delayMs, bool peerWrite = false)
     {
         CancellationTokenSource cts;
         lock (_reloadDebounceLock)
@@ -603,6 +596,7 @@ internal sealed class CustomWidgetPreviewAndReloadCoordinator : IDisposable
             }
 
             _pendingWorkspaceCodeReload |= isWorkspaceCodeChange;
+            _pendingPeerWrite |= peerWrite;
             _pendingReloadNotifyFeedback |= notifyFeedback;
             if (_reloadDebounceCts is { } previousCts)
             {
@@ -628,6 +622,7 @@ internal sealed class CustomWidgetPreviewAndReloadCoordinator : IDisposable
                 await Task.Delay(delayMs, cts.Token);
                 bool shouldReloadWorkspaceCode;
                 bool shouldNotifyFeedback;
+                bool forceStoreRead;
                 lock (_reloadDebounceLock)
                 {
                     if (_vm.IsDisposedInternal || cts.IsCancellationRequested || !ReferenceEquals(_reloadDebounceCts, cts))
@@ -637,32 +632,27 @@ internal sealed class CustomWidgetPreviewAndReloadCoordinator : IDisposable
 
                     shouldReloadWorkspaceCode = _pendingWorkspaceCodeReload;
                     shouldNotifyFeedback = _pendingReloadNotifyFeedback;
+                    forceStoreRead = _pendingPeerWrite;
+                    _pendingPeerWrite = false;
                     _pendingWorkspaceCodeReload = false;
                     _pendingReloadNotifyFeedback = false;
                 }
 
                 if (!shouldReloadWorkspaceCode)
                 {
-                    string lastSavedHash = _vm.Store.LastSavedStoreContentHash;
-                    if (!string.IsNullOrEmpty(lastSavedHash) &&
-                        string.Equals(_vm.Store.ReadCurrentStoreContentHash(), lastSavedHash, StringComparison.Ordinal))
-                    {
-                        return;
-                    }
-
                     if (_vm.DispatcherQueueInternal is not null)
                     {
                         _vm.DispatcherQueueInternal.TryEnqueue(() =>
                         {
                             if (!_vm.IsDisposedInternal)
                             {
-                                _ = _vm.ReloadStoreOnlyFromDiskAsync();
+                                _ = _vm.ReloadStoreOnlyFromDiskAsync(onlyIfChanged: !forceStoreRead);
                             }
                         });
                     }
                     else
                     {
-                        await _vm.ReloadStoreOnlyFromDiskAsync();
+                        await _vm.ReloadStoreOnlyFromDiskAsync(onlyIfChanged: !forceStoreRead);
                     }
                     return;
                 }
