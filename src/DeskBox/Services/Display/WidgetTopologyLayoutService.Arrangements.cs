@@ -76,23 +76,23 @@ internal sealed partial class WidgetTopologyLayoutService
     // before recalibration can replay a pre-upgrade or previously active frame.
     internal void SetAdaptiveLayout(AppSettings settings, bool enabled, WidgetDisplayTopologySnapshot? snapshot = null)
     {
-        if (settings.AdaptiveDisplayLayout == enabled) return;
-        if (!enabled) { settings.AdaptiveDisplayLayout = false; return; }
+        if (settings.WidgetLayout.AdaptiveDisplayLayout == enabled) return;
+        if (!enabled) { settings.WidgetLayout.AdaptiveDisplayLayout = false; return; }
         var topology = snapshot ?? CaptureCurrentTopology();
         if (!topology.CanPersist) throw new InvalidOperationException("Display layout is not stable.");
-        if (settings.ActiveWidgetTopologyKey != topology.Key ||
-            !settings.WidgetTopologyLayouts.TryGetValue(topology.Key, out var profile) ||
+        if (settings.WidgetLayout.ActiveWidgetTopologyKey != topology.Key ||
+            !settings.WidgetLayout.WidgetTopologyLayouts.TryGetValue(topology.Key, out var profile) ||
             !HaveSameProjectionMetadata(profile.Monitors, topology.Monitors))
         {
-            if (!string.IsNullOrEmpty(settings.ActiveWidgetTopologyKey))
+            if (!string.IsNullOrEmpty(settings.WidgetLayout.ActiveWidgetTopologyKey))
                 throw new InvalidOperationException("Display layout changed during activation.");
             Activate(settings, topology);
-            profile = settings.WidgetTopologyLayouts[topology.Key];
+            profile = settings.WidgetLayout.WidgetTopologyLayouts[topology.Key];
         }
         CaptureAllSurfaces(settings, profile);
         foreach (var monitor in profile.Monitors)
             CaptureArrangement(settings, profile, monitor, null, null);
-        settings.AdaptiveDisplayLayout = true;
+        settings.WidgetLayout.AdaptiveDisplayLayout = true;
     }
 
     // Record only creations already committed to the active graph. Rollbacks,
@@ -100,9 +100,9 @@ internal sealed partial class WidgetTopologyLayoutService
     internal void RecordCreatedSurfaces(AppSettings settings, IReadOnlyList<WidgetConfig> created,
         WidgetDisplayTopologySnapshot? snapshot = null)
     {
-        if (!settings.AdaptiveDisplayLayout || created.Count == 0 ||
-            settings.ActiveWidgetTopologyKey is not { } key ||
-            !settings.WidgetTopologyLayouts.TryGetValue(key, out var profile)) return;
+        if (!settings.WidgetLayout.AdaptiveDisplayLayout || created.Count == 0 ||
+            settings.WidgetLayout.ActiveWidgetTopologyKey is not { } key ||
+            !settings.WidgetLayout.WidgetTopologyLayouts.TryGetValue(key, out var profile)) return;
         var topology = snapshot ?? CaptureCurrentTopology();
         if (!topology.CanPersist || topology.Key != key ||
             !HaveSameProjectionMetadata(profile.Monitors, topology.Monitors)) return;
@@ -111,9 +111,9 @@ internal sealed partial class WidgetTopologyLayoutService
         foreach (var config in created)
         {
             if (config.NeedsInitialPlacement || config.LastUserPlacementUtc is null ||
-                config.LastUserPlacementTopologyKey != key || !settings.Widgets.Contains(config) ||
+                config.LastUserPlacementTopologyKey != key || !settings.WidgetLayout.Widgets.Contains(config) ||
                 WidgetGroupSettings.FindByMember(settings, config.Id) is not null ||
-                settings.DeletedWidgetIds.Contains(config.Id)) continue;
+                settings.WidgetLayout.DeletedWidgetIds.Contains(config.Id)) continue;
             var entry = CaptureWidgetLayout(config, profile.Monitors);
             if (entry.Reference is not { } reference || !IsCapturedOnIntendedMonitor(config, null, entry, profile) ||
                 ResolveRealizationMonitor(entry, profile.Monitors) is not { } monitor) continue;
@@ -144,7 +144,7 @@ internal sealed partial class WidgetTopologyLayoutService
         var prior = frames?.LastOrDefault(f => f?.Screen == monitor.StableId && f.Mode == mode);
         foreach (var (id, config, group) in EnumerateSurfaces(settings))
         {
-            if (config.NeedsInitialPlacement || settings.DeletedWidgetIds.Contains(config.Id) ||
+            if (config.NeedsInitialPlacement || settings.WidgetLayout.DeletedWidgetIds.Contains(config.Id) ||
                 IsBorrowedFallbackSurface(config, group, profile)) continue;
             // A feature switch, parked instance or closing host is not deletion.
             // Adding a new surface also must not rewrite any existing anchors.
@@ -193,6 +193,38 @@ internal sealed partial class WidgetTopologyLayoutService
         while (frames.Count(f => f.Screen == monitor.StableId) > WidgetFrameReferences.MaxEntriesPerSurface)
             frames.RemoveAt(frames.FindIndex(f => f.Screen == monitor.StableId));
         DisplayLayoutTrace.Write($"stage=arrangementSaved screen={DisplayLayoutTrace.Id(monitor.StableId)} mode={mode} count={members.Count}");
+    }
+
+    // Connecting or losing another monitor changes the topology key. Seed
+    // only panels that inherited the very same edit on a surviving display.
+    // A destination's own arrangements and temporary visitors always win.
+    private static bool CarryLayeredFrames(WidgetTopologyLayoutProfile source, WidgetTopologyLayoutProfile target)
+    {
+        if (source.Arrangements is not { Count: > 0 } frames || ReferenceEquals(source, target)) return false;
+        var existing = target.Arrangements?.Where(f => f is not null).Select(f => f.Screen)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase) ?? [];
+        bool changed = false;
+        foreach (var frame in frames)
+        {
+            if (frame?.Members is null || existing.Contains(frame.Screen) ||
+                !ArrangementPlanner.Valid(frame, 1, checkPixels: false) ||
+                !target.Monitors.Any(m => string.Equals(frame.Screen, m.StableId, StringComparison.OrdinalIgnoreCase)))
+                continue;
+            var matching = new Dictionary<string, ArrangedSurface>(StringComparer.Ordinal);
+            foreach (var (id, bounds) in frame.Members)
+            {
+                if (source.Surfaces.GetValueOrDefault(id) is { IsAuthoritative: true, AuthoredAtUtc: { } stamp } before &&
+                    target.Surfaces.GetValueOrDefault(id) is { IsAuthoritative: true } after &&
+                    stamp == after.AuthoredAtUtc &&
+                    string.Equals(before.PositionMonitorStableId, frame.Screen, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(after.PositionMonitorStableId, frame.Screen, StringComparison.OrdinalIgnoreCase))
+                    matching[id] = bounds;
+            }
+            if (!ArrangementPlanner.HasOverlap(matching.Values)) continue;
+            (target.Arrangements ??= []).Add(frame with { Members = matching });
+            changed = true;
+        }
+        return changed;
     }
 
     private static DisplayArrangement? SelectArrangement(WidgetTopologyLayoutProfile profile,

@@ -13,7 +13,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
         Guid.NewGuid().ToString("N"));
 
     [Fact]
-    public void ProductionInventory_IsFrozenAtFiftyFilesAndOneHundredFiftySixCalls()
+    public void ProductionInventory_IsFrozenAtFiftyOneFilesAndOneHundredFiftyEightCalls()
     {
         var expected = new Dictionary<string, int>(StringComparer.Ordinal)
         {
@@ -36,6 +36,9 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             ["src/DeskBox/Services/DesktopOrganization/DesktopShortcutAutoUpdateService.cs"] = 4,
             ["src/DeskBox/Services/DesktopOrganizationHistoryStore.cs"] = 2,
             ["src/DeskBox/Services/DesktopOrganizationRecoveryStore.cs"] = 2,
+            // The 1.6.4 downgrade companion uses the existing source-generated
+            // layout context for one geometry-only write and one guarded read.
+            ["src/DeskBox/Services/Display/WidgetLayoutStore.LayeredPlacements.cs"] = 2,
             ["src/DeskBox/Services/FeedbackService.cs"] = 6,
             // Per-widget file tags use the generated FileTagJson context for both operations.
             ["src/DeskBox/Services/FileDisplay/FileTagCatalog.cs"] = 2,
@@ -105,8 +108,10 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             Assert.Equal(expectedCount, actual[path]);
         }
 
-        Assert.Equal(50, actual.Count);
-        Assert.Equal(156, actual.Values.Sum());
+        Assert.Equal(51, actual.Count);
+        Assert.Equal(158, actual.Values.Sum());
+        string companion = ReadSource("src/DeskBox/Services/Display/WidgetLayoutStore.LayeredPlacements.cs");
+        Assert.Equal(2, Regex.Matches(companion, @"WidgetLayoutJsonContext\.Default\.LayeredPlacements\b").Count);
 
         string[] expectedContextOwners =
         [

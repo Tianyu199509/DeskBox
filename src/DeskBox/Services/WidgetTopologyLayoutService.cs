@@ -375,7 +375,7 @@ internal sealed partial class WidgetTopologyLayoutService
             // organization receipt and its post-commit display checkpoint.
             if (settings.AdaptiveDisplayLayout && topology.Key == previousKey)
             {
-                var created = settings.Widgets.Where(w => w.LastUserPlacementUtc is not null &&
+                var created = settings.WidgetLayout.Widgets.Where(w => w.LastUserPlacementUtc is not null &&
                     w.LastUserPlacementTopologyKey == previousKey && !sourceProfile.Surfaces.ContainsKey(w.Id)).ToArray();
                 RecordCreatedSurfaces(settings, created, topology);
             }
@@ -446,6 +446,8 @@ internal sealed partial class WidgetTopologyLayoutService
         }
 
         bool topologyKeyChanged = !string.Equals(previousKey, topology.Key, StringComparison.Ordinal);
+        if (topologyKeyChanged && settings.WidgetLayout.AdaptiveDisplayLayout && sourceProfile is not null)
+            changed |= CarryLayeredFrames(sourceProfile, targetProfile);
         bool firstRestore = !_activated && settings.WidgetLayout.AdaptiveDisplayLayout && !initialCapture &&
             (targetProfile.Arrangements is { Count: > 0 } ||
              targetProfile.Surfaces.Values.Any(s => s.FrameReferences?.Values.Any(r =>

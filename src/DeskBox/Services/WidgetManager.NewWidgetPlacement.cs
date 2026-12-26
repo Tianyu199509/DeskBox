@@ -27,7 +27,7 @@ public sealed partial class WidgetManager
         _settingsService.MutateGraphUnderLock(() =>
         {
             var settings = _settingsService.Settings;
-            settings.Widgets.Add(config);
+            settings.WidgetLayout.Widgets.Add(config);
             _topologyLayoutService.RecordCreatedSurfaces(settings, [config]);
         });
     }

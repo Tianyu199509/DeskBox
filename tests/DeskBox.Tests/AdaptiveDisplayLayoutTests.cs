@@ -109,6 +109,33 @@ public sealed class AdaptiveDisplayLayoutTests(ITestOutputHelper output)
         Assert.Equal(130,restored.Widgets[0].X);
     }
 
+    [Fact]
+    public void UnpluggingAnotherMonitorPreservesTheLocalStackAndDoesNotPromoteVisitors()
+    {
+        var primary = Screen(1920,1040);
+        var two = Frame(primary,Screen(1500,920,1,"left",-1500));
+        var one = Frame(primary);
+        var service = new WidgetTopologyLayoutService();
+        var visitor = Box("c",120,80,280,200,"left");
+        visitor.X = -1380;
+        visitor.ScreenBindingMode = WidgetScreenBindingMode.Pinned;
+        visitor.BoundScreenId = "left";
+        var s=Setup(Box("a",50,50,280,200), Box("b",110,100,280,200),visitor);
+        s.WidgetShell.WidgetCollapseBehavior="Expanded";
+        service.Activate(s,two);
+        service.CaptureSurface(s,s.Widgets[1],two);
+        var source = Assert.Single(s.WidgetTopologyLayouts[s.ActiveWidgetTopologyKey!].Arrangements!);
+        service.Activate(s,one);
+        var local = Assert.Single(s.WidgetTopologyLayouts[s.ActiveWidgetTopologyKey!].Arrangements!);
+        Assert.NotSame(source.Members,local.Members);
+        Assert.DoesNotContain("c",local.Members.Keys);
+        Assert.False(Entry(s,"c").IsAuthoritative);
+        Assert.Equal((110d,100d,200d),(s.Widgets[1].X,s.Widgets[1].Y,s.Widgets[1].Height));
+        service.Activate(s,two);
+        Assert.Equal((110d,100d,200d),(s.Widgets[1].X,s.Widgets[1].Y,s.Widgets[1].Height));
+        Assert.Equal(-1380,visitor.X);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
