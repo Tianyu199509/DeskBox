@@ -26,6 +26,56 @@ pub(super) struct TaskUi {
 }
 
 #[cfg(test)]
+fn filtered_task(scope: &str, text: &str) -> Task {
+    let mut e = Extras::new(&serde_json::json!({"tasks": [{"text": "Ранее"}]}));
+    e.task_ui.filter = format!("срок:{scope} метка:5");
+    e.draft = text.into();
+    e.add_task(None);
+    assert_eq!(e.journal.tasks.len(), 2, "{text}");
+    let task = e.journal.tasks.remove(0);
+    assert_eq!(task.marker, 5);
+    task
+}
+
+#[cfg(test)]
+#[test]
+fn filter_day_applies_before_default_or_explicit_alarm() {
+    for scope in ["сегодня", "завтра", "неделя", "месяц"] {
+        let task = filtered_task(scope, "Отчёт");
+        let created = task.created_at.as_deref().unwrap()[..10]
+            .parse::<NaiveDate>()
+            .unwrap();
+        let due = if scope == "завтра" {
+            created.succ_opt()
+        } else {
+            Some(created)
+        };
+        assert_eq!(task.due(), due);
+        assert_eq!(task.reminder, Some(0), "{scope}");
+        let muted = filtered_task(scope, "Отчёт без напоминания");
+        assert!(muted.due().is_some());
+        assert_eq!(muted.reminder, None);
+        assert_eq!(muted.text, "Отчёт");
+    }
+    for scope in ["без", "готово", "активно", "просрочено"] {
+        let t = filtered_task(scope, "Отчёт");
+        assert_eq!((t.date, t.reminder), (None, None));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn filter_day_respects_explicit_dates_and_alarm_offsets() {
+    let t = filtered_task("завтра", "Отчёт за 15 минут");
+    assert!(t.due().is_some());
+    assert_eq!(t.reminder, Some(15));
+    assert_eq!(t.text, "Отчёт");
+    let explicit = filtered_task("завтра", "Отчёт 23.04.2035 без напоминания");
+    assert_eq!(explicit.date.as_deref(), Some("2035-04-23"));
+    assert_eq!(explicit.reminder, None);
+}
+
+#[cfg(test)]
 #[test]
 fn parity04_new_task_inherits_important_context() {
     let mut e = Extras::new(&Value::Null);
@@ -566,7 +616,7 @@ impl TaskUi {
                             }
                         });
                         if task.reminder.is_some() && task.time.is_none() {
-                            ui.weak("Срок в 09:00");
+                            ui.weak(j.all_day.label());
                         }
                         if let Some(until) = &task.snooze {
                             ui.weak(format!("Отложено до {}", until.replace('T', " ")));
@@ -641,6 +691,9 @@ impl TaskUi {
             self.status = "Проверьте дату и время. Пример — 23.04.2028 15:30.".into();
             return;
         }
+        if task.date.is_none() && date.is_some() && time.is_none() {
+            task.reminder.get_or_insert(0);
+        }
         task.date = date.map(|d| d.to_string());
         task.time = time.map(|t| t.format("%H:%M").to_string());
         task.anchor = 0;
@@ -655,20 +708,29 @@ impl TaskUi {
 }
 
 impl Extras {
+    // Use the same fallback date in the preview and on submission. Applying
+    // it after parsing loses both the default alarm and an explicit offset.
+    fn update_task_draft(&mut self, date: Option<NaiveDate>) -> Option<batch::Query> {
+        let now = Local::now().naive_local();
+        let query = (date.is_none() && !self.draft.trim().is_empty())
+            .then(|| batch::Query::parse(&self.task_ui.filter));
+        let day = date.or_else(|| query.as_ref()?.inherited_day(now.date()));
+        self.task_ui.schedule_draft.update(&self.draft, day, now);
+        query
+    }
+
     pub(super) fn add_task(&mut self, date: Option<NaiveDate>) {
         if self.draft.trim().is_empty() {
             return;
         }
-        self.task_ui
-            .schedule_draft
-            .update(&self.draft, date, Local::now().naive_local());
+        let query = self.update_task_draft(date);
         let Some(mut task) = self.task_ui.schedule_draft.selected() else {
             return;
         };
         self.task_ui.schedule_draft = natural::Draft::default();
         task.important |= self.task_ui.important;
-        if date.is_none() {
-            batch::Query::parse(&self.task_ui.filter).inherit(&mut task, Local::now().date_naive());
+        if let Some(query) = query {
+            query.inherit_marker(&mut task);
         }
         self.journal.tasks.insert(0, task);
         self.task_ui.editing = None;
@@ -689,9 +751,7 @@ impl Extras {
                     .margin(6)
                     .hint_text(hint),
             );
-            self.task_ui
-                .schedule_draft
-                .update(&self.draft, date, Local::now().naive_local());
+            self.update_task_draft(date);
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if ui
                 .add_enabled(
@@ -777,6 +837,7 @@ impl Extras {
                     ui.checkbox(&mut self.hide_completed, "Скрыть готовые");
                     ui.checkbox(&mut state.important, "Только важные");
                     ui.checkbox(&mut j.manual_task_order,"Ручной порядок").on_hover_text("Перетаскивание включает этот режим. Снимите флажок для сортировки по важности и сроку.");
+                    j.all_day.ui(ui);
                     batch::Query::choose(ui, &mut state.filter);
                     if ui.button("Выбрать все видимые").clicked() {
                         let query = batch::Query::parse(&state.filter);

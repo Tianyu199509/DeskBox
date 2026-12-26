@@ -54,7 +54,7 @@ try {
     }
     $frames = Get-ChildItem -LiteralPath (Join-Path $out "frames") -Filter "*.png" -File
     $after = Get-Content -LiteralPath $profileFile -Raw | ConvertFrom-Json
-    if ($frames.Count -lt 49 -or $after.panels.Count -ne 1 -or $after.extras.tasks.Count -ne 3 -or $after.extras.notes.Count -ne 2) {
+    if ($frames.Count -lt 50 -or $after.panels.Count -ne 1 -or $after.extras.tasks.Count -ne 3 -or $after.extras.notes.Count -ne 2) {
         throw "Сохранено кадров $($frames.Count), панелей $($after.panels.Count), задач $($after.extras.tasks.Count), заметок $($after.extras.notes.Count). Профиль $out"
     }
     foreach ($screen in "studio-world","studio-bin","studio-countdown","studio-focus","studio-system","studio-agenda","studio-feed","studio-forecast") {
@@ -96,7 +96,7 @@ try {
     foreach ($name in "glide_todo_list","glide_todo_add","glide_note_merge","glide_note_open","glide_todo_note_batch","glide_upsert_widget","glide_push_widget_data") {
         if($name -notin $replies[1].result.tools.name){throw "Нет команды $name"}
     }
-    foreach ($name in "preferences","preferences-keys","preferences-applied","panels-review","restore-review","search-widget","glance","glance-month","glance-editorial","glance-today","glance-week","weather-details","panel","widget","instance","bar","quick"){
+    foreach ($name in "preferences","preferences-keys","preferences-applied","reminder-settings","panels-review","restore-review","search-widget","glance","glance-month","glance-editorial","glance-today","glance-week","weather-details","panel","widget","instance","bar","quick"){
         if(!(Test-Path -LiteralPath (Join-Path $out "frames\$name.png"))){throw "Не найден кадр $name"}
     }
     $jsFile = Join-Path $out "script-result.json"

@@ -136,7 +136,7 @@ impl Desk {
         let backup = crate::backup::Backup::from_extras(data, &path);
         let mut tools = Extras::new(data);
         tools.set_profile(&path);
-        Self {
+        let mut desk = Self {
             page: first(&layout),
             logo,
             instances: crate::instances::Instance::read(&data["instances"], &path),
@@ -180,6 +180,21 @@ impl Desk {
             error: String::new(),
             dialog: None,
             layout,
+        };
+        // The first timer tick can be nearly a second after opening a profile.
+        // Never paint a spurious free day while the task list is already populated.
+        desk.refresh_agenda();
+        desk
+    }
+    fn refresh_agenda(&mut self) {
+        let mut agenda = Vec::new();
+        self.tools.agenda(&mut agenda, "Задачи");
+        for instance in &self.instances {
+            instance.agenda(&mut agenda);
+        }
+        self.glance.agenda = crate::glance::sorted(agenda);
+        for instance in &mut self.instances {
+            instance.apply_agenda(&self.glance.agenda);
         }
     }
     pub fn persist_extras(&mut self) {
@@ -228,18 +243,10 @@ impl Desk {
             for r in &mut self.instances {
                 r.tick(&mut self.alert, &mut self.alert_owner);
             }
-            let mut agenda = Vec::new();
-            self.tools.agenda(&mut agenda, "Задачи");
-            for instance in &self.instances {
-                instance.agenda(&mut agenda);
-            }
-            self.glance.agenda = crate::glance::sorted(agenda);
-            for instance in &mut self.instances {
-                instance.apply_agenda(&self.glance.agenda);
-            }
-            if self.alert.is_none() {
+            self.refresh_agenda();
+            if let Some(message) = self.tools.poll_reminder(self.alert.is_some()) {
                 self.alert_owner = None;
-                self.alert = self.tools.take_reminder();
+                self.alert = Some(message);
             }
             if self.alert.is_none() {
                 let notice = self.studio.timer_notice().map(|n| (None, n)).or_else(|| {
@@ -832,6 +839,7 @@ impl Desk {
             self.tools.merge_journal(&merged.extras, 0, added_notes)?;
         }
         self.instances.extend(extra);
+        self.refresh_agenda();
         self.groups = groups;
         self.pins = pins;
         self.layout = merged;
@@ -1082,9 +1090,7 @@ impl Desk {
                     self.error = e;
                     return;
                 }
-                if let Some(dir) = guard {
-                    let _ = dir.keep();
-                }
+                guard.commit();
                 if let Some(choice) = selective {
                     if (choice.tasks || choice.notes)
                         && let Err(e) =
@@ -1093,6 +1099,9 @@ impl Desk {
                     {
                         self.error = e;
                         return;
+                    }
+                    if choice.tasks {
+                        self.refresh_agenda();
                     }
                     if choice.widgets {
                         self.studio = crate::studio::Studio::new(&l.extras["studio"]);
@@ -1134,6 +1143,7 @@ impl Desk {
                 self.rules.set_profile(&self.path);
                 self.instances =
                     crate::instances::Instance::read(&l.extras["instances"], &self.path);
+                self.refresh_agenda();
                 self.pins = read_pins(&l.extras);
                 self.groups = crate::groups::Groups::read(&l.extras["groups"]);
                 self.visible = false;
@@ -1202,6 +1212,24 @@ mod tests {
         changed["tasks"][0]["text"] = "Новая задача".into();
         assert!(!journal_unchanged(&changed, &staged, 1, 0));
         assert!(!journal_unchanged(&current, &staged, 3, 0));
+    }
+    #[test]
+    fn agenda_is_ready_before_the_first_timer_tick() {
+        let home = tempfile::tempdir().unwrap();
+        let layout = Layout {
+            extras: serde_json::json!({"tasks":[
+               {"text":"Встреча","date":"2026-12-27","time":"17:00","marker":4},
+               {"text":"Архив","date":"2026-12-27","done":true},
+               {"text":"Утро","date":"2026-12-27","time":"08:00"}
+            ]}),
+            ..Default::default()
+        };
+        let desk = Desk::new(&Context::default(), layout, home.path().join("layout.json"));
+        assert_eq!(desk.glance.agenda.len(), 2);
+        assert_eq!(desk.glance.agenda[0].text, "Утро");
+        assert_eq!(desk.glance.agenda[1].marker, 4);
+        assert!(desk.alert.is_none());
+        assert!(!desk.path.exists());
     }
     #[test]
     fn partial_copy_cannot_replace_an_unreadable_profile_with_a_placeholder() {

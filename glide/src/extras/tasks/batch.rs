@@ -101,16 +101,17 @@ impl Query {
                 t.overdue(now)
             }
     }
-    pub(super) fn inherit(&self, task: &mut Task, today: NaiveDate) {
+    pub(super) fn inherited_day(&self, today: NaiveDate) -> Option<NaiveDate> {
+        match self.scope.as_str() {
+            "сегодня" | "неделя" | "месяц" => Some(today),
+            "завтра" => today.succ_opt(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn inherit_marker(&self, task: &mut Task) {
         if let Some(n) = self.color {
             task.marker = n;
-        }
-        if task.date.is_none() {
-            task.date = match self.scope.as_str() {
-                "сегодня" | "неделя" | "месяц" => Some(today.to_string()),
-                "завтра" => today.succ_opt().map(|v| v.to_string()),
-                _ => None,
-            };
         }
     }
     pub(super) fn choose(ui: &mut Ui, input: &mut String) {
@@ -492,7 +493,9 @@ mod tests {
     fn parity04_month_scope_and_marker_draft() {
         let day = NaiveDate::from_ymd_opt(2027, 1, 31).unwrap();
         let mut t = Task::default();
-        Query::parse("срок:завтра метка:5").inherit(&mut t, day);
+        let query = Query::parse("срок:завтра метка:5");
+        t.date = query.inherited_day(day).map(|d| d.to_string());
+        query.inherit_marker(&mut t);
         assert_eq!(t.marker, 5);
         assert_eq!(t.due(), day.succ_opt());
         assert!(!Query::parse("срок:месяц").visible(

@@ -70,6 +70,7 @@ impl Checks {
             ("clipboard", Page::Tool(Tool::Clipboard)),
             ("search", Page::Settings),
             ("keys", Page::Settings),
+            ("reminder-settings", Page::Settings),
             ("capsules", Page::Settings),
             ("apps", Page::Settings),
             ("about", Page::Settings),
@@ -154,8 +155,11 @@ impl Checks {
             if name == "settings" {
                 d.open_preferences = true;
             }
+            ctx.data_mut(|d| {
+                d.insert_temp(Id::unique("check-all-day"), name == "reminder-settings")
+            });
             d.settings_page = match name {
-                "keys" => 2,
+                "keys" | "reminder-settings" => 2,
                 "copies" | "restore-review" => 3,
                 "panels-review" => 1,
                 "capsules" => {

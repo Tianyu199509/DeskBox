@@ -76,6 +76,8 @@ struct Journal {
     old_style: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     manual_task_order: bool,
+    #[serde(default, skip_serializing_if = "reminders::AllDay::standard")]
+    all_day: reminders::AllDay,
     calendar: crate::glance::CalendarMode,
     festivals: bool,
     solar_terms: bool,
@@ -360,6 +362,7 @@ impl Extras {
                 "selected",
                 "old_style",
                 "manual_task_order",
+                "all_day",
                 "calendar",
                 "festivals",
                 "solar_terms",
@@ -403,19 +406,34 @@ impl Extras {
         }
     }
 
-    pub fn take_reminder(&mut self) -> Option<String> {
-        self.reminder_at(Local::now().naive_local())
+    pub fn poll_reminder(&mut self, blocked: bool) -> Option<String> {
+        let now = Local::now();
+        self.collect_due(now.naive_local(), Some(now.naive_utc()));
+        if blocked {
+            None
+        } else {
+            self.dequeue_reminder()
+        }
     }
+    #[cfg(test)]
     fn reminder_at(&mut self, now: chrono::NaiveDateTime) -> Option<String> {
+        self.collect_due(now, None);
+        self.dequeue_reminder()
+    }
+    fn dequeue_reminder(&mut self) -> Option<String> {
         let index = self
             .journal
             .tasks
             .iter()
-            .position(|t| reminders::ready(t, now))?;
+            .enumerate()
+            .filter(|(_, t)| t.queued.is_some())
+            .min_by_key(|(_, t)| (t.due(), t.clock()))?
+            .0;
         if let Some(old) = self.reminder_index(self.active_reminder) {
             self.journal.tasks[old].reminder_id = 0;
         }
         let task = &mut self.journal.tasks[index];
+        task.queued = None;
         task.notified = true;
         task.snooze = None;
         self.active_reminder = next_transient_id();

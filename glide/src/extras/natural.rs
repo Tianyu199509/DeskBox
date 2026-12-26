@@ -26,6 +26,7 @@ fn plain(text: &str, day: Option<NaiveDate>, now: NaiveDateTime) -> Task {
     Task {
         text: text.trim().to_string(),
         date: day.map(|d| d.to_string()),
+        reminder: day.map(|_| 0),
         created_at: Some(now.to_string()),
         ..Default::default()
     }
@@ -521,6 +522,9 @@ fn try_plan(text: &str, day: Option<NaiveDate>, now: NaiveDateTime) -> Result<Pl
     }
     if let Some(value) = offset {
         t.reminder = value;
+    } else if t.due().is_some() && t.time.is_none() {
+        // Only newly created tasks inherit a reminder. A saved None is an explicit opt-out.
+        t.reminder.get_or_insert(0);
     }
     if t.due().is_none() && t.repeat == Repeat::None && t.time.is_none() {
         if offset.is_some_and(|n| n.is_some()) {
@@ -530,6 +534,7 @@ fn try_plan(text: &str, day: Option<NaiveDate>, now: NaiveDateTime) -> Result<Pl
     }
     if date.is_none()
         && day.is_some()
+        && offset.is_none()
         && clock.is_none()
         && t.repeat == Repeat::None
         && t.text == input

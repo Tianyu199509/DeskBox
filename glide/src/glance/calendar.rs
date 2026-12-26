@@ -30,13 +30,8 @@ impl CalendarMode {
             // These two systems only change the year or era.
             Self::Gregorian | Self::Japanese | Self::Thai => return None,
             Self::Chinese => {
-                let lunar = LunisolarDate::from_date(date).ok()?;
-                let month = lunar.to_lunar_month();
-                (
-                    i32::from(lunar.to_lunar_day().to_u8()),
-                    i32::from(month.to_u8()),
-                    month.is_leap_month(),
-                )
+                let (month, day, leap) = lunar_parts(date)?;
+                (i32::from(day), i32::from(month), leap)
             }
             _ => {
                 let (day, month, _, _) = self.parts(date)?;

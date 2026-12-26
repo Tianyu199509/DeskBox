@@ -12,34 +12,148 @@ pub(super) const CHOICES: [(&str, i64); 6] = [
     ("Сутки", 1440),
 ];
 
-pub(super) fn ready(task: &Task, now: NaiveDateTime) -> bool {
-    if !task.due_reminder(now) {
-        return false;
+// DeskBox TodoOptionKinds and TodoReminderService.ComputeAllDayReminderAt.
+// Keep this per task list. No Windows notification or shell permission is stored.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub(super) struct AllDay {
+    enabled: bool,
+    #[serde(deserialize_with = "minute_of_day")]
+    minute: u16,
+}
+impl Default for AllDay {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            minute: 9 * 60,
+        }
     }
+}
+fn minute_of_day<'de, D: serde::Deserializer<'de>>(data: D) -> Result<u16, D::Error> {
+    let minute = <serde_json::Value as serde::Deserialize>::deserialize(data)?;
+    Ok(minute
+        .as_u64()
+        .filter(|n| *n < 1440)
+        .map(|n| n as u16)
+        .unwrap_or_else(|| AllDay::default().minute))
+}
+impl AllDay {
+    pub(super) fn standard(&self) -> bool {
+        *self == Self::default()
+    }
+    pub(super) fn label(&self) -> String {
+        if self.enabled {
+            format!(
+                "Базовое время напоминания — {:02}:{:02}",
+                self.minute / 60,
+                self.minute % 60
+            )
+        } else {
+            "Напоминания без времени выключены".to_owned()
+        }
+    }
+    pub(super) fn ui(&mut self, ui: &mut eframe::egui::Ui) {
+        ui.menu_button("Напоминания на весь день", |ui| {
+            ui.set_width(265.);
+            self.controls(ui);
+        });
+    }
+
+    fn controls(&mut self, ui: &mut eframe::egui::Ui) {
+        use eframe::egui::DragValue;
+        ui.checkbox(&mut self.enabled, "Напоминать о задачах без времени");
+        ui.horizontal_wrapped(|ui| {
+            ui.add_enabled_ui(self.enabled, |ui| {
+                let (mut h, mut m) = (self.minute / 60, self.minute % 60);
+                ui.label("Время");
+                for part in 0..2 {
+                    let (v, limit, hint) = if part == 0 {
+                        (&mut h, 23, "Часы")
+                    } else {
+                        ui.label(":");
+                        (&mut m, 59, "Минуты")
+                    };
+                    let value = DragValue::new(v)
+                        .range(0..=limit)
+                        .custom_formatter(|n, _| format!("{n:02.0}"));
+                    ui.add(value).on_hover_text(hint);
+                }
+                self.minute = h * 60 + m;
+            });
+            if ui.button("Вернуть 09:00").clicked() {
+                *self = Self::default();
+            }
+        });
+        ui.weak("Интервал из задачи вычитается из этого времени. Настройка «Без напоминания» в задаче сохраняется. Отложенные напоминания сработают в выбранный час.");
+    }
+
+    pub(super) fn trigger<T: chrono::TimeZone>(
+        &self,
+        zone: &T,
+        day: chrono::NaiveDate,
+        lead: u16,
+    ) -> Option<NaiveDateTime> {
+        let when = self.instant(zone, day, lead)?;
+        when.naive_utc()
+            .checked_add_offset(chrono::Offset::fix(when.offset()))
+    }
+    fn instant<T: chrono::TimeZone>(
+        &self,
+        zone: &T,
+        day: chrono::NaiveDate,
+        lead: u16,
+    ) -> Option<chrono::DateTime<T>> {
+        if !self.enabled {
+            return None;
+        }
+        let local = day.and_hms_opt((self.minute / 60).into(), (self.minute % 60).into(), 0)?;
+        let base = zone.from_local_datetime(&local).latest().or_else(|| {
+            let after = local.checked_add_signed(TimeDelta::hours(1))?;
+            zone.from_local_datetime(&after).latest()
+        })?;
+        base.checked_sub_signed(TimeDelta::minutes(lead.into()))
+    }
+}
+
+fn ready(
+    task: &Task,
+    trigger: NaiveDateTime,
+    now: NaiveDateTime,
+    policy: AllDay,
+    utc: Option<NaiveDateTime>,
+) -> bool {
     let Some(day) = task.due() else { return false };
     if task.generated && day > task.schedule_date(now) {
         return false;
     }
-    // Explicitly requested snoozes survive both the due date and a restart.
-    if task
+    let snoozed = task
         .snooze
         .as_deref()
-        .is_some_and(|s| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").is_ok())
+        .is_some_and(|s| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").is_ok());
+    // During the autumn fold, compare real instants. Equal clock readings may
+    // represent two different hours, especially with a positive lead interval.
+    if task.time.is_none()
+        && !snoozed
+        && let Some(utc) = utc
     {
+        let Some(target) = policy.instant(&chrono::Local, day, task.reminder.unwrap_or_default())
+        else {
+            return false;
+        };
+        if utc < target.naive_utc() {
+            return false;
+        }
+    } else if now < trigger {
+        return false;
+    }
+    if snoozed || task.queued == Some(trigger) {
         return true;
     }
     let grace = TimeDelta::minutes(1);
     if let Some(clock) = task.clock() {
         return now - day.and_time(clock) <= grace;
     }
-    let Some(morning) = day.and_hms_opt(9, 0, 0).and_then(|d| {
-        d.checked_sub_signed(TimeDelta::minutes(i64::from(
-            task.reminder.unwrap_or_default(),
-        )))
-    }) else {
-        return false;
-    };
-    if now - morning <= grace {
+    if now - trigger <= grace {
         return true;
     }
     let created = task.created_at.as_deref().and_then(|s| {
@@ -48,10 +162,26 @@ pub(super) fn ready(task: &Task, now: NaiveDateTime) -> bool {
             .or_else(|_| chrono::DateTime::parse_from_rfc3339(s).map(|d| d.naive_local()))
             .ok()
     });
-    now.date() == morning.date() && created.is_none_or(|start| start <= morning)
+    now.date() == trigger.date() && created.is_none_or(|start| start <= trigger)
 }
 
 impl Extras {
+    pub(super) fn collect_due(&mut self, now: NaiveDateTime, utc: Option<NaiveDateTime>) {
+        let policy = self.journal.all_day;
+        for task in &mut self.journal.tasks {
+            task.queued = task
+                .reminder_trigger(policy)
+                .filter(|at| ready(task, *at, now, policy, utc));
+        }
+    }
+
+    pub(crate) fn all_day_settings(&mut self, ui: &mut eframe::egui::Ui) {
+        ui.strong("Основной список задач");
+        ui.add_enabled_ui(self.unreadable.is_none(), |ui| {
+            self.journal.all_day.controls(ui)
+        });
+    }
+
     /// Only the first line of the title may be copied into an opted-in toast.
     /// Never expose notes, attachments, imported action metadata or a disk ID.
     pub(crate) fn notification_target(&self, now: NaiveDateTime) -> Option<(u64, &str, bool)> {
@@ -403,5 +533,158 @@ mod tests {
         e.restore_reminder_target(&mut reordered);
         assert_eq!(reordered[1].reminder_id, e.active_reminder);
         assert_eq!(reordered[0].reminder_id, 0);
+    }
+}
+
+#[cfg(test)]
+mod all_day_tests {
+    use super::*;
+    use serde_json::json;
+    fn at(h: u32, m: u32) -> NaiveDateTime {
+        chrono::NaiveDate::from_ymd_opt(2026, 12, 27)
+            .unwrap()
+            .and_hms_opt(h, m, 0)
+            .unwrap()
+    }
+    fn book(minute: i32, enabled: bool) -> Extras {
+        Extras::new(&json!({"all_day":{"enabled": enabled,"minute":minute},
+         "tasks":[{"text":"День","date":"2026-12-27","reminder":15}]}))
+    }
+    #[test]
+    fn new_days_have_a_trigger_while_legacy_and_explicit_opt_out_stay_silent() {
+        let task = |s| crate::extras::natural::parse(s, None, at(8, 0)).task;
+        assert_eq!(task("Отчёт завтра").reminder, Some(0));
+        assert_eq!(task("Отчёт завтра без напоминания").reminder, None);
+        let mut e = Extras::new(&json!({"tasks":[{"text":"Ранее","date":"2026-12-27"}]}));
+        assert_eq!(e.reminder_at(at(9, 0)), None);
+        e.draft = "Задача".into();
+        e.add_task(Some(at(9, 0).date()));
+        assert_eq!(e.journal.tasks[0].reminder, Some(0));
+    }
+    #[test]
+    fn a_second_due_entry_survives_a_slow_first_response_but_not_edits_or_restart() {
+        let new = || {
+            Extras::new(&json!({"tasks":[
+                {"text":"Одна","date":"2026-12-27","time":"09:00","reminder":0},
+                {"text":"Другая","date":"2026-12-27","time":"09:00","reminder":0}
+            ]}))
+        };
+        let mut e = new();
+        assert!(e.reminder_at(at(9, 0)).unwrap().contains("Одна"));
+        let mut restored = Extras::new(&e.value());
+        assert_eq!(restored.reminder_at(at(9, 2)), None);
+        assert!(
+            e.reminder_at(at(9, 2))
+                .is_some_and(|s| s.contains("Другая"))
+        );
+        assert_eq!(e.reminder_at(at(9, 2)), None);
+        for action in 0..3 {
+            let mut e = new();
+            e.reminder_at(at(9, 0)).unwrap();
+            let t = &mut e.journal.tasks[1];
+            match action {
+                0 => t.time = Some("10:00".into()),
+                1 => t.done = true,
+                _ => t.reminder = None,
+            }
+            assert_eq!(e.reminder_at(at(9, 2)), None);
+        }
+    }
+    #[test]
+    fn controls_render_without_mutating_the_profile() {
+        let mut e = book(8 * 60 + 17, true);
+        let before = e.value();
+        let labels = crate::extras::rendered_labels(|ui| e.all_day_settings(ui));
+        for label in [
+            "Напоминать о задачах без времени",
+            "08",
+            "17",
+            "Вернуть 09:00",
+        ] {
+            assert!(labels.contains(label), "{labels}");
+        }
+        assert_eq!(e.value(), before);
+        let plain = Extras::new(&json!({"tasks":[]}));
+        assert!(plain.value().get("all_day").is_none());
+    }
+    #[test]
+    fn all_day_fold_chooses_actual_instant_for_each_lead() {
+        let zone = chrono_tz::Europe::Berlin;
+        let opt = AllDay {
+            minute: 150,
+            enabled: true,
+        };
+        let hour = |m| {
+            opt.instant(&zone, "2026-10-25".parse().unwrap(), m)
+                .unwrap()
+                .naive_utc()
+        };
+        assert_eq!(hour(0).to_string(), "2026-10-25 01:30:00");
+        assert_eq!(hour(60).to_string(), "2026-10-25 00:30:00");
+    }
+    #[test]
+    fn late_creation_and_older_unopened_reminders() {
+        let mut e = book(13 * 60, true);
+        e.journal.tasks[0].created_at = Some("2026-12-27 12:46:50".into());
+        assert_eq!(e.reminder_at(at(14, 0)), None);
+        e.journal.tasks[0].created_at = Some("2026-12-27 12:44:00".into());
+        assert!(e.reminder_at(at(14, 0)).is_some());
+        let mut e = book(13 * 60, true);
+        assert!(e.reminder_at(at(9, 0) + TimeDelta::days(1)).is_none());
+    }
+    #[test]
+    fn local_times_follow_spring_gap_and_fall_overlap() {
+        let berlin = chrono_tz::Europe::Berlin;
+        let time = AllDay {
+            minute: 150,
+            enabled: true,
+        };
+        let stamp = |date: &str, lead| {
+            time.trigger(&berlin, date.parse().unwrap(), lead)
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(stamp("2026-03-29", 0), "2026-03-29 03:30:00");
+        assert_eq!(stamp("2026-03-29", 60), "2026-03-29 01:30:00");
+        assert_eq!(stamp("2026-10-25", 60), "2026-10-25 02:30:00");
+    }
+    #[test]
+    fn saved_time_respects_the_lead_interval() {
+        let journal = book(14 * 60 + 17, true);
+        let mut reloaded = Extras::new(&journal.value());
+        assert_eq!(reloaded.reminder_at(at(14, 1)), None);
+        assert!(reloaded.reminder_at(at(14, 2)).unwrap().contains("День"));
+        assert_eq!(reloaded.reminder_at(at(14, 3)), None);
+    }
+    #[test]
+    fn disabled_keeps_timed_entries_and_explicit_snoozes() {
+        let mut e = book(300, false);
+        assert_eq!(e.reminder_at(at(10, 0)), None);
+        e.journal.tasks[0].snooze = Some("2026-12-27T10:11:00".into());
+        assert!(e.reminder_at(at(10, 11)).is_some());
+        let mut e = book(300, false);
+        e.journal.tasks[0].time = Some("11:00".into());
+        assert!(e.reminder_at(at(10, 45)).is_some());
+    }
+    #[test]
+    fn midnight_advance_and_invalid_time_match_deskbox() {
+        let mut e = book(10, true);
+        let prev = at(23, 55) - TimeDelta::days(1);
+        assert!(e.reminder_at(prev - TimeDelta::seconds(1)).is_none());
+        assert!(e.reminder_at(prev).is_some());
+        for v in [-1, 1440, 10000] {
+            let mut e = book(v, true);
+            assert!(e.reminder_at(at(8, 44)).is_none());
+            assert!(e.reminder_at(at(8, 45)).is_some());
+        }
+    }
+    #[test]
+    fn concurrent_reminders_start_with_the_earliest_due_date() {
+        let mut e = Extras::new(&json!({"tasks":[
+            {"text":"Вечер","date":"2026-12-27","time":"19:00","reminder":600},
+            {"text":"Начало","date":"2026-12-27","time":"09:00","reminder":0}
+        ]}));
+        assert!(e.reminder_at(at(9, 0)).unwrap().contains("Начало"));
+        assert!(e.reminder_at(at(9, 0)).unwrap().contains("Вечер"));
     }
 }

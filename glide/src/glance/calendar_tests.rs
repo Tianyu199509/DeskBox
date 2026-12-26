@@ -237,3 +237,70 @@ fn day_caption_includes_work_swaps_and_keeps_festivals_when_holidays_are_enabled
         Some("Китайский Новый год")
     );
 }
+
+// DeskBox 1.6.5 GlanceFestivalService and the calendar it uses. The two
+// exceptional month starts also affect forecasts in the holiday schedule.
+#[test]
+fn lunar_month_boundaries_and_festivals_follow_the_reference_calendar() {
+    let chinese = CalendarMode::Chinese;
+    for (start, month) in [("2089-09-04", 8), ("2097-08-07", 7)] {
+        let first = date(start);
+        assert_eq!(lunar_key(first - Days::new(1)), Some((month - 1, 29)));
+        for day in 1_u8..=30 {
+            let d = first + Days::new(u64::from(day - 1));
+            assert_eq!(lunar_key(d), Some((month, day)), "{d}");
+            let expected = if day == 1 {
+                format!("1/{month}")
+            } else {
+                day.to_string()
+            };
+            assert_eq!(chinese.secondary(d, false, false), Some(expected));
+            assert_eq!(
+                chinese.label(d),
+                Some(format!("Лунный календарь   ·   день {day}, месяц {month}"))
+            );
+        }
+        assert_eq!(lunar_key(first + Days::new(30)), Some((month + 1, 1)));
+    }
+    for (d, event) in [
+        ("2089-09-18", "Праздник середины осени"),
+        ("2097-08-13", "Циси"),
+        ("2097-08-21", "Чжунъюань"),
+    ] {
+        assert_eq!(festival(date(d)), Some(event));
+        assert_eq!(festival(date(d) + Days::new(1)), None);
+    }
+    assert_eq!(holiday::mark(date("2089-09-18")), Some(holiday::Mark::Off));
+    assert_eq!(holiday::mark(date("2089-09-19")), None);
+}
+
+#[test]
+fn no_false_lunar_eve_before_the_first_supported_day() {
+    assert_eq!(festival(date("1901-02-18")), None);
+    assert_eq!(festival(date("1901-02-19")), Some("Китайский Новый год"));
+    assert_eq!(festival(date("1900-04-05")), Some("Цинмин"));
+}
+
+#[test]
+fn qingming_has_one_date_in_the_festival_and_period_layers() {
+    for year in 1901..=2100 {
+        let first = NaiveDate::from_ymd_opt(year, 4, 1).unwrap();
+        let terms = first
+            .iter_days()
+            .take(10)
+            .filter(|&d| solar_term(d) == Some("Цинмин"))
+            .collect::<Vec<_>>();
+        assert_eq!(terms.len(), 1, "{year}");
+        assert_eq!(festival(terms[0]), Some("Цинмин"), "{year}");
+    }
+    assert_eq!(
+        CalendarMode::Chinese
+            .event(date("2100-04-04"), true, true)
+            .as_deref(),
+        Some("Цинмин")
+    );
+    assert_eq!(
+        CalendarMode::Chinese.event(date("2100-04-05"), true, true),
+        None
+    );
+}

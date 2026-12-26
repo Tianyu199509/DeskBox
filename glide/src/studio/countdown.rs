@@ -6,7 +6,7 @@ use super::{
     runtime::{Runtime, number, text, truth},
 };
 use crate::glance::holiday;
-use chinese_lunisolar_calendar::LunisolarDate;
+
 use chrono::{
     Datelike, Days, Local, Months, NaiveDate as Day, NaiveDateTime, Timelike, Weekday::*,
 };
@@ -46,15 +46,11 @@ fn lunar(y: i32, m: u32, d: u32, leap: bool) -> Option<Day> {
     if !(1..=30).contains(&d) || !(1..=12).contains(&m) {
         return None;
     }
-    let date = |n, b| {
-        LunisolarDate::from_ymd(y as u16, m as u8, b, n)
-            .ok()
-            .map(|x| x.to_naive_date())
-    };
-    date(d as u8, leap)
-        .or_else(|| date(d.min(29) as u8, leap))
-        .or_else(|| date(d as u8, false))
-        .or_else(|| date(d.min(29) as u8, false))
+    let date = |n, b| crate::glance::lunar_date(y, m, n, b);
+    date(d, leap)
+        .or_else(|| date(d.min(29), leap))
+        .or_else(|| date(d, false))
+        .or_else(|| date(d.min(29), false))
 }
 fn parts(s: &str) -> Option<(i32, u32, u32)> {
     let mut parts = s.split('-');
@@ -70,18 +66,11 @@ fn lunar_monthly(today: Day, day: u32) -> Option<(Day, Day)> {
     let mut prev = None;
     for offset in -33..=33 {
         let date = today.checked_add_signed(chrono::TimeDelta::days(offset))?;
-        let Ok(ld) = LunisolarDate::from_date(date) else {
+        let Some((_, n, _)) = crate::glance::lunar_parts(date) else {
             continue;
         };
-        let n = ld.to_lunar_day().to_u8() as u32;
-        if n == day
-            || n == 29
-                && day == 30
-                && LunisolarDate::from_date(date.succ_opt()?)
-                    .ok()?
-                    .to_lunar_day()
-                    .to_u8()
-                    == 1
+        if u32::from(n) == day
+            || n == 29 && day == 30 && crate::glance::lunar_parts(date.succ_opt()?)?.1 == 1
         {
             if date >= today {
                 return Some((date, prev?));
@@ -401,10 +390,7 @@ impl Edit {
         }
         let (y, m, d) = parts(self.date.trim()).ok_or("Укажите дату в формате ГГГГ-ММ-ДД")?;
         if !self.lunar && Day::from_ymd_opt(y, m, d).is_none()
-            || self.lunar
-                && (!(1..=12).contains(&m)
-                    || !(1..=30).contains(&d)
-                    || LunisolarDate::from_ymd(y as u16, m as u8, self.leap, d as u8).is_err())
+            || self.lunar && crate::glance::lunar_date(y, m, d, self.leap).is_none()
         {
             return Err("В выбранном календаре нет такой даты".into());
         }
@@ -745,5 +731,43 @@ mod tests {
             "AfterWork"
         );
         assert_eq!(work(now, "day24h", false)["percent"], 50.);
+    }
+
+    #[test]
+    fn corrected_lunar_boundaries_apply_to_monthly_and_yearly_countdowns() {
+        for (year, month, first, festival_day, festival) in [
+            (2089, 8, "2089-09-04", 15, "2089-09-18"),
+            (2097, 7, "2097-08-07", 7, "2097-08-13"),
+        ] {
+            let first = day(first);
+            assert_eq!(lunar(year, month, 1, false), Some(first));
+            assert_eq!(lunar(year, month, festival_day, false), Some(day(festival)));
+            assert_eq!(lunar(year, month, 30, false), Some(first + Days::new(29)));
+            assert_eq!(
+                lunar(year, month - 1, 30, false),
+                Some(first - Days::new(1))
+            );
+            assert_eq!(
+                lunar_monthly(first, 30),
+                Some((first + Days::new(29), first - Days::new(1)))
+            );
+            assert_eq!(lunar_monthly(first, 1).unwrap().0, first);
+            let date = format!("{year}-{month:02}-{festival_day:02}");
+            for repeat in ["monthly", "yearly"] {
+                let row = json!({"date":date,"calendar":"lunar","repeat":repeat});
+                let hit = day(festival);
+                let (next, previous) = dates(&row, first).unwrap();
+                assert_eq!(next, hit);
+                assert!(previous < first);
+                assert_eq!(dates(&row, hit), Some((hit, previous)));
+                assert_eq!(dates(&row, hit + Days::new(1)).unwrap().1, hit);
+            }
+            let mut rows = vec![
+                json!({"id":"new","title":"Граница","calendar":"lunar","date":format!("{year}-{month:02}-30")}),
+            ];
+            let edit = Edit::from(&rows[0]);
+            edit.save(&mut rows, first).unwrap();
+            assert_eq!(dates(&rows[0], first).unwrap().0, first + Days::new(29));
+        }
     }
 }

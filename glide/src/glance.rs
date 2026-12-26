@@ -36,17 +36,15 @@ pub struct Glance {
     details: calendar::Details,
 }
 fn lunar_label(date: NaiveDate) -> Option<String> {
-    let lunar = LunisolarDate::from_date(date).ok()?;
-    let m = lunar.to_lunar_month();
-    let day = lunar.to_lunar_day().to_u8();
-    let suffix = if m.is_leap_month() {
+    let (month, day, leap) = lunar_parts(date)?;
+    let suffix = if leap {
         "  ·  дополнительный месяц"
     } else {
         ""
     };
     Some(format!(
         "Лунный календарь   ·   день {day}, месяц {}{suffix}",
-        m.to_u8()
+        month
     ))
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -210,20 +208,74 @@ fn regional(date: NaiveDate, bangla: bool) -> Option<(i32, i32, i32)> {
     None
 }
 
-fn lunar_key(date: NaiveDate) -> Option<(u8, u8)> {
-    let lunar = LunisolarDate::from_date(date).ok()?;
-    let m = lunar.to_lunar_month();
-    (!m.is_leap_month()).then_some((m.to_u8(), lunar.to_lunar_day().to_u8()))
+// GlanceFestivalService.GetChineseDate, DeskBox 1.6.5 (© 2026 Tianyu Zhu,
+// GPL-3.0-only). Calendar compatibility dates, not astronomical predictions.
+// In chinese-lunisolar-calendar 0.2.5 these two non-leap months begin a day
+// later and have 29 days. The following month starts on the same date.
+fn lunar_correction(year: i32) -> Option<(NaiveDate, u8)> {
+    let (month, day, lunar_month) = match year {
+        2089 => (9, 4, 8),
+        2097 => (8, 7, 7),
+        _ => return None,
+    };
+    Some((NaiveDate::from_ymd_opt(year, month, day)?, lunar_month))
 }
-fn festival(date: NaiveDate) -> Option<&'static str> {
-    let short = date.year() % 100;
-    let c = if date.year() < 2000 { 5.59 } else { 4.81 };
-    if date.month() == 4
-        && date.day() as i32 == (short as f64 * 0.2422 + c).floor() as i32 - short / 4
+
+pub(crate) fn lunar_parts(date: NaiveDate) -> Option<(u8, u8, bool)> {
+    if let Some((start, lunar_month)) = lunar_correction(date.year()) {
+        let offset = (date - start).num_days();
+        if (0..30).contains(&offset) {
+            return Some((lunar_month, offset as u8 + 1, false));
+        }
+    }
+
+    let lunar = LunisolarDate::from_date(date).ok()?;
+    let month = lunar.to_lunar_month();
+    Some((
+        month.to_u8(),
+        lunar.to_lunar_day().to_u8(),
+        month.is_leap_month(),
+    ))
+}
+
+// Validate an exact calendar date before any repeat policy (short months
+// or leap-month fallback). The editor must not accept a day from a different month.
+pub(crate) fn lunar_date(year: i32, month: u32, day: u32, leap: bool) -> Option<NaiveDate> {
+    if !(1..=12).contains(&month) || !(1..=30).contains(&day) {
+        return None;
+    }
+    let m = month as u8;
+    let first = if !leap
+        && let Some((start, adjusted)) = lunar_correction(year)
+        && adjusted == m
     {
+        start
+    } else {
+        LunisolarDate::from_ymd(year.try_into().ok()?, m, leap, 1)
+            .ok()?
+            .to_naive_date()
+    };
+    let solar = first.checked_add_days(chrono::Days::new(u64::from(day - 1)))?;
+    (lunar_parts(solar)? == (m, day as u8, leap)).then_some(solar)
+}
+
+fn lunar_key(date: NaiveDate) -> Option<(u8, u8)> {
+    let (month, day, leap) = lunar_parts(date)?;
+    (!leap).then_some((month, day))
+}
+
+fn qingming_day(year: i32) -> u32 {
+    let short = year % 100;
+    let c = if year < 2000 { 5.59 } else { 4.81 };
+    ((short as f64 * 0.2422 + c).floor() as i32 - short / 4) as u32
+}
+
+fn festival(date: NaiveDate) -> Option<&'static str> {
+    if date.month() == 4 && date.day() == qingming_day(date.year()) {
         return Some("Цинмин");
     }
-    match lunar_key(date) {
+    let (month, day, leap) = lunar_parts(date)?;
+    match (!leap).then_some((month, day)) {
         Some((1, 1)) => Some("Китайский Новый год"),
         Some((1, 15)) => Some("Праздник фонарей"),
         Some((5, 5)) => Some("Праздник драконьих лодок"),
@@ -269,6 +321,10 @@ fn solar_term(date: NaiveDate) -> Option<&'static str> {
     if !(1901..=2100).contains(&date.year()) {
         return None;
     }
+    // DeskBox gives Qingming an explicit calendar date. Avoid a second label when the approximation falls on a different day.
+    if date.month() == 4 && date.day() == qingming_day(date.year()) {
+        return Some(NAMES[1]);
+    }
     let days = (date - NaiveDate::from_ymd_opt(2000, 1, 1)?).num_days() as f64 - 20. / 24.;
     let sector = |d: f64| {
         let a = (357.529 + 0.98560028 * d).to_radians();
@@ -278,7 +334,7 @@ fn solar_term(date: NaiveDate) -> Option<&'static str> {
         (lon.rem_euclid(360.) / 15.).floor() as usize
     };
     let next = sector(days + 1.);
-    (sector(days) != next).then(|| NAMES[next % 24])
+    (next != 1 && sector(days) != next).then(|| NAMES[next % 24])
 }
 
 #[cfg(test)]

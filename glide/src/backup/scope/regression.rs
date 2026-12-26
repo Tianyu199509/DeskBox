@@ -5,6 +5,156 @@ fn data(v: Value) -> Layout {
         ..Default::default()
     }
 }
+fn zip_merge(
+    root: &std::path::Path,
+    local: &Layout,
+    source: Value,
+    bytes: &[u8],
+) -> (Layout, bool) {
+    let mut plan = Restore::archive(
+        data(source),
+        vec![("000-Пример.txt".into(), bytes.to_vec())].into(),
+    );
+    plan.full = false;
+    let (layout, files) = plan.prepare(local).unwrap();
+    let (next, guard) = crate::archive::Preview { layout, files }
+        .stage(root)
+        .unwrap();
+    (next, guard.commit())
+}
+
+#[test]
+fn zip_replay_proofs_stay_locked_until_the_layout_is_saved() {
+    use std::{fs::File, os::windows::fs::OpenOptionsExt, path::Path};
+    use windows::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_BACKUP_SEMANTICS};
+    let can_write = |path: &Path| File::options().write(true).open(path).is_ok();
+    // Request access only. Neither open truncates, renames or deletes the test data.
+    let can_move = |path: &Path| {
+        File::options()
+            .access_mode(DELETE.0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+            .open(path)
+            .is_ok()
+    };
+    for also_new in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut src =
+            json!({"tasks":[{"text":"Первая","files":["@glide-attachment/000-Пример.txt"]}]});
+        let (first, _) = zip_merge(dir.path(), &data(json!({"tasks":[]})), src.clone(), b"abc");
+        let old = Path::new(first.extras["tasks"][0]["files"][0].as_str().unwrap());
+        let folder = old.parent().unwrap();
+        assert!(can_write(old) && can_move(folder));
+        if also_new {
+            src["tasks"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"text":"Вторая","files":["@glide-attachment/000-Пример.txt"]}));
+        }
+        let mut plan = Restore::archive(
+            data(src),
+            vec![("000-Пример.txt".into(), b"abc".to_vec())].into(),
+        );
+        plan.full = false;
+        let (layout, files) = plan.prepare(&first).unwrap();
+        let (result, guard) = crate::archive::Preview { layout, files }
+            .stage(dir.path())
+            .unwrap();
+        assert_eq!(
+            result.extras["tasks"].as_array().unwrap().len(),
+            1 + usize::from(also_new)
+        );
+        assert!(!can_write(old), "matched file was released before save");
+        assert!(!can_move(folder), "restored directory can be substituted");
+        crate::model::save(&dir.path().join("layout.json"), &result).unwrap();
+        assert!(!can_write(old));
+        assert_eq!(guard.commit(), also_new);
+        assert!(can_write(old) && can_move(folder));
+    }
+}
+
+#[test]
+fn zip_replay_suppresses_only_proven_copies_and_preserves_multiplicity() {
+    let dir = tempfile::tempdir().unwrap();
+    let row = json!({"text":"Повтор","files":["@glide-attachment/000-Пример.txt"]});
+    let src = json!({"tasks":[row,row],"notes":[{"body":"Приложение","files":["@glide-attachment/000-Пример.txt"]}]});
+    let (first, wrote) = zip_merge(
+        dir.path(),
+        &data(json!({"tasks":[],"notes":[]})),
+        src.clone(),
+        b"one",
+    );
+    assert!(wrote);
+    let (second, wrote) = zip_merge(dir.path(), &first, src.clone(), b"one");
+    assert_eq!(second.extras, first.extras);
+    assert!(!wrote);
+    let mut revised = first.clone();
+    revised.extras["tasks"][0]["text"] = "Моя правка".into();
+    let (next, wrote) = zip_merge(dir.path(), &revised, src.clone(), b"one");
+    assert!(wrote);
+    assert_eq!(next.extras["tasks"].as_array().unwrap().len(), 3);
+    assert_eq!(next.extras["tasks"][0], revised.extras["tasks"][0]);
+    assert_eq!(next.extras["notes"], revised.extras["notes"]);
+    let (again, wrote) = zip_merge(dir.path(), &next, src, b"one");
+    assert!(!wrote);
+    assert_eq!(again.extras, next.extras);
+}
+
+#[test]
+fn zip_replay_compares_contents_and_never_uses_an_external_lookalike() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = json!({"notes":[{"body":"Запись","files":["@glide-attachment/000-Пример.txt"]}]});
+    let (first, _) = zip_merge(dir.path(), &data(json!({"notes":[]})), src.clone(), b"one");
+    let (second, wrote) = zip_merge(dir.path(), &first, src.clone(), b"two");
+    assert!(wrote);
+    assert_eq!(second.extras["notes"].as_array().unwrap().len(), 2);
+    let (again, wrote) = zip_merge(dir.path(), &second, src.clone(), b"two");
+    assert_eq!(again.extras, second.extras);
+    assert!(!wrote);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let (other, wrote) = zip_merge(elsewhere.path(), &first, src, b"one");
+    assert!(wrote);
+    assert_eq!(other.extras["notes"].as_array().unwrap().len(), 2);
+}
+#[test]
+fn zip_replay_rejects_even_matching_bytes_behind_a_hard_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = json!({"tasks":[{"text":"Буквы","files":["@glide-attachment/000-Пример.txt"]}]});
+    let (first, _) = zip_merge(dir.path(), &data(json!({"tasks":[]})), src.clone(), b"abc");
+    let path = first.extras["tasks"][0]["files"][0].as_str().unwrap();
+    std::fs::hard_link(path, dir.path().join("Другая запись.txt")).unwrap();
+    let (next, wrote) = zip_merge(dir.path(), &first, src, b"abc");
+    assert!(wrote);
+    assert_eq!(next.extras["tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(next.extras["tasks"][0], first.extras["tasks"][0]);
+    assert_ne!(
+        next.extras["tasks"][1]["files"],
+        first.extras["tasks"][0]["files"]
+    );
+}
+
+#[test]
+fn zip_replay_replacement_keeps_the_requested_archive_even_when_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = json!({"notes":[{"body":"Архив","files":["@glide-attachment/000-Пример.txt"]}]});
+    let (first, _) = zip_merge(dir.path(), &data(json!({"notes":[]})), src.clone(), b"abc");
+    let mut plan = Restore::archive(
+        data(src),
+        vec![("000-Пример.txt".into(), b"abc".to_vec())].into(),
+    );
+    plan.full = false;
+    plan.merge = false;
+    let (layout, files) = plan.prepare(&first).unwrap();
+    let (next, guard) = crate::archive::Preview { layout, files }
+        .stage(dir.path())
+        .unwrap();
+    assert_eq!(next.extras["notes"].as_array().unwrap().len(), 1);
+    assert_ne!(
+        next.extras["notes"][0]["files"],
+        first.extras["notes"][0]["files"]
+    );
+    assert!(guard.commit());
+}
+
 #[test]
 fn cloud_uses_only_journal_fields_and_cannot_inject_hidden_metadata() {
     let raw = data(json!({

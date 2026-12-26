@@ -246,6 +246,10 @@ impl Desk {
                     toggle(ui,"Двойной щелчок по пустому рабочему столу скрывает или показывает панели",&mut self.options.desktop_click);
                     self.windows_settings(ui);
                     caption(ui,"НАПОМИНАНИЯ");
+                    self.tools.all_day_settings(ui);
+                    if crate::testing() && ui.ctx().data(|d| d.get_temp::<bool>(Id::unique("check-all-day")).unwrap_or_default()) {
+                        ui.scroll_to_cursor_animation(Some(Align::Center),eframe::egui::style::ScrollAnimation::none());
+                    }
                     ui.add_enabled_ui(!crate::testing(),|ui|self.notifications.settings(ui));
                     toggle(ui,"Искать файлы в локальном Everything",&mut self.options.everything);
                     ui.weak("Ctrl + Tab   Следующая вкладка     F5   Обновить     Пробел   Просмотр");

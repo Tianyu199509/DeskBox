@@ -1,5 +1,6 @@
 //! Portable project backup. Attachments are only read after the user selects them.
 //! No destination names from the ZIP are ever used as filesystem paths.
+mod replay;
 use crate::{
     backup::{portable, write_new},
     model::{self, Layout},
@@ -218,6 +219,25 @@ pub(crate) struct Preview {
     pub(crate) layout: Layout,
     pub(crate) files: crate::backup::Files,
 }
+
+/// One transaction owns both staged output and the evidence for skipping
+/// duplicate entries. Release it only after the new layout is on disk.
+#[derive(Default)]
+pub(crate) struct StageGuard {
+    folder: Option<tempfile::TempDir>,
+    locks: Vec<fs::File>,
+}
+
+impl StageGuard {
+    pub(crate) fn commit(self) -> bool {
+        if let Some(dir) = self.folder {
+            let _ = dir.keep();
+            true
+        } else {
+            false
+        }
+    }
+}
 fn load(file: &Path) -> Result<Preview, String> {
     let f = fs::File::open(file).map_err(|e| e.to_string())?;
     if f.metadata().map_err(|e| e.to_string())?.len() > (LIMIT + 26 * 1024 * 1024) as u64 {
@@ -282,22 +302,24 @@ impl Preview {
     #[cfg(test)]
     fn restore(self, root: &Path) -> Result<Layout, String> {
         let (l, guard) = self.stage(root)?;
-        if let Some(d) = guard {
-            let _ = d.keep();
-        }
+        guard.commit();
         Ok(l)
     }
     // Nothing is unpacked while previewing. Until the profile has been
     // committed the new folder is held exclusively by this transaction.
-    pub(crate) fn stage(
-        mut self,
-        root: &Path,
-    ) -> Result<(Layout, Option<tempfile::TempDir>), String> {
+    pub(crate) fn stage(mut self, root: &Path) -> Result<(Layout, StageGuard), String> {
+        let mut guard = StageGuard::default();
         if !self.files.is_empty() {
             self.files
                 .validate(&self.files.referenced(&mut self.layout))?;
             let home = root.join("attachments");
-            fs::create_dir_all(&home).map_err(|e| e.to_string())?;
+            guard.locks =
+                replay::guard_home(root).ok_or("Не удалось проверить локальную папку вложений.")?;
+            self.files
+                .skip_replays(&mut self.layout, &home, &mut guard.locks)?;
+            if self.files.is_empty() {
+                return Ok((self.layout, guard));
+            }
             let dir = tempfile::Builder::new()
                 .prefix("restore-")
                 .tempdir_in(home)
@@ -314,9 +336,9 @@ impl Preview {
                     .map_err(|_| "Не удалось записать метку зоны безопасности для вложения")?;
             }
             self.files.resolve(&mut self.layout, dir.path());
-            return Ok((self.layout, Some(dir)));
+            guard.folder = Some(dir);
         }
-        Ok((self.layout, None))
+        Ok((self.layout, guard))
     }
 }
 #[derive(Default)]

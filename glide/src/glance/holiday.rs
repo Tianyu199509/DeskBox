@@ -65,8 +65,7 @@ fn year(y: i32) -> Vec<Block> {
             block(1001, 1007, NATIONAL, &[926, 1009]),
         ],
         _ => {
-            let qing = 400
-                + (((y % 100) as f64 * 0.2422 + 4.81) as u32 - (y % 100) as u32 / 4).clamp(4, 6);
+            let qing = 400 + qingming_day(y).clamp(4, 6);
             let mut a = vec![
                 block(101, 101, NEW, &[]),
                 block(qing, qing, QING, &[]),

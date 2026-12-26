@@ -226,9 +226,7 @@ impl Instance {
             Body::Studio(s) => s.advance_timers(),
             Body::Journal(e) => {
                 e.tick();
-                if alert.is_none()
-                    && let Some(msg) = e.take_reminder()
-                {
+                if let Some(msg) = e.poll_reminder(alert.is_some()) {
                     *owner = Some(self.id);
                     *alert = Some(format!("{} · {msg}", self.label));
                 }

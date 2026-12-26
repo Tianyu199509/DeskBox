@@ -49,6 +49,9 @@ pub(super) struct Task {
     pub snooze: Option<String>,
     #[serde(skip)]
     pub reminder_id: u64,
+    // Observed while another alert was on screen. Never persist or import the queue.
+    #[serde(skip)]
+    pub queued: Option<NaiveDateTime>,
     pub anchor: u32,
     pub reminder: Option<u16>,
     pub notified: bool,
@@ -278,26 +281,30 @@ impl Task {
                     || (day == now.date() && self.clock().is_some_and(|t| t < now.time()))
             })
     }
+    #[cfg(test)]
     pub fn due_reminder(&self, now: NaiveDateTime) -> bool {
+        self.reminder_trigger(reminders::AllDay::default())
+            .is_some_and(|at| now >= at)
+    }
+    pub(super) fn reminder_trigger(&self, all_day: reminders::AllDay) -> Option<NaiveDateTime> {
         if self.notified || self.done || self.text.trim().is_empty() {
-            return false;
+            return None;
         }
-        let (Some(day), Some(minutes)) = (self.due(), self.reminder.filter(|m| *m <= 10080)) else {
-            return false;
-        };
+        let day = self.due()?;
+        let lead = self.reminder.filter(|m| *m <= 10080)?;
         if let Some(until) = self
             .snooze
             .as_deref()
             .and_then(|s| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").ok())
         {
-            return now >= until;
+            return Some(until);
         }
-        let due = day.and_time(
-            self.clock()
-                .unwrap_or_else(|| NaiveTime::from_hms_opt(9, 0, 0).unwrap()),
-        );
-        due.checked_sub_signed(TimeDelta::minutes(minutes.into()))
-            .is_some_and(|at| now >= at)
+        if let Some(time) = self.clock() {
+            day.and_time(time)
+                .checked_sub_signed(TimeDelta::minutes(lead.into()))
+        } else {
+            all_day.trigger(&Local, day, lead)
+        }
     }
     pub(super) fn schedule_date(&self, now: NaiveDateTime) -> NaiveDate {
         let day = now.date();
@@ -376,6 +383,7 @@ impl Task {
         copy.notified = false;
         copy.snooze = None;
         copy.reminder_id = 0;
+        copy.queued = None;
         copy.external_id.clear();
         copy.external_source.clear();
         copy.mcp = Value::Null;
