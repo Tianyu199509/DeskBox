@@ -30,8 +30,7 @@ public partial class WidgetViewModel
     private const int ProgressiveRematerializationInitialSlice = 24;
     private const int ProgressiveRematerializationSliceChunk = 24;
 
-    private readonly FileItemCollection _renderedItems = new();
-    public ObservableCollection<WidgetItem> RenderedItems => _renderedItems;
+    public ObservableCollection<WidgetItem> RenderedItems { get; private set; } = [];
     private int _viewportMinimum = RenderWindowInitialSize;
     private bool _publishingDirectory;
 
@@ -688,7 +687,10 @@ public partial class WidgetViewModel
             var page = source as IReadOnlyList<WidgetItem> ?? source.ToArray();
             if (CurrentFolderPath is { } path && FolderSession.Position(path) is { } saved)
                 _renderWindowBudget = Math.Max(_viewportMinimum, saved.RequiredPrefix(page, _viewportMinimum));
-            _renderedItems.ReplaceDirectory(page, EffectiveRenderTarget);
+            // Native AOT projects the exact ObservableCollection<T> type to
+            // WinUI. Populate off the binding, then switch the source once.
+            RenderedItems = new ObservableCollection<WidgetItem>(page.Take(EffectiveRenderTarget));
+            OnPropertyChanged(nameof(RenderedItems));
         }
         else
         {
