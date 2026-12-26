@@ -425,6 +425,10 @@ public sealed class DeskBoxDiagnosticsBundleServiceTests : IDisposable
             "2026-12-01 15:00:02.000   Installation process succeeded.\n");
         File.SetLastWriteTimeUtc(latestLog, new DateTime(2026, 12, 1, 15, 0, 0, DateTimeKind.Utc));
 
+        string emptyReservation = Path.Combine(updatesDir, $"installer-1.6.6-{Guid.NewGuid():N}.log");
+        await File.WriteAllTextAsync(emptyReservation, string.Empty);
+        File.SetLastWriteTimeUtc(emptyReservation, new DateTime(2026, 12, 2, 15, 0, 0, DateTimeKind.Utc));
+
         var service = new DeskBoxDiagnosticsBundleService();
         string archivePath = await service.ExportAsync(_temporaryRoot, CreateSnapshot(), logPath);
 

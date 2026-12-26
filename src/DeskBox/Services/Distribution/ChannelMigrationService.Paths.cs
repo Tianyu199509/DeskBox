@@ -1,16 +1,37 @@
 using DeskBox.Platform;
+using Source = DeskBox.Platform.StoreProfileUpgrade.PendingSource;
 
 namespace DeskBox.Services.Distribution;
 
 internal static partial class ChannelMigrationService
 {
-    private static string? GetPackageCache(string storeRoot, Action<string>? log)
+    // Source describes the initial import. Existing profiles may still receive
+    // optional archives, or a separately confirmed update from a newer Direct.
+    internal sealed record StoreMigrationPlan(
+        Source Owner, string? SourcePath, string Target, string? Direct,
+        string? CacheLocal, string? CacheAlias, Source Pending, bool Existing,
+        FileService.FileTransferSourceIdentity? SourceIdentity)
     {
-        try { return ResolveStoreLocalCache(); }
-        catch (IOException ex) when (StoreProfileUpgrade.HasSelectedProfile(storeRoot))
+        internal string? CacheRoot => CacheLocal == null ? null : Path.Combine(CacheLocal, "DeskBox");
+
+        internal void Revalidate(StoreMigrationPlan? prior)
         {
-            log?.Invoke($"[StoreMigration] Optional cache unavailable: {ex.Message}");
-            return null;
+            if (prior == null) return;
+            // A running Direct instance may save a new file on exit. Never
+            // switch to a replacement folder, a different edition or a new owner.
+            if (!ManagedPath.Same(Target, prior.Target) || prior.Existing != Existing || Pending != prior.Pending)
+                throw StoreProfileUpgrade.MissingSource();
+            if (prior.Owner == Source.None)
+            {
+                if (Owner == Source.None) return;
+                if (Owner == Source.Direct && prior.Direct != null && Direct != null && ManagedPath.Same(Direct, prior.Direct)) return;
+                throw StoreProfileUpgrade.MissingSource();
+            }
+            if (prior.Owner != Owner || SourcePath == null || prior.SourcePath == null ||
+                !ManagedPath.Same(SourcePath, prior.SourcePath) ||
+                prior.SourceIdentity is not { } expected || SourceIdentity is not { } current ||
+                !FileService.DirectoryFileIdMatches(current, expected))
+                throw StoreProfileUpgrade.MissingSource();
         }
     }
 
@@ -40,7 +61,10 @@ internal static partial class ChannelMigrationService
         {
             string physical = StoreMigrationPaths.Physical(root);
             ManagedPath.CheckTree(physical);
-            ManagedPath.RejectLink(Path.Combine(physical, "data"));
+            string data = Path.Combine(physical, "data");
+            ManagedPath.RejectLink(data);
+            if (ManagedPath.Attributes(data) is { } attrs && !attrs.HasFlag(FileAttributes.Directory))
+                throw new InvalidDataException("Expected a profile directory.");
         }
         catch (ManagedPathException ex)
         {
@@ -49,38 +73,129 @@ internal static partial class ChannelMigrationService
         }
     }
 
-    // Read-only checks before asking the other edition to exit. No markers,
-    // copies or recovery until we hold the primary mutex.
-    internal static void PreflightStoreSwitch(DeskBoxDataPathService paths, Action<string>? log)
+    private static string ResolveDirect(DeskBoxDataPathService paths) =>
+        ChannelCoexistenceService.GetSiblingDataRoot(true,
+            Path.GetDirectoryName(paths.LegacyLocalAppDataRoot)!, paths.UserProfilePath, paths.AllowRegistryBootstrap);
+
+    internal static StoreMigrationPlan PreflightStoreSwitch(DeskBoxDataPathService paths, Action<string>? log,
+        Func<string?>? packageCacheProvider = null)
     {
+        paths = paths.RefreshOfflineRoot();
         if (paths.IsConfiguredCustomRootUnavailable)
-            throw new DirectoryNotFoundException("Configured Store profile is offline.");
-        CheckProfileRoot(paths.RootPath);
-        if (paths.IsCustomUserDataRoot && !StoreProfileUpgrade.HasProfileFiles(Path.Combine(paths.RootPath, "data")))
+            throw new DirectoryNotFoundException("Configured Store profile is offline.") { Data = { ["VolumeUnavailable"] = true } };
+        return PlanStoreMigration(paths.LegacyLocalAppDataRoot, () => ResolveDirect(paths), paths.RootPath,
+            paths.LegacyStoreAppDataRoot, paths.IsCustomUserDataRoot, packageCacheProvider ?? ResolveStoreLocalCache,
+            paths.LegacyRecoveryRoot, paths.LegacyStoreRecoveryRoot, preflight: true, log);
+    }
+
+    // Both phases call this read-only selector. Do not query an optional cache
+    // broker before determining whether a journal already pins Direct.
+    private static StoreMigrationPlan PlanStoreMigration(
+        string anchor, Func<string>? directProvider, string target, string? legacy, bool custom,
+        Func<string?> cacheProvider, string directRecovery, string? legacyRecovery, bool preflight, Action<string>? log)
+    {
+        CheckProfileRoot(target);
+        string? previous = StoreProfileUpgrade.InspectSwap(target, custom ? null : legacy);
+        string live = previous ?? Path.Combine(target, "data");
+        if (custom && !StoreProfileUpgrade.HasProfileFiles(live))
             throw new InvalidDataException("Configured Store profile is missing.");
-        if (paths.IsCustomUserDataRoot || StoreProfileUpgrade.HasSelectedProfile(paths.RootPath)) return;
-        string direct = ChannelCoexistenceService.GetSiblingDataRoot(true,
-            Path.GetDirectoryName(paths.LegacyLocalAppDataRoot)!,
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
-        string? cache = GetPackageCache(paths.RootPath, log);
-        string cachePending = Path.Combine(paths.RootPath, ".store-cache-verified.v3.pending");
-        if (!File.Exists(cachePending))
+
+        bool existing = custom || previous != null || StoreProfileUpgrade.HasSelectedProfile(target);
+        bool resumeV1 = !custom && StoreProfileUpgrade.NeedsLegacyFill(target);
+        bool resumeV2 = !custom && StoreProfileUpgrade.NeedsLegacyFill(target, split: true);
+        string? direct = anchor;
+        Exception? directError = null;
+        try { direct = directProvider?.Invoke() ?? anchor; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
-            CheckProfileRoot(paths.LegacyStoreAppDataRoot);
-            if (StoreProfileUpgrade.HasProfileFiles(Path.Combine(paths.LegacyStoreAppDataRoot, "data"))) return;
+            direct = null;
+            directError = ex;
         }
-        if (cache != null)
+
+        bool pinnedDirect = !existing && direct != null && StoreProfileUpgrade.IsPendingDirect(target, direct);
+        bool legacyAvailable = !custom && !pinnedDirect && (!existing || resumeV2) &&
+            !string.IsNullOrWhiteSpace(legacy) && !StoreProfileUpgrade.HasPendingCache(target) && HasData(legacy);
+        string? cacheLocal = null, alias = null;
+        if (!custom && !pinnedDirect)
         {
-            string physical = ResolvePackageLocal(cache, log);
-            string source = Path.Combine(physical, "DeskBox");
-            var pending = StoreProfileUpgrade.ResolvePendingSource(paths.RootPath,
-                paths.LegacyStoreAppDataRoot, source, direct, Path.Combine(cache, "DeskBox"));
-            if (pending != StoreProfileUpgrade.PendingSource.Direct)
+            try
             {
-                CheckProfileRoot(source);
-                if (StoreProfileUpgrade.HasProfileFiles(Path.Combine(source, "data"))) return;
+                if (cacheProvider() is { } local)
+                {
+                    alias = Path.Combine(local, "DeskBox");
+                    cacheLocal = ResolvePackageLocal(local, log);
+                }
+            }
+            catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) &&
+                (existing || legacyAvailable || StoreProfileUpgrade.HasPendingSplit(target)))
+            {
+                log?.Invoke($"[StoreMigration] Optional cache deferred: {ex.Message}");
             }
         }
-        CheckProfileRoot(direct);
+
+        string? cache = cacheLocal == null ? null : Path.Combine(cacheLocal, "DeskBox");
+        var pending = existing ? Source.None :
+            StoreProfileUpgrade.ResolvePendingSource(target, legacy, cache, direct ?? anchor, alias);
+        var owner = pending;
+        if (owner == Source.None && (!existing || resumeV1 || resumeV2))
+        {
+            if (legacyAvailable && (!existing || resumeV2)) owner = Source.Store;
+            else if (cache != null && HasData(cache)) owner = Source.Cache;
+            else if (!existing || resumeV1) owner = Source.Direct;
+        }
+
+        if (owner == Source.Direct || (existing && !preflight))
+        {
+            try
+            {
+                if (directError != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(directError);
+                if (direct == null) throw StoreProfileUpgrade.MissingSource();
+                bool present = HasData(direct);
+                if (!present && (!ManagedPath.Same(anchor, direct) || pinnedDirect || resumeV1))
+                    throw StoreProfileUpgrade.MissingSource(offline: !ManagedPath.Same(anchor, direct));
+                if (!present && owner == Source.Direct) owner = Source.None;
+            }
+            catch (Exception ex) when (owner != Source.Direct &&
+                ex is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                log?.Invoke($"[StoreMigration] Optional Direct comparison deferred: {ex.Message}");
+                direct = null;
+            }
+        }
+
+        string? source = owner switch
+        {
+            Source.Store => legacy,
+            Source.Cache => cache,
+            Source.Direct => direct,
+            _ => null
+        };
+        FileService.FileTransferSourceIdentity? identity = null;
+        if (owner != Source.None)
+        {
+            if (source == null || !HasData(source)) throw StoreProfileUpgrade.MissingSource();
+            identity = FileService.TryCaptureSourceIdentity(Path.Combine(source, "data"));
+            if (preflight && (identity?.FileId == null || identity.Value.VolumeSerialNumber == 0))
+                throw StoreProfileUpgrade.MissingSource();
+            var recovery = owner switch
+            {
+                Source.Store => legacyRecovery,
+                Source.Cache => Path.Combine(cacheLocal!, "DeskBox-Recovery"),
+                _ => directRecovery
+            };
+            StoreProfileUpgrade.CheckImportReadiness(source, target, recovery, owner == Source.Store,
+                pending != Source.None, preflight);
+        }
+
+        // An empty legacy cache must not consume a partial Direct v1 receipt.
+        if (resumeV1 && owner == Source.Direct) cacheLocal = null;
+        log?.Invoke($"[StoreMigration] phase={(preflight ? "preflight" : "selection")} owner={owner} pending={pending} existing={existing}");
+        return new(owner, source, target, direct, cacheLocal, alias, pending, existing, identity);
+
+        static bool HasData(string root)
+        {
+            CheckProfileRoot(root);
+            return StoreProfileUpgrade.HasProfileFiles(Path.Combine(root, "data"));
+        }
     }
 }

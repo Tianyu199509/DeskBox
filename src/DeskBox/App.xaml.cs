@@ -1235,7 +1235,8 @@ public partial class App : Application
         {
             "cancelled" or "path-mismatch" or "blocked-by-policy" or "failed" or
             "files-in-use" or "access-denied" or "verification-failed" or
-            "unsafe-path" or "publisher-invalid" or "hash-invalid" or "version-invalid" => normalized,
+            "unsafe-path" or "publisher-invalid" or "hash-invalid" or "version-invalid" or
+            "disk-full" or "storage-failed" => normalized,
             _ => null
         };
     }

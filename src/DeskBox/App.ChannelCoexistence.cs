@@ -182,6 +182,8 @@ public partial class App
         }
     }
 
+    private ChannelMigrationService.StoreMigrationPlan? _storeSwitchPlan;
+
     private void PreflightStoreSwitch(string culture, bool isRtl)
     {
         if (!DistributionService.IsMicrosoftStore) return;
@@ -189,7 +191,7 @@ public partial class App
         {
             try
             {
-                ChannelMigrationService.PreflightStoreSwitch(DeskBoxDataPathService.Current, Log);
+                _storeSwitchPlan = ChannelMigrationService.PreflightStoreSwitch(DeskBoxDataPathService.Current, Log);
                 return;
             }
             catch (Exception ex)
@@ -198,7 +200,11 @@ public partial class App
                 DrainLogQueue();
                 if (SingleInstanceAndActivationInterop.RetryStoreUpgrade(
                     StoreProfileUpgrade.DescribeFailure(ex, culture), DeskBoxDataPathService.Current.LogFilePath,
-                    isRtl)) continue;
+                    isRtl))
+                {
+                    DeskBoxDataPathService.ResetCurrentInstance();
+                    continue;
+                }
                 _nativeNotificationService?.Dispose();
                 StartupHealth.Cancel();
                 Environment.Exit(0);
@@ -251,7 +257,9 @@ public partial class App
             try
             {
                 _startupChannelMigrationOutcome = ChannelMigrationService.RunStartupChannelMigration(
-                    dataPaths, DistributionService.CurrentChannel, isInteractiveLaunch, log: Log);
+                    dataPaths, DistributionService.CurrentChannel, isInteractiveLaunch, log: Log,
+                    expectedPlan: _storeSwitchPlan);
+                _storeSwitchPlan = null;
                 return;
             }
             catch (Exception ex) when (DistributionService.IsMicrosoftStore)

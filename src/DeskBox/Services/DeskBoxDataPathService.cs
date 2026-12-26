@@ -108,6 +108,8 @@ public sealed class DeskBoxDataPathService
         bool allowRegistrySelfHeal = false)
     {
         _isMicrosoftStore = isMicrosoftStore;
+        AllowRegistryBootstrap = allowRegistrySelfHeal;
+        UserProfilePath = userProfilePath;
         string legacyLocalAppDataRoot = Path.GetFullPath(Path.Combine(
             localAppDataPath,
             "DeskBox"));
@@ -204,6 +206,22 @@ public sealed class DeskBoxDataPathService
                 "DeskBox-Recovery");
             _updatesDirectory = Path.Combine(productionRoot, "updates");
             _updaterLogFilePath = Path.Combine(productionRoot, "DeskBox.Updater.log");
+        }
+    }
+
+    internal bool AllowRegistryBootstrap { get; }
+    internal string UserProfilePath { get; }
+
+    internal DeskBoxDataPathService RefreshOfflineRoot()
+    {
+        if (!IsConfiguredCustomRootUnavailable) return this;
+        lock (s_currentGate)
+        {
+            var fresh = new DeskBoxDataPathService(null, _isMicrosoftStore,
+                Path.GetDirectoryName(_legacyLocalAppDataRoot)!, UserProfilePath,
+                deferStoreMigration: true, useBootstrapStore: true, allowRegistrySelfHeal: AllowRegistryBootstrap);
+            if (ReferenceEquals(s_current, this)) Volatile.Write(ref s_current, fresh);
+            return fresh;
         }
     }
 

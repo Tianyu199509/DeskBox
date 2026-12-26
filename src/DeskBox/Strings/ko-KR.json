@@ -1384,6 +1384,7 @@
   "Settings.Update.InstallFailedTitle": "업데이트가 완료되지 않음",
   "Settings.Update.InstallAccessDeniedBody": "Windows에서 액세스를 거부했습니다. 설치 폴더를 업데이트할 권한이 있는지 확인하거나 관리자에게 문의하세요.",
   "Settings.Update.InstallFilesInUseBody": "DeskBox 또는 관련 파일이 사용 중입니다. 실행 중인 다른 DeskBox와 파일을 사용하는 앱을 닫고 다시 시도하세요.",
+  "Settings.Update.InstallStorageFailedBody": "업데이트 파일을 읽거나 쓸 수 없습니다. 드라이브와 업데이트 폴더를 확인한 후 다시 시도하세요.",
   "Settings.Update.InstallUnsafePathBody": "업데이트 폴더의 안전성을 확인할 수 없습니다. 기존 파일을 유지하고 공식 사이트에서 최신 버전을 받아 원래 위치에 설치하세요.",
   "Settings.Update.InstallPublisherInvalidBody": "게시자 서명을 확인할 수 없어 설치를 중지했습니다. 공식 사이트에서 설치 파일을 받으세요.",
   "Settings.Update.InstallVersionInvalidBody": "설치 파일 버전이 이번 업데이트와 일치하지 않습니다. 업데이트를 다시 확인하세요.",

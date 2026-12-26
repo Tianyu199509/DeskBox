@@ -1384,6 +1384,7 @@
   "Settings.Update.InstallFailedTitle": "Update wurde nicht abgeschlossen",
   "Settings.Update.InstallAccessDeniedBody": "Windows hat den Zugriff verweigert. Prüfen Sie Ihre Rechte für den Installationsordner oder wenden Sie sich an Ihren Administrator.",
   "Settings.Update.InstallFilesInUseBody": "DeskBox oder seine Dateien werden noch verwendet. Schließen Sie andere Instanzen und Apps, die diese Dateien verwenden, und versuchen Sie es erneut.",
+  "Settings.Update.InstallStorageFailedBody": "Die Updatedateien konnten nicht gelesen oder geschrieben werden. Prüfen Sie das Laufwerk und den Updateordner und versuchen Sie es erneut.",
   "Settings.Update.InstallUnsafePathBody": "Der Updateordner konnte nicht überprüft werden. Behalten Sie Ihre Dateien und installieren Sie die aktuelle Version von der offiziellen Website im bisherigen Ordner.",
   "Settings.Update.InstallPublisherInvalidBody": "Die Signatur des Herausgebers konnte nicht geprüft werden. Die Installation wurde gestoppt. Laden Sie das Installationsprogramm von der offiziellen Website herunter.",
   "Settings.Update.InstallVersionInvalidBody": "Die Version passt nicht zu diesem Update. Suchen Sie erneut nach Updates.",

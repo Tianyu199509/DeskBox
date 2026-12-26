@@ -155,6 +155,25 @@ internal static class AppDataRootBootstrapStore
             LegacyCopyRootPath: rawLegacyCopy);
     }
 
+    // The active Direct pointer is authoritative even while its volume is offline.
+    // Unlike discovery of other installed editions, migration must never select
+    // a retained copy just because its settings file is easier to reach.
+    internal static string DirectMigrationRoot(string local, string user, bool allowRegistry)
+    {
+        string anchor = GetAnchorRootPath(false, local, user);
+        string file = GetBootstrapFilePath(StoreMigrationPaths.Physical(anchor));
+        ManagedPath.CheckTree(file);
+        var document = ManagedPath.Attributes(file) != null
+            ? TryReadBootstrapFile(file) ?? throw new InvalidDataException("Cannot read the Direct profile location.")
+            : allowRegistry ? TryReadRegistryMirror(false) : null;
+        if (document?.SchemaVersion > AppDataRootBootstrapDocument.CurrentSchemaVersion)
+            throw new InvalidDataException("The Direct location was written by a newer version.");
+        if (string.IsNullOrWhiteSpace(document?.CustomRootPath)) return anchor;
+        if (!IsSafeConfiguredRootSyntax(document.CustomRootPath, false, local, user, out string configured))
+            throw new InvalidDataException("Invalid Direct profile location.");
+        return PathsEqual(configured, anchor) ? anchor : configured;
+    }
+
     public static string? TryPeekCustomRootFromAnchor(
         string anchorRootPath,
         bool isMicrosoftStore,

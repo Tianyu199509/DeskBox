@@ -27,6 +27,8 @@ internal static class Program
     internal const int HashInvalidExitCode = 26;
     internal const int PublisherInvalidExitCode = 27;
     internal const int OfferInvalidExitCode = 28;
+    internal const int DiskFullExitCode = 29;
+    internal const int StorageFailureExitCode = 30;
     private const int InstallerTimedOutExitCode = 1460;
     private const string UpdateInstallResultArgument = "--update-install-result";
     internal const string BlockedByPolicyOutcome = "blocked-by-policy";
@@ -201,6 +203,7 @@ internal static class Program
         internal string Installer { get; private set; } = string.Empty;
         internal string Directory { get; private set; } = string.Empty;
         internal FileStream? File;
+        internal InstallerLogReservation LogReservation { get; private set; } = null!;
         private UpdatePathPolicy.DirectoryLease? _lease;
 
         internal int Prepare(UpdateOptions options)
@@ -211,49 +214,44 @@ internal static class Program
                 Directory = target;
                 Installer = UpdatePathPolicy.Installer(UpdatePathPolicy.DefaultRoot, options.InstallerPath);
                 _lease = new UpdatePathPolicy.DirectoryLease(Path.GetDirectoryName(Installer)!);
-                _ = InstallerLog(Installer);
                 if (!VerifyAndLockInstallerBeforeLaunch(Installer, options.ExpectedSha256,
                     AuthenticodeTrustVerifier.VerifyFile, out _, out File, out int rejected)) return rejected;
                 UpdatePathPolicy.ConfirmFile(Installer, File!);
                 if (!UpdateVersion.TryGetTarget(Installer, Directory, options.TargetVersion, out _))
                     return OfferInvalidExitCode;
+                LogReservation = new InstallerLogReservation(Installer);
                 return 0;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
             {
                 Log($"Update preflight refused: {ex.Message}");
-                return ex is UnauthorizedAccessException ? AccessDeniedExitCode : UnsafePathExitCode;
+                return StorageExitCode(ex);
             }
         }
 
-        internal bool StillValid(UpdateOptions options)
+        internal int Recheck(UpdateOptions options)
         {
             try
             {
                 if (!ManagedPath.Same(Installer, UpdatePathPolicy.Installer(UpdatePathPolicy.DefaultRoot, options.InstallerPath)))
-                    return false;
-                _ = InstallerLog(Installer);
+                    return UnsafePathExitCode;
+                LogReservation.Validate();
                 UpdatePathPolicy.ConfirmFile(Installer, File!);
-                return true;
+                return 0;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 Log($"Installer identity recheck failed: {ex.Message}");
-                return false;
+                return StorageExitCode(ex);
             }
         }
 
         public void Dispose()
         {
+            LogReservation?.Dispose();
             File?.Dispose();
             _lease?.Dispose();
         }
-    }
-
-    private static string InstallerLog(string installer)
-    {
-        string folder = Path.GetDirectoryName(installer)!;
-        return UpdatePathPolicy.Child(Path.GetDirectoryName(folder)!, $"installer-{Path.GetFileName(folder)}.log");
     }
 
     private static int RunInstaller(
@@ -268,13 +266,13 @@ internal static class Program
         validateAdminCodeSignatures = false;
         installerHasValidSignature = false;
         string installDirectory = ticket.Directory;
-        if (!ticket.StillValid(options)) return UnsafePathExitCode;
+        int recheck = ticket.Recheck(options);
+        if (recheck != 0) return recheck;
 
         Process? process;
         Version targetVersion;
         DirectInstallScope installerScopeForCheck;
-        string? installerLogPath;
-        DateTime? previousLogWriteUtc;
+        string installerLogPath = ticket.LogReservation.LogPath;
         using (ticket)
         {
             installerHasValidSignature = true;
@@ -315,15 +313,8 @@ internal static class Program
                 startInfo.ArgumentList.Add(argument);
             }
 
-            // Inno's own log is the only place a failed silent setup explains
-            // itself; keep one per version under the updates root.
-            string resolvedLogPath = InstallerLog(ticket.Installer);
-            DateTime? previousLogWrite = File.Exists(resolvedLogPath) ? File.GetLastWriteTimeUtc(resolvedLogPath) : null;
-            startInfo.ArgumentList.Add($"/LOG={resolvedLogPath}");
-
+            startInfo.ArgumentList.Add($"/LOG={installerLogPath}");
             installerScopeForCheck = installScope2;
-            installerLogPath = resolvedLogPath;
-            previousLogWriteUtc = previousLogWrite;
 
             Log(
                 $"Starting installer: {ticket.Installer}; " +
@@ -331,7 +322,9 @@ internal static class Program
                 $"language: {(installerLanguage.Length == 0 ? "<installer default>" : installerLanguage)}");
             try
             {
-                if (!ticket.StillValid(options)) return UnsafePathExitCode;
+                recheck = ticket.Recheck(options);
+                if (recheck != 0) return recheck;
+                ticket.LogReservation.Dispose();
                 process = Process.Start(startInfo);
             }
             catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
@@ -381,11 +374,7 @@ internal static class Program
                 return InstallerTimedOutExitCode;
             }
 
-            installerLogWritten =
-                installerLogPath is not null &&
-                File.Exists(installerLogPath) &&
-                (previousLogWriteUtc is null ||
-                 File.GetLastWriteTimeUtc(installerLogPath) > previousLogWriteUtc.Value);
+            installerLogWritten = InstallerLogReservation.HasOutput(installerLogPath);
             Log(
                 $"Installer exited with code {process.ExitCode} " +
                 $"(elevationRequired={elevationRequired}, logWritten={installerLogWritten}, " +
@@ -665,12 +654,22 @@ internal static class Program
         };
     }
 
+    internal static int StorageExitCode(Exception ex) => UpdatePathPolicy.StorageFailure(ex) switch
+    {
+        "access-denied" => AccessDeniedExitCode,
+        "files-in-use" => FilesInUseExitCode,
+        "disk-full" => DiskFullExitCode,
+        "unsafe-path" => UnsafePathExitCode,
+        _ => StorageFailureExitCode
+    };
+
     // Inno uses exit code 5 for cancel. Translate Win32 launch errors before
     // they reach the setup exit-code classifier.
     internal static int GetLaunchFailureExitCode(int nativeError) => nativeError switch
     {
         5 or 740 => AccessDeniedExitCode,
         32 or 33 => FilesInUseExitCode,
+        39 or 112 or 1295 => DiskFullExitCode,
         _ => 3
     };
 
@@ -717,6 +716,8 @@ internal static class Program
             HashInvalidExitCode => "hash-invalid",
             PublisherInvalidExitCode => "publisher-invalid",
             OfferInvalidExitCode => "version-invalid",
+            DiskFullExitCode => "disk-full",
+            StorageFailureExitCode => "storage-failed",
             _ => "failed"
         };
     }
@@ -1012,12 +1013,7 @@ internal static class Program
         }
         catch (Exception ex)
         {
-            failure = ex switch
-            {
-                ManagedPathException => UnsafePathExitCode,
-                IOException when (ex.HResult & 0xffff) is 32 or 33 => FilesInUseExitCode,
-                _ => AccessDeniedExitCode
-            };
+            failure = StorageExitCode(ex);
             stream?.Dispose();
             Log($"Installer integrity verification failed: {ex.Message}");
             return false;

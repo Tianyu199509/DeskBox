@@ -51,7 +51,9 @@ internal static partial class ChannelMigrationService
         Func<string, string?>? physicalPathResolver = null,
         Action<string>? log = null,
         Action<string, string>? infoNotice = null,
-        int maxSupportedSchemaVersion = SettingsMigrationPipeline.CurrentSchemaVersion)
+        int maxSupportedSchemaVersion = SettingsMigrationPipeline.CurrentSchemaVersion,
+        Func<string?>? packageCacheProvider = null,
+        StoreMigrationPlan? expectedPlan = null)
     {
         if (dataPaths.IsDevelopmentRoot || dataPaths.IsConfiguredCustomRootUnavailable)
         {
@@ -67,12 +69,7 @@ internal static partial class ChannelMigrationService
                 localAppData,
                 userProfile);
         string directEffectiveRoot = currentChannel == AppDistributionChannel.MicrosoftStore
-            ? ChannelCoexistenceService.GetSiblingDataRoot(
-                isCurrentMicrosoftStore: true,
-                dataPaths.LegacyLocalAppDataRoot.EndsWith("DeskBox", StringComparison.OrdinalIgnoreCase)
-                    ? (Path.GetDirectoryName(dataPaths.LegacyLocalAppDataRoot) ?? localAppData)
-                    : localAppData,
-                userProfile)
+            ? dataPaths.LegacyLocalAppDataRoot
             : dataPaths.RootPath;
         string primarySettingsPath = currentChannel == AppDistributionChannel.MicrosoftStore
             ? Path.Combine(dataPaths.RootPath, "data", "settings.json")
@@ -114,8 +111,10 @@ internal static partial class ChannelMigrationService
                 maxSupportedSchemaVersion,
                 dataPaths.LegacyStoreAppDataRoot,
                 dataPaths.LegacyStoreRecoveryRoot,
-                dataPaths.IsCustomUserDataRoot ? null : GetPackageCache(dataPaths.RootPath, log),
-                dataPaths.IsCustomUserDataRoot)
+                customProfile: dataPaths.IsCustomUserDataRoot,
+                directProvider: () => ResolveDirect(dataPaths),
+                cacheProvider: packageCacheProvider ?? ResolveStoreLocalCache,
+                expectedPlan: expectedPlan)
             : RunDirectStartupImportFromStore(
                 dataPaths.RootPath,
                 storeDurableRoot,
@@ -165,14 +164,17 @@ internal static partial class ChannelMigrationService
         string? legacyStoreAppDataRoot = null,
         string? legacyStoreRecoveryRoot = null,
         string? packageLocalCache = null,
-        bool customProfile = false)
+        bool customProfile = false,
+        Func<string>? directProvider = null,
+        Func<string?>? cacheProvider = null,
+        StoreMigrationPlan? expectedPlan = null)
     {
-        CheckProfileRoot(storeDurableRoot);
+        var plan = PlanStoreMigration(directOrLegacyRoot, directProvider, storeDurableRoot, legacyStoreAppDataRoot,
+            customProfile, cacheProvider ?? (() => packageLocalCache), legacyRecoveryRoot, legacyStoreRecoveryRoot,
+            preflight: false, log);
+        plan.Revalidate(expectedPlan);
         StoreProfileUpgrade.RecoverInterruptedSwap(storeDurableRoot, customProfile ? null : legacyStoreAppDataRoot);
-        // A relocated profile has already been selected. Only a confirmed
-        // import from a newer Direct installation may replace it.
-        if (customProfile && !StoreProfileUpgrade.HasProfileFiles(Path.Combine(storeDurableRoot, "data")))
-            throw new InvalidDataException("Configured Store profile is missing.");
+
         bool ApproveRecovery(StoreRecoveryOffer offer)
         {
             string culture = cultureName ?? CultureInfo.CurrentUICulture.Name;
@@ -182,32 +184,12 @@ internal static partial class ChannelMigrationService
                     offer.Documents, offer.Created.LocalDateTime, offer.WidgetCount));
         }
 
-        string? cacheAlias = packageLocalCache == null ? null : Path.Combine(packageLocalCache, "DeskBox");
-        string? cacheLocal = null;
-        if (!customProfile && packageLocalCache != null)
-        {
-            try
-            {
-                cacheLocal = ResolvePackageLocal(packageLocalCache, log);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // A bad archive must not strand an already selected profile or
-                // an in-progress import from another source.
-                var owner = StoreProfileUpgrade.ResolvePendingSource(storeDurableRoot, legacyStoreAppDataRoot,
-                    cacheAlias, directOrLegacyRoot);
-                if (!StoreProfileUpgrade.HasSelectedProfile(storeDurableRoot) &&
-                    owner is not (StoreProfileUpgrade.PendingSource.Direct or StoreProfileUpgrade.PendingSource.Store) &&
-                    (legacyStoreAppDataRoot == null || !StoreProfileUpgrade.HasProfileFiles(Path.Combine(legacyStoreAppDataRoot, "data"))))
-                    throw;
-                log?.Invoke($"[StoreMigration] Optional package cache deferred: {ex.Message}");
-            }
-        }
-        string? physicalCache = cacheLocal == null ? null : Path.Combine(cacheLocal, "DeskBox");
+        var pending = plan.Pending;
+        string? cacheLocal = plan.CacheLocal;
+        string? physicalCache = plan.CacheRoot;
+        string? cacheAlias = plan.CacheAlias;
         string logicalData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "DeskBox", "data");
-        var pending = customProfile ? StoreProfileUpgrade.PendingSource.None :
-            StoreProfileUpgrade.ResolvePendingSource(storeDurableRoot, legacyStoreAppDataRoot, physicalCache, directOrLegacyRoot, cacheAlias);
         bool migratedFromLegacyStoreSubfolder = false;
         if (!customProfile && !string.IsNullOrWhiteSpace(legacyStoreAppDataRoot) &&
             pending is StoreProfileUpgrade.PendingSource.None or StoreProfileUpgrade.PendingSource.Store)
@@ -217,7 +199,8 @@ internal static partial class ChannelMigrationService
                 legacyStoreRecoveryRoot,
                 storeDurableRoot,
                 storeRecoveryRoot, split: true,
-                approveRecovery: isInteractiveLaunch ? ApproveRecovery : null);
+                approveRecovery: isInteractiveLaunch ? ApproveRecovery : null,
+                archiveOnly: plan.Owner != StoreProfileUpgrade.PendingSource.Store);
             if (migratedFromLegacyStoreSubfolder)
             {
                 log?.Invoke("[ChannelMigration] Migrated legacy Store DeskBox\\.appdata profile into standalone .deskbox root.");
@@ -232,11 +215,18 @@ internal static partial class ChannelMigrationService
             bool adoptedCache = StoreProfileUpgrade.Import(physicalCache,
                 Path.Combine(cacheLocal, "DeskBox-Recovery"), storeDurableRoot, storeRecoveryRoot,
                 split: false, logicalData: logicalData,
-                approveRecovery: isInteractiveLaunch ? ApproveRecovery : null, sourceAlias: cacheAlias);
+                approveRecovery: isInteractiveLaunch ? ApproveRecovery : null, sourceAlias: cacheAlias,
+                archiveOnly: plan.Owner != StoreProfileUpgrade.PendingSource.Cache);
             if (adoptedCache)
                 return new ChannelMigrationOutcome(ChannelMigrationOutcomeKind.MigratedFromLegacyStoreLocalCache);
         }
 
+        // A Store upgrade takes precedence over importing a co-installed Direct profile.
+        if (migratedFromLegacyStoreSubfolder)
+            return new ChannelMigrationOutcome(ChannelMigrationOutcomeKind.MigratedFromLegacyStoreAppData);
+        if (plan.Direct == null || plan.Owner is StoreProfileUpgrade.PendingSource.Store or StoreProfileUpgrade.PendingSource.Cache)
+            return ChannelMigrationOutcome.None;
+        directOrLegacyRoot = plan.Direct;
         string legacyDataDir = Path.Combine(directOrLegacyRoot, "data");
         string storeDataDir = Path.Combine(storeDurableRoot, "data");
         string legacySettingsPath = Path.Combine(legacyDataDir, "settings.json");
@@ -251,11 +241,6 @@ internal static partial class ChannelMigrationService
         // %LOCALAPPDATA%\DeskBox\data\settings.json.
         bool sourceIsLegacyLocalCache = legacySettingsExists && IsLegacyStoreLocalCachePath(legacySettingsPath, resolveFinalPath);
 
-        // A Store upgrade takes precedence over importing a co-installed
-        // Direct profile. Never silently replace settings during that boot.
-        if (migratedFromLegacyStoreSubfolder)
-            return new ChannelMigrationOutcome(ChannelMigrationOutcomeKind.MigratedFromLegacyStoreAppData);
-
         // A surviving layout, attachment store or settings backup belongs to
         // this channel. Let the normal loaders recover it before considering Direct.
         if (!storeSettingsExists && StoreProfileUpgrade.HasSelectedProfile(storeDurableRoot) &&
@@ -264,9 +249,16 @@ internal static partial class ChannelMigrationService
 
         if (!customProfile && (!storeSettingsExists || File.Exists(inProgressMarker)))
         {
-            if (legacySettingsExists &&
-                !sourceIsLegacyLocalCache &&
-                TryReadSettingsSchemaVersion(legacySettingsPath) is int initialDirectSchema &&
+            if (plan.Owner != StoreProfileUpgrade.PendingSource.Direct)
+            {
+                // A backup-only installation has no live data to adopt.
+                StoreProfileUpgrade.Import(directOrLegacyRoot, legacyRecoveryRoot,
+                    storeDurableRoot, storeRecoveryRoot, split: false, archiveOnly: true);
+                return ChannelMigrationOutcome.None;
+            }
+            if (!sourceIsLegacyLocalCache &&
+                StoreProfileUpgrade.PreferredSettingsFile(legacyDataDir) is { } initialSettings &&
+                TryReadSettingsSchemaVersion(initialSettings) is int initialDirectSchema &&
                 initialDirectSchema > maxSupportedSchemaVersion)
             {
                 log?.Invoke(
@@ -286,13 +278,10 @@ internal static partial class ChannelMigrationService
                     NotifiedPreUi: notified);
             }
 
-            StoreUserAssetMigrationFileOps.EnsureStoreDurableRootInitialized(
-                directOrLegacyRoot,
-                storeDurableRoot,
-                legacyRecoveryRoot,
-                storeRecoveryRoot);
-
-            if (!legacySettingsExists || !File.Exists(storeSettingsPath))
+            bool adopted = StoreProfileUpgrade.Import(directOrLegacyRoot, legacyRecoveryRoot,
+                storeDurableRoot, storeRecoveryRoot, split: false,
+                approveRecovery: isInteractiveLaunch ? ApproveRecovery : null);
+            if (!adopted)
             {
                 return ChannelMigrationOutcome.None;
             }
@@ -323,7 +312,7 @@ internal static partial class ChannelMigrationService
         {
             // Preserve old LocalCache snapshots even if another Store profile
             // is already active. Never retire an unverified or mixed VFS tree.
-            if (!customProfile && sourceIsLegacyLocalCache && packageLocalCache is null)
+            if (!customProfile && sourceIsLegacyLocalCache && cacheLocal is null)
                 StoreProfileUpgrade.Import(directOrLegacyRoot, legacyRecoveryRoot,
                     storeDurableRoot, storeRecoveryRoot, split: false);
             return ChannelMigrationOutcome.None;

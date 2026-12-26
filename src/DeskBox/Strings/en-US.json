@@ -1384,6 +1384,7 @@
   "Settings.Update.InstallFailedTitle": "Update was not completed",
   "Settings.Update.InstallAccessDeniedBody": "Windows denied access. Check that you can update this installation folder or contact your administrator.",
   "Settings.Update.InstallFilesInUseBody": "DeskBox or its files are still in use. Close other instances and apps using these files, then try again.",
+  "Settings.Update.InstallStorageFailedBody": "Unable to read or write update files. Check the drive and update folder, then try again.",
   "Settings.Update.InstallUnsafePathBody": "DeskBox could not verify the update folder. Keep the existing files and install the latest version from the official website in the same location.",
   "Settings.Update.InstallPublisherInvalidBody": "Installation stopped because the publisher signature could not be verified. Download the installer from the official website.",
   "Settings.Update.InstallVersionInvalidBody": "The installer version does not match this update. Check for updates again.",

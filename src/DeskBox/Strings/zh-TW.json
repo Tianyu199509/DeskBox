@@ -1384,6 +1384,7 @@
   "Settings.Update.InstallFailedTitle": "更新沒有完成",
   "Settings.Update.InstallAccessDeniedBody": "Windows 拒絕安裝。請確認你有權更新此安裝目錄，或聯絡系統管理員。",
   "Settings.Update.InstallFilesInUseBody": "DeskBox 或相關檔案仍在使用中。請關閉其他執行個體與占用檔案的程式後再試一次。",
+  "Settings.Update.InstallStorageFailedBody": "無法讀寫更新檔案。請檢查磁碟與更新目錄後重試。",
   "Settings.Update.InstallUnsafePathBody": "無法確認更新目錄是否安全。請保留現有檔案，從官網下載最新版並安裝至原目錄。",
   "Settings.Update.InstallPublisherInvalidBody": "無法驗證安裝程式的官方簽章，已停止安裝。請從官網下載最新版。",
   "Settings.Update.InstallVersionInvalidBody": "安裝程式版本與這次更新不符。請重新檢查更新。",

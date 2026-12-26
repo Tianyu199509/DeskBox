@@ -1384,6 +1384,7 @@
   "Settings.Update.InstallFailedTitle": "A atualização não foi concluída",
   "Settings.Update.InstallAccessDeniedBody": "O Windows negou o acesso. Verifique se você pode atualizar a pasta de instalação ou fale com o administrador.",
   "Settings.Update.InstallFilesInUseBody": "O DeskBox ou seus arquivos ainda estão em uso. Feche as outras instâncias e os aplicativos que usam esses arquivos e tente de novo.",
+  "Settings.Update.InstallStorageFailedBody": "Não foi possível ler ou gravar os arquivos de atualização. Verifique a unidade e a pasta de atualização e tente novamente.",
   "Settings.Update.InstallUnsafePathBody": "Não foi possível verificar a pasta de atualização. Mantenha os arquivos e instale a versão mais recente do site oficial no mesmo local.",
   "Settings.Update.InstallPublisherInvalidBody": "A instalação parou porque não foi possível verificar a assinatura do fornecedor. Baixe o instalador do site oficial.",
   "Settings.Update.InstallVersionInvalidBody": "A versão do instalador não corresponde à atualização. Verifique se há atualizações novamente.",

@@ -375,9 +375,12 @@ internal static class ChannelCoexistenceService
     internal static string GetSiblingDataRoot(
         bool isCurrentMicrosoftStore,
         string localAppDataPath,
-        string userProfilePath)
+        string userProfilePath,
+        bool allowRegistry = false)
     {
-        foreach (string candidate in GetCandidateSiblingDataRoots(isCurrentMicrosoftStore, localAppDataPath, userProfilePath))
+        if (isCurrentMicrosoftStore)
+            return AppDataRootBootstrapStore.DirectMigrationRoot(localAppDataPath, userProfilePath, allowRegistry);
+        foreach (string candidate in GetCandidateSiblingDataRoots(false, localAppDataPath, userProfilePath))
         {
             if (File.Exists(Path.Combine(candidate, "data", "settings.json")))
             {
@@ -385,9 +388,7 @@ internal static class ChannelCoexistenceService
             }
         }
 
-        return isCurrentMicrosoftStore
-            ? GetDirectDataRoot(localAppDataPath)
-            : GetStoreDurableDataRoot(userProfilePath);
+        return GetStoreDurableDataRoot(userProfilePath);
     }
 
     internal static IReadOnlyList<string> GetCandidateSiblingDataRoots(

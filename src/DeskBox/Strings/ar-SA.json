@@ -1384,6 +1384,7 @@
   "Settings.Update.InstallFailedTitle": "لم يكتمل التحديث",
   "Settings.Update.InstallAccessDeniedBody": "رفض Windows الوصول. تحقق من صلاحية تحديث مجلد التثبيت أو تواصل مع المسؤول.",
   "Settings.Update.InstallFilesInUseBody": "لا يزال DeskBox أو بعض ملفاته قيد الاستخدام. أغلق النسخ الأخرى والتطبيقات التي تستخدم هذه الملفات ثم أعد المحاولة.",
+  "Settings.Update.InstallStorageFailedBody": "تعذرت قراءة ملفات التحديث أو كتابتها. تحقق من محرك الأقراص ومجلد التحديث ثم أعد المحاولة.",
   "Settings.Update.InstallUnsafePathBody": "تعذر التحقق من مجلد التحديث. احتفظ بالملفات وثبّت أحدث إصدار من الموقع الرسمي في الموقع الأصلي.",
   "Settings.Update.InstallPublisherInvalidBody": "توقف التثبيت لتعذر التحقق من توقيع الناشر. نزّل برنامج التثبيت من الموقع الرسمي.",
   "Settings.Update.InstallVersionInvalidBody": "إصدار برنامج التثبيت لا يطابق التحديث. تحقق من التحديثات مجددًا.",

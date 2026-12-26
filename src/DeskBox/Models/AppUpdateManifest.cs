@@ -296,7 +296,11 @@ public enum AppUpdateDownloadFailureKind
     FileSystem,
     Cancelled,
     SignatureInvalid,
-    UnsafePath
+    UnsafePath,
+    // Append only. Older settings hosts use the numeric values on the wire.
+    AccessDenied,
+    DiskFull,
+    FilesInUse
 }
 
 public sealed class AppUpdateDownloadResult

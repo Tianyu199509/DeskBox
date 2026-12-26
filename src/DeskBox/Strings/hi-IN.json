@@ -1384,6 +1384,7 @@
   "Settings.Update.InstallFailedTitle": "अपडेट पूरा नहीं हुआ",
   "Settings.Update.InstallAccessDeniedBody": "Windows ने अनुमति नहीं दी। इंस्टॉलेशन फ़ोल्डर को अपडेट करने की अनुमति जाँचें या व्यवस्थापक से संपर्क करें।",
   "Settings.Update.InstallFilesInUseBody": "DeskBox या इसकी फ़ाइलें अभी इस्तेमाल में हैं। DeskBox की अन्य प्रतियाँ और इन फ़ाइलों का उपयोग कर रहे ऐप बंद करके फिर प्रयास करें।",
+  "Settings.Update.InstallStorageFailedBody": "अपडेट फ़ाइलों को पढ़ा या लिखा नहीं जा सका। ड्राइव और अपडेट फ़ोल्डर की जाँच करके फिर से कोशिश करें।",
   "Settings.Update.InstallUnsafePathBody": "अपडेट फ़ोल्डर की पुष्टि नहीं हो सकी। फ़ाइलें रखें और आधिकारिक वेबसाइट से नया संस्करण लेकर उसी जगह इंस्टॉल करें।",
   "Settings.Update.InstallPublisherInvalidBody": "प्रकाशक के हस्ताक्षर की पुष्टि न होने पर इंस्टॉलेशन रोक दिया गया। आधिकारिक वेबसाइट से इंस्टॉलर डाउनलोड करें।",
   "Settings.Update.InstallVersionInvalidBody": "इंस्टॉलर का संस्करण इस अपडेट से मेल नहीं खाता। दोबारा अपडेट देखें।",

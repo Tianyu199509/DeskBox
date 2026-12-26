@@ -195,7 +195,7 @@ public sealed partial class AppUpdateService : IAppUpdateService
     // never fires for it. Sweep the updates root at startup: keep only the
     // running version's directory (still a retry source until the first
     // check retires it), the updater helper, the offline release-notes
-    // cache, and the current version's installer log.
+    // cache, and the current version's installer logs.
     public void PruneStaleInstallerDirectories() =>
         PruneStaleInstallerDirectories(GetCurrentAppVersion());
 
@@ -214,8 +214,9 @@ public sealed partial class AppUpdateService : IAppUpdateService
             foreach (string directory in Directory.EnumerateDirectories(root))
             {
                 string name = Path.GetFileName(directory);
-                if (string.Equals(name, "helper", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(name, "release-notes", StringComparison.OrdinalIgnoreCase) ||
+                // Never reclaim an unrecognized directory (for example a
+                // directory named like an old log). Only installer versions.
+                if (!TryParseVersion(name, out _) ||
                     (IsRemoteVersionNewer(currentVersion, name) && !IsKnownBlockedVersion(name)))
                 {
                     continue;
@@ -233,18 +234,15 @@ public sealed partial class AppUpdateService : IAppUpdateService
                 }
             }
 
-            string currentLogName = $"installer-{currentSegment}.log";
             foreach (string logFile in Directory.EnumerateFiles(
                          root,
                          "installer-*.log"))
             {
                 string fileName = Path.GetFileName(logFile);
-                if (string.Equals(
-                        fileName,
-                        currentLogName,
-                        StringComparison.OrdinalIgnoreCase) ||
-                    (TryExtractInstallerLogVersion(fileName, out string logVersion) &&
-                     IsRemoteVersionNewer(currentVersion, logVersion)))
+                if (!TryExtractInstallerLogVersion(fileName, out string logVersion) ||
+                    !TryParseVersion(logVersion, out _) ||
+                    string.Equals(currentSegment, logVersion, StringComparison.OrdinalIgnoreCase) ||
+                    IsRemoteVersionNewer(currentVersion, logVersion))
                 {
                     continue;
                 }
@@ -276,6 +274,9 @@ public sealed partial class AppUpdateService : IAppUpdateService
             fileName.Length > Prefix.Length + Suffix.Length)
         {
             version = fileName[Prefix.Length..^Suffix.Length];
+            int suffix = version.LastIndexOf('-');
+            if (suffix > 0 && Guid.TryParseExact(version.AsSpan(suffix + 1), "N", out _))
+                version = version[..suffix];
             return true;
         }
 
@@ -481,8 +482,7 @@ public sealed partial class AppUpdateService : IAppUpdateService
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             App.Log($"[Update] Download path rejected: {ex.Message}");
-            result = AppUpdateDownloadResult.Failed(ex is ManagedPathException
-                ? AppUpdateDownloadFailureKind.UnsafePath : AppUpdateDownloadFailureKind.FileSystem, ex.Message);
+            result = DownloadStorageFailure(ex);
         }
         finally
         {
@@ -492,6 +492,16 @@ public sealed partial class AppUpdateService : IAppUpdateService
         DownloadCompleted?.Invoke(result);
         return result;
     }
+
+    internal static AppUpdateDownloadResult DownloadStorageFailure(Exception error) =>
+        AppUpdateDownloadResult.Failed(UpdatePathPolicy.StorageFailure(error) switch
+        {
+            "unsafe-path" => AppUpdateDownloadFailureKind.UnsafePath,
+            "access-denied" => AppUpdateDownloadFailureKind.AccessDenied,
+            "disk-full" => AppUpdateDownloadFailureKind.DiskFull,
+            "files-in-use" => AppUpdateDownloadFailureKind.FilesInUse,
+            _ => AppUpdateDownloadFailureKind.FileSystem
+        }, error.Message);
 
     private async Task<AppUpdateDownloadResult> DownloadUpdateCoreAsync(
         AppUpdateManifest manifest,
@@ -590,7 +600,7 @@ public sealed partial class AppUpdateService : IAppUpdateService
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             TryDelete(tempPath);
-            return AppUpdateDownloadResult.Failed(AppUpdateDownloadFailureKind.FileSystem, ex.Message);
+            return DownloadStorageFailure(ex);
         }
     }
 
@@ -672,15 +682,10 @@ public sealed partial class AppUpdateService : IAppUpdateService
             started = result.Success;
             return result;
         }
-        catch (ManagedPathException ex)
-        {
-            App.Log($"[Update] Unsafe installer location: {ex.Message}");
-            return AppUpdateInstallResult.Rejected("unsafe-path");
-        }
         catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
         {
-            App.Log($"[Update] Cannot access installer: {ex.Message}");
-            return AppUpdateInstallResult.Rejected("access-denied");
+            App.Log($"[Update] Installer storage unavailable: {ex.Message}");
+            return AppUpdateInstallResult.Rejected(UpdatePathPolicy.StorageFailure(ex));
         }
         finally
         {
@@ -783,8 +788,7 @@ public sealed partial class AppUpdateService : IAppUpdateService
             }
             return result;
         }
-        catch (ManagedPathException) { throw; }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
         {
             int? nativeError = ex is System.ComponentModel.Win32Exception win32 ? win32.NativeErrorCode : null;
             App.Log(
@@ -796,6 +800,8 @@ public sealed partial class AppUpdateService : IAppUpdateService
                 return AppUpdateInstallResult.PolicyBlocked(ex.Message);
             }
 
+            if (nativeError is 5 or 19 or 32 or 33 or 39 or 65 or 112 or 740 or 1295)
+                return AppUpdateInstallResult.Rejected(UpdatePathPolicy.StorageFailure(ex));
             return AppUpdateInstallResult.Failed(ex.Message);
         }
     }

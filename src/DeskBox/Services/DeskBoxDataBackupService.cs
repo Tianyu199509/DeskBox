@@ -4435,7 +4435,7 @@ public sealed partial class DeskBoxDataBackupService
         }
     }
 
-    private static bool IsBackupFromNewerApp(string? backupVersion)
+    internal static bool IsBackupFromNewerApp(string? backupVersion)
     {
         string? currentVersion = typeof(DeskBoxDataBackupService).Assembly.GetName().Version?.ToString();
         return TryParseVersion(backupVersion, out Version? backup) &&

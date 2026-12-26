@@ -6,6 +6,29 @@ namespace DeskBox.Platform;
 
 internal static class UpdatePathPolicy
 {
+    // Used by the primary process and by the detached helper, including
+    // Win32 errors wrapped by a handle operation. Keep IPC outcomes stable.
+    internal static string StorageFailure(Exception error)
+    {
+        for (Exception? ex = error; ex != null; ex = ex.InnerException)
+        {
+            if (ex is UnauthorizedAccessException) return "access-denied";
+            int native = ex switch
+            {
+                System.ComponentModel.Win32Exception w => w.NativeErrorCode,
+                IOException when (ex.HResult & 0xffff0000) == 0x80070000 => ex.HResult & 0xffff,
+                _ => 0
+            };
+            switch (native)
+            {
+                case 5 or 19 or 65 or 740: return "access-denied";
+                case 32 or 33: return "files-in-use";
+                case 39 or 112 or 1295: return "disk-full";
+            }
+        }
+        return error is ManagedPathException or ArgumentException ? "unsafe-path" : "storage-failed";
+    }
+
     internal static string DefaultRoot => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeskBox", "updates");
 

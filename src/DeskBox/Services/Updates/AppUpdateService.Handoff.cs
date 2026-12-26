@@ -77,6 +77,8 @@ public sealed partial class AppUpdateService
         26 => AppUpdateInstallResult.Rejected("hash-invalid"),
         27 => AppUpdateInstallResult.Rejected("publisher-invalid"),
         28 => AppUpdateInstallResult.Rejected("version-invalid"),
+        29 => AppUpdateInstallResult.Rejected("disk-full"),
+        30 => AppUpdateInstallResult.Rejected("storage-failed"),
         _ => AppUpdateInstallResult.Failed("Update helper did not acknowledge startup.")
     };
 

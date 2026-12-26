@@ -1384,6 +1384,7 @@
   "Settings.Update.InstallFailedTitle": "Güncelleme tamamlanmadı",
   "Settings.Update.InstallAccessDeniedBody": "Windows erişimi reddetti. Kurulum klasörünü güncelleme izniniz olduğunu kontrol edin veya yöneticinize başvurun.",
   "Settings.Update.InstallFilesInUseBody": "DeskBox veya dosyaları hâlâ kullanımda. Diğer DeskBox örneklerini ve bu dosyaları kullanan uygulamaları kapatıp tekrar deneyin.",
+  "Settings.Update.InstallStorageFailedBody": "Güncelleme dosyaları okunamıyor veya yazılamıyor. Sürücüyü ve güncelleme klasörünü kontrol edip yeniden deneyin.",
   "Settings.Update.InstallUnsafePathBody": "Güncelleme klasörü doğrulanamadı. Dosyaları koruyun ve resmî siteden en son sürümü aynı konuma yükleyin.",
   "Settings.Update.InstallPublisherInvalidBody": "Yayıncı imzası doğrulanamadığı için yükleme durduruldu. Yükleyiciyi resmî siteden indirin.",
   "Settings.Update.InstallVersionInvalidBody": "Yükleyici sürümü bu güncellemeyle eşleşmiyor. Güncellemeleri tekrar denetleyin.",
