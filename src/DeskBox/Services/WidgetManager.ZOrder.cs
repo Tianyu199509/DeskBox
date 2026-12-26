@@ -590,7 +590,6 @@ public sealed partial class WidgetManager
 
         if (_sessionManager.IsInteractionActive)
         {
-            if (App.UiDispatcherQueue is null) return;
             EnsureInteractionLeakWatchdogArmed();
         }
         else
@@ -601,7 +600,8 @@ public sealed partial class WidgetManager
 
     private void EnsureInteractionLeakWatchdogArmed()
     {
-        _interactionLeakWatchdog ??= App.UiDispatcherQueue.CreateTimer();
+        if (App.UiDispatcherQueue is not { } dispatcher) return;
+        _interactionLeakWatchdog ??= dispatcher.CreateTimer();
         _interactionLeakWatchdog.Interval = InteractionLeakWatchdogInterval;
         _interactionLeakWatchdog.Tick -= InteractionLeakWatchdog_Tick;
         _interactionLeakWatchdog.Tick += InteractionLeakWatchdog_Tick;
