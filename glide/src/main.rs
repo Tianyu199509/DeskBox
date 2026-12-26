@@ -53,6 +53,7 @@ use workspace::Desk;
 struct Glide {
     desk: Arc<Mutex<Desk>>,
     controls: Controls,
+    reminders: Option<links::Inbox>,
     last: Instant,
     storage: PathBuf,
     last_saved: Vec<u8>,
@@ -128,6 +129,7 @@ impl Glide {
         Self {
             desk: Arc::new(Mutex::new(desk)),
             controls,
+            reminders: links::Inbox::start(),
             last: Instant::now(),
             storage,
             last_saved: Vec::new(),
@@ -175,6 +177,8 @@ impl eframe::App for Glide {
     fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         let begin = Instant::now();
         let tick = self.last.elapsed() >= Duration::from_millis(950);
+        let mut activated = false;
+        let token = self.reminders.as_mut().and_then(|inbox| inbox.poll(begin));
         {
             let mut d = self.desk.lock().unwrap();
             while let Ok(cmd) = self.controls.rx.try_recv() {
@@ -239,6 +243,21 @@ impl eframe::App for Glide {
                 } = &mut *d;
                 keyboard.update(options, key_editor);
             }
+            // Consume a restart before scanning for the next due reminder.
+            if let Some(token) = token
+                && self.writable
+                && !testing()
+                && links::registered()
+            {
+                let mut notifications = std::mem::take(&mut d.notifications);
+                activated = notifications.activate(&mut d, ctx, token);
+                d.notifications = notifications;
+                if !activated {
+                    d.files
+                        .notice
+                        .set("Напоминание устарело или уже обработано. Действие отменено.");
+                }
+            }
             d.tick(ctx, tick);
             if self.writable {
                 let mut notifications = std::mem::take(&mut d.notifications);
@@ -257,8 +276,10 @@ impl eframe::App for Glide {
                 d.health.tick(panels, widgets, count);
             }
         }
-        if tick {
+        if tick || activated {
             self.save_changes();
+        }
+        if tick {
             self.last = Instant::now();
         }
         ctx.request_repaint_after_for(

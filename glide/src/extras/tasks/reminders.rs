@@ -200,6 +200,70 @@ impl Extras {
         ))
     }
 
+    // Transient IDs do not survive restart. Bind to the entire persisted row
+    // and reminder policy instead. A title, index or imported ID alone is
+    // insufficient. Neither the row nor its fingerprint enters a public URI.
+    fn reminder_digest(&self, task: &Task) -> Option<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        if self.unreadable.is_some()
+            || task.done
+            || !task.notified
+            || task.reminder.is_none()
+            || task.snooze.is_some()
+            || task.due().is_none()
+            || task.text.trim().is_empty()
+        {
+            return None;
+        }
+        let content = serde_json::to_vec(&(task, self.journal.all_day)).ok()?;
+        Some(Sha256::digest(content).into())
+    }
+
+    fn matching_notification(&self, digest: [u8; 32]) -> Option<usize> {
+        let mut candidates = self
+            .journal
+            .tasks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| self.reminder_digest(t) == Some(digest));
+        let (index, _) = candidates.next()?;
+        candidates.next().is_none().then_some(index)
+    }
+
+    pub(crate) fn notification_seal(&self, token: u64) -> Option<[u8; 32]> {
+        let index = self.reminder_index(token)?;
+        let digest = self.reminder_digest(&self.journal.tasks[index])?;
+        (self.matching_notification(digest)? == index).then_some(digest)
+    }
+
+    /// Reuse the normal actions on a verified row, even after a cold start.
+    /// Never replace unrelated active reminder state with a token from disk.
+    pub(crate) fn with_saved_notification<R>(
+        &mut self,
+        digest: [u8; 32],
+        f: impl FnOnce(&mut Self, u64) -> Option<R>,
+    ) -> Option<R> {
+        let index = self.matching_notification(digest)?;
+        let token = self.journal.tasks[index].reminder_id;
+        if token != 0 {
+            return (self.reminder_index(token)? == index).then(|| f(self, token))?;
+        }
+        let token = super::next_transient_id();
+        let previous = std::mem::replace(&mut self.active_reminder, token);
+        self.journal.tasks[index].reminder_id = token;
+        let result = f(self, token);
+        self.active_reminder = previous;
+        if let Some(task) = self
+            .journal
+            .tasks
+            .iter_mut()
+            .find(|t| t.reminder_id == token)
+        {
+            task.reminder_id = 0;
+        }
+        result
+    }
+
     pub(crate) fn open_notification(
         &mut self,
         token: u64,

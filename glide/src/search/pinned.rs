@@ -32,7 +32,7 @@ impl Search {
     }
 }
 
-fn suggestions(pref: &crate::find::Preferences) -> Vec<Row> {
+fn suggestions(pref: &crate::find::Preferences, folders: &SavedFolders) -> Vec<Row> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for (queries, title, limit) in [
@@ -68,19 +68,18 @@ fn suggestions(pref: &crate::find::Preferences) -> Vec<Row> {
             },
         ),
     ] {
-        for path in paths
+        for mut row in paths
             .iter()
-            .filter(|p| {
-                pref.categories.enabled(file_category(p, false))
-                    && files.insert(crate::model::path_key(p))
-            })
+            .filter_map(|path| folders.row(pref, path, title))
+            .filter(|row| files.insert(row.identity()))
             .take(n)
         {
-            let mut row = Row::path(path, title);
-            if path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("lnk") || e.eq_ignore_ascii_case("url"))
-                && let Some(stem) = path.file_stem()
+            if let Target::File(e) = &row.target
+                && !e.is_dir
+                && e.path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("lnk") || e.eq_ignore_ascii_case("url"))
+                && let Some(stem) = e.path.file_stem()
             {
                 row.name = stem.to_string_lossy().into_owned();
             }
@@ -142,7 +141,10 @@ impl Desk {
         ctx.request_repaint_of(ViewportId::ROOT);
     }
     fn desktop_suggestions(&mut self, ui: &mut Ui) {
-        let rows = suggestions(&self.options.discover);
+        self.search
+            .folders
+            .refresh(ui.ctx(), &self.options.discover);
+        let rows = suggestions(&self.options.discover, &self.search.folders);
         if rows.is_empty() {
             ui.add_space(6.);
             ui.weak("Начните вводить название файла или приложения.");
@@ -381,6 +383,14 @@ impl Desk {
             Flow::Inline => self.desktop_results(ui, &q, enter, delta),
         }
     }
+    fn desktop_index(&self, filter: &crate::find::Filter) -> bool {
+        filter.use_index(
+            &self.options.discover,
+            self.options.everything,
+            self.search.desktop.answer,
+        )
+    }
+
     fn desktop_results(&mut self, ui: &mut Ui, q: &str, enter: bool, delta: isize) {
         let pref = &self.options.discover;
         let answer = self.search.desktop.answer;
@@ -391,24 +401,22 @@ impl Desk {
             return;
         }
         filter.apply_tab(pref, None);
-        let index = self.options.everything
-            && !crate::testing()
-            && filter.includes_files()
-            && pref.categories.files(filter.only)
-            && filter.text.chars().count() >= 2
-            && !filter.text.starts_with(['=', '＝', '>', '＞'])
-            && crate::find::direct(&filter.text).is_none();
+        let index = !crate::testing() && self.desktop_index(&filter);
         let key = Id::unique((q, filter.only, index));
         if self.search.views[SLOT].query != Some(key) {
             self.search.cancel_desktop_results();
             self.search.views[SLOT].query = Some(key);
         }
-        self.search
-            .update(ui.ctx(), &filter.text, index, SLOT, pref);
+        self.search.update(ui.ctx(), &filter, index, SLOT, pref);
+        if index && self.search.views[SLOT].pager(ui) {
+            self.search.desktop.waiting = None;
+            self.search.desktop.focus = true;
+            return;
+        }
         let view = &self.search.views[SLOT];
         let pending = index && view.results.is_none();
         let indexed = match &view.results {
-            Some(Ok(entries)) => entries.as_slice(),
+            Some(Ok((entries, _))) => entries.as_slice(),
             Some(Err(err)) => {
                 let retry = ui
                     .horizontal_wrapped(|ui| {
@@ -417,7 +425,8 @@ impl Desk {
                     })
                     .inner;
                 if retry || enter {
-                    self.search.cancel_desktop_results();
+                    self.search.views[SLOT].results = None;
+                    self.search.desktop.waiting = None;
                     ui.ctx().request_repaint();
                     return;
                 }
@@ -425,9 +434,14 @@ impl Desk {
             }
             None => &[],
         };
-        let mut rows = self.rows_with_answer(&filter, indexed, answer);
+        let more = view.offset() > 0;
+        let mut rows = if more {
+            self.more_index_rows(&filter, indexed)
+        } else {
+            self.rows_with_answer(&filter, indexed, answer)
+        };
         let total = rows.len();
-        let n = inline::limit(total);
+        let n = if more { total } else { inline::limit(total) };
         rows.truncate(n);
         ui.horizontal(|ui| {
             if pending {
@@ -510,6 +524,43 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn suggestions(pref: &crate::find::Preferences) -> Vec<Row> {
+        super::suggestions(pref, &SavedFolders::default())
+    }
+    #[test]
+    fn desktop_index_decision_uses_only_its_own_answer() {
+        with_desk(|_, d| {
+            let filter = crate::find::Filter::from("ans-5");
+            d.options.everything = true;
+            d.search.answer = Some(8.);
+            d.search.desktop.answer = None;
+            assert!(d.desktop_index(&filter));
+            d.search.answer = None;
+            d.search.desktop.answer = Some(3.);
+            assert!(!d.desktop_index(&filter));
+            d.options.everything = false;
+            assert!(!d.desktop_index(&crate::find::Filter::from("doc:я")));
+        });
+    }
+    #[test]
+    fn desktop_folder_suggestions_obey_category_and_keep_dotted_names() {
+        use crate::find::results::Categories;
+        let mut pref = crate::find::Preferences {
+            remember: true,
+            pinned: vec![r"D:\Atlas.url\".into(), r"D:\Atlas.txt".into()],
+            recent: vec![r"\\example.invalid\test\Atlas\".into()],
+            categories: Categories::parse("folder:off"),
+            ..Default::default()
+        };
+        let rows = suggestions(&pref);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "Atlas.txt");
+        pref.categories = Categories::parse("app:off,file:off,doc:off,folder:search");
+        let rows = suggestions(&pref);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, "Atlas.url");
+        assert!(rows.iter().all(|r| r.kind() == "Папка"));
+    }
     #[test]
     fn desktop_settings_persist_filters_without_storing_a_query() {
         let mut pref: crate::find::Preferences = serde_json::from_str("{}").unwrap();
@@ -561,7 +612,7 @@ mod tests {
             frame(ctx, d, None, true);
             assert_ne!(d.search.views[SLOT].query, Some(old));
             assert!(d.search.desktop.waiting.is_none());
-            assert!(tx.send(("старый".into(), Ok(vec![]))).is_err());
+            assert!(tx.send(("старый".into(), Ok((vec![], None)))).is_err());
             assert!(d.quick.is_none());
         })
     }

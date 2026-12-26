@@ -3,13 +3,27 @@
 use super::recycle::{
     Adapter, Bin, Completed, Decision, Error, Review, State, Subscription, Target,
 };
-use std::time::{Duration, Instant};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
 pub(super) enum Request {
+    Explorer,
     Refresh,
     Review(Vec<String>),
     ReviewUndo,
     Decide(bool),
+}
+
+// Each request has its own one-way stop signal. Closing the channel alone
+// would leave the last confirmed request in the queue, ready to execute.
+pub(super) struct Job {
+    pub request: Request,
+    pub cancelled: Arc<AtomicBool>,
 }
 
 pub(super) struct View {
@@ -18,6 +32,8 @@ pub(super) struct View {
     pub message: String,
     pub can_undo: bool,
     pub restoring: bool,
+    pub can_reveal: bool,
+    pub manual_only: bool,
 }
 
 enum Pending<I> {
@@ -49,8 +65,34 @@ impl<A: Adapter> Session<A> {
         })
     }
 
-    fn act(&mut self, request: Request, now: Instant) -> Result<(), Error> {
+    fn act(&mut self, job: Job, now: Instant) -> Result<(), Error> {
+        let Job { request, cancelled } = job;
+        if cancelled.load(Ordering::Acquire) {
+            self.pending = None;
+            return Err(Error::Cancelled);
+        }
         match request {
+            Request::Explorer => {
+                match self.pending.take().ok_or(Error::NothingToDo)? {
+                    Pending::Move(review) => {
+                        self.bin.reveal_source(&self.watch, review, now)?;
+                        self.message="Файл выделен в Проводнике. Для переноса перетащите его в корзину. Отмените любое предложение удалить безвозвратно. Вернуть файл можно из корзины Windows.".into();
+                    }
+                    Pending::Undo(start) => {
+                        if now
+                            .checked_duration_since(start)
+                            .is_none_or(|age| age >= Duration::from_secs(90))
+                        {
+                            return Err(Error::Expired);
+                        }
+                        self.bin.reveal_receipt(
+                            &self.watch,
+                            self.batch.as_ref().ok_or(Error::NothingToDo)?,
+                        )?;
+                        self.message="Проверьте выделенный объект в корзине Windows и выберите «Восстановить».".into();
+                    }
+                }
+            }
             Request::Refresh => {
                 self.bin.changed(now);
                 if let Some(when) = self.bin.deadline() {
@@ -61,7 +103,12 @@ impl<A: Adapter> Session<A> {
                 return Err(Error::Access);
             }
             Request::Review(paths) => {
-                let review = self.bin.review(&self.watch, Target::Card, &paths, now)?;
+                if paths.len() > 32 {
+                    return Err(Error::TooLarge);
+                }
+                let review =
+                    self.bin
+                        .review_guarded(&self.watch, Target::Card, &paths, now, &cancelled)?;
                 let skipped = review.skipped();
                 if review.paths().len() == 0 {
                     self.message = review.question();
@@ -90,7 +137,13 @@ impl<A: Adapter> Session<A> {
                 };
                 match self.pending.take().ok_or(Error::NothingToDo)? {
                     Pending::Move(review) => {
-                        let result = self.bin.decide(&self.watch, review, decision, now)?;
+                        let result = self.bin.decide_guarded(
+                            &self.watch,
+                            review,
+                            decision,
+                            now,
+                            &cancelled,
+                        )?;
                         self.message = result.message().to_string();
                         if result.report().succeeded > 0 {
                             self.batch = Some(result);
@@ -104,13 +157,20 @@ impl<A: Adapter> Session<A> {
                             return Err(Error::Expired);
                         }
                         let batch = self.batch.as_mut().ok_or(Error::NothingToDo)?;
-                        let report = self.bin.undo(&self.watch, batch, decision)?;
+                        let report =
+                            self.bin
+                                .undo_guarded(&self.watch, batch, decision, &cancelled)?;
                         self.message = format!(
                             "Восстановлено — {}. Пропущено — {}. Ошибок — {}.",
                             report.succeeded, report.blocked, report.failed
                         );
+                        report.append_stop_notice(&mut self.message);
                         if batch.undo_paths().len() == 0 {
                             self.batch = None;
+                        } else if report.failed != 0 {
+                            self.message.push_str(
+                                " Проверьте исходную папку и корзину Windows перед повтором.",
+                            );
                         }
                     }
                 }
@@ -131,6 +191,15 @@ impl<A: Adapter> Session<A> {
             }),
         };
         View {
+            manual_only: matches!(&self.pending,Some(Pending::Move(review)) if review.manual_only()),
+            can_reveal: match &self.pending {
+                Some(Pending::Move(review)) => review.paths().len() == 1,
+                Some(Pending::Undo(_)) => self
+                    .batch
+                    .as_ref()
+                    .is_some_and(|r| r.undo_paths().len() == 1),
+                None => false,
+            },
             state: self.state,
             prompt,
             can_undo: self.batch.is_some(),
@@ -139,8 +208,19 @@ impl<A: Adapter> Session<A> {
         }
     }
 
+    #[cfg(test)]
     pub fn process(&mut self, request: Request, now: Instant) -> View {
-        if let Err(err) = self.act(request, now) {
+        self.dispatch(
+            Job {
+                request,
+                cancelled: Arc::default(),
+            },
+            now,
+        )
+    }
+
+    pub fn dispatch(&mut self, job: Job, now: Instant) -> View {
+        if let Err(err) = self.act(job, now) {
             self.message = err.to_string();
         }
         if let Some(state) = self.bin.take_change(&mut self.watch) {

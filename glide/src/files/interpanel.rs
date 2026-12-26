@@ -139,6 +139,7 @@ impl FileView {
         let target = options.and_then(|options| {
             options.snapshot(dest.root, dest.relative.as_deref(), &dest.folder, key)
         });
+        let destination = super::reconnect::ImportTarget::new(Some(dest.tab), &dest.folder);
         let request = match decision {
             Request::Ignore => return,
             Request::ConfirmCopyOrShortcut => Prompt::Transfer(origin.files, dest.folder),
@@ -151,6 +152,7 @@ impl FileView {
         };
         // Claim this release before the old grid has a chance to reorder.
         let _ = egui::DragAndDrop::take_payload::<Dragged>(ui.ctx());
+        self.import_target = Some(destination);
         self.prompt = Some((dest.owner, request));
         self.drop_target = target;
         ui.ctx().request_repaint_of(dest.owner);

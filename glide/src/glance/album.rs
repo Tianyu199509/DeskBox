@@ -81,6 +81,7 @@ impl Default for Album {
 struct Frame {
     tex: TextureHandle,
     luma: f32,
+    tint: Color32,
     meta: Entry,
 }
 struct Ready {
@@ -342,9 +343,21 @@ impl Album {
             Response::Frame(i, _) if self.player.requested.is_some_and(|j| j != i) => {}
             Response::Frame(i, Ok(data)) => {
                 if let Some(meta) = self.player.entries.get(i).cloned() {
+                    // Reuse the decoded image once, before transferring it to the GPU.
+                    let mut rgb = [0u64; 3];
+                    let mut alpha = 0u64;
+                    let pixels = data.image.pixels();
+                    for pixel in pixels.iter().step_by((pixels.len() / 2000).max(1)) {
+                        alpha += u64::from(pixel.a());
+                        for (sum, byte) in rgb.iter_mut().zip(pixel.to_array()) {
+                            *sum += u64::from(byte);
+                        }
+                    }
+                    let [r, g, b] = rgb.map(|sum| (sum * 255 / alpha.max(1)).min(255) as u8);
                     let f = Frame {
                         tex: ctx.load_texture("glance", data.image, TextureOptions::LINEAR),
                         luma: data.luma,
+                        tint: Color32::from_rgb(r, g, b),
                         meta,
                     };
                     self.index = i;
@@ -426,6 +439,18 @@ impl Album {
             ctx.request_repaint_after(Duration::from_millis(60));
         }
     }
+    pub(super) fn calendar_tint(&self, ui: &Ui, foreground: Color32) -> Color32 {
+        let Some(frame) = &self.player.active else {
+            return well(ui);
+        };
+        let contrast = if foreground == Color32::WHITE {
+            Color32::BLACK
+        } else {
+            Color32::WHITE
+        };
+        frame.tint.lerp_to_gamma(contrast, 0.48)
+    }
+
     pub fn paint(&mut self, ui: &Ui, r: Rect, photos: &[PathBuf]) -> Color32 {
         ui.painter().rect_filled(r, 18, well(ui));
         self.poll(ui.ctx(), photos);
@@ -644,6 +669,34 @@ mod tests {
         assert!(!local(Path::new(r"\\host\share\picture.png")));
         assert!(!local(Path::new(r"C:\x.png:photo.png")));
     }
+    #[test]
+    fn calendar_tint_uses_the_active_synthetic_photo_and_contrasts_with_ink() {
+        let ctx = Context::default();
+        let mut a = Album::default();
+        a.process(
+            &ctx,
+            Response::List(Ok(vec![Entry::local("fixture.png".into())])),
+        );
+        a.process(
+            &ctx,
+            Response::Frame(
+                0,
+                Ok(Ready {
+                    image: ColorImage::filled([2, 2], Color32::from_rgb(35, 205, 86)),
+                    luma: 160.,
+                }),
+            ),
+        );
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
+            let dark = a.calendar_tint(ui, Color32::WHITE);
+            let light = a.calendar_tint(ui, Color32::BLACK);
+            assert!(dark.g() > dark.r() && dark.g() > dark.b());
+            assert!(light.g() > light.r() && light.g() > light.b());
+            assert!(dark.g() < light.g() && dark.b() < light.b());
+        });
+        output.textures_delta.clear();
+    }
+
     #[test]
     fn skip_stale_responses_and_retain_texture_on_failure() {
         let ctx = Context::default();

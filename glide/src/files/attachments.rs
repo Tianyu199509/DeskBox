@@ -391,6 +391,9 @@ pub(super) struct Dialog {
     value: Option<Result<Request>>,
 }
 impl Dialog {
+    pub(super) fn dropped_into(&self, folder: &std::path::Path) -> bool {
+        matches!(&self.value,Some(Ok(request)) if request.dir==folder && request.dropped.is_some())
+    }
     pub(super) fn from_drop(data: &IDataObject, dir: PathBuf) -> Result<Self> {
         let mut items =
             Medium::get(data, CFSTR_FILEDESCRIPTORW, -1, GLOBAL)?.global(GROUP_LIMIT, parse)?;

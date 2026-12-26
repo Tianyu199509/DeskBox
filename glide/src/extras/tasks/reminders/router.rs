@@ -105,6 +105,15 @@ impl Target {
         }
     }
 
+    pub(super) fn open_arguments(self, today: bool) -> String {
+        let view = if today { "today" } else { "all" };
+        format!(
+            "source=todoReminder&amp;widgetId={}&amp;itemId={}&amp;view={view}",
+            self.widget(),
+            self.item
+        )
+    }
+
     pub fn xml(self, title: &str, today: bool) -> String {
         let args = format!(
             "source=todoReminder&amp;widgetId={}&amp;itemId={}",
@@ -132,7 +141,7 @@ impl Target {
     }
 }
 
-fn escape_title(input: &str) -> String {
+pub(super) fn escape_title(input: &str) -> String {
     let mut result = String::new();
     for c in input
         .chars()

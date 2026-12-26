@@ -381,6 +381,7 @@ fn blocked_volume_missing_file_failed_move_and_safe_retry_are_separate() {
         Report {
             succeeded: 0,
             blocked: 1,
+            cancelled: 0,
             failed: 1
         }
     );
@@ -390,6 +391,7 @@ fn blocked_volume_missing_file_failed_move_and_safe_retry_are_separate() {
         Report {
             succeeded: 2,
             blocked: 1,
+            cancelled: 0,
             failed: 2
         }
     );
@@ -402,6 +404,7 @@ fn blocked_volume_missing_file_failed_move_and_safe_retry_are_separate() {
         Report {
             succeeded: 1,
             blocked: 1,
+            cancelled: 0,
             failed: 0
         }
     );
@@ -432,6 +435,7 @@ fn changed_identity_or_lost_recycle_support_does_not_fall_back_to_deletion() {
         Report {
             succeeded: 0,
             blocked: 2,
+            cancelled: 0,
             failed: 0
         }
     );

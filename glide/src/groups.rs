@@ -152,6 +152,13 @@ impl Groups {
     pub fn hosts(&self, k: Key) -> bool {
         self.0.iter().any(|g| g.host == k)
     }
+    pub(crate) fn selected_member(&self, host: Key) -> Key {
+        self.0
+            .iter()
+            .find(|g| g.host == host)
+            .and_then(|g| g.current)
+            .unwrap_or(host)
+    }
     pub fn focus(&mut self, k: Key) -> Key {
         if let Some(g) = self
             .0

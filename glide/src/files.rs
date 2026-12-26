@@ -20,6 +20,7 @@ pub use stack_window::show_popovers;
 mod attachments;
 pub(crate) mod journal;
 mod quicklook;
+mod reconnect;
 mod stacks;
 mod storage;
 mod windows_menu;
@@ -89,6 +90,7 @@ impl Notice {
 }
 #[derive(Default)]
 pub struct FileView {
+    links: reconnect::Tracker,
     quicklook: quicklook::Client,
     popup: Option<stack_window::StackWindow>,
     pub selected: Option<PathBuf>,
@@ -104,6 +106,7 @@ pub struct FileView {
     membership: Option<(stacks::Target, Vec<PathBuf>, bool)>,
     trails: HashMap<u64, Trail>,
     prompt: Option<(ViewportId, Prompt)>,
+    import_target: Option<reconnect::ImportTarget>,
     preview: Option<(ViewportId, preview::Preview)>,
     history: VecDeque<operations::Receipt>,
     journal: Option<journal::Journal>,
@@ -307,6 +310,7 @@ impl FileView {
 
     pub fn new(value: &serde_json::Value) -> Self {
         Self {
+            links: reconnect::Tracker::new(value),
             preferences: serde_json::from_value(value.get("preferences").unwrap_or(value).clone())
                 .unwrap_or_default(),
             storage: storage::Storage::new(value),
@@ -316,9 +320,14 @@ impl FileView {
         }
     }
     pub fn value(&self) -> serde_json::Value {
-        serde_json::json!({"preferences":&self.preferences,"storage": &self.storage.token, "stacks": &self.stack_settings,"folders":&self.folders})
+        let mut data = serde_json::json!({"preferences":&self.preferences,"storage": &self.storage.token, "stacks": &self.stack_settings,"folders":&self.folders});
+        if let Some(token) = &self.links.sealed {
+            data["folder_links"] = token.clone().into();
+        }
+        data
     }
     pub fn set_profile(&mut self, path: &Path) {
+        self.links.attach(path);
         let journal = journal::Journal::new(path, "file-history.dat");
         match journal.load_history(&mut self.history) {
             Ok(()) => self.journal = Some(journal),
@@ -359,7 +368,7 @@ impl FileView {
             });
             return;
         }
-        if self.dialog(ui) {
+        if self.dialog(ui, root) {
             return;
         }
         let mut trail = self.trails.remove(&root.id).unwrap_or_else(|| {
@@ -451,7 +460,7 @@ impl FileView {
         if self.prompt.is_some() || self.job.is_some() {
             return false;
         }
-        let (offer, dragging) = drops::poll(ui.ctx(), &tab.folder);
+        let (offer, dragging, captured) = drops::poll(ui.ctx(), tab);
         let offer = offer.or_else(|| {
             let files: Vec<_> = ui
                 .input_mut(|i| std::mem::take(&mut i.raw.dropped_files))
@@ -463,7 +472,11 @@ impl FileView {
         if let Some(item) = offer {
             match item {
                 Ok(prompt) => {
-                    self.prompt(ui, prompt);
+                    if let Some(target) = captured {
+                        self.prompt_target(ui, prompt, Some(target));
+                    } else {
+                        self.prompt_import(ui, tab, prompt);
+                    }
                     let key = if stack {
                         trail.filter
                     } else {
@@ -581,7 +594,7 @@ impl FileView {
         let open_menu =
             |this: &mut Self, ui: &mut Ui, lib: &mut Library, tab: &mut Tab, trail: &mut Trail| {
                 ui.spacing_mut().item_spacing = vec2(6., 3.);
-                this.new_menu(ui, &tab.folder);
+                this.new_menu(ui, tab);
                 ui.separator();
                 ui.menu_button("Вид", |ui| {
                     ui.selectable_value(&mut tab.list, false, "Значки");

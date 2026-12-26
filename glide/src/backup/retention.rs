@@ -1,4 +1,4 @@
-//! Daily snapshot retention. Registration is a receipt for a newly published
+//! Scheduled snapshot retention. Registration is a receipt for a newly published
 //! file, never a directory scan. Nothing moves until the reviewed plan is accepted.
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
@@ -35,6 +35,8 @@ pub(super) struct Entry {
 }
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub(super) struct Book {
+    #[serde(default = "daily")]
+    pub interval: u32,
     pub enabled: bool,
     pub limit: usize,
     pub rows: BTreeMap<String, Entry>,
@@ -42,6 +44,7 @@ pub(super) struct Book {
 impl Default for Book {
     fn default() -> Self {
         Self {
+            interval: daily(),
             enabled: false,
             limit: 7,
             rows: BTreeMap::new(),
@@ -70,9 +73,56 @@ fn normalize(limit: usize) -> usize {
     if LIMITS.contains(&limit) { limit } else { 7 }
 }
 
+const INTERVALS: [(u32, &str); 6] = [
+    (5, "5 мин"),
+    (30, "30 мин"),
+    (60, "Час"),
+    (720, "12 часов"),
+    (1440, "Сутки"),
+    (7200, "5 суток"),
+];
+const fn daily() -> u32 {
+    1440
+}
+
 fn day_ok(day: &str) -> bool {
-    day.len() == 10
-        && NaiveDate::parse_from_str(day, "%Y-%m-%d").is_ok_and(|date| date.to_string() == day)
+    match day.len() {
+        10 => NaiveDate::parse_from_str(day, "%Y-%m-%d").is_ok_and(|date| date.to_string() == day),
+        16 => chrono::NaiveDateTime::parse_from_str(day, "%Y-%m-%dT%H%MZ")
+            .is_ok_and(|d| d.format("%Y-%m-%dT%H%MZ").to_string() == day),
+        _ => false,
+    }
+}
+
+impl Book {
+    pub(super) fn slot<T: chrono::TimeZone>(&self, now: chrono::DateTime<T>) -> String {
+        // Keep the original local day name. All other windows use UTC so a
+        // repeated autumn hour and a process restart never overwrite a file.
+        if self.interval == daily() || !INTERVALS.iter().any(|&(n, _)| n == self.interval) {
+            return now.date_naive().to_string();
+        }
+        let seconds = i64::from(self.interval) * 60;
+        let start = now.timestamp().div_euclid(seconds) * seconds;
+        chrono::DateTime::from_timestamp(start, 0)
+            .unwrap_or(now.to_utc())
+            .format("%Y-%m-%dT%H%MZ")
+            .to_string()
+    }
+    pub(super) fn cadence_ui(&mut self, ui: &mut eframe::egui::Ui) -> bool {
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Период");
+            for (minutes, caption) in INTERVALS {
+                changed |= ui
+                    .selectable_value(&mut self.interval, minutes, caption)
+                    .changed();
+            }
+        });
+        if self.interval != daily() {
+            ui.weak("В имени снимка указано начало периода по UTC. В каждый период создаётся не более одной копии.");
+        }
+        changed
+    }
 }
 
 fn validate_path(dir: &Path) -> Result<()> {
@@ -286,6 +336,9 @@ fn move_locked(file: &File, to: &Path) -> Result<()> {
 impl Book {
     pub(super) fn normalize(&mut self) -> Result<()> {
         self.limit = normalize(self.limit);
+        if !INTERVALS.iter().any(|&(n, _)| n == self.interval) {
+            self.interval = daily();
+        }
         if self.rows.keys().any(|day| !day_ok(day)) {
             return Err(DENIED.into());
         }
@@ -411,7 +464,7 @@ impl Book {
         }
         ui.collapsing("Лимит и закрепление снимков", |ui| {
             ui.weak(
-                "Учёт начинается с новых ежедневных снимков. Прежние файлы и страховочные \
+                "Учёт начинается с новых автоматических снимков. Прежние файлы и страховочные \
                      копии before-* остаются на месте. Закреплённые снимки не входят в лимит.",
             );
             ui.horizontal_wrapped(|ui| {
@@ -814,4 +867,73 @@ mod tests {
         assert!(s.file(1, false).exists() && !s.file(1, true).exists());
         assert!(s.book.rows["2032-02-01"].pinned);
     }
+}
+
+#[test]
+fn interval_keys_survive_archive_and_return_without_accepting_arbitrary_names() {
+    for good in ["2026-12-27", "2026-12-27T0130Z", "2028-02-29T0000Z"] {
+        assert!(day_ok(good), "{good}");
+    }
+    for bad in [
+        "2026-12-27T2500Z",
+        "2026-12-27T1260Z",
+        "2026-02-29T1230Z",
+        "2026-12-27T0130Z:stream",
+        "../2026-12-27",
+        "2026-12-27T1230",
+        "2026-12-27T1230z",
+    ] {
+        assert!(!day_ok(bad), "{bad}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("layout.json");
+    let mut b = Book {
+        enabled: true,
+        limit: 3,
+        ..Book::default()
+    };
+    for key in [
+        "2026-12-27T0155Z",
+        "2026-12-27T0200Z",
+        "2026-12-27T0205Z",
+        "2026-12-27T0210Z",
+    ] {
+        assert!(b.publish_daily(&path, key, b"example").unwrap());
+    }
+    let plan = b.preview(&path, Action::Archive).unwrap();
+    assert_eq!(plan.days, vec![String::from("2026-12-27T0155Z")]);
+    assert_eq!(b.apply(&path, &plan).unwrap(), 1);
+    let restore = b
+        .preview(&path, Action::Return(plan.days[0].clone()))
+        .unwrap();
+    assert_eq!(b.apply(&path, &restore).unwrap(), 1);
+    assert_eq!(
+        fs::read(dir.path().join("snapshots/2026-12-27T0155Z.json")).unwrap(),
+        b"example"
+    );
+}
+
+#[test]
+fn legacy_books_default_to_daily_and_subday_slots_survive_clock_folds() {
+    let mut b: Book = serde_json::from_str(r#"{"enabled":true,"limit":5,"rows":{}}"#).unwrap();
+    let a = chrono::DateTime::parse_from_rfc3339("2026-10-25T02:38:00+02:00").unwrap();
+    let b2 = chrono::DateTime::parse_from_rfc3339("2026-10-25T02:38:00+01:00").unwrap();
+    assert_eq!(b.slot(a), "2026-10-25");
+    for (m, expected) in [
+        (5, "2026-10-25T0035Z"),
+        (30, "2026-10-25T0030Z"),
+        (60, "2026-10-25T0000Z"),
+        (720, "2026-10-25T0000Z"),
+    ] {
+        b.interval = m;
+        assert_eq!(b.slot(a), expected);
+        if m <= 60 {
+            assert_ne!(b.slot(a), b.slot(b2));
+        }
+    }
+    b.interval = 7200;
+    assert_ne!(b.slot(a), b.slot(a + chrono::Duration::days(5)));
+    b.interval = 0;
+    b.normalize().unwrap();
+    assert_eq!(b.interval, 1440);
 }

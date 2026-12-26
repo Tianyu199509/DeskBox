@@ -289,8 +289,36 @@ fn festival(date: NaiveDate) -> Option<&'static str> {
     }
 }
 
-// Approximate the Sun's apparent ecliptic longitude at successive local
-// midnights (UTC+8). A crossing of a multiple of 15 degrees starts a term.
+// Mathematical reference: A. K. Ibraheem & A. H. Salah, Iraqi Journal of
+// Science 59(4B), 2150–2158 (2018), equations 20–29 and the corrections
+// after (30). https://doi.org/10.24996/ijs.2018.59.4B.20
+// Article: https://creativecommons.org/licenses/by/4.0/ . Original Rust
+// implementation for UTC+8 calendar dates. We convert true longitude to
+// apparent longitude and use only the solar terms, not Venus's position.
+fn solar_sector(days_from_j2000: f64) -> usize {
+    // Orbital elements in degrees, centuries from JD 2415020.0 (1900).
+    let t = 1. + days_from_j2000 / 36525.;
+    let mean = 279.69668 + t * (36000.76892 + 0.0003025 * t);
+    let anomaly = (358.47583 + t * (35999.04975 - t * (0.000150 + t * 0.0000033))).to_radians();
+    let center = (1.91946 - t * (0.004789 + 0.000014 * t)) * anomaly.sin()
+        + (0.020094 - 0.0001 * t) * (2. * anomaly).sin()
+        + 0.000293 * (3. * anomaly).sin();
+    let venus = 0.00134 * (153.23 + 22518.7541 * t).to_radians().cos()
+        + 0.00154 * (216.57 + 45037.5082 * t).to_radians().cos();
+    let jupiter = 0.002 * (312.69 + 32964.3577 * t).to_radians().cos();
+    let moon = 0.00179
+        * (350.74 + t * (445267.1142 - 0.00144 * t))
+            .to_radians()
+            .sin();
+    let long_period = 0.00178 * (231.19 + 20.2 * t).to_radians().sin();
+    let geometric = mean + center + venus + jupiter + moon + long_period;
+    let node = (125.04 - 0.052954 * days_from_j2000).to_radians();
+    let apparent = geometric - 0.00569 - 0.00478 * node.sin();
+    (apparent.rem_euclid(360.) / 15.).floor() as usize % 24
+}
+
+// Approximate at successive local midnights (UTC+8). A crossing of a
+// multiple of 15 degrees starts a term. This is not a precise ephemeris.
 fn solar_term(date: NaiveDate) -> Option<&'static str> {
     const NAMES: [&str; 24] = [
         "Весеннее равноденствие",
@@ -326,15 +354,8 @@ fn solar_term(date: NaiveDate) -> Option<&'static str> {
         return Some(NAMES[1]);
     }
     let days = (date - NaiveDate::from_ymd_opt(2000, 1, 1)?).num_days() as f64 - 20. / 24.;
-    let sector = |d: f64| {
-        let a = (357.529 + 0.98560028 * d).to_radians();
-        let lon = 280.459 + 0.98564736 * d + 1.915 * a.sin() + 0.020 * (2. * a).sin()
-            - 0.00569
-            - 0.00478 * (125.04 - 0.052954 * d).to_radians().sin();
-        (lon.rem_euclid(360.) / 15.).floor() as usize
-    };
-    let next = sector(days + 1.);
-    (next != 1 && sector(days) != next).then(|| NAMES[next % 24])
+    let next = solar_sector(days + 1.);
+    (next != 1 && solar_sector(days) != next).then(|| NAMES[next])
 }
 
 #[cfg(test)]

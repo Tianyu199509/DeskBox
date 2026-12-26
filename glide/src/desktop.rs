@@ -23,6 +23,7 @@ pub struct Desktop {
     image: Option<TextureHandle>,
     loaded: bool,
     pub maintenance: crate::maintenance::Manager,
+    toast_setup: Option<String>,
 }
 struct Paint {
     surface: u8,
@@ -262,11 +263,23 @@ impl Desk {
             ] {
                 let mut active = action.enabled();
                 if ui.checkbox(&mut active, label).changed() {
+                    if matches!(action, Action::Link) && !active {
+                        self.notifications.revoke(&self.path);
+                    }
                     self.files.notice.check(action.set(active));
                 }
             }
         });
         ui.weak("Настройки Windows действуют для вашей учётной записи и текущего пути к EXE.");
+        if ui.add_enabled(!crate::testing(),Button::new("Добавить ярлык уведомлений в «Пуск»")).on_hover_text("Создать ярлык текущей сборки для показа уведомлений Windows. Существующие ярлыки не заменяются.").clicked(){
+            self.system.toast_setup=Some(match crate::shell::prepare_notifications(){
+                Ok(())=>"Ярлык уведомлений готов. Разрешение на показ задаётся ниже.".to_owned(),
+                Err(e)=>e
+            });
+        }
+        if let Some(message) = &self.system.toast_setup {
+            ui.weak(message);
+        }
     }
 }
 pub(crate) fn version(s: &str) -> Option<[u32; 3]> {
@@ -318,10 +331,13 @@ impl Action {
         }
     }
     fn read(self) -> Option<Vec<u16>> {
+        let (path, value) = self.entry();
+        Self::string(path, value)
+    }
+    fn string(path: &str, value: &str) -> Option<Vec<u16>> {
         if crate::testing() {
             return None;
         }
-        let (path, value) = self.entry();
         let mut data = vec![0u16; 32768];
         let mut bytes = (data.len() * 2) as u32;
         let code = unsafe {
@@ -409,6 +425,11 @@ impl Action {
         Ok(())
     }
 }
+pub(crate) fn registered_link() -> bool {
+    Action::Link.enabled()
+        && Action::string(r"Software\Classes\glide-rust", "URL Protocol") == Some(wide(""))
+}
+
 fn command_line(action: Action) -> Result<String, String> {
     let p = crate::maintenance::entry_path()?;
     let extra = if matches!(action, Action::Link) {

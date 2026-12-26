@@ -71,6 +71,7 @@ pub struct Desk {
     pub health: crate::diagnostics::Diagnostics,
     pub alert: Option<String>,
     pub alert_owner: Option<u64>,
+    pub(crate) task_summary: Option<crate::extras::DueBatch>,
     pub timer_notice: Option<crate::studio::TimerNotice>,
     pub settings_page: usize,
     pub open_preferences: bool,
@@ -158,6 +159,7 @@ impl Desk {
             system: Default::default(),
             alert: None,
             alert_owner: None,
+            task_summary: None,
             timer_notice: None,
             settings_page: 0,
             open_preferences: false,
@@ -227,6 +229,12 @@ impl Desk {
         }
     }
     pub fn go(&mut self, page: Page) {
+        if self.page == Page::Tool(Tool::Studio)
+            && page != self.page
+            && !self.pins.iter().any(|p| p.tool == Tool::Studio)
+        {
+            self.studio.disconnect_bin();
+        }
         self.query.clear();
         self.page = page;
         self.files.selected = None;
@@ -241,13 +249,11 @@ impl Desk {
             self.tools.tick();
             self.studio.advance_timers();
             for r in &mut self.instances {
-                r.tick(&mut self.alert, &mut self.alert_owner);
+                r.tick();
             }
             self.refresh_agenda();
-            if let Some(message) = self.tools.poll_reminder(self.alert.is_some()) {
-                self.alert_owner = None;
-                self.alert = Some(message);
-            }
+            let now = chrono::Local::now();
+            self.poll_task_alert(now.naive_local(), Some(now.naive_utc()));
             if self.alert.is_none() {
                 let notice = self.studio.timer_notice().map(|n| (None, n)).or_else(|| {
                     self.instances.iter_mut().find_map(|r| {
@@ -565,6 +571,7 @@ impl Desk {
                     .clicked()
                 {
                     if let Some(i) = index {
+                        self.disconnect_window_bins(WindowKey::Tool(t));
                         self.pins.remove(i);
                     } else {
                         self.pins.push(Pin::new(t, self.pins.len()));
@@ -1091,6 +1098,9 @@ impl Desk {
                     return;
                 }
                 guard.commit();
+                if selective.as_ref().is_none_or(|choice| choice.tasks) {
+                    self.notifications.revoke(&self.path);
+                }
                 if let Some(choice) = selective {
                     if (choice.tasks || choice.notes)
                         && let Err(e) =
@@ -1106,11 +1116,16 @@ impl Desk {
                     if choice.widgets {
                         self.studio = crate::studio::Studio::new(&l.extras["studio"]);
                     }
-                    if self.alert_owner.is_none()
-                        && ((choice.tasks && self.timer_notice.is_none())
-                            || (choice.widgets && self.timer_notice.is_some()))
+                    if (choice.tasks
+                        && self.timer_notice.is_none()
+                        && (self.alert_owner.is_none() || self.task_summary.is_some()))
+                        || (choice.widgets
+                            && self.timer_notice.is_some()
+                            && self.alert_owner.is_none())
                     {
                         self.alert = None;
+                        self.alert_owner = None;
+                        self.task_summary = None;
                         self.timer_notice = None;
                     }
                     if choice.style {
@@ -1135,6 +1150,7 @@ impl Desk {
                 self.alert = None;
                 self.timer_notice = None;
                 self.alert_owner = None;
+                self.task_summary = None;
                 self.tools.restore(&l.extras);
                 self.glance =
                     serde_json::from_value(l.extras["glance"].clone()).unwrap_or_default();

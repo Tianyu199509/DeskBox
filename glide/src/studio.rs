@@ -6,6 +6,7 @@ mod bin_session;
 mod bin_ui;
 mod native_bin;
 mod recycle;
+mod shell_bin;
 pub(crate) use author::{exercise_options, specification, with_script};
 mod compose;
 mod countdown;
@@ -222,13 +223,26 @@ impl Studio {
             });
             self.library.len() - 1
         };
-        self.active = index;
+        self.select_widget(index);
         self.cancel();
         self.gallery = false;
         self.filter.clear();
         self.message =
             "Виджет сохранён. Кнопка «На рабочий стол» закрепляет выбранный виджет.".into();
         Ok(())
+    }
+
+    pub(crate) fn disconnect_bin(&mut self) {
+        if let Some(draft) = self.library.get_mut(self.active) {
+            draft.run.bin.disconnect(&mut draft.run.sources.values);
+        }
+    }
+
+    fn select_widget(&mut self, index: usize) {
+        if self.active != index {
+            self.disconnect_bin();
+            self.active = index;
+        }
     }
 
     fn choose(&mut self, ui: &mut Ui) {
@@ -247,7 +261,7 @@ impl Studio {
                         ui.selectable_value(&mut select, i, format!("{}. {}", i + 1, draft.name()));
                     }
                 });
-            self.active = select;
+            self.select_widget(select);
         } else if let Some(d) = self.library.first() {
             ui.label(RichText::new(d.name()).font(bold(16.)));
         }

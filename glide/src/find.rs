@@ -186,6 +186,22 @@ impl Preferences {
         self.usage.clear();
         self.recent.clear();
     }
+    // Keep the existing path-only format. A final separator marks a directory,
+    // including one selected on a share that we must not probe to draw the UI.
+    fn pin_path(&mut self, mut path: PathBuf, folder: bool) {
+        if folder {
+            path.push("");
+        }
+        self.pinned.push(path);
+    }
+    pub(crate) fn record_opened(&mut self, q: &str, entry: &Entry) {
+        if self.remember {
+            self.record(q, Some(&entry.path));
+            if entry.is_dir {
+                self.recent[0].push("");
+            }
+        }
+    }
     pub fn record(&mut self, q: &str, path: Option<&std::path::Path>) {
         if !self.remember {
             return;
@@ -198,7 +214,9 @@ impl Preferences {
         }
         if let Some(p) = path {
             let key = crate::model::path_key(p);
-            self.recent.retain(|v| crate::model::path_key(v) != key);
+            self.recent.retain(|v| {
+                crate::model::path_key(v).trim_end_matches('\\') != key.trim_end_matches('\\')
+            });
             self.recent.insert(0, p.into());
             self.recent.truncate(12);
             let mut count = 0;
@@ -314,6 +332,7 @@ pub fn launch(id: &str) -> Result<(), String> {
 pub struct Filter {
     pub text: String,
     pub only: Option<&'static str>,
+    pub typed_scope: bool,
     ext: Vec<String>,
     folder: String,
     after: Option<u64>,
@@ -337,6 +356,7 @@ impl Filter {
         }
         let (scope, raw) = syntax::split(raw);
         f.only = scope;
+        f.typed_scope = scope.is_some();
         let mut words = vec![];
         for tok in raw.split_whitespace() {
             let lower = tok.to_lowercase();
@@ -409,7 +429,7 @@ impl Filter {
         }
         self.only = match pref.active_tab(tab, self.text.is_empty()) {
             "all" => None,
-            // The broad Files tab also includes folders. The typed file: filter does not.
+            // A tab respects the category layout. A typed prefix explicitly selects the category.
             "file" => Some("files"),
             "cmd" => Some("commands"),
             id => Some(id),
@@ -418,12 +438,25 @@ impl Filter {
     pub fn includes_files(&self) -> bool {
         self.create.is_none()
             && self.explicit_web.is_none()
-            && matches!(
-                self.only,
-                None | Some(
-                    "files" | "file" | "dir" | "doc" | "video" | "archive" | "audio" | "image"
-                )
-            )
+            && (self.typed_scope && self.only == Some("app")
+                || matches!(
+                    self.only,
+                    None | Some(
+                        "files" | "file" | "dir" | "doc" | "video" | "archive" | "audio" | "image"
+                    )
+                ))
+    }
+    pub fn search_files(&self, pref: &Preferences) -> bool {
+        self.includes_files() && (self.typed_scope || pref.categories.files(self.only))
+    }
+    pub fn use_index(&self, pref: &Preferences, enabled: bool, answer: Option<f64>) -> bool {
+        enabled
+            && !self.bad
+            && self.search_files(pref)
+            && !self.text.trim().is_empty()
+            && !self.text.starts_with(['=', '＝', '>', '＞'])
+            && direct(&self.text).is_none()
+            && crate::calculator::evaluate(&self.text, answer).is_none()
     }
     pub fn fits(&self, e: &Entry) -> bool {
         let ext = e
@@ -435,12 +468,16 @@ impl Filter {
         !self.bad
             && self.create.is_none()
             && self.only.is_none_or(|x| {
-                if x == "files" {
+                if x == "files" || (self.typed_scope && x == "file") {
                     true
                 } else if e.is_dir {
                     x == "dir"
                 } else {
-                    x == "file" || syntax::category(&ext) == Some(x)
+                    x == "file"
+                        || (self.typed_scope
+                            && x == "app"
+                            && file_category(&e.path, false) == "app")
+                        || syntax::category(&ext) == Some(x)
                 }
             })
             && (self.ext.is_empty()
@@ -496,7 +533,7 @@ impl Preferences {
                 self.default_tab = "all".into();
             }
         });
-        ui.weak("«Искать» добавляет результаты в общий список. «Вкладка» даёт отдельный фильтр. Отключённые источники остаются скрыты.");
+        ui.weak("«Искать» включает категорию в общую выдачу. Префикс вроде «фото:» выбирает её напрямую. Отключённые источники данных остаются недоступны.");
         let len = self.categories.0.len();
         let mut swap = None;
         Grid::new("search-category-grid")
@@ -663,7 +700,7 @@ impl Desk {
                         d.pick_file()
                     } && !pref.pinned.contains(&p)
                     {
-                        pref.pinned.push(p)
+                        pref.pin_path(p, folder)
                     }
                 }
             }
@@ -704,5 +741,55 @@ mod tests {
             assert!(!Filter::from(bad).fits(&e));
         }
         assert_eq!(Filter::from(r"C:\Photo").text, r"C:\Photo");
+    }
+}
+
+#[test]
+fn folder_scope_separates_same_stem_files_and_drive_paths() {
+    let folder = Entry {
+        path: r"C:\Temp\Specs".into(),
+        is_dir: true,
+        name: "Specs".into(),
+        modified: 0,
+        created: 0,
+        size: 0,
+    };
+    let file = Entry {
+        path: r"C:\Temp\Specs.txt".into(),
+        is_dir: false,
+        name: "Specs.txt".into(),
+        ..folder.clone()
+    };
+    for raw in ["folder:Specs", "папка:Specs", "dir： Specs", "文件夹:Specs"] {
+        let filter = Filter::from(raw);
+        assert_eq!(filter.text, "Specs");
+        assert!(filter.fits(&folder) && !filter.fits(&file));
+    }
+    for raw in [r"C:\Windows", "D:/Specs"] {
+        let filter = Filter::from(raw);
+        assert_eq!(filter.text, raw);
+        assert!(filter.only.is_none());
+    }
+}
+
+#[test]
+fn short_index_query_requires_text_and_respects_disabled_sources() {
+    let pref = Preferences::default();
+    for q in ["я", "doc:я", "img:ф", "dir:д", "file:я", "папка:Я", "app:а"] {
+        assert!(Filter::from(q).use_index(&pref, true, None), "{q}");
+        assert!(!Filter::from(q).use_index(&pref, false, None));
+    }
+    for q in [
+        "",
+        "  ",
+        "doc:",
+        "папка:",
+        "todo:я",
+        ">я",
+        "=7+1",
+        "note:я",
+        "example.org",
+    ] {
+        assert!(!Filter::from(q).use_index(&pref, true, None), "{q}");
     }
 }

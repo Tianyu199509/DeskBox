@@ -175,6 +175,31 @@ pub(crate) fn resize(ui: &Ui) {
     }
 }
 impl Desk {
+    fn disconnect_member_bin(&mut self, key: Key) {
+        match key {
+            Key::Tool(Tool::Studio) => self.studio.disconnect_bin(),
+            Key::Instance(id) => {
+                if let Some(studio) = self
+                    .instances
+                    .iter_mut()
+                    .find(|r| r.id == id)
+                    .and_then(|r| r.studio_mut())
+                {
+                    studio.disconnect_bin();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn disconnect_window_bins(&mut self, host: Key) {
+        let selected = self.groups.selected_member(host);
+        self.disconnect_member_bin(host);
+        if selected != host {
+            self.disconnect_member_bin(selected);
+        }
+    }
+
     pub fn tool_ui(&mut self, ui: &mut Ui, t: Tool) {
         if let Some(k) = t.kind() {
             self.tools.ui(ui, k);
@@ -372,6 +397,7 @@ impl Desk {
             self.reveal(&ctx);
         }
         let mut closed = ui.input(|i| i.viewport().close_requested());
+        let previous = self.groups.selected_member(key);
         let mut manager = None;
         let mut changed = false;
         let border = if self.raised {
@@ -422,7 +448,7 @@ impl Desk {
                         p.collapsed = false;
                         changed = true;
                     }
-                    if !p.collapsed {
+                    if !p.collapsed && !closed {
                         ui.separator();
                         let active = self
                             .groups
@@ -481,10 +507,19 @@ impl Desk {
                             closed = true;
                         }
                     } else if let Some(text) = &self.alert {
-                        ui.heading("Пора выполнить задачу");
-                        ui.add(Label::new(text).truncate()).on_hover_text(text);
+                        if let Some(batch) = self.task_summary {
+                            ui.heading(batch.heading());
+                            ui.weak("Задача с ближайшим сроком");
+                            ui.add(Label::new(text).truncate()).on_hover_text(text);
+                            ui.weak("Для выполнения или переноса откройте нужную задачу.");
+                        } else {
+                            ui.heading("Пора выполнить задачу");
+                            ui.add(Label::new(text).truncate()).on_hover_text(text);
+                        }
                         let owner = self.alert_owner;
-                        let acted = if let Some(id) = owner {
+                        let acted = if self.task_summary.is_some() {
+                            false
+                        } else if let Some(id) = owner {
                             if let Some(r) = self.instances.iter_mut().find(|r| r.id == id) {
                                 r.snooze_ui(ui)
                             } else {
@@ -498,7 +533,12 @@ impl Desk {
                             closed = true;
                         }
                         ui.horizontal_wrapped(|ui| {
-                            if ui.button("К задаче").clicked() {
+                            let open = if self.task_summary.is_some() {
+                                "Показать"
+                            } else {
+                                "К задаче"
+                            };
+                            if ui.button(open).clicked() {
                                 if let Some(id) = owner {
                                     if let Some(r) = self.instances.iter_mut().find(|r| r.id == id)
                                         && r.task_data().is_some_and(|j| j.open_reminder())
@@ -526,6 +566,7 @@ impl Desk {
                         self.alert = None;
                         self.timer_notice = None;
                         self.alert_owner = None;
+                        self.task_summary = None;
                     }
                 }
                 Key::Bar => {
@@ -733,7 +774,9 @@ impl Desk {
                             p.visible,
                             p.tabs[p.active].list,
                         );
-                    if let Some(tool) = feature {
+                    if let Some(tool) = feature
+                        && !closed
+                    {
                         self.member_ui(ui, tool);
                         ctx.request_repaint_after(Duration::from_secs(1));
                     }
@@ -779,7 +822,7 @@ impl Desk {
                         p.collapsed = false;
                         changed = true;
                     }
-                    if !p.collapsed {
+                    if !p.collapsed && !closed {
                         ui.separator();
                         let tool = self
                             .groups
@@ -796,6 +839,12 @@ impl Desk {
                 }
             }
         });
+        if previous != self.groups.selected_member(key) {
+            self.disconnect_member_bin(previous);
+        }
+        if closed {
+            self.disconnect_window_bins(key);
+        }
         self.track_join(ui, key);
         self.files.notice.paint(ui);
         if let Some(page) = manager {

@@ -103,6 +103,9 @@ fn exchange(
     if crate::testing() {
         return Err("Сеть отключена в тестовом режиме");
     }
+    let propfind = method == "PROPFIND";
+    let deleting = method == "DELETE";
+    let reading = method == "GET";
     let method = HSTRING::from(method);
     let range = headers.starts_with("Range: bytes=0-");
     let headers: Vec<u16> = headers.encode_utf16().collect();
@@ -112,7 +115,7 @@ fn exchange(
     // calls. The request is closed before its connection and parent session.
     unsafe {
         let session = Internet::checked(WinHttpOpen(
-            w!("GlideRust/0.4"),
+            w!("GlideRust/0.5"),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             PCWSTR::null(),
             PCWSTR::null(),
@@ -157,7 +160,9 @@ fn exchange(
         )
         .map_err(|_| OFFLINE)?;
         match status {
-            200..=204 => {}
+            207 if propfind => {}
+            200 | 204 if deleting => {}
+            200..=204 if !propfind && !deleting => {}
             206 if range => {}
             301 | 302 | 303 | 307 | 308 if github => {
                 let mut url = vec![0u16; 8192];
@@ -188,6 +193,7 @@ fn exchange(
             }
             401 | 403 => return Err("Сервер отклонил доступ"),
             404 => return Err("Файл или каталог на сервере не найден"),
+            412 if deleting || reading => return Err("Версия файла изменилась. Обновите список."),
             412 => return Err("На сервере уже есть такой файл. Выберите другое имя"),
             429 => return Err("Слишком много запросов. Попробуйте позже."),
             _ => return Err(OFFLINE),

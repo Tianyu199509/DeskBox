@@ -3,6 +3,21 @@
 use super::*;
 use chrono::{DateTime, Days};
 use holiday::Mark;
+mod cards;
+
+#[derive(Serialize, Deserialize, Copy, Clone, Eq, PartialEq)]
+enum Material {
+    FollowSystem,
+    FollowImage,
+}
+
+#[derive(Serialize, Deserialize, Copy, Clone, Eq, PartialEq)]
+enum TimeFont {
+    Semibold,
+    Regular,
+    Monospace,
+}
+
 #[derive(Default, Serialize, Deserialize, Copy, Clone, Eq, PartialEq, Debug)]
 enum Face {
     #[default]
@@ -34,6 +49,10 @@ enum Clock {
 pub(super) struct Display {
     face: Face,
     clock: Clock,
+    time_font: TimeFont,
+    time_scale: f32,
+    calendar_material: Material,
+    image_transparency: f32,
     left: bool,
     time: bool,
     date: bool,
@@ -48,6 +67,10 @@ impl Default for Display {
         Self {
             face: Face::PhotoClock,
             clock: Clock::System,
+            time_font: TimeFont::Semibold,
+            time_scale: 1.,
+            calendar_material: Material::FollowSystem,
+            image_transparency: 0.32,
             left: false,
             time: true,
             date: true,
@@ -107,19 +130,28 @@ fn system12() -> bool {
     })
 }
 impl Display {
-    fn clock(&self, now: DateTime<Local>, seconds: bool) -> String {
+    fn time_format(&self, seconds: bool) -> &'static str {
         let half = match self.clock {
             Clock::System => system12(),
             Clock::Hour12 => true,
             Clock::Hour24 => false,
         };
-        let f = match (half, seconds) {
+        match (half, seconds) {
             (false, false) => "%H:%M",
             (false, true) => "%H:%M:%S",
             (true, false) => "%-I:%M %p",
             (true, true) => "%-I:%M:%S %p",
-        };
-        now.format(f).to_string()
+        }
+    }
+    fn clock(&self, now: DateTime<Local>, seconds: bool) -> String {
+        now.format(self.time_format(seconds)).to_string()
+    }
+    fn agenda_time(&self, item: &AgendaItem, today: NaiveDate) -> Option<String> {
+        if item.date < today {
+            return Some("Просрочено".into());
+        }
+        item.time
+            .map(|t| t.format(self.time_format(false)).to_string())
     }
     fn date(&self, d: NaiveDate) -> String {
         let mut a = vec![];
@@ -132,8 +164,6 @@ impl Display {
                 day.push_str(&format!(" {}", d.year()));
             }
             a.push(day);
-        } else if self.year {
-            a.push(d.year().to_string());
         }
         a.join(", ")
     }
@@ -193,6 +223,7 @@ impl Glance {
         let now = Local::now();
         let today = now.date_naive();
         calendar::sync_clock(&mut self.prefs.time, &mut self.seconds, false);
+        self.prefs.sync_date(false);
         if self.lunar && self.calendar == CalendarMode::Gregorian {
             self.calendar = CalendarMode::Chinese;
         }
@@ -232,27 +263,11 @@ impl Glance {
                 if self.prefs.face == Face::PhotoClock {
                     ui.checkbox(&mut self.prefs.left, "Внизу слева");
                 }
-                ui.checkbox(&mut self.prefs.time, "Время");
-                let seconds_changed = ui.checkbox(&mut self.seconds, "Секунды").changed();
-                calendar::sync_clock(&mut self.prefs.time, &mut self.seconds, seconds_changed);
-                if self.prefs.time {
-                    ui.menu_button("Формат времени", |ui| {
-                        for (v, t) in [
-                            (Clock::System, "Как в Windows"),
-                            (Clock::Hour24, "24 часа"),
-                            (Clock::Hour12, "12 часов"),
-                        ] {
-                            ui.selectable_value(&mut self.prefs.clock, v, t);
-                        }
-                    });
-                }
-                ui.checkbox(&mut self.prefs.weekday, "День недели");
-                ui.checkbox(&mut self.prefs.date, "Дата");
-                ui.checkbox(&mut self.prefs.year, "Год");
+                self.prefs.presentation_menu(ui, &mut self.seconds);
                 if matches!(self.prefs.face, Face::MonthCalendar | Face::WeekStrip) {
                     ui.checkbox(&mut self.prefs.week_sunday, "Неделя с воскресенья");
                 }
-                if !matches!(self.prefs.face, Face::PhotoClock | Face::Editorial) {
+                if self.prefs.face != Face::PhotoClock {
                     ui.checkbox(&mut self.prefs.tasks, "Повестка из списков задач");
                 }
                 ui.checkbox(&mut self.prefs.holidays, "Выходные и переносы в Китае")
@@ -285,8 +300,10 @@ impl Glance {
 
     fn clock_face(&self, ui: &Ui, r: Rect, now: DateTime<Local>, fg: Color32) {
         let d = now.date_naive();
-        let editorial = self.prefs.face == Face::Editorial;
-        let left = editorial || self.prefs.left;
+        if self.prefs.face == Face::Editorial {
+            return self.editorial(ui, r, now, fg);
+        }
+        let left = self.prefs.left;
         let greeting = match now.hour() {
             5..=11 => "Доброе утро",
             12..=17 => "Добрый день",
@@ -295,82 +312,35 @@ impl Glance {
         };
         let date = self.prefs.date(d);
         let mut rows = Vec::new();
-        if !editorial {
-            rows.push((greeting.to_string(), 19.));
-        }
-        if editorial && !date.is_empty() {
-            rows.push((date.to_uppercase(), 19.));
-        }
+        rows.push((greeting.to_string(), 19.));
         if self.prefs.time {
             let clock = self.prefs.clock(now, self.seconds);
-            let size = if clock.len() > 9 {
-                40.
-            } else if clock.len() > 5 {
-                52.
-            } else {
-                68.
-            };
+            let size = self.prefs.clock_size(Face::PhotoClock, r, self.seconds);
             rows.push((clock, size));
         }
-        if !editorial && !date.is_empty() {
+        if !date.is_empty() {
             rows.push((date, 20.));
         }
-        if self.prefs.date || self.prefs.year || self.calendar != CalendarMode::Gregorian {
+        if self.prefs.date || self.calendar != CalendarMode::Gregorian {
             rows.push((self.footer(d), 15.));
         }
         if let Some(s) = self.event_caption(d) {
             rows.push((s, 14.));
         }
         let total: f32 = rows.iter().map(|(_, s)| s * 1.42 + 6.).sum();
-        let scale = (r.height() / total).min(r.width() / 295.).clamp(0.25, 1.65);
+        let scale = (r.height() / total).min(r.width() / 245.).clamp(0.25, 1.);
         let mut y = (r.height() - total * scale).max(0.) * if left { 0.95 } else { 0.5 };
-        if editorial {
-            ui.painter().rect_filled(
-                Rect::from_min_size(r.min, vec2((r.width() * 0.18).min(62.), 4.)),
-                2,
-                fg,
-            );
-        }
-        for (label, size) in rows {
+        for (index, (label, size)) in rows.into_iter().enumerate() {
             let h = (size * 1.42 + 6.) * scale;
-            let font = if size >= 18. {
+            let font = if self.prefs.time && index == 1 {
+                self.prefs.fitted(ui, &label, size * scale, r.width())
+            } else if size >= 18. {
                 bold(size * scale)
             } else {
                 FontId::proportional(size * scale)
             };
             paint_label(ui, row(r, y, h), &label, font, fg, left);
             y += h;
-        }
-    }
-    fn today_face(&self, ui: &Ui, r: Rect, now: DateTime<Local>, fg: Color32) {
-        let d = now.date_naive();
-        let mut y = 0.;
-        if self.prefs.time {
-            let size = (r.height() * 0.14).min(r.width() / 7.5).clamp(14., 48.);
-            paint_label(
-                ui,
-                row(r, 0., size * 1.4),
-                &self.prefs.clock(now, self.seconds),
-                bold(size),
-                fg,
-                true,
-            );
-            y += size * 1.4;
-        }
-        for (label, s) in [
-            (self.prefs.date(d), 18.),
-            (self.footer(d), 13.),
-            (self.event_caption(d).unwrap_or_default(), 13.),
-        ] {
-            if !label.is_empty() && y + s + 7. < r.height() {
-                paint_label(ui, row(r, y, s + 7.), &label, bold(s), fg, true);
-                y += s + 7.;
-            }
-        }
-        if self.prefs.tasks {
-            let capacity = calendar::agenda_capacity(r.width(), r.height());
-            let available = (r.height() - y).min((capacity + 1) as f32 * 22.);
-            self.agenda_ui(ui, row(r, y, available), d, d, fg);
         }
     }
     fn agenda_ui(&self, ui: &Ui, r: Rect, selected: NaiveDate, today: NaiveDate, fg: Color32) {
@@ -409,11 +379,11 @@ impl Glance {
         );
         paint_label(ui, title, &caption, bold(13.), fg, true);
         let detail = |item: &AgendaItem| {
-            let t = if item.date < selected {
+            let t = if item.date < today {
                 format!("Просрочено · {}", item.date.format("%d.%m"))
             } else {
-                item.time
-                    .map(|t| t.format("%H:%M").to_string())
+                self.prefs
+                    .agenda_time(item, today)
                     .unwrap_or_else(|| "Весь день".into())
             };
             format!(
@@ -526,19 +496,9 @@ impl Glance {
                                 })
                                 .wrap(),
                             );
-                            let when = if task.date < today {
-                                "Просрочено".to_string()
-                            } else if let Some(t) = task.time {
-                                let half = match prefs.clock {
-                                    Clock::Hour24 => false,
-                                    Clock::Hour12 => true,
-                                    Clock::System => system12(),
-                                };
-                                t.format(if half { "%-I:%M %p" } else { "%H:%M" })
-                                    .to_string()
-                            } else {
-                                "Весь день".to_string()
-                            };
+                            let when = prefs
+                                .agenda_time(task, today)
+                                .unwrap_or_else(|| "Весь день".into());
                             ui.add(
                                 Label::new(
                                     RichText::new(format!("{when}  ·  {}", task.source))
@@ -556,25 +516,34 @@ impl Glance {
             });
     }
 
-    fn calendar_clock(&self, ui: &Ui, r: Rect, now: DateTime<Local>, fg: Color32) {
+    fn calendar_clock(
+        &self,
+        ui: &Ui,
+        r: Rect,
+        now: DateTime<Local>,
+        fg: Color32,
+        desired_size: f32,
+    ) {
         let today = now.date_naive();
-        let clock = self.prefs.clock(now, self.seconds);
         let date = self.prefs.date(today);
+        if !self.prefs.time {
+            paint_label(ui, r, &date, bold(14.), fg, false);
+            return;
+        }
+        let clock = self.prefs.clock(now, self.seconds);
         let show_date = !date.is_empty() && r.width() >= 230.;
         let width = if show_date {
             r.width() * 0.53
         } else {
             r.width()
         };
-        let size = (r.height() * 0.62)
-            .min(width / (0.66 * clock.len() as f32))
-            .clamp(10., 44.);
+        let size = desired_size.min(r.height() * 0.79);
         let time_box = Rect::from_min_size(r.min, vec2(width, r.height()));
         paint_label(
             ui,
             time_box,
             &clock,
-            bold(size),
+            self.prefs.fitted(ui, &clock, size, width),
             fg,
             !show_date && self.prefs.left,
         );
@@ -606,16 +575,51 @@ impl Glance {
         let monthly =
             self.prefs.face == Face::MonthCalendar && calendar::month_fits(r.width(), r.height());
         let (start, rows) = agenda::grid(day, monthly, self.prefs.week_sunday);
+        let show_header = self.prefs.time || (!monthly && (self.prefs.date || self.prefs.weekday));
+        let week_summary = if !monthly && r.height() >= 190. {
+            self.agenda_line(today)
+        } else {
+            None
+        };
         let layout = calendar::Layout::new(
             r.width(),
             r.height(),
             rows,
-            self.prefs.time,
-            self.prefs.tasks,
+            show_header,
+            if monthly {
+                self.prefs.tasks
+            } else {
+                week_summary.is_some()
+            },
         );
         if layout.clock > 0. {
-            self.calendar_clock(ui, row(r, 0., layout.clock), now, fg);
+            let size = self.prefs.clock_size(
+                if monthly {
+                    Face::MonthCalendar
+                } else {
+                    Face::WeekStrip
+                },
+                r,
+                self.seconds,
+            );
+            self.calendar_clock(ui, row(r, 0., layout.clock), now, fg, size);
         }
+        let grid = row(
+            r,
+            layout.clock,
+            layout.head + layout.weekdays + rows as f32 * layout.cell,
+        );
+        let outside = fg;
+        let (surface, fg) = match self.prefs.calendar_material {
+            Material::FollowSystem => (ui.visuals().window_fill(), ui.visuals().text_color()),
+            Material::FollowImage => (
+                self.album
+                    .calendar_tint(ui, fg)
+                    .gamma_multiply(1. - self.prefs.image_transparency.clamp(0., 1.)),
+                fg,
+            ),
+        };
+        ui.painter().rect_filled(grid, 10, surface);
         let title = format!("{} {}", TITLES[day.month0() as usize], day.year());
         let head = row(r, layout.clock, layout.head);
         let arrow = head.height().min(r.width() * 0.17);
@@ -670,7 +674,6 @@ impl Glance {
         if h < 7. || w < 7. {
             return;
         }
-        let grid = row(r, layout.clock, layout.head + dow + rows as f32 * h);
         if monthly && ui.rect_contains_pointer(grid) {
             ui.input_mut(|input| {
                 let wheel = input.raw.events.iter().find_map(|event| match event {
@@ -847,13 +850,10 @@ impl Glance {
                     }
                 }
                 for t in tasks.iter().take(10) {
-                    let when = if d < today {
-                        "Просрочено".to_owned()
-                    } else {
-                        t.time
-                            .map(|v| v.format("%H:%M").to_string())
-                            .unwrap_or_else(|| "Весь день".to_owned())
-                    };
+                    let when = self
+                        .prefs
+                        .agenda_time(t, today)
+                        .unwrap_or_else(|| "Весь день".into());
                     ui.label(format!("{when}  ·  {}  ·  {}", t.source, t.text));
                 }
                 if tasks.len() > 10 {
@@ -861,14 +861,30 @@ impl Glance {
                 }
             });
         }
+        let fg = outside;
         let mut y = y + rows as f32 * h;
+        if !monthly {
+            if r.height() - y >= if week_summary.is_some() { 44. } else { 22. }
+                && let Some(s) = self.day_info(today)
+            {
+                paint_label(ui, row(r, y, 22.), &s, FontId::proportional(13.), fg, true);
+                y += 22.;
+            }
+            if let Some(summary) = week_summary {
+                let area = row(r, y, 22.);
+                paint_label(ui, area, &summary, FontId::proportional(13.), fg, true);
+                ui.interact(area, ui.make_persistent_id("week-summary"), Sense::hover())
+                    .on_hover_text(summary);
+            }
+            return;
+        }
         if r.height() - y >= if self.prefs.tasks { 68. } else { 22. }
             && let Some(s) = self.event_caption(day).or_else(|| self.calendar.label(day))
         {
             paint_label(ui, row(r, y, 22.), &s, FontId::proportional(13.), fg, true);
             y += 22.;
         }
-        if self.prefs.tasks && (monthly || r.height() >= 190.) {
+        if self.prefs.tasks {
             self.agenda_ui(ui, row(r, y, r.height() - y), day, today, fg);
         }
     }
@@ -1009,3 +1025,6 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod layout_tests;

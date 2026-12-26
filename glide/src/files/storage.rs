@@ -105,6 +105,11 @@ impl FileView {
             self.apply_rename(layout, lib, &from, &to);
         }
         self.storage.locked = !rules.can_rebase();
+        self.sync_roots(
+            layout,
+            lib,
+            self.storage.locked || self.storage.destination.is_some(),
+        );
         let Some(task) = self.storage.transfer.as_ref() else {
             return;
         };

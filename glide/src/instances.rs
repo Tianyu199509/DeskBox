@@ -188,7 +188,7 @@ impl Instance {
     }
     pub fn task_data(&mut self) -> Option<&mut Extras> {
         match &mut self.body {
-            Body::Journal(e) if self.pin.tool == Tool::Tasks => Some(e),
+            Body::Journal(e) if matches!(self.pin.tool, Tool::Tasks | Tool::Calendar) => Some(e),
             _ => None,
         }
     }
@@ -220,17 +220,11 @@ impl Instance {
             None
         }
     }
-    pub fn tick(&mut self, alert: &mut Option<String>, owner: &mut Option<u64>) {
+    pub fn tick(&mut self) {
         match &mut self.body {
             Body::Weather(w) => w.poll(),
             Body::Studio(s) => s.advance_timers(),
-            Body::Journal(e) => {
-                e.tick();
-                if let Some(msg) = e.poll_reminder(alert.is_some()) {
-                    *owner = Some(self.id);
-                    *alert = Some(format!("{} · {msg}", self.label));
-                }
-            }
+            Body::Journal(e) => e.tick(),
             _ => {}
         }
     }
@@ -274,6 +268,7 @@ impl Desk {
         ui.menu_button("Окна", |ui| {
             ui.set_min_width(260.);
             ui.weak("Каждое окно хранит собственные данные.");
+            let mut hidden = None;
             for r in self.instances.iter_mut().filter(|r| r.pin.tool == t) {
                 ui.horizontal(|ui| {
                     ui.add(
@@ -296,9 +291,14 @@ impl Desk {
                                 Key::Instance(r.id).id(),
                                 ViewportCommand::Minimized(false),
                             );
+                        } else {
+                            hidden = Some(Key::Instance(r.id));
                         }
                     }
                 });
+            }
+            if let Some(host) = hidden {
+                self.disconnect_window_bins(host);
             }
             let copies: Vec<_> = self
                 .instances

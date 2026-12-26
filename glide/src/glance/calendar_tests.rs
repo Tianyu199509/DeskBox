@@ -304,3 +304,60 @@ fn qingming_has_one_date_in_the_festival_and_period_layers() {
         None
     );
 }
+
+// Near-midnight checks in China Standard Time. The 2021 winter solstice
+// was at 15:59 UT (U.S. Naval Observatory, https://aa.usno.navy.mil/data/Earth_Seasons).
+#[test]
+fn approximate_terms_at_china_midnight_and_one_per_sector() {
+    for (day, title) in [
+        ("2013-07-22", "Большая жара"),
+        ("2014-03-06", "Пробуждение насекомых"),
+        ("2016-07-07", "Малая жара"),
+        ("2019-06-21", "Летнее солнцестояние"),
+        ("2021-12-21", "Зимнее солнцестояние"),
+        ("2035-05-05", "Начало лета"),
+    ] {
+        let d = date(day);
+        assert_eq!(solar_term(d), Some(title), "{day}");
+        assert_eq!(solar_term(d - Days::new(1)), None);
+        assert_eq!(solar_term(d + Days::new(1)), None);
+    }
+    for y in 1901..=2100 {
+        let start = NaiveDate::from_ymd_opt(y, 1, 1).unwrap();
+        let dates = start
+            .iter_days()
+            .take_while(|d| d.year() == y)
+            .filter_map(solar_term)
+            .collect::<Vec<_>>();
+        assert_eq!(dates.len(), 24, "{y}");
+        assert_eq!(
+            dates
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            24,
+            "{y}"
+        );
+    }
+}
+
+// Reproduce the independently checked years from Rust alone with --nocapture.
+// The numerical reference tables are not embedded or downloaded at runtime.
+#[test]
+fn annual_term_pairs_for_reference_years() {
+    for year in [2013, 2014, 2016, 2019, 2025, 2026, 2027, 2028, 2035] {
+        let mut dates = Vec::new();
+        for month in 1..=12 {
+            let first = NaiveDate::from_ymd_opt(year, month, 1).unwrap();
+            let days = first
+                .iter_days()
+                .take_while(|d| d.month() == month)
+                .filter(|d| solar_term(*d).is_some())
+                .map(|d| d.day())
+                .collect::<Vec<_>>();
+            assert_eq!(days.len(), 2, "{year}-{month}: {days:?}");
+            dates.push(format!("{}-{}", days[0], days[1]));
+        }
+        println!("Glance UTC+8 {year}: {}", dates.join(" "));
+    }
+}

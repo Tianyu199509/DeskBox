@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-type Lookup = Result<Vec<Entry>, &'static str>;
+type Lookup = Result<(Vec<Entry>, Option<u32>), &'static str>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
     Manager,
@@ -33,11 +33,120 @@ enum Source {
 pub struct Search {
     views: [ResultView; 3],
     desktop: pinned::Desktop,
+    folders: SavedFolders,
     answer: Option<f64>,
     apps: Option<Vec<PathBuf>>,
     apps_rx: Option<Receiver<Vec<PathBuf>>>,
     store: Option<Vec<crate::find::App>>,
     store_rx: Option<Receiver<Vec<crate::find::App>>>,
+}
+#[derive(Default)]
+struct SavedFolders {
+    key: Option<Id>,
+    pending: Option<Receiver<HashSet<PathBuf>>>,
+    known: HashSet<PathBuf>,
+}
+
+fn folder_hint(p: &Path) -> bool {
+    matches!(p.as_os_str().as_encoded_bytes().last(), Some(b'/' | b'\\'))
+}
+
+// Older profiles used bare paths for both files and directories. Check just
+// these individual local entries on a worker, without enumerating any folder.
+fn legacy_folder(p: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use std::path::{Component, Prefix};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, GetDriveTypeW};
+    let mut parts = p.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return false;
+    };
+    let Prefix::Disk(letter) = prefix.kind() else {
+        return false;
+    };
+    if parts.next() != Some(Component::RootDir)
+        || !parts
+            .all(|c| matches!(c, Component::Normal(name) if !name.to_string_lossy().contains(':')))
+    {
+        return false;
+    }
+    let drive = [u16::from(letter), 58, 92, 0];
+    // SAFETY: drive is a NUL-terminated UTF-16 drive root.
+    if !matches!(unsafe { GetDriveTypeW(drive.as_ptr()) }, 2 | 3) {
+        return false;
+    }
+    // Reject links and cloud placeholders before descending into a child.
+    p.ancestors()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .all(|part| {
+            part.symlink_metadata().is_ok_and(|m| {
+                m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 && m.is_dir()
+            })
+        })
+}
+
+impl SavedFolders {
+    fn refresh(&mut self, ctx: &Context, pref: &crate::find::Preferences) {
+        if crate::testing() {
+            return;
+        }
+        let key = Id::unique((&pref.pinned, &pref.recent));
+        if self.key != Some(key) {
+            self.key = Some(key);
+            self.known.clear();
+            self.pending = None;
+            let paths: Vec<_> = pref
+                .pinned
+                .iter()
+                .take(32)
+                .chain(pref.recent.iter().take(12))
+                .filter(|p| !folder_hint(p))
+                .cloned()
+                .collect();
+            if !paths.is_empty() {
+                let (tx, rx) = mpsc::channel();
+                self.pending = Some(rx);
+                let ctx = ctx.clone();
+                let view = ctx.viewport_id();
+                std::thread::spawn(move || {
+                    let _ = tx.send(paths.into_iter().filter(|p| legacy_folder(p)).collect());
+                    ctx.request_repaint_of(view);
+                });
+            }
+        }
+        if let Some(rx) = &self.pending {
+            match rx.try_recv() {
+                Ok(known) => self.known = known,
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => {}
+            }
+            self.pending = None;
+        }
+    }
+
+    fn row(&self, pref: &crate::find::Preferences, path: &Path, title: &str) -> Option<Row> {
+        let folder = folder_hint(path) || self.known.contains(path);
+        if !pref.categories.enabled(file_category(path, folder))
+            || (!folder && self.pending.is_some() && !pref.categories.enabled("dir"))
+        {
+            return None;
+        }
+        // Strip the saved directory hint so IDs match indexed and panel entries.
+        let clean = if folder {
+            path.parent()
+                .zip(path.file_name())
+                .map(|(base, name)| base.join(name))
+        } else {
+            None
+        };
+        let mut row = Row::path(clean.as_deref().unwrap_or(path), title);
+        if let Target::File(e) = &mut row.target {
+            e.is_dir = folder;
+        }
+        Some(row)
+    }
 }
 fn shortcuts(root: &Path, depth: u8, out: &mut Vec<PathBuf>) {
     if depth == 0 || out.len() >= 5000 {
@@ -87,19 +196,26 @@ impl Search {
     fn update(
         &mut self,
         ctx: &Context,
-        q: &str,
+        filter: &crate::find::Filter,
         use_everything: bool,
         slot: usize,
         pref: &crate::find::Preferences,
     ) {
+        if filter.plain() || filter.text.is_empty() {
+            self.folders.refresh(ctx, pref);
+        }
         let view = &mut self.views[slot];
-        let q = if use_everything { q } else { "" };
+        let q = if use_everything {
+            filter.text.as_str()
+        } else {
+            ""
+        };
         if view.last != q {
             view.last = q.into();
-            view.changed = Some(Instant::now());
-            view.results = None;
+            view.reset_index();
         }
-        let apps = pref.categories.enabled("app");
+        let apps =
+            pref.categories.enabled("app") || filter.typed_scope && filter.only == Some("app");
         if crate::testing() {
             return;
         }
@@ -145,7 +261,7 @@ impl Search {
             _ => {}
         }
         if use_everything
-            && q.chars().count() >= 2
+            && !q.trim().is_empty()
             && !q.starts_with(['>', '='])
             && view.results.is_none()
             && view.pending.is_none()
@@ -160,13 +276,17 @@ impl Search {
             let ctx = ctx.clone();
             let id = ctx.viewport_id();
             let query = q.to_string();
+            let offset = view.offset();
             std::thread::spawn(move || {
-                let result = everything::query(&query).map(|paths| {
-                    paths
-                        .into_iter()
-                        .filter(|p| !p.to_string_lossy().starts_with(r"\\"))
-                        .map(load_entry)
-                        .collect()
+                let result = everything::query(&query, offset).map(|(paths, next)| {
+                    (
+                        paths
+                            .into_iter()
+                            .filter(|p| !p.to_string_lossy().starts_with(r"\\"))
+                            .map(load_entry)
+                            .collect(),
+                        next,
+                    )
                 });
                 let _ = tx.send((query, result));
                 ctx.request_repaint_of(id);
@@ -236,8 +356,62 @@ struct ResultView {
     changed: Option<Instant>,
     pending: Option<Receiver<(String, Lookup)>>,
     results: Option<Lookup>,
+    pages: Vec<u32>,
 }
 impl ResultView {
+    fn offset(&self) -> u32 {
+        self.pages.last().copied().unwrap_or_default()
+    }
+    fn next_offset(&self) -> Option<u32> {
+        let (_, next) = self.results.as_ref()?.as_ref().ok()?;
+        next.filter(|&value| {
+            value > self.offset() && value - self.offset() <= everything::MAX as u32
+        })
+    }
+    fn reset_index(&mut self) {
+        self.pages.clear();
+        self.pending = None;
+        self.results = None;
+        self.changed = Some(Instant::now());
+    }
+    fn turn_page(&mut self, forward: bool) -> bool {
+        if forward {
+            let Some(offset) = self.next_offset() else {
+                return false;
+            };
+            self.pages.push(offset);
+        } else if self.pages.pop().is_none() {
+            return false;
+        }
+        self.selected = None;
+        self.pending = None;
+        self.results = None;
+        self.changed = None;
+        true
+    }
+    fn pager(&mut self, ui: &mut Ui) -> bool {
+        let more = self.next_offset().is_some();
+        let back = self.offset() != 0;
+        if !more && !back {
+            return false;
+        }
+        let moved = ui
+            .horizontal_wrapped(|ui| {
+                ui.weak(format!("Everything · стр. {}", self.pages.len() + 1));
+                if ui.add_enabled(back, Button::new("Назад")).clicked() {
+                    return self.turn_page(false);
+                }
+                if ui.add_enabled(more, Button::new("Далее")).clicked() {
+                    return self.turn_page(true);
+                }
+                false
+            })
+            .inner;
+        if moved {
+            ui.ctx().request_repaint();
+        }
+        moved
+    }
     fn select(&mut self, rows: &[Row], i: usize) {
         self.selected = Some(rows[i].identity());
     }
@@ -512,6 +686,23 @@ fn rank(rows: &mut Vec<Row>, q: &str, pref: &crate::find::Preferences) {
     rows.retain(|r| !matches!(&r.target,Target::File(e) if !seen.insert(path_key(&e.path))));
 }
 impl Desk {
+    fn more_index_rows(&self, filter: &crate::find::Filter, indexed: &[Entry]) -> Vec<Row> {
+        let pref = &self.options.discover;
+        if !self.options.everything || !filter.search_files(pref) {
+            return vec![];
+        }
+        let mut rows = indexed
+            .iter()
+            .filter(|e| {
+                filter.fits(e)
+                    && (filter.typed_scope
+                        || pref.categories.enabled(file_category(&e.path, e.is_dir)))
+            })
+            .map(|e| Row::new(&e.name, FOLDER, "Everything", Target::File(e.clone())))
+            .collect::<Vec<_>>();
+        rank(&mut rows, &filter.text, pref);
+        rows
+    }
     fn rows(&self, filter: &crate::find::Filter, indexed: &[Entry]) -> Vec<Row> {
         self.rows_with_answer(filter, indexed, self.search.answer)
     }
@@ -530,8 +721,9 @@ impl Desk {
                 .into_iter()
                 .collect();
         }
-        let permitted = |e: &Entry| pref.categories.enabled(file_category(&e.path, e.is_dir));
-        let allowed_path = |p: &Path| pref.categories.enabled(file_category(p, false));
+        let permitted = |e: &Entry| {
+            filter.typed_scope || pref.categories.enabled(file_category(&e.path, e.is_dir))
+        };
         if let Some(kind) = filter.create {
             return if q.trim().is_empty() {
                 vec![]
@@ -550,7 +742,7 @@ impl Desk {
         }
         let all = filter.only.is_none() && !filter.file_rules();
         let allow = |kind| {
-            pref.categories.enabled(kind)
+            (filter.typed_scope || pref.categories.enabled(kind))
                 && (all
                     || (!filter.file_rules()
                         && (filter.only == Some(kind)
@@ -572,20 +764,19 @@ impl Desk {
             let mut seen = HashSet::new();
             for (list, title) in [(&pref.pinned, "Закреплено"), (&pref.recent, "Недавние")]
             {
-                for path in list
-                    .iter()
-                    .filter(|p| allowed_path(p) && seen.insert(crate::model::path_key(p)))
-                {
-                    rows.push(Row::path(path, title));
-                }
+                rows.extend(
+                    list.iter()
+                        .filter_map(|path| self.search.folders.row(pref, path, title))
+                        .filter(|row| seen.insert(row.identity())),
+                );
             }
         }
         if all && !q.is_empty() {
             for path in &pref.pinned {
-                if allowed_path(path)
-                    && matches(&path.file_name().unwrap_or_default().to_string_lossy(), q)
+                if matches(&path.file_name().unwrap_or_default().to_string_lossy(), q)
+                    && let Some(row) = self.search.folders.row(pref, path, "Закреплено")
                 {
-                    rows.push(Row::path(path, "Закреплено"));
+                    rows.push(row);
                 }
             }
             if let Some((num, s)) = calculator::evaluate(q, answer) {
@@ -617,7 +808,7 @@ impl Desk {
                 }
             }
         }
-        if pref.categories.enabled("settings")
+        if (filter.typed_scope || pref.categories.enabled("settings"))
             && (all || filter.only == Some("cmd"))
             && matches("Настройки", q)
         {
@@ -640,7 +831,10 @@ impl Desk {
                 }
             }
         }
-        if allow("widget") || (filter.only == Some("cmd") && pref.categories.enabled("widget")) {
+        if allow("widget")
+            || (filter.only == Some("cmd")
+                && (filter.typed_scope || pref.categories.enabled("widget")))
+        {
             for t in Tool::ALL {
                 if matches(&format!("{} {t:?}", t.name()), q) {
                     rows.push(Row::new(
@@ -732,7 +926,7 @@ impl Desk {
                 }
             }
         }
-        if filter.includes_files() && pref.categories.files(filter.only) {
+        if filter.search_files(pref) && (!filter.typed_scope || !q.is_empty()) {
             for tab in self.layout.panels.iter().flat_map(|p| &p.tabs) {
                 if let Some(Ok(entries)) = self.lib.rows(tab.id) {
                     for e in entries.iter() {
@@ -835,16 +1029,11 @@ impl Desk {
         let query_changed = view.query != Some(query_id);
         if query_changed {
             view.selected = None;
+            view.reset_index();
             view.query = Some(query_id);
         }
-        let use_index = self.options.everything
-            && filter.includes_files()
-            && pref.categories.files(filter.only)
-            && !filter.text.starts_with(['=', '＝'])
-            && crate::find::direct(&filter.text).is_none()
-            && calculator::evaluate(&filter.text, self.search.answer).is_none();
-        self.search
-            .update(ui.ctx(), &filter.text, use_index, slot, pref);
+        let use_index = filter.use_index(pref, self.options.everything, self.search.answer);
+        self.search.update(ui.ctx(), &filter, use_index, slot, pref);
         if let Some(kind) = filter.create
             && filter.text.is_empty()
         {
@@ -855,15 +1044,27 @@ impl Desk {
             });
             return;
         }
+        if use_index && self.search.views[slot].pager(ui) {
+            if popup {
+                self.search.views[slot].refocus = true;
+            } else {
+                self.start_search = true;
+            }
+            return;
+        }
         let view = &self.search.views[slot];
         if let Some(Err(msg)) = &view.results {
             ui.weak(*msg);
         }
         let indexed = match &view.results {
-            Some(Ok(entries)) => entries.as_slice(),
+            Some(Ok((entries, _))) => entries.as_slice(),
             _ => &[],
         };
-        let mut rows = self.rows(&filter, indexed);
+        let mut rows = if view.offset() > 0 {
+            self.more_index_rows(&filter, indexed)
+        } else {
+            self.rows(&filter, indexed)
+        };
         let n = rows.len();
         if n == 0 {
             ui.weak(if filter.explicit_web.is_some() {
@@ -874,7 +1075,7 @@ impl Desk {
                 } else {
                     "Проверьте адрес поисковой системы в настройках."
                 }
-            } else if use_index && filter.text.chars().count() >= 2 && view.results.is_none() {
+            } else if use_index && view.results.is_none() {
                 "Ищу в Everything…"
             } else if filter.only == Some("clip") && filter.text.is_empty() {
                 "Введите фрагмент текста из буфера обмена."
@@ -1198,7 +1399,7 @@ impl Desk {
                 show = true;
             }
             Target::File(e) => match shell::open(&e.path) {
-                Ok(_) => self.options.discover.record(q.trim(), Some(&e.path)),
+                Ok(_) => self.options.discover.record_opened(q.trim(), e),
                 Err(e) => {
                     self.files.notice.set(e);
                     return;
@@ -1312,6 +1513,85 @@ mod tests {
     use super::*;
     use crate::find::{Filter, Preferences, results::Categories};
     #[test]
+    fn legacy_folder_only_checks_selected_local_paths_and_waits_for_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Atlas.png");
+        std::fs::create_dir(&path).unwrap();
+        let file = dir.path().join("Atlas");
+        std::fs::write(&file, b"fixture").unwrap();
+        assert!(legacy_folder(&path));
+        assert!(!legacy_folder(&file));
+        assert!(!legacy_folder(Path::new(r"\\example.invalid\test\Atlas")));
+        assert!(!legacy_folder(Path::new(r"\\?\D:\Atlas")));
+        let mut pref = Preferences {
+            remember: true,
+            categories: Categories::parse("folder:off"),
+            ..Default::default()
+        };
+        let (_tx, rx) = mpsc::channel();
+        let mut folders = SavedFolders {
+            pending: Some(rx),
+            ..Default::default()
+        };
+        assert!(folders.row(&pref, &path, "Закреплено").is_none());
+        folders.pending = None;
+        folders.known.insert(path.clone());
+        assert!(folders.row(&pref, &path, "Закреплено").is_none());
+        pref.categories = Categories::parse("image:off");
+        let row = folders.row(&pref, &path, "Закреплено").unwrap();
+        assert_eq!(row.kind(), "Папка");
+        let Target::File(entry) = row.target else {
+            unreachable!()
+        };
+        pref.record_opened("Atlas", &entry);
+        pref.record_opened("Atlas", &entry);
+        assert_eq!(pref.recent.len(), 1);
+        assert!(folder_hint(&pref.recent[0]));
+        assert_eq!(pref.usage[0].1, 2);
+        let loaded: Preferences =
+            serde_json::from_slice(&serde_json::to_vec(&pref).unwrap()).unwrap();
+        let row = SavedFolders::default()
+            .row(&loaded, &loaded.recent[0], "Недавние")
+            .unwrap();
+        assert_eq!(row.kind(), "Папка");
+        assert!(matches!(row.target, Target::File(e) if e.path == path && e.is_dir));
+    }
+    #[test]
+    fn pinned_folder_category_applies_to_recent_plain_and_ranked_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desk = Desk::new(
+            &Context::default(),
+            crate::model::Layout::default(),
+            dir.path().join("layout.json"),
+        );
+        desk.options.discover = Preferences {
+            remember: true,
+            pinned: vec![r"D:\Atlas.png\".into(), r"D:\Atlas.txt".into()],
+            recent: vec![r"D:\AtlasOther\".into()],
+            categories: Categories::parse("folder:off"),
+            ..Default::default()
+        };
+        let files = |d: &Desk, q: &str, indexed: &[Entry]| {
+            d.rows(&Filter::from(q), indexed)
+                .into_iter()
+                .filter(|r| matches!(r.target, Target::File(_)))
+                .map(|r| (r.kind(), r.name))
+                .collect::<Vec<_>>()
+        };
+        for q in ["", "Atlas"] {
+            assert_eq!(files(&desk, q, &[]), [("TXT".into(), "Atlas.txt".into())]);
+        }
+        desk.options.discover.categories = Categories::parse("doc:off,file:off,image:off");
+        assert_eq!(files(&desk, "", &[]).len(), 2);
+        let mut same = sample_file("D:/Atlas.png", 0, 0);
+        same.is_dir = true;
+        desk.options.everything = true;
+        assert_eq!(
+            files(&desk, "Atlas", &[same]),
+            [("Папка".into(), "Atlas.png".into())]
+        );
+    }
+    #[test]
     fn search_popup_fresh_open_forgets_personal_tab_and_navigation_stays_local() {
         let ctx = Context::default();
         crate::style::fonts(&ctx);
@@ -1382,7 +1662,7 @@ mod tests {
             desk.rows(&f, &[])[0].target,
             Target::Journal(Kind::Notes, _)
         ));
-        assert!(desk.rows(&Filter::from("todo:Обновления"), &[]).is_empty());
+        assert_eq!(desk.rows(&Filter::from("todo:Обновления"), &[]).len(), 1);
         assert_eq!(desk.rows(&explicit, &[]).len(), 1);
         let mut file = sample_file("D:/Пример.png", 8, 99);
         desk.options.everything = true;
@@ -1394,7 +1674,8 @@ mod tests {
             0
         );
         assert!(
-            desk.rows(&Filter::from("фото:Пример"), std::slice::from_ref(&file))
+            !desk
+                .rows(&Filter::from("фото:Пример"), std::slice::from_ref(&file))
                 .is_empty()
         );
         file.is_dir = true;
@@ -1406,7 +1687,7 @@ mod tests {
         let mut files = Filter::from("Пример");
         files.apply_tab(&desk.options.discover, Some("file"));
         assert!(files.fits(&file));
-        assert!(!Filter::from("файл:Пример").fits(&file));
+        assert!(Filter::from("файл:Пример").fits(&file));
         let pref = &mut desk.options.discover;
         pref.personal = false;
         assert_eq!(pref.visible_tab("note"), "all");
@@ -1415,6 +1696,102 @@ mod tests {
         pref.categories = Categories::default();
         pref.validate();
         assert_eq!(pref.default_tab, "all");
+    }
+    #[test]
+    fn typed_category_can_find_hidden_items_only_in_enabled_sources() {
+        let mut desk = Desk::new(
+            &Context::default(),
+            crate::model::Layout::default(),
+            "layout.json".into(),
+        );
+        desk.options.discover.categories =
+            Categories::parse("todo:off,image:off,folder:off,app:off");
+        desk.tools.quick_add(Kind::Tasks, "Запрос").unwrap();
+        desk.options.discover.personal = false;
+        assert!(desk.rows(&Filter::from("todo:Запрос"), &[]).is_empty());
+        desk.options.discover.personal = true;
+        assert!(
+            !desk
+                .rows(&Filter::from("Запрос"), &[])
+                .iter()
+                .any(|r| matches!(&r.target, Target::Journal(Kind::Tasks, _)))
+        );
+        assert!(
+            desk.rows(&Filter::from("todo:Запрос"), &[])
+                .iter()
+                .any(|r| matches!(&r.target, Target::Journal(Kind::Tasks, _)))
+        );
+        let picture = sample_file("D:/Пример.png", 5, 0);
+        desk.options.everything = false;
+        assert!(
+            desk.rows(&Filter::from("img:П"), std::slice::from_ref(&picture))
+                .is_empty()
+        );
+        desk.options.everything = true;
+        let mut folder = sample_file("D:/Пример", 0, 0);
+        folder.is_dir = true;
+        let app = sample_file("D:/Пример.exe", 8, 0);
+        let entries = [picture, folder, app];
+        for (raw, count) in [
+            ("Пример", 0),
+            ("img:П", 1),
+            ("folder:П", 1),
+            ("file:П", 3),
+            ("app:П", 1),
+        ] {
+            assert_eq!(
+                desk.rows(&Filter::from(raw), &entries)
+                    .iter()
+                    .filter(|r| matches!(&r.target, Target::File(_)))
+                    .count(),
+                count,
+                "{raw}"
+            );
+        }
+    }
+    #[test]
+    fn file_prefix_covers_directories_without_broadening_type_filter() {
+        let mut folder = sample_file("D:/Specs", 0, 0);
+        folder.is_dir = true;
+        for raw in ["file:Specs", "files:Specs", "файлы:Specs", "文件:Specs"] {
+            assert!(Filter::from(raw).fits(&folder), "{raw}");
+        }
+        assert!(!Filter::from("type:file Specs").fits(&folder));
+    }
+    #[test]
+    fn index_pages_are_local_to_each_window_and_ignore_old_answers() {
+        let mut search = Search::default();
+        for slot in [0, 1, pinned::SLOT] {
+            let view = &mut search.views[slot];
+            view.last = "А".into();
+            let (tx, rx) = mpsc::channel();
+            view.pending = Some(rx);
+            // Filtering can leave a whole page empty. Its cursor still comes
+            // from the unfiltered IPC response and must not be inferred.
+            view.results = Some(Ok((vec![], Some(64))));
+            view.selected = Some(Id::unique("old"));
+            assert!(view.turn_page(true));
+            assert_eq!(view.offset(), 64);
+            assert!(view.results.is_none() && view.selected.is_none());
+            assert!(tx.send(("А".into(), Ok((vec![], None)))).is_err());
+            view.results = Some(Ok((vec![], Some(92))));
+            assert!(view.turn_page(true));
+            assert_eq!(view.offset(), 92);
+            view.results = Some(Ok((vec![], Some(92))));
+            assert!(!view.turn_page(true));
+            assert!(view.turn_page(false));
+            assert_eq!(view.offset(), 64);
+        }
+        let pref = Preferences::default();
+        search.update(&Context::default(), &Filter::from("Б"), true, 0, &pref);
+        assert_eq!(search.views[0].offset(), 0);
+        assert_eq!(search.views[1].offset(), 64);
+        assert_eq!(search.views[pinned::SLOT].offset(), 64);
+        let view = &mut search.views[1];
+        view.results = Some(Err("Нет связи"));
+        assert!(!view.turn_page(true) && view.turn_page(false));
+        assert_eq!(view.offset(), 0);
+        assert!(!view.turn_page(false));
     }
     fn sample_file(path: &str, size: u64, modified: u64) -> Entry {
         let path = PathBuf::from(path);

@@ -1,5 +1,7 @@
 //! File panels, adapted from DeskBox 1.6.5 (Tianyu Zhu, GPL-3.0-only).
 //! DeskBox files are only read. Glide has a separate, deliberately small schema.
+mod schema;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -426,24 +428,41 @@ fn validate(layout: &Layout) -> Result<(), String> {
 }
 
 pub fn decode(bytes: &[u8]) -> Result<Layout, String> {
+    schema::check(bytes)?;
+    decode_compatible(bytes)
+}
+
+fn decode_compatible(bytes: &[u8]) -> Result<Layout, String> {
     let layout: Layout = serde_json::from_slice(json_bytes(bytes)).map_err(|e| e.to_string())?;
     validate(&layout)?;
     register_ids(&layout);
     Ok(layout)
 }
 
-pub fn load(path: &Path) -> Result<Layout, String> {
-    let read = |p: &Path| {
-        fs::read(p)
-            .map_err(|e| format!("{} — {e}", p.display()))
-            .and_then(|bytes| decode(&bytes))
-    };
-    let layout = read(path).or_else(|original| {
-        read(&path.with_added_extension("bak")).map_err(|backup| {
+/// A future layout is authoritative. Only a genuinely damaged layout may
+/// fall back to its previous generation, including for daily snapshots.
+pub(crate) fn decode_with_backup(
+    raw: &[u8],
+    backup: impl FnOnce() -> Result<Vec<u8>, String>,
+) -> Result<Layout, String> {
+    schema::check(raw)?;
+    decode_compatible(raw).or_else(|original| {
+        backup().and_then(|bytes| decode(&bytes)).map_err(|backup| {
             format!("Не удалось прочитать раскладку — {original}. Резервная копия — {backup}")
         })
-    })?;
-    Ok(layout)
+    })
+}
+
+pub fn load(path: &Path) -> Result<Layout, String> {
+    let backup = || {
+        let p = path.with_added_extension("bak");
+        fs::read(&p).map_err(|e| format!("{} — {e}", p.display()))
+    };
+    match fs::read(path) {
+        Ok(raw) => decode_with_backup(&raw, backup),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => decode(&backup()?),
+        Err(e) => Err(format!("{} — {e}", path.display())),
+    }
 }
 fn register_ids(layout: &Layout) {
     for panel in &layout.panels {
@@ -501,29 +520,43 @@ pub fn save(path: &Path, layout: &Layout) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(save_error)?;
     }
-    match fs::read(path) {
-        Ok(old) => {
-            if old == data {
-                return Ok(());
+    // Recheck the files on every write, including exit. A newer instance may
+    // have saved after this one opened. Never quarantine a valid future format.
+    let read = |file: &Path| -> Result<Option<Vec<u8>>, String> {
+        match fs::read(file) {
+            Ok(bytes) => {
+                schema::check(&bytes)
+                    .map_err(|e| format!("Не удалось сохранить «{}». {e}", file.display()))?;
+                Ok(Some(bytes))
             }
-            // Never rotate a corrupt primary into the last known good backup.
-            if decode(&old).is_ok() {
-                let backup = path.with_added_extension("bak");
-                if let Ok(previous) = fs::read(&backup)
-                    && decode(&previous).is_err()
-                {
-                    quarantine(path, &previous)?;
-                }
-                atomic_write(&backup, &old).map_err(save_error)?;
-            } else {
-                quarantine(path, &old)?;
-            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(save_error(e)),
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(save_error(e)),
+    };
+    let old = read(path)?;
+    if old.as_deref() == Some(data.as_slice()) {
+        return Ok(());
+    }
+    let backup = path.with_added_extension("bak");
+    let previous = read(&backup)?;
+    if let Some(old) = old {
+        // Never rotate a corrupt primary into the last known good backup.
+        if decode_compatible(&old).is_ok() {
+            if let Some(previous) = previous
+                && decode_compatible(&previous).is_err()
+            {
+                quarantine(path, &previous)?;
+            }
+            atomic_write(&backup, &old).map_err(save_error)?;
+        } else {
+            quarantine(path, &old)?;
+        }
     }
     atomic_write(path, &data).map_err(save_error)
 }
+
+#[cfg(test)]
+mod schema_tests;
 
 #[cfg(test)]
 mod tests {

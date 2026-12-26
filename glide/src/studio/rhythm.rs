@@ -652,7 +652,7 @@ impl Studio {
             .position(|d| d.instance == id && enabled(&d.manifest))
         {
             if action == "open" {
-                self.active = i;
+                self.select_widget(i);
                 return true;
             }
             let d = &mut self.library[i];

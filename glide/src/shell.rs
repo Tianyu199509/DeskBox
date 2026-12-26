@@ -127,12 +127,18 @@ pub fn reveal(path: &Path) -> Result<(), String> {
 // Build the complete .lnk in memory. IPersistFile::Save could replace a file
 // created by another program between a filename check and the actual write.
 fn shortcut_bytes(source: &Path) -> Result<Vec<u8>, String> {
+    build_link(source, false)
+}
+fn build_link(source: &Path, notification: bool) -> Result<Vec<u8>, String> {
     let target = wide(source)?;
     with_com(|| unsafe {
         let shortcut: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         shortcut.SetPath(&target)?;
         if let Some(parent) = source.parent() {
             shortcut.SetWorkingDirectory(&HSTRING::from(parent))?;
+        }
+        if notification {
+            notification_identity::configure(&shortcut)?;
         }
         let persist: IPersistStream = shortcut.cast()?;
         let stream = SHCreateMemStream(None).ok_or(E_OUTOFMEMORY)?;
@@ -151,6 +157,26 @@ fn shortcut_bytes(source: &Path) -> Result<Vec<u8>, String> {
         }
         Ok(data)
     })
+}
+
+mod notification_identity;
+#[cfg(test)]
+use notification_identity::{notification_matches, notification_shortcut};
+
+pub(crate) fn prepare_notifications() -> Result<(), String> {
+    if crate::testing() {
+        return Err("Изолированный режим".into());
+    }
+    let path = crate::maintenance::entry_path()?;
+    // SAFETY: use only the Programs folder of the current user.
+    let folder = with_com(|| unsafe {
+        use windows::Win32::UI::Shell::FOLDERID_Programs;
+        let raw = SHGetKnownFolderPath(&FOLDERID_Programs, KF_FLAG_DEFAULT, None)?;
+        let location = OsString::from_wide(raw.as_wide());
+        CoTaskMemFree(Some(raw.0.cast()));
+        Ok(PathBuf::from(location))
+    })?;
+    notification_identity::create(&path, &folder.join("Glide Rust — напоминания.lnk"))
 }
 
 /// Adding a file never moves it. Preserve existing shortcuts, including URL
@@ -505,4 +531,41 @@ mod tests {
             assert!(image.pixels().iter().any(|pixel| pixel.a() > 128));
         }
     }
+}
+
+#[test]
+fn notification_shortcut_has_own_identity_without_altering_regular_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("Пример проверки.exe");
+    std::fs::write(&exe, b"fixture").unwrap();
+    let plain = shortcut_bytes(&exe).unwrap();
+    let data = notification_shortcut(&exe).unwrap();
+    assert!(data.starts_with(&[0x4c, 0, 0, 0, 1, 0x14, 2, 0]));
+    let name = crate::links::APP_ID
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect::<Vec<_>>();
+    assert!(!plain.windows(name.len()).any(|w| w == name));
+    assert!(data.windows(name.len()).any(|w| w == name));
+    assert!(notification_matches(&data, &exe).unwrap());
+    assert!(!notification_matches(&data, &dir.path().join("Другой.exe")).unwrap());
+    assert!(!notification_matches(&plain, &exe).unwrap_or(false));
+    assert!(!notification_matches(b"not-a-shortcut", &exe).unwrap_or(false));
+}
+
+#[test]
+fn start_identity_is_idempotent_and_never_takes_another_shortcut() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("Test Glide.exe");
+    std::fs::write(&exe, b"fixture").unwrap();
+    let link = dir.path().join("Test Glide.lnk");
+    notification_identity::create(&exe, &link).unwrap();
+    let a = std::fs::read(&link).unwrap();
+    notification_identity::create(&exe, &link).unwrap();
+    assert_eq!(std::fs::read(&link).unwrap(), a);
+    let other = dir.path().join("Other.lnk");
+    std::fs::write(&other, b"other").unwrap();
+    assert!(notification_identity::create(&exe, &other).is_err());
+    assert_eq!(std::fs::read(&other).unwrap(), b"other");
+    assert!(prepare_notifications().is_err());
 }

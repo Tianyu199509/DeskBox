@@ -75,6 +75,7 @@ impl Checks {
             ("apps", Page::Settings),
             ("about", Page::Settings),
             ("copies", Page::Settings),
+            ("webdav-history", Page::Settings),
             ("panels-review", Page::Settings),
             ("restore-review", Page::Settings),
             ("light", Page::Settings),
@@ -151,16 +152,18 @@ impl Checks {
             }
             d.glance.fixture(name);
             d.weather.fixture_view(name);
+            d.backup.fixture_history(name == "webdav-history");
             d.go(page);
             if name == "settings" {
                 d.open_preferences = true;
             }
             ctx.data_mut(|d| {
+                d.insert_temp(Id::unique("check-dav-history"), name == "webdav-history");
                 d.insert_temp(Id::unique("check-all-day"), name == "reminder-settings")
             });
             d.settings_page = match name {
                 "keys" | "reminder-settings" => 2,
-                "copies" | "restore-review" => 3,
+                "copies" | "webdav-history" | "restore-review" => 3,
                 "panels-review" => 1,
                 "capsules" => {
                     d.options.unified = true;

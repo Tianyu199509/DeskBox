@@ -206,7 +206,7 @@ pub fn show_popovers(ctx: &Context, desk: Arc<Mutex<Desk>>) {
                     ui.spinner();
                     return;
                 }
-                if files.dialog(ui) {
+                if files.dialog(ui, tab) {
                     return;
                 }
                 if files.preview.as_ref().is_some_and(|(v, _)| *v == id) {
@@ -231,6 +231,7 @@ pub fn show_popovers(ctx: &Context, desk: Arc<Mutex<Desk>>) {
             }
             if files.prompt.as_ref().is_some_and(|(v, _)| *v == id) {
                 files.prompt = None;
+                files.import_target = None;
                 files.drop_target = None;
             }
             if files.preview.as_ref().is_some_and(|(v, _)| *v == id) {

@@ -2,6 +2,7 @@ use super::{
     FileView,
     operations::{self, Format, Receipt},
     preview::Preview,
+    reconnect::ImportTarget,
 };
 use crate::{library::Library, shell, style::*};
 use eframe::egui::*;
@@ -148,6 +149,30 @@ fn transfer(source: &Path, folder: &Path, copy: bool) -> Result<Receipt, String>
     ))
 }
 impl Action {
+    fn run_guarded(self, guard: Option<ImportTarget>) -> Report {
+        let _pins = if let Some(target) = guard {
+            if let Self::Transfer(_, folder, _) = &self
+                && target.folder() != folder
+            {
+                return Report {
+                    error: "Папка назначения изменилась. Выберите её ещё раз.".into(),
+                    ..Default::default()
+                };
+            }
+            match target.hold() {
+                Ok(pins) => pins,
+                Err(error) => {
+                    return Report {
+                        error,
+                        ..Default::default()
+                    };
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        self.run()
+    }
     fn run(self) -> Report {
         let mut report = Report::default();
         match self {
@@ -191,12 +216,25 @@ impl FileView {
     }
 
     pub(super) fn prompt(&mut self, ui: &Ui, p: Prompt) {
+        let guard = match &p {
+            Prompt::Transfer(_, folder) => Some(ImportTarget::new(None, folder)),
+            _ => None,
+        };
+        self.prompt_target(ui, p, guard);
+    }
+
+    pub(super) fn prompt_target(&mut self, ui: &Ui, p: Prompt, target: Option<ImportTarget>) {
         self.drop_target = None;
+        self.import_target = target;
         self.prompt = Some((ui.ctx().viewport_id(), p));
         ui.ctx().request_repaint();
     }
 
-    pub(super) fn new_menu(&mut self, ui: &mut Ui, folder: &Path) {
+    pub(super) fn prompt_import(&mut self, ui: &Ui, tab: &crate::model::Tab, p: Prompt) {
+        self.prompt_target(ui, p, Some(ImportTarget::new(Some(tab.id), &tab.folder)));
+    }
+    pub(super) fn new_menu(&mut self, ui: &mut Ui, tab: &crate::model::Tab) {
+        let folder = tab.folder.as_path();
         ui.menu_button("Создать", |ui| {
             for (kind, label) in [
                 (Create::Folder, "Папку"),
@@ -222,7 +260,7 @@ impl FileView {
                 .set_title("Добавить в панель")
                 .pick_files()
             {
-                self.prompt(ui, Prompt::Transfer(files, folder.into()));
+                self.prompt_import(ui, tab, Prompt::Transfer(files, folder.into()));
             }
         }
         if ui
@@ -230,8 +268,9 @@ impl FileView {
             .on_hover_text("Виртуальные файлы, скопированные в почте или браузере")
             .clicked()
         {
-            self.prompt(
+            self.prompt_import(
                 ui,
+                tab,
                 Prompt::Attachments(super::attachments::Dialog::new(ui.ctx(), folder.to_owned())),
             );
             ui.close();
@@ -355,12 +394,26 @@ impl FileView {
     }
 
     /// In-panel confirmation, also usable inside small frameless viewports.
-    pub(super) fn dialog(&mut self, ui: &mut Ui) -> bool {
+    pub(super) fn dialog(&mut self, ui: &mut Ui, root: &crate::model::Tab) -> bool {
         let id = ui.ctx().viewport_id();
         if self.prompt.as_ref().is_none_or(|(v, _)| *v != id) {
             return false;
         }
         let (_, mut prompt) = self.prompt.take().unwrap();
+        let mut guard = self.import_target.take();
+        if let Some(saved) = &mut guard {
+            let current = self
+                .trails
+                .get(&root.id)
+                .and_then(|t| t.stack.last())
+                .unwrap_or(root);
+            if !saved.waiting(current) {
+                self.drop_target = None;
+                self.notice
+                    .set("Вкладка или папка изменилась. Выберите файлы ещё раз.");
+                return false;
+            }
+        }
         let mut close = ui.input(|i| i.key_pressed(Key::Escape));
         let mut action = None;
         let mut undo = None;
@@ -464,6 +517,14 @@ impl FileView {
             }
             close|=ui.button("Отмена").clicked();
         });
+        if (membership.is_some() || action.is_some())
+            && guard.as_ref().is_some_and(|target| !target.current())
+        {
+            self.drop_target = None;
+            self.notice
+                .set("Папка изменилась. Выберите назначение ещё раз.");
+            return false;
+        }
         if let Some((paths, detach)) = membership {
             if let Some(target) = self.drop_target.take() {
                 self.membership = Some((target, paths, detach));
@@ -474,13 +535,14 @@ impl FileView {
             self.job = Some(rx);
             let ctx = ui.ctx().clone();
             std::thread::spawn(move || {
-                let _ = tx.send(action.run());
+                let _ = tx.send(action.run_guarded(guard));
                 ctx.request_repaint_of(id);
                 ctx.request_repaint_of(ViewportId::ROOT);
             });
         } else if let Some(index) = undo {
             self.prompt(ui, Prompt::Undo(index));
         } else if !close {
+            self.import_target = guard;
             self.prompt = Some((id, prompt));
         } else {
             self.drop_target = None;
@@ -659,4 +721,87 @@ mod tests {
         assert_eq!(copied.output, folder.join("заметка (2).md"));
         assert_eq!(fs::read_to_string(copied.output).unwrap(), "original");
     }
+}
+
+#[test]
+fn import_confirmation_cannot_follow_a_tab_switch_or_rebound_folder() {
+    use crate::model::Tab;
+    let ctx = Context::default();
+    let tmp = tempfile::tempdir().unwrap();
+    let tab = Tab::new(tmp.path().join("A"));
+    let other = Tab::new(tab.folder.clone());
+    let mut renamed = tab.clone();
+    renamed.folder = tmp.path().join("B");
+    let source = tmp.path().join("note.txt");
+    std::fs::write(&source, b"untouched").unwrap();
+    for (current, allowed) in [(&tab, true), (&other, false), (&renamed, false)] {
+        let mut view = FileView::default();
+        ctx.run_ui(Default::default(), |ui| {
+            view.prompt_import(
+                ui,
+                &tab,
+                Prompt::Transfer(vec![source.clone()], tab.folder.clone()),
+            );
+            assert_eq!(view.dialog(ui, current), allowed);
+            assert_eq!(view.prompt.is_some(), allowed);
+            assert!(view.job.is_none());
+        })
+        .drop_without_applying_deltas();
+        assert!(!tab.folder.exists() && !renamed.folder.exists());
+        assert_eq!(std::fs::read(&source).unwrap(), b"untouched");
+    }
+}
+
+#[test]
+fn import_confirmation_cannot_follow_a_physical_folder_swap_with_the_same_tab_and_path() {
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("Папка");
+    let source = root.path().join("Отчёт.txt");
+    fs::create_dir(&dest).unwrap();
+    fs::write(&source, b"untouched").unwrap();
+    let tab = crate::model::Tab::new(dest.clone());
+    let mut view = FileView::default();
+    let ctx = Context::default();
+    ctx.run_ui(Default::default(), |ui| {
+        view.prompt_import(
+            ui,
+            &tab,
+            Prompt::Transfer(vec![source.clone()], dest.clone()),
+        );
+        fs::rename(&dest, root.path().join("Сдвинулась")).unwrap();
+        fs::create_dir(&dest).unwrap();
+        assert!(!view.dialog(ui, &tab));
+        assert!(view.prompt.is_none() && view.import_target.is_none() && view.job.is_none());
+    })
+    .drop_without_applying_deltas();
+    assert!(fs::read_dir(dest).unwrap().next().is_none());
+    assert_eq!(fs::read(source).unwrap(), b"untouched");
+}
+
+#[test]
+fn import_worker_rechecks_the_physical_target_before_creating_a_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("Папка");
+    let source = root.path().join("Исходник.txt");
+    fs::create_dir(&dest).unwrap();
+    fs::write(&source, b"untouched").unwrap();
+    let tab = crate::model::Tab::new(dest.clone());
+    let mut view = FileView::default();
+    let ctx = Context::default();
+    ctx.run_ui(Default::default(), |ui| {
+        view.prompt_import(
+            ui,
+            &tab,
+            Prompt::Transfer(vec![source.clone()], dest.clone()),
+        );
+        assert!(view.dialog(ui, &tab));
+    })
+    .drop_without_applying_deltas();
+    fs::rename(&dest, root.path().join("Сдвинулась")).unwrap();
+    fs::create_dir(&dest).unwrap();
+    let action = Action::Transfer(vec![source.clone()], dest.clone(), true);
+    let result = action.run_guarded(view.import_target);
+    assert!(result.receipts.is_empty() && !result.error.is_empty());
+    assert!(fs::read_dir(dest).unwrap().next().is_none());
+    assert_eq!(fs::read(source).unwrap(), b"untouched");
 }

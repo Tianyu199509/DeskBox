@@ -12,13 +12,14 @@ use std::{
 };
 
 pub type Listing = Result<Arc<Vec<Entry>>, String>;
-type Scan = (u64, Listing);
+type Scan = (u64, u64, Listing);
 type Icon = (PathBuf, bool, Option<egui::ColorImage>);
 
 pub struct Library {
-    scan: Sender<Tab>,
+    scan: Sender<(u64, Tab)>,
+    sequence: u64,
     rows: Receiver<Scan>,
-    pending: HashSet<u64>,
+    pending: HashMap<u64, u64>,
     images: Receiver<Icon>,
     request: Sender<(PathBuf, bool)>,
     previews: bool,
@@ -29,14 +30,17 @@ pub struct Library {
 }
 impl Library {
     pub fn new(ctx: &Context) -> Self {
-        let (scan, reader) = mpsc::channel::<Tab>();
+        let (scan, reader) = mpsc::channel::<(u64, Tab)>();
         let (results, rows) = mpsc::channel();
         let (request, paths) = mpsc::channel::<(PathBuf, bool)>();
         let (textures, images) = mpsc::channel();
         let c = ctx.clone();
         std::thread::spawn(move || {
-            for tab in reader {
-                if results.send((tab.id, tab.entries().map(Arc::new))).is_err() {
+            for (seq, tab) in reader {
+                if results
+                    .send((tab.id, seq, tab.entries().map(Arc::new)))
+                    .is_err()
+                {
                     break;
                 }
                 c.request_repaint_of(ViewportId::ROOT);
@@ -59,7 +63,8 @@ impl Library {
             request,
             previews: false,
             images,
-            pending: HashSet::new(),
+            pending: HashMap::new(),
+            sequence: 0,
             icons: HashMap::new(),
             listings: HashMap::new(),
             nested: HashMap::new(),
@@ -68,7 +73,10 @@ impl Library {
     }
     pub fn sync(&mut self, layout: &Layout, ctx: &Context) -> bool {
         let mut changed = false;
-        for (id, result) in self.rows.try_iter() {
+        for (id, seq, result) in self.rows.try_iter() {
+            if self.pending.get(&id) != Some(&seq) {
+                continue;
+            }
             self.pending.remove(&id);
             let differs = match (self.listings.get(&id), &result) {
                 (Some(Ok(old)), Ok(new)) => {
@@ -112,6 +120,7 @@ impl Library {
                 self.queue(&tab);
             }
             self.listings.retain(|id, _| live.contains(id));
+            self.pending.retain(|id, _| live.contains(id));
             if self.icons.len() > 1500 {
                 self.icons.clear();
             }
@@ -119,8 +128,8 @@ impl Library {
         changed
     }
     fn queue(&mut self, tab: &Tab) {
-        if self.pending.insert(tab.id) {
-            let _ = self.scan.send(tab.clone());
+        if !self.pending.contains_key(&tab.id) {
+            self.update(tab);
         }
     }
     /// Track the open subfolder separately, leaving the mapped root and
@@ -132,6 +141,7 @@ impl Library {
         };
         if self.nested.get(&root).is_none_or(|old| {
             old.id != tab.id
+                || old.folder != tab.folder
                 || old.sort != tab.sort
                 || old.descending != tab.descending
                 || old.order != tab.order
@@ -141,11 +151,22 @@ impl Library {
         }
     }
     pub fn update(&mut self, tab: &Tab) {
-        if self.pending.contains(&tab.id) {
-            let _ = self.scan.send(tab.clone());
-        } else {
-            self.queue(tab);
+        // A path alone is insufficient when a directory is rebound twice
+        // before the original scan finishes. Only the latest request may win.
+        self.sequence = self.sequence.wrapping_add(1);
+        if self.scan.send((self.sequence, tab.clone())).is_ok() {
+            self.pending.insert(tab.id, self.sequence);
         }
+    }
+    pub fn rebind(&mut self, tab: &Tab) {
+        if let Some(old) = self.nested.remove(&tab.id) {
+            self.listings.remove(&old.id);
+            self.pending.remove(&old.id);
+        }
+        self.listings.remove(&tab.id);
+        self.pending.remove(&tab.id);
+        self.icons.clear();
+        self.update(tab);
     }
     pub fn rows(&self, id: u64) -> Option<Listing> {
         self.listings.get(&id).cloned()
@@ -166,5 +187,52 @@ impl Library {
     pub fn refresh(&mut self) {
         self.refresh = Instant::now();
         self.icons.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rebind_discards_late_scan_even_when_path_returns_to_original() {
+        let ctx = Context::default();
+        let mut library = Library::new(&ctx);
+        library.refresh = Instant::now() + Duration::from_secs(60);
+        let tmp = tempfile::tempdir().unwrap();
+        let mut tab = Tab::new(tmp.path().join("A"));
+        let child = Tab::new(tab.folder.join("child"));
+        let (sender, rx) = mpsc::channel();
+        let (tx, requests) = mpsc::channel();
+        library.scan = tx;
+        library.rows = rx;
+        library.nested(tab.id, Some(&child));
+        let (nested, _) = requests.recv().unwrap();
+        library.listings.insert(tab.id, Err("старый корень".into()));
+        library
+            .listings
+            .insert(child.id, Err("старые данные".into()));
+        library.update(&tab);
+        let (stale, _) = requests.recv().unwrap();
+        tab.folder = tmp.path().join("B");
+        library.rebind(&tab);
+        assert!(library.rows(tab.id).is_none());
+        assert!(library.rows(child.id).is_none());
+        assert!(!library.nested.contains_key(&tab.id));
+        let (second, request) = requests.recv().unwrap();
+        assert_eq!(request.folder, tab.folder);
+        tab.folder = tmp.path().join("A");
+        library.rebind(&tab);
+        let (current, _) = requests.recv().unwrap();
+        for (id, seq) in [(child.id, nested), (tab.id, stale), (tab.id, second)] {
+            sender.send((id, seq, Err("устарело".to_owned()))).unwrap();
+        }
+        let layout = Layout::default();
+        assert!(!library.sync(&layout, &ctx));
+        assert!(library.rows(tab.id).is_none() && library.rows(child.id).is_none());
+        sender
+            .send((tab.id, current, Ok(Arc::new(vec![]))))
+            .unwrap();
+        assert!(library.sync(&layout, &ctx));
+        assert!(library.rows(tab.id).unwrap().unwrap().is_empty());
     }
 }

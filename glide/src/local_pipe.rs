@@ -1,6 +1,6 @@
 //! Single-user Win32 message channel between instances of this executable.
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, LocalFree},
+    Foundation::{CloseHandle, HANDLE, LocalFree},
     Security::{
         Authorization::ConvertSidToStringSidW, GetTokenInformation, TOKEN_QUERY, TOKEN_USER,
         TokenUser,
@@ -9,11 +9,20 @@ use windows_sys::Win32::{
 };
 
 pub(crate) fn sid() -> Option<String> {
+    // SAFETY: this pseudo-handle is valid for the current process.
+    process_sid(unsafe { GetCurrentProcess() })
+}
+
+fn same_account(local: Option<&str>, peer: Option<&str>) -> bool {
+    local.is_some_and(|id| !id.is_empty() && peer == Some(id))
+}
+
+fn process_sid(process: HANDLE) -> Option<String> {
     // SAFETY: TOKEN_USER storage is pointer-aligned, the token is closed
     // after reading, and ConvertSidToStringSidW returns a LocalAlloc string.
     unsafe {
         let mut token = std::ptr::null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
             return None;
         }
         let mut size = 0;
@@ -154,7 +163,8 @@ impl Pipe {
         let mut pid = 0;
         let mut path = vec![0; 32768];
         let mut n = path.len() as u32;
-        // SAFETY: kernel supplies the peer PID; the handle only permits a path query.
+        // SAFETY: kernel supplies the peer PID. Query the image name and
+        // account on the same limited process handle, then close it once.
         unsafe {
             let h = self.0.as_raw_handle();
             let ok = if server {
@@ -170,8 +180,9 @@ impl Pipe {
                 return Err(io::Error::last_os_error());
             }
             let ok = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut n);
+            let account = process_sid(process);
             CloseHandle(process);
-            if ok == 0 {
+            if ok == 0 || !same_account(sid().as_deref(), account.as_deref()) {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
         }
@@ -221,6 +232,18 @@ impl Pipe {
         }
         Ok(())
     }
+    pub fn receive_fixed<const N: usize>(&mut self, timeout: Duration) -> io::Result<[u8; N]> {
+        let end = Instant::now() + timeout;
+        let mut size = [0; 4];
+        self.read(&mut size, end)?;
+        if u32::from_le_bytes(size) as usize != N {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut data = [0; N];
+        self.read(&mut data, end)?;
+        Ok(data)
+    }
+
     pub fn receive(&mut self, timeout: Duration) -> io::Result<Vec<u8>> {
         let end = Instant::now() + timeout;
         let mut size = [0; 4];
@@ -249,6 +272,23 @@ impl Pipe {
         Ok(())
     }
 }
+#[test]
+fn peer_requires_an_exact_nonempty_account_on_both_ends() {
+    let a = Some("test-profile-1");
+    let b = Some("test-profile-2");
+    assert!(same_account(a, a));
+    for (local, peer) in [
+        (a, b),
+        (b, a),
+        (None, None),
+        (None, a),
+        (a, None),
+        (Some(""), Some("")),
+    ] {
+        assert!(!same_account(local, peer));
+    }
+}
+
 #[test]
 fn private_channel_is_scoped_and_handles_large_messages() {
     let dir = tempfile::tempdir().unwrap();

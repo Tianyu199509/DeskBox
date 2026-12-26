@@ -127,6 +127,8 @@ struct State {
     ctx: Context,
     owner: ViewportId,
     destination: RefCell<Option<PathBuf>>,
+    original: RefCell<Option<super::reconnect::ImportTarget>>,
+    tab: Cell<u64>,
     kind: Cell<Kind>,
     position: Cell<Option<(i32, i32)>>,
     waiting: Cell<bool>,
@@ -137,6 +139,16 @@ impl State {
         self.ctx.request_repaint_of(self.owner);
     }
     fn offer(&self, offer: Offer) -> bool {
+        let offer = if self
+            .original
+            .borrow()
+            .as_ref()
+            .is_some_and(|target| !target.current())
+        {
+            Err("Папка изменилась. Повторите перенос.".into())
+        } else {
+            offer
+        };
         let accepted = offer.is_ok();
         if self.tx.try_send(offer).is_err() {
             return false;
@@ -155,6 +167,11 @@ impl State {
         let Some(dir) = dir else {
             return false;
         };
+        self.original
+            .replace(Some(super::reconnect::ImportTarget::new(
+                Some(self.tab.get()),
+                &dir,
+            )));
         match self.kind.get() {
             Kind::Paths => self.offer(physical(data, dir)),
             Kind::Virtual => {
@@ -352,6 +369,8 @@ impl Binding {
             tx,
             kind: Cell::default(),
             position: Cell::default(),
+            tab: Cell::default(),
+            original: RefCell::new(None),
             destination: RefCell::new(None),
             waiting: Cell::default(),
         });
@@ -437,6 +456,12 @@ unsafe extern "system" fn messages(
             && !state.waiting.get()
             && let Some(dir) = state.destination.borrow().clone()
         {
+            state
+                .original
+                .replace(Some(super::reconnect::ImportTarget::new(
+                    Some(state.tab.get()),
+                    &dir,
+                )));
             state.offer(result.map(|files| Prompt::Transfer(files, dir)));
         }
         return LRESULT(0);
@@ -599,30 +624,70 @@ pub(super) fn reset(ctx: &Context) {
     });
 }
 
-pub(super) fn poll(ctx: &Context, folder: &Path) -> (Option<Offer>, bool) {
+// A delayed result belongs to the folder selected when the drop started.
+fn checked_drop(
+    offer: Offer,
+    target: &super::reconnect::ImportTarget,
+    tab: &crate::model::Tab,
+) -> Offer {
+    if !target.matches(tab) || !target.current() {
+        return Err("Папка изменилась. Повторите перенос.".into());
+    }
+    check_target(offer, &tab.folder)
+}
+fn check_target(offer: Offer, folder: &Path) -> Offer {
+    let prompt = offer?;
+    let current = match &prompt {
+        Prompt::Transfer(_, dir) => dir == folder,
+        Prompt::Attachments(dialog) => dialog.dropped_into(folder),
+        _ => false,
+    };
+    if !current {
+        return Err("Папка изменилась. Повторите перенос в нужную папку.".into());
+    }
+    Ok(prompt)
+}
+pub(super) fn poll(
+    ctx: &Context,
+    tab: &crate::model::Tab,
+) -> (Option<Offer>, bool, Option<super::reconnect::ImportTarget>) {
+    let folder = &tab.folder;
     if crate::testing() {
-        return (None, false);
+        return (None, false, None);
     }
     let id = ctx.viewport_id();
     if !WINDOWS.with(|all| all.borrow().contains_key(&id)) {
         let Some(binding) = own_window(ctx).and_then(|window| Binding::attach(ctx, window)) else {
-            return (None, false);
+            return (None, false, None);
         };
         WINDOWS.with(|all| all.borrow_mut().insert(id, binding));
     }
     WINDOWS.with(|all| {
         let all = all.borrow();
         let Some(binding) = all.get(&id) else {
-            return (None, false);
+            return (None, false, None);
         };
         let state = &binding.state;
-        state.destination.replace(Some(folder.to_owned()));
-        let offer = binding.incoming.try_recv().ok();
+        if !state.waiting.get() {
+            state.destination.replace(Some(folder.to_owned()));
+            state.tab.set(tab.id);
+        }
+        let mut captured = None;
+        let offer = binding.incoming.try_recv().ok().map(|offer| {
+            captured = state.original.take();
+            if state.tab.get() == tab.id
+                && let Some(target) = &captured
+            {
+                checked_drop(offer, target, tab)
+            } else {
+                Err("Вкладка изменилась. Повторите перенос.".to_owned())
+            }
+        });
         if offer.is_some() {
             state.waiting.set(false);
             state.destination.replace(None);
         }
-        (offer, state.allowed() || state.waiting.get())
+        (offer, state.allowed() || state.waiting.get(), captured)
     })
 }
 
@@ -645,6 +710,8 @@ mod tests {
             tx,
             kind: Cell::default(),
             position: Cell::default(),
+            tab: Cell::default(),
+            original: RefCell::new(None),
             destination: RefCell::new(Some(dest.clone())),
             waiting: Cell::default(),
         });
@@ -681,4 +748,36 @@ mod tests {
         assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
         assert!(!state.allowed());
     }
+}
+
+#[test]
+fn late_drop_never_switches_target_after_navigation() {
+    let root = tempfile::tempdir().unwrap();
+    let a = root.path().join("A");
+    let b = root.path().join("B");
+    let original = root.path().join("исходный.txt");
+    std::fs::write(&original, "образец").unwrap();
+    let offer = || Ok(Prompt::Transfer(vec![original.clone()], a.clone()));
+    assert!(check_target(offer(), &b).is_err());
+    assert!(check_target(offer(), &a).is_ok());
+    assert_eq!(std::fs::read_to_string(original).unwrap(), "образец");
+    assert!(!b.exists());
+}
+
+#[test]
+fn delayed_offer_rejects_replaced_folder_even_when_tab_and_path_are_unchanged() {
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("Отложенный импорт");
+    let source = root.path().join("Заметка.txt");
+    std::fs::create_dir(&dest).unwrap();
+    std::fs::write(&source, b"original").unwrap();
+    let tab = crate::model::Tab::new(dest.clone());
+    let target = super::reconnect::ImportTarget::new(Some(tab.id), &dest);
+    let offer = || Ok(Prompt::Transfer(vec![source.clone()], dest.clone()));
+    assert!(checked_drop(offer(), &target, &tab).is_ok());
+    std::fs::rename(&dest, root.path().join("Раньше")).unwrap();
+    std::fs::create_dir(&dest).unwrap();
+    assert!(checked_drop(offer(), &target, &tab).is_err());
+    assert_eq!(std::fs::read(source).unwrap(), b"original");
+    assert!(std::fs::read_dir(dest).unwrap().next().is_none());
 }

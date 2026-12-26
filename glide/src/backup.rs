@@ -24,6 +24,7 @@ const MAX: usize = 24 * 1024 * 1024;
 type Reply = Result<Option<Layout>, String>;
 #[derive(Default)]
 pub struct Backup {
+    history: crate::transfer::history::History,
     pub archive: crate::archive::Archive,
     pub clock: crate::transfer::Schedule,
     last: String,
@@ -52,6 +53,9 @@ pub(crate) fn portable(l: &Layout) -> Layout {
         }
     }
     if let Some(o) = clean.extras.as_object_mut() {
+        if let Some(files) = o.get_mut("files").and_then(|v| v.as_object_mut()) {
+            files.remove("folder_links");
+        }
         for key in [
             RETENTION,
             "screens",
@@ -90,6 +94,9 @@ pub(crate) fn preserve_search(layout: &mut Layout, local: &serde_json::Value) {
     let Some(root) = layout.extras.as_object_mut() else {
         return;
     };
+    if let Some(files) = root.get_mut("files").and_then(|v| v.as_object_mut()) {
+        files.remove("folder_links");
+    }
     root.remove(RETENTION);
     if let Some(local_book) = local.get(RETENTION) {
         root.insert(RETENTION.into(), local_book.clone());
@@ -148,27 +155,53 @@ pub fn checked_url(s: &str) -> Result<Url, String> {
     }
     Ok(url)
 }
-pub(crate) fn webdav(url: Url, login: String, pass: String, payload: Option<Vec<u8>>) -> Reply {
-    let host = HSTRING::from(url.host_str().ok_or("Нет сервера")?);
-    let mut headers = String::new();
-    if !login.is_empty() {
-        headers = format!(
+pub(crate) fn basic(login: &str, pass: &str) -> String {
+    if login.is_empty() {
+        String::new()
+    } else {
+        format!(
             "Authorization: Basic {}\r\n",
             STANDARD.encode(format!("{login}:{pass}"))
         )
     }
-    let request = |method: &str, headers: &str, body: &[u8]| {
-        crate::http::request(
-            PCWSTR(host.as_ptr()),
-            url.port().unwrap_or(443),
-            &url[Position::BeforePath..],
-            method,
-            headers,
-            body,
-            MAX,
-        )
-        .map_err(str::to_owned)
-    };
+}
+
+pub(crate) fn dav(url: &Url, method: &str, headers: &str, body: &[u8]) -> Result<Vec<u8>, String> {
+    let host = HSTRING::from(url.host_str().ok_or("Нет сервера")?);
+    crate::http::request(
+        PCWSTR(host.as_ptr()),
+        url.port().unwrap_or(443),
+        &url[Position::BeforePath..],
+        method,
+        headers,
+        body,
+        if method == "PROPFIND" {
+            4 * 1024 * 1024
+        } else {
+            MAX
+        },
+    )
+    .map_err(str::to_owned)
+}
+
+pub(crate) fn webdav(url: Url, login: String, pass: String, payload: Option<Vec<u8>>) -> Reply {
+    versioned(url, login, pass, payload, None)
+}
+fn versioned(
+    url: Url,
+    login: String,
+    pass: String,
+    payload: Option<Vec<u8>>,
+    version: Option<String>,
+) -> Reply {
+    let mut headers = basic(&login, &pass);
+    if let Some(tag) = version {
+        if payload.is_some() || !crate::transfer::history::strong(&tag) {
+            return Err("Проверьте версию файла на сервере".into());
+        }
+        headers.push_str(&format!("If-Match: {tag}\r\nCache-Control: no-cache\r\n"));
+    }
+    let request = |method: &str, headers: &str, body: &[u8]| dav(&url, method, headers, body);
     if let Some(body) = payload {
         if body.len() > MAX {
             return Err("Копия больше 24 МБ".into());
@@ -250,16 +283,14 @@ impl Backup {
     }
 
     pub fn schedule(&mut self, path: &Path) {
-        let date = Local::now().format("%Y-%m-%d").to_string();
+        let date = self.retention.slot(Local::now());
         if self.last == date || path.symlink_metadata().is_err() {
             return;
         }
         self.last = date.clone();
         let result = retention::read_source(path).and_then(|raw| {
-            let layout = model::decode(&raw).or_else(|original| {
+            let layout = model::decode_with_backup(&raw, || {
                 retention::read_source(&path.with_added_extension("bak"))
-                    .and_then(|backup| model::decode(&backup))
-                    .map_err(|_| format!("Не удалось прочитать раскладку и её копию. {original}"))
             })?;
             drop(raw);
             let bytes = serde_json::to_vec(&portable(&layout)).map_err(|e| e.to_string())?;
@@ -280,7 +311,7 @@ impl Backup {
     }
 
     fn server_editable(&self) -> bool {
-        self.pending.is_none() && self.received.is_none()
+        self.pending.is_none() && self.received.is_none() && !self.history.busy()
     }
     // Receiving data never opens a modal or changes an existing confirmation.
     fn poll_reply(&mut self) {
@@ -316,11 +347,24 @@ impl Backup {
         self.status.clear();
         self.pass.clear();
         self.clock = Default::default();
+        self.history = Default::default();
         self.archive = Default::default();
         self.review = None;
     }
+    pub(crate) fn fixture_history(&mut self, active: bool) {
+        if !crate::testing() {
+            return;
+        }
+        self.history = Default::default();
+        if active {
+            self.url = "https://example.test/backups/GlideRust.json".into();
+            self.history.fixture(&checked_url(&self.url).unwrap());
+        } else if self.url == "https://example.test/backups/GlideRust.json" {
+            self.url.clear();
+        }
+    }
     fn server_form(&mut self, ui: &mut Ui) {
-        let editable = self.server_editable();
+        let editable = self.server_editable() && !self.history.confirming();
         ui.add_enabled_ui(editable, |ui| {
             if ui
                 .add(
@@ -334,23 +378,37 @@ impl Backup {
             {
                 self.confirm = false;
                 self.pass.clear();
+                self.history = Default::default();
             }
             ui.horizontal_wrapped(|ui| {
-                ui.add(
-                    TextEdit::singleline(&mut self.login)
-                        .id(Id::unique(("glide-webdav", "login")))
-                        .interactive(editable)
-                        .hint_text("Логин")
-                        .desired_width(155.),
-                );
-                ui.add(
-                    TextEdit::singleline(&mut self.pass)
-                        .id(Id::unique(("glide-webdav", "password")))
-                        .interactive(editable)
-                        .password(true)
-                        .hint_text("Пароль приложения")
-                        .desired_width(180.),
-                );
+                if ui
+                    .add(
+                        TextEdit::singleline(&mut self.login)
+                            .id(Id::unique(("glide-webdav", "login")))
+                            .interactive(editable)
+                            .hint_text("Логин")
+                            .desired_width(155.),
+                    )
+                    .changed()
+                {
+                    self.confirm = false;
+                    self.history = Default::default();
+                    self.pass.clear();
+                }
+                if ui
+                    .add(
+                        TextEdit::singleline(&mut self.pass)
+                            .id(Id::unique(("glide-webdav", "password")))
+                            .interactive(editable)
+                            .password(true)
+                            .hint_text("Пароль приложения")
+                            .desired_width(180.),
+                    )
+                    .changed()
+                {
+                    self.confirm = false;
+                    self.history = Default::default();
+                }
             });
         });
     }
@@ -366,12 +424,19 @@ impl Backup {
                 return;
             }
         };
+        self.start_at(url, payload, None);
+    }
+    fn start_at(&mut self, url: Url, payload: Option<Vec<u8>>, tag: Option<String>) {
+        if !self.server_editable() || self.history.confirming() || crate::testing() {
+            return;
+        }
+        self.history = Default::default();
         let (login, pass) = (self.login.clone(), std::mem::take(&mut self.pass));
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         self.status.clear();
         std::thread::spawn(move || {
-            let _ = tx.send(webdav(url, login, pass, payload));
+            let _ = tx.send(versioned(url, login, pass, payload, tag));
         });
     }
 }
@@ -380,11 +445,14 @@ impl Desk {
         caption(ui, "ЛОКАЛЬНЫЕ КОПИИ");
         ui.checkbox(
             &mut self.options.auto_backup,
-            "Один снимок в день в папке snapshots",
+            "Автоматические снимки в папке snapshots",
         );
         let b = &mut self.backup;
-        if b.retention
-            .ui(ui, &self.path, &mut b.review, &mut b.retention_notice)
+        let cadence_changed = self.options.auto_backup && b.retention.cadence_ui(ui);
+        let book_changed = b
+            .retention
+            .ui(ui, &self.path, &mut b.review, &mut b.retention_notice);
+        if (cadence_changed || book_changed)
             && let Err(e) = b.seal_retention(&self.path)
         {
             b.retention_notice = e;
@@ -435,6 +503,7 @@ impl Desk {
         caption(ui, "ЛИЧНЫЙ СЕРВЕР WEBDAV");
         ui.weak("Для новой копии задайте новое имя файла. Адрес и пароль не сохраняются. Сервер сможет прочитать копию.");
         let b = &mut self.backup;
+        b.history.poll();
         b.poll_reply();
         if b.pending.is_some() {
             ui.spinner();
@@ -453,6 +522,24 @@ impl Desk {
         }
         let editable = b.server_editable();
         b.server_form(ui);
+        if crate::testing()
+            && ui.ctx().data(|d| {
+                d.get_temp::<bool>(Id::unique("check-dav-history"))
+                    .unwrap_or_default()
+            })
+        {
+            ui.scroll_to_cursor_animation(
+                Some(Align::TOP),
+                eframe::egui::style::ScrollAnimation::none(),
+            );
+        }
+        if let Some((url, tag)) =
+            b.history
+                .ui(ui, &b.url, &b.login, &b.pass, editable && !b.confirm)
+        {
+            b.start_at(url, None, tag);
+        }
+        let editable = b.server_editable() && !b.history.confirming();
         ui.add_enabled_ui(editable, |ui| {
             if b.selected.select(ui, None) {
                 b.confirm = false;
@@ -508,6 +595,23 @@ impl Desk {
 mod tests {
     use super::*;
 
+    #[test]
+    fn panel_identity_is_never_transferred_between_profiles() {
+        let mut layout = Layout {
+            extras: serde_json::json!({"files":{"folder_links":"local","view":"list"}}),
+            ..Default::default()
+        };
+        assert!(
+            portable(&layout).extras["files"]
+                .get("folder_links")
+                .is_none()
+        );
+        Backup::default().persist_retention(&mut layout.extras);
+        assert_eq!(layout.extras["files"]["folder_links"], "local");
+        preserve_search(&mut layout, &serde_json::json!({}));
+        assert!(layout.extras["files"].get("folder_links").is_none());
+        assert_eq!(layout.extras["files"]["view"], "list");
+    }
     #[test]
     fn transfer_never_contains_local_search_activity() {
         let layout = Layout {

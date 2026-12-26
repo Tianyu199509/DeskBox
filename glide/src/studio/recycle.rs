@@ -32,6 +32,10 @@ pub trait Adapter {
     /// Authorize a local recyclable item and identify this version of the item.
     /// Never open a shortcut's destination when the shortcut is the source.
     fn inspect(&mut self, path: &str) -> Result<Self::Identity, Failure>;
+    /// False leaves only the explicit, non-mutating Explorer handoff.
+    fn can_recycle(&mut self, _path: &str, _id: &Self::Identity) -> bool {
+        true
+    }
     /// Must atomically recheck identity and policy, and return a unique undo
     /// receipt only after a reversible move. Never fall back to deletion.
     fn move_to_bin(
@@ -41,6 +45,12 @@ pub trait Adapter {
     ) -> Result<Self::Receipt, Failure>;
     /// Verify the original location and receipt. Never overwrite a collision.
     fn restore(&mut self, path: &str, receipt: &Self::Receipt) -> Result<(), Failure>;
+    fn reveal_source(&mut self, _path: &str, _id: &Self::Identity) -> Result<(), Failure> {
+        Err(Failure::Blocked)
+    }
+    fn reveal_receipt(&mut self, _path: &str, _receipt: &Self::Receipt) -> Result<(), Failure> {
+        Err(Failure::Blocked)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -48,6 +58,8 @@ pub enum Failure {
     Blocked,
     #[cfg_attr(not(test), allow(dead_code))]
     Failed,
+    /// A mutation may have happened. Do not retry or continue the batch.
+    Unverified,
 }
 
 /// Explicit, separate user decisions for access, a specific batch and its undo.
@@ -68,6 +80,7 @@ pub enum Error {
     TooLarge,
     Unavailable,
     WrongTarget,
+    Explorer,
 }
 
 impl std::fmt::Display for Error {
@@ -82,6 +95,9 @@ impl std::fmt::Display for Error {
             Self::TooLarge => "Слишком большой список. Перетащите меньше элементов.",
             Self::Unavailable => "Не удалось получить состояние корзины.",
             Self::WrongTarget => "Перетащите элементы на карточку корзины или её системный ярлык.",
+            Self::Explorer => {
+                "Не удалось безопасно выделить объект. Проверьте его расположение в Проводнике."
+            }
         })
     }
 }

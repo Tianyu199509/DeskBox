@@ -83,6 +83,14 @@ struct Journal {
     solar_terms: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct DueBatch {
+    pub(crate) count: usize,
+    pub(crate) today: bool,
+    pub(crate) date: NaiveDate,
+    pub(crate) clock: Option<chrono::NaiveTime>,
+}
+
 #[derive(Default)]
 pub struct Extras {
     journal: Journal,
@@ -135,12 +143,16 @@ impl Extras {
                 .iter()
                 .filter(|t| !t.done)
                 .filter_map(|t| {
+                    let text = t.text.trim();
+                    if text.is_empty() {
+                        return None;
+                    }
                     Some(crate::glance::AgendaItem {
                         date: t.due()?,
                         time: t.clock(),
                         important: t.important,
                         marker: t.marker,
-                        text: t.text.chars().take(300).collect(),
+                        text: text.chars().take(300).collect(),
                         source: source.to_string(),
                     })
                 }),
@@ -234,6 +246,10 @@ impl Extras {
         };
         self.task_ui.reset_list();
         self.hide_completed = false;
+        // A detached calendar owns its own task journal. Reveal the date
+        // in that window as well as selecting the item in the task list.
+        self.selected_day = self.journal.tasks[index].due();
+        self.month = self.selected_day;
         self.task_ui.select(index, &self.journal.tasks[index]);
         true
     }
@@ -406,14 +422,51 @@ impl Extras {
         }
     }
 
-    pub fn poll_reminder(&mut self, blocked: bool) -> Option<String> {
-        let now = Local::now();
-        self.collect_due(now.naive_local(), Some(now.naive_utc()));
-        if blocked {
-            None
-        } else {
-            self.dequeue_reminder()
+    pub(crate) fn due_batch(
+        &mut self,
+        now: chrono::NaiveDateTime,
+        utc: Option<chrono::NaiveDateTime>,
+    ) -> Option<DueBatch> {
+        if self.unreadable.is_some() {
+            return None;
         }
+        self.collect_due(now, utc);
+        let mut count = 0;
+        let mut today = false;
+        let mut first = None;
+        for task in self.journal.tasks.iter().filter(|t| t.queued.is_some()) {
+            let date = task.due()?;
+            count += 1;
+            today |= date == now.date();
+            let due = (date, task.clock());
+            if first.is_none_or(|old| due < old) {
+                first = Some(due);
+            }
+        }
+        let (date, clock) = first?;
+        Some(DueBatch {
+            count,
+            today,
+            date,
+            clock,
+        })
+    }
+
+    /// Only the first item in the earliest list gets an open target. All
+    /// other queued entries are acknowledged together, without changing done.
+    pub(crate) fn acknowledge_batch(&mut self, first: bool) -> Option<String> {
+        let label = if first {
+            Some(self.dequeue_reminder()?)
+        } else {
+            None
+        };
+        for task in self.journal.tasks.iter_mut().filter(|t| t.queued.is_some()) {
+            task.queued = None;
+            task.notified = true;
+            task.snooze = None;
+            task.reminder_id = 0;
+        }
+        label
     }
     #[cfg(test)]
     fn reminder_at(&mut self, now: chrono::NaiveDateTime) -> Option<String> {

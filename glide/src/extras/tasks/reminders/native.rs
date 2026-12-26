@@ -1,4 +1,4 @@
-//! Windows toast for an already running Glide Rust process. GPL-3.0-only.
+//! Opt-in Windows toast for the local Glide Rust profile. GPL-3.0-only.
 //! Use only the application's existing notification identity. No registration,
 //! activation server, shell commands, shortcuts or persistent listener.
 use super::router::{Action, INPUT, Target};
@@ -33,11 +33,15 @@ pub(super) struct Delivery {
     replies: Receiver<Reply>,
     // Dropping the sender stops this notification's worker. Late callbacks
     // have no path to the next delivery, even if it is in the same journal.
-    _stop: Sender<()>,
+    stop: Sender<()>,
     expires: SystemTime,
 }
 
 impl Delivery {
+    pub fn dismiss(self) {
+        let _ = self.stop.send(());
+    }
+
     pub fn poll(&self) -> Option<Reply> {
         if SystemTime::now() >= self.expires {
             return Some(Reply::Expired);
@@ -65,7 +69,13 @@ impl Sink {
     }
 }
 
-pub(super) fn start(ctx: &Context, target: Target, stamp: Id, xml: String) -> Option<Delivery> {
+pub(super) fn start(
+    ctx: &Context,
+    target: Target,
+    stamp: Id,
+    xml: String,
+    protocol: bool,
+) -> Option<Delivery> {
     if crate::testing() {
         return None;
     }
@@ -92,7 +102,7 @@ pub(super) fn start(ctx: &Context, target: Target, stamp: Id, xml: String) -> Op
                 sink.send(Reply::Unavailable);
                 return;
             }
-            let result = show(target, &xml, deadline, &sink, &stop);
+            let result = show(target, &xml, deadline, &sink, &stop, protocol);
             unsafe { RoUninitialize() };
             if result.is_err() {
                 sink.send(Reply::Unavailable);
@@ -103,7 +113,7 @@ pub(super) fn start(ctx: &Context, target: Target, stamp: Id, xml: String) -> Op
         target,
         stamp,
         replies,
-        _stop: hold,
+        stop: hold,
         expires,
     })
 }
@@ -131,11 +141,13 @@ fn show(
     deadline: DateTime,
     sink: &Sink,
     stop: &Receiver<()>,
+    protocol: bool,
 ) -> Result<()> {
     if !matches!(stop.try_recv(), Err(TryRecvError::Empty)) {
         return Ok(());
     }
-    let notifier = ToastNotificationManager::CreateToastNotifier()?;
+    let notifier =
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(crate::links::APP_ID))?;
     if notifier.Setting()? != NotificationSetting::Enabled {
         sink.send(Reply::Unavailable);
         return Ok(());
@@ -159,16 +171,25 @@ fn show(
             failed.send(Reply::Unavailable);
             Ok(())
         });
-    let click = toast.Activated(&on_click)?;
+    // A protocol button is resolved by Windows. Never also treat its URI
+    // as an in-process foreground action.
+    let click = if protocol {
+        None
+    } else {
+        Some(toast.Activated(&on_click)?)
+    };
     let result = (|| -> Result<()> {
         let failure = toast.Failed(&on_failure)?;
         let result = if matches!(stop.try_recv(), Err(TryRecvError::Empty)) {
             let shown = notifier.Show(&toast);
             if shown.is_ok() {
-                if matches!(stop.recv_timeout(LIFETIME), Err(RecvTimeoutError::Timeout)) {
+                let signal = stop.recv_timeout(LIFETIME);
+                if matches!(signal, Err(RecvTimeoutError::Timeout)) {
                     sink.send(Reply::Expired);
                 }
-                let _ = notifier.Hide(&toast);
+                if !protocol || !matches!(signal, Err(RecvTimeoutError::Disconnected)) {
+                    let _ = notifier.Hide(&toast);
+                }
             }
             shown
         } else {
@@ -177,6 +198,8 @@ fn show(
         let _ = toast.RemoveFailed(failure);
         result
     })();
-    let _ = toast.RemoveActivated(click);
+    if let Some(click) = click {
+        let _ = toast.RemoveActivated(click);
+    }
     result
 }

@@ -1,22 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Keep grants and Shell operations outside the manifest, script VM and snapshots.
 use super::{
-    bin_session::{Request, Session, View},
-    native_bin::WindowsBin,
+    bin_session::{Job, Request, Session, View},
     recycle::{Decision, Error, State, Target},
+    shell_bin::{Native, Shell},
 };
 use eframe::egui::{Button, Id, Label, Modal, ScrollArea, Ui};
 use serde_json::Value;
 use std::{
     env,
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, SyncSender, TryRecvError},
+    },
     time::{Duration, Instant},
 };
 
 const POLL: Duration = Duration::from_secs(10);
-// Never offer a drop unless the current Shell adapter can give us an undo receipt.
-const HAS_UNDO: bool = false;
 
 fn target(on_card: bool) -> Target<'static> {
     if on_card {
@@ -40,16 +42,27 @@ fn project(out: &mut Value, state: Option<State>) {
     }
 }
 
+struct Active {
+    cancelled: Arc<AtomicBool>,
+    batch: bool,
+}
+
 struct Worker {
-    sender: SyncSender<Request>,
+    sender: SyncSender<Job>,
     receiver: Receiver<Result<View, Error>>,
-    waiting: bool,
+    active: Option<Active>,
     last: Instant,
     view: Option<View>,
 }
 
-fn authorized_session() -> Result<Session<WindowsBin>, Error> {
-    if crate::testing() {
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn authorized_session() -> Result<Session<Shell<Native>>, Error> {
+    if cfg!(test) || crate::testing() {
         return Err(Error::Access);
     }
     let mut roots = vec![env::current_exe().map_err(|_| Error::InvalidRoots)?];
@@ -65,7 +78,7 @@ fn authorized_session() -> Result<Session<WindowsBin>, Error> {
                 .map(|s| s.strip_prefix(r"\\?\").unwrap_or(s))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Session::start(WindowsBin::default(), &paths, Decision::Confirm)
+    Session::start(Shell(Native::new()?), &paths, Decision::Confirm)
 }
 
 #[derive(Default)]
@@ -80,9 +93,30 @@ impl Clone for Card {
 }
 
 impl Worker {
+    fn waiting(&self) -> bool {
+        self.view.is_none() || self.active.is_some()
+    }
+
+    fn stop(&self) {
+        if let Some(active) = &self.active {
+            active.cancelled.store(true, Ordering::Release);
+        }
+    }
+
     fn send(&mut self, request: Request) {
-        if !self.waiting && self.sender.try_send(request).is_ok() {
-            self.waiting = true;
+        if self.waiting() {
+            return;
+        }
+        let active = Active {
+            cancelled: Arc::default(),
+            batch: matches!(request, Request::Decide(true)),
+        };
+        let job = Job {
+            request,
+            cancelled: active.cancelled.clone(),
+        };
+        if self.sender.try_send(job).is_ok() {
+            self.active = Some(active);
         }
     }
 
@@ -90,19 +124,19 @@ impl Worker {
         match self.receiver.try_recv() {
             Ok(v) => {
                 self.view = Some(v?);
-                self.waiting = false;
+                self.active = None;
                 self.last = Instant::now();
             }
             Err(TryRecvError::Disconnected) => return Err(Error::Unavailable),
             Err(TryRecvError::Empty) => {}
         }
-        if !self.waiting
+        if !self.waiting()
             && self.last.elapsed() >= POLL
             && self.view.as_ref().is_none_or(|v| v.prompt.is_none())
         {
             self.send(Request::Refresh);
         }
-        ui.ctx().request_repaint_after(if self.waiting {
+        ui.ctx().request_repaint_after(if self.waiting() {
             Duration::from_millis(80)
         } else {
             POLL
@@ -111,7 +145,7 @@ impl Worker {
     }
 
     fn confirm(&mut self, ui: &mut Ui, id: Id) {
-        if self.waiting {
+        if self.waiting() {
             return;
         }
         let Some(v) = self.view.as_ref() else {
@@ -130,14 +164,22 @@ impl Worker {
                 .show(ui, |ui| {
                     ui.add(Label::new(prompt).wrap());
                 });
-            if !v.restoring && v.can_undo {
+            if !v.manual_only && !v.restoring && v.can_undo {
                 ui.weak("После переноса отменить можно будет только последнюю группу.");
+            }
+            if v.manual_only{
+                ui.weak("Не соглашайтесь на безвозвратное удаление. Восстановление при ручном переносе выполняется из корзины Windows.");
+            } else if !v.restoring {
+                ui.weak("Возврат в Glide Rust доступен до отключения карточки, если Windows подтвердит перенос. Отмените любое предложение удалить безвозвратно.");
             }
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Отмена").clicked() {
-                    choice = Some(false);
+                    choice = Some(Request::Decide(false));
                 }
-                if ui
+                if v.can_reveal && ui.button("Показать в Проводнике").on_hover_text("Только выделить файл. Дальнейшие действия выполняются вручную.").clicked(){
+                    choice = Some(Request::Explorer);
+                }
+                if !v.manual_only && ui
                     .button(if v.restoring {
                         "Восстановить"
                     } else {
@@ -145,21 +187,26 @@ impl Worker {
                     })
                     .clicked()
                 {
-                    choice = Some(true);
+                    choice = Some(Request::Decide(true));
                 }
             });
         });
         if response.should_close() {
-            choice = Some(false);
+            choice = Some(Request::Decide(false));
         }
-        if let Some(yes) = choice {
-            self.send(Request::Decide(yes));
+        if let Some(action) = choice {
+            self.send(action);
         }
     }
 }
 impl Card {
+    pub(super) fn disconnect(&mut self, out: &mut Value) {
+        self.worker = None;
+        project(out, None);
+    }
+
     fn connect(&mut self) -> Result<(), Error> {
-        if crate::testing() || self.worker.is_some() {
+        if cfg!(test) || crate::testing() || self.worker.is_some() {
             return Err(Error::Access);
         }
         let (sender, request) = mpsc::sync_channel(1);
@@ -178,7 +225,7 @@ impl Card {
                     return;
                 }
                 while let Ok(action) = request.recv() {
-                    let v = session.process(action, Instant::now());
+                    let v = session.dispatch(action, Instant::now());
                     if reply.send(Ok(v)).is_err() {
                         break;
                     }
@@ -188,7 +235,7 @@ impl Card {
         self.worker = Some(Worker {
             sender,
             receiver,
-            waiting: true,
+            active: None,
             last: Instant::now(),
             view: None,
         });
@@ -202,13 +249,13 @@ impl Card {
         instance: &str,
         out: &mut Value,
     ) -> Result<(), Error> {
-        if !live || crate::testing() {
-            self.worker = None;
+        if !live || cfg!(test) || crate::testing() {
+            self.disconnect(out);
+            return Ok(());
         }
         if let Some(worker) = &mut self.worker {
             if let Err(e) = worker.update(ui) {
-                self.worker = None;
-                project(out, None);
+                self.disconnect(out);
                 return Err(e);
             }
             worker.confirm(ui, Id::unique(("bin-review", instance)));
@@ -220,7 +267,7 @@ impl Card {
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, live: bool, out: &mut Value) -> Result<(), String> {
-        let enabled = live && !crate::testing();
+        let enabled = live && !cfg!(test) && !crate::testing();
         let badge = self
             .worker
             .as_ref()
@@ -239,7 +286,7 @@ impl Card {
             crate::shell::open(Path::new("shell:RecycleBinFolder"))?;
         }
         let Some(worker) = &mut self.worker else {
-            ui.weak("После разрешения карточка будет видеть число объектов в корзине до выхода из Glide Rust.");
+            ui.weak("Карточка увидит число объектов в корзине. Перемещение и возврат файлов потребуют отдельного подтверждения.");
             if ui
                 .add_enabled(enabled, Button::new("Разрешить счётчик"))
                 .clicked()
@@ -258,8 +305,8 @@ impl Card {
             if !view.message.is_empty() {
                 ui.add(Label::new(&view.message).wrap());
             }
-            if HAS_UNDO && !worker.waiting && view.prompt.is_none() {
-                let hit = ui.button("Перетащите файлы сюда или выберите их…");
+            if enabled && !worker.waiting() && view.prompt.is_none() {
+                let hit = ui.button("Перетащите файлы сюда или выберите их…").on_hover_text("До 32 обычных файлов на локальном диске NTFS. Папки и защищённые объекты пропускаются.");
                 let paths = if hit.clicked() {
                     rfd::FileDialog::new()
                         .set_title("Проверить перед перемещением")
@@ -290,20 +337,26 @@ impl Card {
             }
         }
         ui.horizontal_wrapped(|ui| {
-            if worker.waiting {
+            if worker.waiting() {
                 ui.spinner();
+                if let Some(active) = &worker.active && active.batch {
+                    if active.cancelled.load(Ordering::Acquire) {
+                        ui.weak("Останавливаем. Ждём ответа Windows…");
+                    } else if ui.button("Остановить").on_hover_text("Уже начатая операция завершится. Остальные файлы не будут затронуты.").clicked() {
+                        worker.stop();
+                    }
+                }
             }
             if ui
-                .add_enabled(!worker.waiting, Button::new("Обновить"))
+                .add_enabled(!worker.waiting(), Button::new("Обновить"))
                 .clicked()
             {
                 action = Some(Request::Refresh);
             }
-            revoke = ui.button("Отключить счётчик").clicked();
+            revoke = ui.add_enabled(!worker.waiting(),Button::new("Отключить")).on_hover_text("Отключить счётчик и завершить сеанс возврата. Дальнейшее восстановление доступно через корзину Windows.").clicked();
         });
         if revoke {
-            self.worker = None;
-            project(out, None);
+            self.disconnect(out);
         } else if let Some(action) = action {
             worker.send(action);
         }
@@ -311,10 +364,153 @@ impl Card {
     }
 }
 #[cfg(test)]
+mod lifecycle;
+#[cfg(test)]
 mod tests {
+    use super::super::recycle::{Adapter, Failure};
     use super::*;
     use crate::studio::runtime::Runtime;
     use serde_json::json;
+    use std::{cell::RefCell, rc::Rc};
+
+    const FIRST: &str = r"Q:\Synthetic\Один.txt";
+    const SECOND: &str = r"Q:\Synthetic\Два.txt";
+    #[derive(PartialEq, Eq, Clone, Copy)]
+    enum StopAt {
+        Queued,
+        Inspect,
+        Move,
+        Restore,
+    }
+
+    // Interrupt at a precise boundary. No sleeps, actual files or Windows calls.
+    #[derive(Default)]
+    struct Probe {
+        worker: Option<Worker>,
+        keep_open: bool,
+        stop_at: Option<StopAt>,
+        moved: Vec<String>,
+        restored: Vec<String>,
+    }
+    impl Probe {
+        fn step(&mut self, step: StopAt) {
+            if self.stop_at == Some(step) {
+                if self.keep_open {
+                    self.worker.as_ref().unwrap().stop();
+                } else {
+                    self.worker = None;
+                }
+            }
+        }
+    }
+    struct Fake(Rc<RefCell<Probe>>);
+    impl Adapter for Fake {
+        type Identity = ();
+        type Receipt = ();
+        type Watch = ();
+        fn watch(&mut self) -> Option<()> {
+            Some(())
+        }
+        fn count(&mut self) -> Option<i64> {
+            let p = self.0.borrow();
+            Some(p.moved.len() as i64 - p.restored.len() as i64)
+        }
+        fn inspect(&mut self, _: &str) -> Result<(), Failure> {
+            self.0.borrow_mut().step(StopAt::Inspect);
+            Ok(())
+        }
+        fn move_to_bin(&mut self, path: &str, _: &()) -> Result<(), Failure> {
+            let mut p = self.0.borrow_mut();
+            p.moved.push(path.into());
+            p.step(StopAt::Move);
+            Ok(())
+        }
+        fn restore(&mut self, path: &str, _: &()) -> Result<(), Failure> {
+            let mut p = self.0.borrow_mut();
+            p.restored.push(path.into());
+            p.step(StopAt::Restore);
+            Ok(())
+        }
+    }
+
+    fn interrupted(at: StopAt, keep_open: bool) -> (Session<Fake>, Rc<RefCell<Probe>>, View) {
+        let probe = Rc::new(RefCell::new(Probe::default()));
+        let mut session =
+            Session::start(Fake(probe.clone()), &[r"Q:\Glide"], Decision::Confirm).unwrap();
+        let now = Instant::now();
+        let mut v = session.process(Request::Review(vec![FIRST.into(), SECOND.into()]), now);
+        if at == StopAt::Restore {
+            assert!(session.process(Request::Decide(true), now).can_undo);
+            v = session.process(Request::ReviewUndo, now);
+        }
+        let (sender, request) = mpsc::sync_channel(1);
+        let (_reply, receiver) = mpsc::sync_channel(1);
+        let mut worker = Worker {
+            sender,
+            receiver,
+            active: None,
+            last: now,
+            view: Some(v),
+        };
+        worker.send(Request::Decide(true));
+        probe.borrow_mut().worker = Some(worker);
+        probe.borrow_mut().keep_open = keep_open;
+        probe.borrow_mut().stop_at = Some(at);
+        probe.borrow_mut().step(StopAt::Queued);
+        let v = session.dispatch(request.try_recv().unwrap(), now);
+        assert_eq!(probe.borrow().worker.is_some(), keep_open);
+        probe.borrow_mut().stop_at = None;
+        assert!(v.prompt.is_none());
+        (session, probe, v)
+    }
+
+    #[test]
+    fn closing_card_revokes_queued_confirmation() {
+        let (_, probe, v) = interrupted(StopAt::Queued, false);
+        assert!(probe.borrow().moved.is_empty());
+        assert!(!v.can_undo);
+    }
+
+    #[test]
+    fn closing_card_during_identity_check_prevents_dispatch() {
+        let (_, probe, _) = interrupted(StopAt::Inspect, false);
+        assert!(probe.borrow().moved.is_empty());
+    }
+
+    #[test]
+    fn closing_card_during_move_finishes_only_current_receipt() {
+        let (_, probe, v) = interrupted(StopAt::Move, false);
+        assert_eq!(probe.borrow().moved, [FIRST]);
+        assert_eq!(v.state.count, 1);
+        assert!(v.can_undo);
+    }
+
+    #[test]
+    fn closing_card_during_undo_keeps_unprocessed_receipt() {
+        let (_, probe, v) = interrupted(StopAt::Restore, false);
+        assert_eq!(probe.borrow().restored, [SECOND]);
+        assert_eq!(v.state.count, 1);
+        assert!(v.can_undo);
+    }
+
+    #[test]
+    fn stopping_keeps_only_outstanding_receipts_for_a_fresh_confirmation() {
+        for at in [StopAt::Move, StopAt::Restore] {
+            let (mut session, probe, v) = interrupted(at, true);
+            assert!(v.message.contains("Операция остановлена"));
+            assert_eq!(v.state.count, 1);
+            let now = Instant::now();
+            assert_eq!(session.process(Request::Decide(true), now).state.count, 1);
+            let prompt = session.process(Request::ReviewUndo, now).prompt.unwrap();
+            assert!(prompt.contains(FIRST) && !prompt.contains(SECOND));
+            let done = session.process(Request::Decide(true), now);
+            assert_eq!(done.state.count, 0);
+            assert!(!done.can_undo);
+            let p = probe.borrow();
+            assert_eq!(p.restored.last().unwrap(), FIRST);
+            assert_eq!(p.restored.len(), p.moved.len());
+        }
+    }
 
     #[test]
     fn device_count_has_no_paths_and_disappears_on_revoke() {
@@ -342,6 +538,11 @@ mod tests {
     }
     #[test]
     fn test_profiles_never_create_workers_and_ordinary_targets_reject_files() {
+        assert!(matches!(
+            super::super::shell_bin::Native::new(),
+            Err(Error::Access)
+        ));
+        assert!(matches!(authorized_session(), Err(Error::Access)));
         let mut card = Card::default();
         assert!(card.connect().is_err());
         assert!(card.worker.is_none());
