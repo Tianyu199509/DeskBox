@@ -20,7 +20,7 @@ public sealed record NewWidgetPlacementContext(
 public sealed partial class WidgetManager
 {
     internal static Task<RectInt32[]> ReadCreationHintsAsync() =>
-        App.UiDispatcherQueue is null ? Task.FromResult(Array.Empty<RectInt32>()) : DesktopPlacementHints.ReadAsync();
+        CanCreateWidgetWindowOnCurrentThread() ? DesktopPlacementHints.ReadAsync() : Task.FromResult(Array.Empty<RectInt32>());
 
     /// <summary>
     /// Applies the new-widget placement funnel (spec 5.8) BEFORE the config
