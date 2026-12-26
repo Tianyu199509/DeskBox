@@ -31,22 +31,19 @@ public sealed partial class WidgetManager
     {
         if (App.IsShuttingDown) return;
         if (ResolveDesktopSignalForIme(signal) is not { } source) return;
+        IntPtr foreground = Win32Helper.GetForegroundWindow();
+        bool outside = !_widgetsRaisedFromTray && !_sessionManager.IsInteractionActive &&
+            !_isTogglingWidgetsDesktopLayer && !ShellContextMenuProxy.IsMenuRoundInFlight;
+        bool external = outside && IsExternalApplicationForeground(foreground);
+        bool desktop = outside && IsDesktopShellWindow(foreground) && !Win32Helper.IsAnyMouseButtonDown();
+        if ((external || desktop) && source is "shell-settled" or "ime-settled")
+            RestoreDynamicDesktop(desktop ? "desktop-foreground" : "external-foreground");
+
+        if (source is "recheck" or "shell-settled") RetryDesktopReturns();
         if (!RelativeLayerRestorePolicy.KeepsWidgetsOnDesktop(_settingsService.Settings.WidgetShell))
         {
             _showDesktopSession.Reset();
             return;
-        }
-
-        IntPtr foreground = Win32Helper.GetForegroundWindow();
-        bool external = !_widgetsRaisedFromTray && !_sessionManager.IsInteractionActive &&
-            !_isTogglingWidgetsDesktopLayer && !ShellContextMenuProxy.IsMenuRoundInFlight &&
-            IsExternalApplicationForeground(foreground);
-        // An application may become foreground after the temporary raise's
-        // fallback ran while the user was still working inside DeskBox.
-        if (source == "shell-settled" && external && _temporaryRaiseLease.IsActive &&
-            _expandedWidgetLayerLease.IsActive && !HasActiveVisualWork)
-        {
-            RestoreTemporarilyRaisedWidgetsToDesktopLayer("expanded-foreground-leave");
         }
         bool pinned = external && WidgetLayerService.UsesDesktopPinnedMode();
         _showDesktopSession.Observe(WidgetLayerService.FindDesktopIconView(),
@@ -67,7 +64,7 @@ public sealed partial class WidgetManager
             foreach (int delay in new[] { 100, 240, 500, 1000 })
             {
                 await Task.Delay(delay);
-                if (App.IsShuttingDown || !_showDesktopSession.NeedsRecheck) break;
+                if (App.IsShuttingDown || (!_showDesktopSession.NeedsRecheck && _pendingDesktopReturns.Count == 0)) break;
                 ObserveShowDesktopLayer("recheck");
             }
         }
@@ -122,9 +119,9 @@ public sealed partial class WidgetManager
             bool eligible = CanRepairRestingLayer(window);
             // A released group can still have IsRaisedAboveDesktopLayer set
             // (PreservePeerOrder). Only a live raise owns the next descent.
-            bool leased = _widgetsRaisedFromTray || _temporaryRaiseLease.ActiveWindowHandles.Contains(handle) ||
-                (!pinned && _expandedWidgetLayerLease.WindowHandle == handle) ||
-                _dynamicBlankDesktopPromotedHandles.Contains(handle);
+            bool leased = (_widgetsRaisedFromTray && _presentation.Contains(handle)) ||
+                _temporaryRaiseLease.ActiveWindowHandles.Contains(handle) ||
+                (!pinned && _expandedWidgetLayerLease.WindowHandle == handle);
             bool restingPinned = pinned &&
                 (window is not WidgetWindowBase widget || !widget.IsHoldingDesktopPinnedInputOrPopupFocus());
             yield return new ShowDesktopWidget(handle, eligible, leased, restingPinned);

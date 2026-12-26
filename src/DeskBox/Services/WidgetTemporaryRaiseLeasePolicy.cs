@@ -46,8 +46,7 @@ internal static class WidgetTemporaryRaiseLeasePolicy
         WidgetTemporaryRaiseLease current,
         IEnumerable<IntPtr> windowHandles)
     {
-        List<IntPtr> handles = current.ActiveWindowHandles
-            .Concat(windowHandles)
+        List<IntPtr> handles = windowHandles
             .Where(handle => handle != IntPtr.Zero)
             .Distinct()
             .ToList();

@@ -509,7 +509,7 @@ public sealed partial class WidgetManager
     /// </summary>
     private bool ShouldPreserveRaisedWidgetLayer(params string?[] widgetIds)
     {
-        if (_widgetsRaisedFromTray)
+        if (_widgetsRaisedFromTray && _presentation.IsGlobal)
         {
             return true;
         }
@@ -522,7 +522,7 @@ public sealed partial class WidgetManager
             }
 
             if (GetLoadedWindow(widgetId) is { Visible: true } window &&
-                window.IsRaisedAboveDesktopLayer)
+                (_widgetsRaisedFromTray ? _presentation.Contains(window.WindowHandle) : window.IsRaisedAboveDesktopLayer))
             {
                 return true;
             }
@@ -556,6 +556,7 @@ public sealed partial class WidgetManager
 
         foreach (IDesktopWidgetWindow window in windows)
         {
+            if (_widgetsRaisedFromTray) JoinTransitionWindow(window, replacingRaisedSurface: true);
             window.RaiseTemporarilyFromManager();
         }
 
@@ -1609,7 +1610,7 @@ public sealed partial class WidgetManager
         if (group.IsVisible && !persistentWindow.Visible)
         {
             persistentWindow.PrepareTrayShowAnimation();
-            if (_widgetsRaisedFromTray)
+            if (JoinTransitionWindow(persistentWindow, replacingRaisedSurface: false))
             {
                 persistentWindow.ShowPreparedRaisedFromTray(
                     persistVisibility: false);
@@ -2608,7 +2609,7 @@ public sealed partial class WidgetManager
                     throw new InvalidOperationException(
                         "The detached widget Surface could not be moved to its standalone bounds.");
                 }
-                if (_widgetsRaisedFromTray || showRaised)
+                if (JoinTransitionWindow(detachedHost, showRaised))
                 {
                     detachedHost.ShowPreparedRaisedFromTray(
                         persistVisibility: false);
@@ -2711,7 +2712,7 @@ public sealed partial class WidgetManager
             CommitSurfaceHost(originalGroup, detachedHost);
             bool rollbackBoundsRestored =
                 detachedHost.PrepareTrayShowAnimationForCurrentTopology();
-            if (_widgetsRaisedFromTray || showRaised)
+            if (JoinTransitionWindow(detachedHost, showRaised))
             {
                 detachedHost.ShowPreparedRaisedFromTray(
                     persistVisibility: false);
@@ -2830,7 +2831,7 @@ public sealed partial class WidgetManager
             {
                 bool boundsRestored =
                     detachedHost.PrepareTrayShowAnimationForCurrentTopology();
-                if (_widgetsRaisedFromTray || showRaised)
+                if (JoinTransitionWindow(detachedHost, showRaised))
                 {
                     detachedHost.ShowPreparedRaisedFromTray(
                         persistVisibility: false);
@@ -2898,7 +2899,7 @@ public sealed partial class WidgetManager
             keepPreparedForAnimation: true);
         try
         {
-            if (_widgetsRaisedFromTray || showRaised)
+            if (JoinTransitionWindow(window, showRaised))
             {
                 window.ShowPreparedRaisedFromTray(persistVisibility: false);
             }

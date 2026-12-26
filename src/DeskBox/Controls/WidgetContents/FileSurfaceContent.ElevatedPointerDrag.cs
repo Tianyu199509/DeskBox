@@ -794,7 +794,7 @@ public sealed partial class FileSurfaceContent
             IsSecondaryButtonDrag = candidate.IsSecondaryButtonDrag,
             PointerDragRegistered = true,
             LayerOperation = InteractionManager?.BeginWidgetInteraction(
-                "elevated-pointer-drag", WidgetInteractionKind.FileDrag, _hostWindowHandle),
+                "elevated-pointer-drag", WidgetInteractionKind.FileDrag, _hostWindowHandle, sessionId),
             IsStackHeader = effectiveIsStackHeader,
             StackReorderKey = stackReorderKey,
             FromStackPopover = candidate.FromStackPopover,
@@ -3510,8 +3510,7 @@ public sealed partial class FileSurfaceContent
 
         bool allowDesktopRecycleBinHit =
             ElevatedShellOutboundDropInterop.ShouldAllowDesktopRecycleBinDrop(
-                Win32Helper.IsAsyncKeyPressed(VirtualKey.Control),
-                Win32Helper.IsAsyncKeyPressed(VirtualKey.Menu));
+                session.LastCtrlDown, session.LastAltDown);
         ElevatedOutboundTargetInfo target = await Task.Run(() =>
             ElevatedShellOutboundDropInterop.ResolveOutboundTarget(
                 session.LastOutboundHitHwnd,
@@ -3800,8 +3799,7 @@ public sealed partial class FileSurfaceContent
             }
 
             IProgress<FileService.FileTransferProgress> progress =
-                new CallbackProgress<FileService.FileTransferProgress>(
-                    ReportImportProgress);
+                CreateFileDragProgress(validPaths);
             var results = new List<FileService.FileTransferResult>();
             int userSkippedCount = 0;
 

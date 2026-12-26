@@ -125,6 +125,8 @@ public sealed partial class FileService
                 }
             }, cancellationToken);
 
+            using var windowScope = ownerWindowHandle != IntPtr.Zero
+                ? BeginShellInteraction?.Invoke(ownerWindowHandle) : null;
             progress?.Report(CreateShellProgress(
                 FileTransferPhase.DelegatedToShell,
                 operations.Count,
@@ -160,8 +162,6 @@ public sealed partial class FileService
                     }
                 }
 #endif
-                using var windowScope = ownerWindowHandle != IntPtr.Zero
-                    ? BeginShellInteraction?.Invoke(ownerWindowHandle) : null;
                 leaseTransferredToSta = true;
                 outcome = await RunShellTransferOnStaThreadAsync(
                     transferId, operations,

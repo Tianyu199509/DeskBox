@@ -109,6 +109,23 @@ public sealed partial class FileSurfaceContent
         ImportProgressBar.IsIndeterminate = _activeImportIndeterminate;
     }
 
+    private IProgress<FileService.FileTransferProgress> CreateFileDragProgress(IReadOnlyList<string> paths)
+    {
+        string? dragId = ActiveDeskBoxDragRegistry.TryMatchDetailed(paths, out var source)
+            ? source.SessionId : null;
+        int handedOff = 0;
+        return new CallbackProgress<FileService.FileTransferProgress>(progress =>
+        {
+            if (dragId is not null &&
+                progress.Phase is FileService.FileTransferPhase.Transferring or FileService.FileTransferPhase.DelegatedToShell &&
+                Interlocked.Exchange(ref handedOff, 1) == 0)
+            {
+                Platform.UiDispatch.RunOrDefer(() => InteractionManager?.SessionManager.HandoffDrag(dragId));
+            }
+            ReportImportProgress(progress);
+        });
+    }
+
     private void ReportImportProgress(FileService.FileTransferProgress progress)
     {
         if (!DispatcherQueue.HasThreadAccess)

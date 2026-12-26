@@ -1671,11 +1671,13 @@ public sealed partial class ContentWidgetWindow
         try
         {
             await App.Current.WidgetManager!.RenameWidgetAsync(_config.Id, newName);
+            if (!ReferenceEquals(ContentWidgetShell.TitleEditorContent, editor)) return;
             _titleViewModel.RefreshDisplayName();
             CompleteTitleRename("content-title-rename-committed");
         }
         catch (Exception ex)
         {
+            if (!ReferenceEquals(ContentWidgetShell.TitleEditorContent, editor)) return;
             App.Log(
                 $"[ContentWidget] Title rename failed id={_config.Id} blur={initiatedByBlur}: {ex.Message}");
             ContentWidgetShell.ShowFeedback(new WidgetFeedbackRequest(

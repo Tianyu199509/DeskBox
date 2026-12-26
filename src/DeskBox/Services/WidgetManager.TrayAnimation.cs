@@ -174,7 +174,15 @@ public sealed partial class WidgetManager
             // Keep the foreground that originated the request. Capturing after
             // showing the windows observes DeskBox's own temporary activation
             // instead of the desktop/application the user actually invoked it from.
-            _presentation.Begin(shownWindows.Select(static w => w.WindowHandle));
+            var participants = shownWindows.Select(static w => w.WindowHandle).ToHashSet();
+            if (creation is not null && _presentation.HasMembers && !WidgetLayerService.UsesQuickRevealMode())
+                ReturnToDesktop(GetLoadedDesktopWindows().Where(w =>
+                    _presentation.Contains(w.WindowHandle) && !participants.Contains(w.WindowHandle)),
+                    "creation-scope-replaced");
+            if (WidgetLayerService.UsesQuickRevealMode())
+                participants.UnionWith(GetLoadedDesktopWindows()
+                    .Where(w => w.Visible && _presentation.Contains(w.WindowHandle)).Select(w => w.WindowHandle));
+            _presentation.Begin(participants, global: creation is null);
             _foregroundAtRaiseTime = sourceForeground;
             _suppressTrayLayerRestoreUntilUtc = DateTime.UtcNow.AddMilliseconds(160);
             SetWidgetsRaisedFromTray(shownWindows.Count > 0);

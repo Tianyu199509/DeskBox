@@ -94,20 +94,13 @@ public sealed class WidgetStackPopoverLayerContractTests
         Assert.DoesNotContain("GA_ROOTOWNER", baseInteraction, StringComparison.Ordinal);
         Assert.DoesNotContain("GA_ROOTOWNER", contentInteraction, StringComparison.Ordinal);
 
-        // PreservePeerOrder leaves Dynamic widgets raised in an active DeskBox
-        // session and must not re-attach them to SHELLDLL_DefView mid-session.
-        string singlePreserve = SliceMethod(
-            clearSingle,
-            "case RelativeLayerRestoreDisposition.PreservePeerOrder:",
-            "case RelativeLayerRestoreDisposition.BehindForeground:");
-        string groupPreserve = SliceMethod(
-            restoreGroup,
-            "case RelativeLayerRestoreDisposition.PreservePeerOrder:",
-            "case RelativeLayerRestoreDisposition.BehindForeground:");
-        Assert.DoesNotContain("TryAttachRestingWindowWithoutChangingLevel", singlePreserve, StringComparison.Ordinal);
-        Assert.DoesNotContain("PrepareRestingWindowForRelativePlacement", groupPreserve, StringComparison.Ordinal);
-        Assert.Contains("DetachFromDesktopIconLayerIfNeeded", singlePreserve, StringComparison.Ordinal);
-        Assert.Contains("DetachFromDesktopIconLayerIfNeeded", groupPreserve, StringComparison.Ordinal);
+        // Only explicit deactivation to another widget preserves its band.
+        Assert.Contains("RestoreGroupCore(", clearSingle);
+        string preserve = SliceMethod(restoreGroup,
+            "if (disposition == RelativeLayerRestoreDisposition.PreservePeerOrder)",
+            "DesktopPlacement result = RestoreDesktopPosition(");
+        Assert.Contains("DetachFromDesktopIconLayerIfNeeded", preserve);
+        Assert.DoesNotContain("TryAttachToDesktopIconView", preserve);
     }
 
     [Fact]
@@ -122,27 +115,13 @@ public sealed class WidgetStackPopoverLayerContractTests
             contentInteraction,
             "private void ContentWidgetWindow_Activated(",
             "private void QueueRestoreDesktopLayerIfForegroundLeavesDeskBox()");
-        Assert.Contains("WidgetLayerService.UsesDynamicGroupClickRaiseMode()", activated, StringComparison.Ordinal);
-
-        string promoteGroup = SliceMethod(
-            manager,
-            "internal void PromotePeerWidgetsAfterDynamicBodyActivation(",
-            "internal void RebedDynamicPassiveSiblingsAfterSingleActivation(");
-        Assert.Contains("Prepend(activeWindowHandle)", promoteGroup, StringComparison.Ordinal);
-        Assert.Contains("IsForeignWindowAboveRaisedPeers", promoteGroup, StringComparison.Ordinal);
-
-        string singleRebed = SliceMethod(
-            manager,
-            "internal void RebedDynamicPassiveSiblingsAfterSingleActivation(",
-            "internal void NotifyPotentialDynamicDesktopClick(");
-        Assert.Contains("if (!_dynamicBlankDesktopPromoted)", singleRebed, StringComparison.Ordinal);
-
-        string titleRaise = SliceMethod(
-            manager,
-            "public void ActivateAllVisibleWidgetsFromTitle(",
-            "private IntPtr _lastTitleActivationRaiseWindowHandle;");
-        Assert.Contains("CancelDynamicBlankDesktopPromotion(\"title-group-activated\");", titleRaise, StringComparison.Ordinal);
-        Assert.Contains("MarkRaisedAboveDesktopLayerFromManager()", titleRaise, StringComparison.Ordinal);
+        Assert.Contains("DeferDynamicRestingClickRaiseScope()", activated, StringComparison.Ordinal);
+        Assert.Contains("ApplyDynamicClick(activatedHandle, fromTitle: false)", contentInteraction);
+        Assert.Contains("ApplyDynamicClick(activeHwnd, fromTitle: true)", manager);
+        Assert.Contains("DynamicClickScope.Select(", manager);
+        Assert.Contains("IsForeignWindowAboveRaisedPeers", manager);
+        Assert.Contains("MarkRaisedAboveDesktopLayerFromManager()", manager);
+        Assert.DoesNotContain("PromoteWidgetsFromDynamicBlankDesktopClick", manager);
 
         // Proxy-hosted Shell context menus run out-of-process and must hold
         // temporary-raise, tray-raise/QuickReveal, mouse-sampler, and blank-desktop monitors.
@@ -161,11 +140,13 @@ public sealed class WidgetStackPopoverLayerContractTests
         string blankTick = SliceMethod(
             manager,
             "private void DynamicBlankDesktopTimer_Tick(",
-            "private void PromoteWidgetsFromDynamicBlankDesktopClick()");
+            "private void StopDynamicBlankDesktopTimer()");
         Assert.Contains("ShellContextMenuProxy.IsMenuRoundInFlight", tempRestore, StringComparison.Ordinal);
         Assert.Contains("ShellContextMenuProxy.IsMenuRoundInFlight", trayRestore, StringComparison.Ordinal);
         Assert.Contains("ShellContextMenuProxy.IsMenuRoundInFlight", sampler, StringComparison.Ordinal);
-        Assert.Contains("ShellContextMenuProxy.IsMenuRoundInFlight", blankTick, StringComparison.Ordinal);
+        Assert.Contains("RestoreDynamicDesktop(", blankTick, StringComparison.Ordinal);
+        string desktop = Read("src/DeskBox/Features/Interaction/WidgetManager.DesktopRestore.cs");
+        Assert.Contains("ShellContextMenuProxy.IsMenuRoundInFlight", desktop, StringComparison.Ordinal);
 
         // Auxiliary toolwindows must not steal or drop raised-session foreground on close.
         string trayActivated = SliceMethod(

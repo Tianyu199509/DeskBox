@@ -61,6 +61,25 @@ public sealed class WidgetSessionManagerTests
     }
 
     [Fact]
+    public void TransferAdmissionOnlyReleasesItsOwnDragAndKeepsAnExistingPrompt()
+    {
+        var session = new WidgetSessionManager();
+        var first = session.BeginInteraction("drag", WidgetInteractionKind.FileDrag, 1, "a");
+        var second = session.BeginInteraction("drag", WidgetInteractionKind.FileDrag, 1, "b");
+        var shell = session.BeginInteraction("transfer", WidgetInteractionKind.Shell, 1);
+        session.HandoffDrag("a");
+        session.HandoffDrag("a");
+        Assert.False(first.IsCurrent);
+        Assert.True(second.IsCurrent);
+        Assert.True(session.HasPendingDialog);
+        session.HandoffDrag("b");
+        Assert.False(session.HasFileDrag);
+        Assert.True(session.IsInteractionActive);
+        shell.Dispose();
+        Assert.False(session.IsInteractionActive);
+    }
+
+    [Fact]
     public void LongRunningShellAndDragOperationsSurviveTheControlWatchdog()
     {
         var session = new WidgetSessionManager();

@@ -11,14 +11,16 @@ internal sealed class WidgetPresentation
     private long _revision;
     private long? _queuedExit;
     internal bool HasMembers => _members.Count != 0;
+    internal bool IsGlobal { get; private set; }
     internal bool Contains(IntPtr handle) => _members.Contains(handle);
     internal bool OwnsTopMost(IntPtr handle) => _topMost.Contains(handle);
     internal bool Yielded { get; private set; }
     internal long Revision => _revision;
 
-    internal void Begin(IEnumerable<IntPtr> handles)
+    internal void Begin(IEnumerable<IntPtr> handles, bool global = false)
     {
         Advance();
+        IsGlobal = global;
         _members.Clear();
         _members.UnionWith(handles.Where(static h => h != IntPtr.Zero));
         _topMost.IntersectWith(_members);
@@ -30,6 +32,9 @@ internal sealed class WidgetPresentation
         _revision++;
         _queuedExit = null;
     }
+
+    internal bool MayInherit(IntPtr handle, bool replacingRaisedSurface) =>
+        IsGlobal || Contains(handle) || replacingRaisedSurface;
 
     internal void Join(IntPtr handle)
     {
@@ -83,6 +88,13 @@ public sealed partial class WidgetManager
     private bool BlocksOutsideDismiss => _sessionManager.HasExternalOperation ||
         ActiveDeskBoxDragRegistry.HasActivePointerDragSession;
 
+    internal void NoteWidgetInput(IntPtr handle)
+    {
+        _presentation.Advance();
+        Interlocked.Increment(ref _desktopInputRevision);
+        if (_widgetsRaisedFromTray && _presentation.Contains(handle)) ResetOutsideInput();
+    }
+
     private void ResetOutsideInput()
     {
         _lastMouseButtonsDown = Win32Helper.IsAnyMouseButtonDown();
@@ -123,12 +135,17 @@ public sealed partial class WidgetManager
     private void YieldQuickReveal()
     {
         if (!_widgetsRaisedFromTray || !WidgetLayerService.UsesQuickRevealMode()) return;
+        if (_presentation.Yielded) return;
         foreach (IntPtr window in _presentation.Yield())
         {
-            if (Win32Helper.IsWindowInCurrentProcess(window) && Win32Helper.IsWindowTopMost(window))
-                Win32Helper.SetWindowPos(window, Win32Helper.HWND_NOTOPMOST, 0, 0, 0, 0,
-                    Win32Helper.SWP_NOMOVE | Win32Helper.SWP_NOSIZE |
-                    Win32Helper.SWP_NOACTIVATE | Win32Helper.SWP_NOOWNERZORDER);
+            if (Win32Helper.IsWindowInCurrentProcess(window))
+                WidgetLayerService.YieldWindowForPrompt(window);
+        }
+        foreach (var (handle, record) in _raisedBandGuests.ToArray())
+        {
+            Win32Helper.GetWindowThreadProcessId(handle, out uint pid);
+            if (record.OwnedLift && pid == record.ProcessId)
+                WidgetLayerService.YieldWindowForPrompt(handle);
         }
     }
 
@@ -159,6 +176,7 @@ public sealed partial class WidgetManager
         if (_hideAfterOperation)
         {
             _hideAfterOperation = false;
+            _refreshAfterOperation = false;
             _ = SetAllWidgetsVisibleAsync(false);
             return;
         }
@@ -172,10 +190,11 @@ public sealed partial class WidgetManager
             return;
         }
         if (_sessionManager.IsInteractionActive) return;
+        RetryDesktopReturns();
         if (_widgetsRaisedFromTray && WidgetLayerService.UsesQuickRevealMode())
         {
             IntPtr foreground = Win32Helper.GetForegroundWindow();
-            if (IsDeskBoxForegroundWindow(foreground) && _presentation.Yielded)
+            if (_presentation.Contains(foreground) && _presentation.Yielded && !ShellContextMenuProxy.IsMenuRoundInFlight)
             {
                 ResumeQuickReveal();
             }
@@ -205,6 +224,15 @@ public sealed partial class WidgetManager
         _refreshAfterOperation = false;
         if (LayerSettingsChanged()) ApplyWidgetLayerModeIfChanged();
         else RefreshVisibleWidgetDesktopLayers("deferred-layer-setting");
+    }
+
+    private bool JoinTransitionWindow(IDesktopWidgetWindow window, bool replacingRaisedSurface)
+    {
+        if (!_widgetsRaisedFromTray) return replacingRaisedSurface;
+        if (!_presentation.MayInherit(window.WindowHandle, replacingRaisedSurface)) return false;
+        _presentation.Join(window.WindowHandle);
+        ForgetDesktopReturn(window.WindowHandle);
+        return true;
     }
 
     private void EndPresentation(string reason)

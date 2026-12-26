@@ -282,6 +282,7 @@ public sealed partial class FileSurfaceContent
             return;
         }
 
+        var ticket = _stackRenameInteraction;
         _stackPopoverItemRenameCommitInProgress = true;
         try
         {
@@ -294,6 +295,7 @@ public sealed partial class FileSurfaceContent
                 }
 
                 await ViewModel.RenameItemAsync(target, newName);
+                if (!ReferenceEquals(ticket, _stackRenameInteraction)) return;
             }
 
             CompleteStackPopoverItemRename();
@@ -301,6 +303,7 @@ public sealed partial class FileSurfaceContent
         }
         catch (Exception ex)
         {
+            if (!ReferenceEquals(ticket, _stackRenameInteraction)) return;
             App.Log(
                 $"[WidgetSurface] Stack popover inline rename failed " +
                 $"id={WidgetId}: {ex}");

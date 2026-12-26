@@ -2545,7 +2545,7 @@ public sealed partial class FileSurfaceContent
         if (root is SelectorItem selectorItem)
         {
             selectorItem.DragStarting -= Items_DragStarting;
-            selectorItem.DropCompleted -= Items_DropCompleted;
+            if (!HoldDragCompletionUntilRelease(selectorItem)) selectorItem.DropCompleted -= Items_DropCompleted;
         }
 
         if (root is FileItemSurface surface)
@@ -2780,7 +2780,7 @@ public sealed partial class FileSurfaceContent
             view.ItemClick -= Items_ItemClick;
             view.ContainerContentChanging -= ItemsView_ContainerContentChanging;
             view.DragStarting -= Items_DragStarting;
-            view.DropCompleted -= Items_DropCompleted;
+            if (!HoldDragCompletionUntilRelease(view)) view.DropCompleted -= Items_DropCompleted;
             view.DragOver -= StackPopoverItems_DragOver;
             view.DragLeave -= StackPopoverItems_DragLeave;
             view.Drop -= StackPopoverItems_Drop;

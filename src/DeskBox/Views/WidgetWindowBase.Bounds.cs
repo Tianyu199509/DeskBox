@@ -37,6 +37,7 @@ public abstract partial class WidgetWindowBase
     protected void InvalidateWindowInteractions()
     {
         WindowInteractionGeneration++;
+        LayerManager?.ForgetDesktopReturn(HWnd);
         // A group switch can reuse this HWND for a different member. Retire
         // the old editor before the host replaces its Config and content.
         if (ActiveQuickSettings is { } settings)
@@ -293,6 +294,7 @@ public abstract partial class WidgetWindowBase
         PointerRoutedEventArgs args)
     {
         App.NotifyMemoryCleanupActivity();
+        if (CanProcessWindowInput) LayerManager?.NoteWidgetInput(HWnd);
         if (!CanProcessWindowInput || !WidgetLayerService.UsesDesktopPinnedMode())
         {
             return;
@@ -847,7 +849,8 @@ public abstract partial class WidgetWindowBase
                 WidgetLayerService.ApplyDesktopPinnedRestingActivationStyle(HWnd);
                 if (WidgetLayerService.FindForeignWindowBelow(HWnd) != IntPtr.Zero)
                 {
-                    _ = WidgetLayerService.TryBringAbovePeerWidgetsAtDesktopLayer(HWnd);
+                    if (RestoreWindowToDesktop(showWindow: false, reason))
+                        LayerManager?.RestorePreferredPeerOrder();
                 }
             }
 
@@ -858,8 +861,7 @@ public abstract partial class WidgetWindowBase
         // widget. Never let that repair carry SWP_SHOWWINDOW: Explorer can
         // deliver activation changes while a desktop drag is in progress, and
         // a hidden desktop-owned widget must stay hidden.
-        WidgetLayerService.MoveToDesktopBottom(HWnd, showWindow: false);
-        IsAtDesktopLayer = true;
+        if (!RestoreWindowToDesktop(showWindow: false, reason)) return;
         IsRaisedFromManager = false;
         KeepRaisedUntilDeactivate = false;
         RestoreDesktopLayerWhenIdle = false;

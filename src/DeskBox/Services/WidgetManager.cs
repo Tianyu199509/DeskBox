@@ -415,14 +415,15 @@ public sealed partial class WidgetManager
     public WidgetInteraction BeginWidgetInteraction(string reason) =>
         BeginWidgetInteraction(reason, WidgetInteractionKind.Control, IntPtr.Zero);
 
-    internal WidgetInteraction BeginWidgetInteraction(string reason, WidgetInteractionKind kind, IntPtr origin)
+    internal WidgetInteraction BeginWidgetInteraction(string reason, WidgetInteractionKind kind, IntPtr origin,
+        string? dragId = null)
     {
         App.NotifyMemoryCleanupActivity();
         _idlePeerOrderGeneration++;
         // A user interaction ends any open removal grace immediately (spec
         // 5.6): the user is actively working with the widgets right now.
         EndRemovalGraceByUserAction?.Invoke();
-        WidgetInteraction operation = _sessionManager.BeginInteraction(reason, kind, origin);
+        WidgetInteraction operation = _sessionManager.BeginInteraction(reason, kind, origin, dragId);
         OperationStarted(operation);
         return operation;
     }
@@ -505,6 +506,11 @@ public sealed partial class WidgetManager
             source,
             async () =>
             {
+                if (_hideAfterOperation && BlocksOutsideDismiss)
+                {
+                    _hideAfterOperation = false;
+                    return;
+                }
                 if (ShouldHideWidgetsForTrayToggle())
                 {
                     await SetAllWidgetsVisibleCoreAsync(false);
@@ -887,22 +893,8 @@ public sealed partial class WidgetManager
         }
 
         ClearTemporaryRaiseLease(reason);
-        foreach (var window in GetLoadedDesktopWindows())
-        {
-            if (!window.Visible)
-            {
-                continue;
-            }
-
-            try
-            {
-                window.ForceRestoreDesktopLayerFromManager();
-            }
-            catch (Exception ex)
-            {
-                App.Log($"[WidgetManager] Failed to refresh widget desktop layer {FormatHostWindow(window)}: {ex}");
-            }
-        }
+        if (_widgetsRaisedFromTray) EndPresentation(reason);
+        ReturnToDesktop(GetLoadedDesktopWindows(), reason);
 
         QueueIdleWidgetZOrderNormalization(reason);
     }
@@ -2828,59 +2820,14 @@ public sealed partial class WidgetManager
 
         App.Log(
             $"[TrayBatch] RestoreDesktopLayer force={force} file={_fileWidgets.Count} content={_contentWidgets.Count}");
+        var windows = GetLoadedDesktopWindows()
+            .Where(w => w.Visible && (_presentation.Contains(w.WindowHandle) ||
+                _temporaryRaiseLease.ActiveWindowHandles.Contains(w.WindowHandle))).ToArray();
         ClearTemporaryRaiseLease("raised-session-restored");
-        SetWidgetsRaisedFromTray(false);
-        long endedRaiseGeneration = _trayRaiseBatchGeneration;
-        _trayRaiseBatchGeneration++;
-        _presentation.Begin([]);
-        StopTrayLayerRestoreMonitor();
-        IReadOnlyList<IDesktopWidgetWindow> windows =
-            GetWindowsInIdleHighestFirstOrder(
-                GetLoadedDesktopWindows().Where(window => window.Visible));
-        foreach (IDesktopWidgetWindow window in windows)
-        {
-            try
-            {
-                window.PrepareForGroupDesktopRestoreFromManager();
-            }
-            catch (Exception ex)
-            {
-                App.Log($"[WidgetManager] Failed to prepare widget desktop layer restore {FormatHostWindow(window)}: {ex}");
-            }
-        }
-
-        // Establish one shared external boundary for the group in a single
-        // DeferWindowPos transaction rather than N per-window restores.
-        _idlePeerOrderGeneration++;
-        bool applied = WidgetLayerService.RestoreGroupPreservingForeground(
-            windows.Select(window => window.WindowHandle).ToList(),
-            "raised-session-restored",
-            out RelativeLayerRestoreDisposition disposition);
-        bool placedAtDesktopLayer =
-            disposition != RelativeLayerRestoreDisposition.PreservePeerOrder;
-        foreach (IDesktopWidgetWindow window in windows)
-        {
-            try
-            {
-                window.CompleteGroupDesktopRestoreFromManager(placedAtDesktopLayer);
-            }
-            catch (Exception ex)
-            {
-                App.Log($"[WidgetManager] Failed to finalize widget desktop layer restore {FormatHostWindow(window)}: {ex}");
-            }
-        }
-        App.LogVerbose(
-            $"[TrayBatch] RestoreDesktopLayer group-applied={applied} " +
-            $"count={windows.Count} order={FormatIdlePeerOrder(windows)}");
-        // Guests are normally swept by the quick-reveal hide path; this restore
-        // (e.g. a layer-mode switch away from quick reveal) is the second
-        // session-end exit and must not leave orphaned topmost guests.
-        SweepRaisedBandGuests("raised-session-restored", endedRaiseGeneration);
+        EndPresentation("raised-session-restored");
+        ReturnToDesktop(windows, "raised-session-restored");
     }
 
-    /// <summary>
-    /// Update the persisted position lock state for a widget.
-    /// </summary>
     public bool SetWidgetPositionLocked(string widgetId, bool locked)
     {
         if (_fileWidgets.TryGetValue(widgetId, out var loadedEntry))

@@ -15,13 +15,14 @@ public sealed class WidgetInteraction : IDisposable
 {
     private Action<WidgetInteraction>? _release;
     internal WidgetInteraction(long id, long epoch, string reason, WidgetInteractionKind kind,
-        IntPtr origin, Action<WidgetInteraction> release)
+        IntPtr origin, string? dragId, Action<WidgetInteraction> release)
     {
         Id = id;
         Epoch = epoch;
         Reason = reason;
         Kind = kind;
         Origin = origin;
+        DragId = dragId;
         _release = release;
     }
 
@@ -30,6 +31,7 @@ public sealed class WidgetInteraction : IDisposable
     internal string Reason { get; }
     internal WidgetInteractionKind Kind { get; }
     internal IntPtr Origin { get; }
+    internal string? DragId { get; }
     internal bool IsCurrent => Volatile.Read(ref _release) is not null;
     internal void Retire() => Interlocked.Exchange(ref _release, null);
     public void Dispose() => Interlocked.Exchange(ref _release, null)?.Invoke(this);
@@ -96,9 +98,18 @@ public sealed class WidgetSessionManager
     public WidgetInteraction BeginInteraction(string reason) =>
         BeginInteraction(reason, WidgetInteractionKind.Control, IntPtr.Zero);
 
-    internal WidgetInteraction BeginInteraction(string reason, WidgetInteractionKind kind, IntPtr origin)
+    internal void HandoffDrag(string dragId)
     {
-        var token = new WidgetInteraction(++_nextId, _epoch, reason, kind, origin, Complete);
+        // Payload ownership outlives the gesture. Only the matching transfer
+        // may release that gesture's layer hold. Shell UI has its own ticket.
+        _active.Values.FirstOrDefault(op => op.Kind == WidgetInteractionKind.FileDrag &&
+            op.DragId == dragId)?.Dispose();
+    }
+
+    internal WidgetInteraction BeginInteraction(string reason, WidgetInteractionKind kind, IntPtr origin,
+        string? dragId = null)
+    {
+        var token = new WidgetInteraction(++_nextId, _epoch, reason, kind, origin, dragId, Complete);
         _active.Add(token.Id, token);
         if (_active.Count == 1) NotifyChanged();
         _log?.Invoke($"[WidgetSession] begin id={token.Id} epoch={_epoch} kind={kind} origin=0x{origin:X} reason={reason}");

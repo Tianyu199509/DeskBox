@@ -93,6 +93,8 @@ public sealed partial class FileSurfaceContent :
     private string? _activeDragSessionId => _sourceDragSession.SessionId;
     private readonly FileDragSessionState _sourceDragSession = new();
     private WidgetInteraction? _dragInteraction;
+    private UIElement? _dragCompletionSource;
+    private bool _dragSourceDetached;
     private WidgetManager? InteractionManager => App.Current?.WidgetManager;
 
     internal Func<bool>? HostHasActiveShellDragWindowProbe { get; set; }
@@ -1290,15 +1292,26 @@ public sealed partial class FileSurfaceContent :
             return;
         }
 
-        // DragStarting/DropCompleted are not routed events in WinUI 3: a drag
-        // the container's own CanDrag initiates raises them on the container,
-        // and a handler on the items control never fires. Wire them onto each
-        // container; unsubscribe first so a recycled container cannot end up
-        // double-subscribed.
+        // A virtualized source can leave the list before the OLE loop
+        // returns. Detach its completion only after the gesture has ended.
+        if (args.InRecycleQueue && HoldDragCompletionUntilRelease(args.ItemContainer))
+        {
+            args.ItemContainer.DragStarting -= Items_DragStarting;
+            return;
+        }
+        if (ReferenceEquals(args.ItemContainer, _dragCompletionSource)) _dragSourceDetached = false;
         args.ItemContainer.DragStarting -= Items_DragStarting;
         args.ItemContainer.DropCompleted -= Items_DropCompleted;
+        if (args.InRecycleQueue) return;
         args.ItemContainer.DragStarting += Items_DragStarting;
         args.ItemContainer.DropCompleted += Items_DropCompleted;
+    }
+
+    private bool HoldDragCompletionUntilRelease(UIElement element)
+    {
+        if (!ReferenceEquals(element, _dragCompletionSource)) return false;
+        _dragSourceDetached = true;
+        return true;
     }
 
     private bool IsFromStackPopover(object? sender) =>
@@ -1790,11 +1803,18 @@ public sealed partial class FileSurfaceContent :
             return;
         }
 
+        if (sender is null)
+        {
+            e.Cancel = true;
+            return;
+        }
         if (_activeDragSessionId is { } previous) EndFileDrag(previous);
         string sessionId = Guid.NewGuid().ToString("N");
         _sourceDragSession.Prepare(sessionId);
         _dragInteraction = InteractionManager?.BeginWidgetInteraction(
-            "file-drag", WidgetInteractionKind.FileDrag, _hostWindowHandle);
+            "file-drag", WidgetInteractionKind.FileDrag, _hostWindowHandle, sessionId);
+        _dragCompletionSource = sender;
+        _dragSourceDetached = false;
         bool fromStackPopover = IsFromStackPopover(sender);
         if (fromStackPopover)
         {
@@ -2105,6 +2125,9 @@ public sealed partial class FileSurfaceContent :
     private string? EndFileDrag(string? sessionId)
     {
         if (sessionId is null || !_sourceDragSession.Complete(sessionId)) return null;
+        if (Interlocked.Exchange(ref _dragCompletionSource, null) is { } element && _dragSourceDetached)
+            element.DropCompleted -= Items_DropCompleted;
+        _dragSourceDetached = false;
         ActiveDeskBoxDragRegistry.End(sessionId, out string? claimedBy);
         Interlocked.Exchange(ref _dragInteraction, null)?.Dispose();
         FileDragSourceGuardDataObject.ClearActiveManagedRoot();
@@ -2119,7 +2142,8 @@ public sealed partial class FileSurfaceContent :
         UIElement sender,
         DropCompletedEventArgs e)
     {
-        CompleteDragItemsSession(e.DropResult, IsFromStackPopover(sender));
+        if (ReferenceEquals(sender, _dragCompletionSource))
+            CompleteDragItemsSession(e.DropResult, IsFromStackPopover(sender));
     }
 
     private void CompleteDragItemsSession(
@@ -2674,6 +2698,7 @@ public sealed partial class FileSurfaceContent :
             return;
         }
 
+        var ticket = _renameInteraction;
         _isCommittingItemRename = true;
         try
         {
@@ -2696,11 +2721,13 @@ public sealed partial class FileSurfaceContent :
                 }
 
                 await ViewModel.RenameItemAsync(_itemRenameTarget, newName);
+                if (!ReferenceEquals(ticket, _renameInteraction)) return;
             }
             CompleteItemRename();
         }
         catch (Exception ex)
         {
+            if (!ReferenceEquals(ticket, _renameInteraction)) return;
             App.Log(
                 $"[WidgetSurface] Inline rename failed id={WidgetId}: {ex}");
             ShowFeedback(new WidgetFeedbackRequest(
@@ -5474,8 +5501,7 @@ public sealed partial class FileSurfaceContent :
         _lastImportUndoHistoryId = null;
         _lastImportDestinationPaths.Clear();
         IProgress<FileService.FileTransferProgress> progress =
-            new CallbackProgress<FileService.FileTransferProgress>(
-                ReportImportProgress);
+            CreateFileDragProgress(droppedFiles.Select(static f => f.Path).ToArray());
         var movedSourcePaths = new List<string>();
         int importedItemCount = 0;
         int userSkippedCount = 0;

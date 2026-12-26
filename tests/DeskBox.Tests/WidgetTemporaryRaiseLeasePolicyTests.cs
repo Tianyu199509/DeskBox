@@ -55,7 +55,7 @@ public sealed class WidgetTemporaryRaiseLeasePolicyTests
     }
 
     [Fact]
-    public void AcquiringNewBatch_PreservesAlreadyDetachedPeersAndAdvancesGeneration()
+    public void AcquiringNewBatch_ReplacesPermissionAndAdvancesGeneration()
     {
         WidgetTemporaryRaiseLease first =
             WidgetTemporaryRaiseLeasePolicy.Acquire(
@@ -66,7 +66,7 @@ public sealed class WidgetTemporaryRaiseLeasePolicyTests
                 first,
                 [new IntPtr(202), new IntPtr(303)]);
 
-        Assert.Equal(new[] { new IntPtr(101), new IntPtr(202), new IntPtr(303) },
+        Assert.Equal(new[] { new IntPtr(202), new IntPtr(303) },
             second.ActiveWindowHandles);
         Assert.True(second.Generation > first.Generation);
     }

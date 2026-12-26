@@ -98,7 +98,10 @@ public sealed class ShellDialogDelegationContractTests
             "src/DeskBox/Controls/WidgetContents/FileSurfaceContent.xaml.cs");
         string viewModel = Read("src/DeskBox/ViewModels/WidgetViewModel.Operations.cs");
 
-        Assert.Contains("ownerHandle: _hostWindowHandle", surface, StringComparison.Ordinal);
+        Assert.Contains("RunFileOperationAsync(deletingInsidePopover", surface, StringComparison.Ordinal);
+        Assert.Contains("ownerHandle: owner", surface, StringComparison.Ordinal);
+        string dialogs = Read("src/DeskBox/Controls/WidgetContents/FileSurfaceContent.Dialogs.cs");
+        Assert.Contains("popover?.WindowHandle ?? _hostWindowHandle", dialogs, StringComparison.Ordinal);
         Assert.DoesNotContain(
             "ConfirmPermanentDeleteAsync",
             surface,

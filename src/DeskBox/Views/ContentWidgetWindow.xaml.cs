@@ -1328,7 +1328,8 @@ private bool PrepareTrayShowAnimationCore(bool restoreBoundsForCurrentTopology)
         if (Visible &&
             !IsHideAnimationRunning &&
             !IsDragging &&
-            !IsResizing)
+            !IsResizing && !ShouldDeferDesktopLayerRestore() &&
+            LayerManager is not { WidgetsRaisedFromTray: true })
         {
             RestoreDesktopLayer(force: true);
         }

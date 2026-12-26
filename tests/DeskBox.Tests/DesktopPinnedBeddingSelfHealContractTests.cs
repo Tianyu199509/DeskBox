@@ -52,7 +52,7 @@ public sealed class DesktopPinnedBeddingSelfHealContractTests
             "private void ResetBeddingLeakTracking");
 
         Assert.Contains(
-            "RestoreGroupPreservingForeground",
+            "ReturnToDesktop(",
             rebed,
             StringComparison.Ordinal);
         // The repair path must not issue raw bottom-flattening calls of its
@@ -104,15 +104,12 @@ public sealed class DesktopPinnedBeddingSelfHealContractTests
             layerService,
             "public static bool MoveToDesktopBottom(",
             "internal static IntPtr ClearTopMostPreservingForeground(");
-        string group = SliceMethod(
-            layerService,
-            "private static bool RestoreGroupToDesktopBottomAtomically(",
-            "private static IntPtr FindLowestForeignWindowAnchor(");
-        foreach (string path in new[] { single, group })
-        {
-            Assert.Contains("GetRestingDesktopView()", path, StringComparison.Ordinal);
-            Assert.Contains("return RestoreDesktopIconLayer(", path, StringComparison.Ordinal);
-        }
+        Assert.Contains("RestoreDesktopPosition(", single);
+        string group = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Features/Interaction/WidgetManager.DesktopRestore.cs"));
+        Assert.Contains("WidgetLayerService.RestoreDesktopPosition(", group);
+        Assert.Contains("if (result.Settled())", group);
+        Assert.Contains("PlaceDesktopMembers(", layerService);
         string attach = SliceMethod(layerService,
             "private static bool TryAttachToDesktopIconView(",
             "private static void DetachFromDesktopIconLayerIfNeeded");

@@ -1431,6 +1431,11 @@ public sealed class FileSurfaceParityContractTests
             source,
             StringComparison.Ordinal);
         Assert.Contains(
+            "HoldDragCompletionUntilRelease(args.ItemContainer)",
+            source,
+            StringComparison.Ordinal);
+        Assert.Contains("element.DropCompleted -= Items_DropCompleted;", source);
+        Assert.Contains(
             "args.ItemContainer.DropCompleted += Items_DropCompleted;",
             source,
             StringComparison.Ordinal);

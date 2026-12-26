@@ -85,13 +85,8 @@ public sealed partial class WidgetManager
     private readonly RaisedCaptureOverlaySession _raisedCapture = new(Win32Helper.IsWindowInCurrentProcess);
     private QuickRevealOutsideInteractionState _quickRevealOutsideInteraction;
     private DispatcherQueueTimer? _dynamicBlankDesktopTimer;
-    private bool _dynamicBlankDesktopPromoted;
-    private bool _dynamicBlankDesktopAwaitingClickRelease;
-    private bool _dynamicBlankDesktopVisitedDeskBox;
-    private IntPtr _dynamicBlankDesktopShellForeground;
     private Win32Helper.POINT _dynamicBlankDesktopPressOrigin;
-    private IntPtr _dynamicBlankDesktopMonitor;
-    private readonly HashSet<IntPtr> _dynamicBlankDesktopPromotedHandles = [];
+    private long _desktopInputRevision;
     private long _lastDynamicDesktopCandidateTick;
     private int _dynamicDesktopProbeInFlight;
 
@@ -111,7 +106,8 @@ public sealed partial class WidgetManager
     // here; releases are generation-guarded against fast dismiss-then-reraise
     // sequences.
 
-    private sealed record RaisedBandGuestRecord(string Reason, long SessionGeneration);
+    private sealed record RaisedBandGuestRecord(
+        string Reason, long SessionGeneration, uint ProcessId, bool OwnedLift);
 
     private readonly Dictionary<IntPtr, RaisedBandGuestRecord> _raisedBandGuests = new();
 
@@ -178,9 +174,14 @@ public sealed partial class WidgetManager
 
     private void HoldRaisedBandGuest(IntPtr windowHandle, string reason)
     {
-        WidgetLayerService.HoldWindowAboveRaisedWidgets(windowHandle);
-        _raisedBandGuests[windowHandle] =
-            new RaisedBandGuestRecord(reason, _trayRaiseBatchGeneration);
+        Win32Helper.GetWindowThreadProcessId(windowHandle, out uint pid);
+        if (pid == 0) return;
+        bool ours = (_raisedBandGuests.TryGetValue(windowHandle, out var old) &&
+                     old.ProcessId == pid && old.OwnedLift) ||
+                    !Win32Helper.IsWindowTopMost(windowHandle);
+        _raisedBandGuests[windowHandle] = new(reason, _trayRaiseBatchGeneration, pid, ours);
+        if (!_presentation.Yielded)
+            WidgetLayerService.HoldWindowAboveRaisedWidgets(windowHandle);
         App.LogVerbose(
             $"[RaisedBand] Guest held reason={reason} hwnd=0x{windowHandle.ToInt64():X} " +
             $"generation={_trayRaiseBatchGeneration} guests={_raisedBandGuests.Count}");
@@ -227,7 +228,8 @@ public sealed partial class WidgetManager
         RaisedBandGuestRecord record,
         string reason)
     {
-        if (!Win32Helper.IsWindow(windowHandle))
+        Win32Helper.GetWindowThreadProcessId(windowHandle, out uint pid);
+        if (!record.OwnedLift || pid != record.ProcessId || !Win32Helper.IsWindow(windowHandle))
         {
             App.LogVerbose(
                 $"[RaisedBand] Guest release skipped (destroyed) reason={reason} " +
@@ -844,22 +846,12 @@ public sealed partial class WidgetManager
                 ? _expandedWidgetLayerLease.WindowHandle
                 : IntPtr.Zero;
 
-        List<IntPtr> siblings = GetLoadedDesktopWindows()
-            .Where(window =>
-                window.Visible &&
-                window.WindowHandle != IntPtr.Zero &&
-                window.WindowHandle != activeWindowHandle &&
-                window.WindowHandle != expandedOwnerHandle)
-            .Select(window => window.WindowHandle)
+        var siblings = GetLoadedDesktopWindows()
+            .Where(window => window.Visible && window.WindowHandle != IntPtr.Zero &&
+                window.WindowHandle != activeWindowHandle && window.WindowHandle != expandedOwnerHandle)
             .ToList();
-        if (siblings.Count == 0)
-        {
-            return;
-        }
-
-        bool applied = WidgetLayerService.RestoreGroupPreservingForeground(
-            siblings,
-            reason);
+        if (siblings.Count == 0) return;
+        bool applied = ReturnToDesktop(siblings, reason);
         RestorePreferredPeerOrder();
         App.LogVerbose(
             $"[ZOrder] Pinned siblings re-bedded after activation " +
@@ -971,9 +963,8 @@ public sealed partial class WidgetManager
         // one pass. Windows that are already bedded short-circuit inside the
         // attach path (step "already bedded" guard), so the repair only costs
         // transactions for genuinely displaced windows.
-        bool applied = WidgetLayerService.RestoreGroupPreservingForeground(
-            handles,
-            reason);
+        bool applied = ReturnToDesktop(GetLoadedDesktopWindows()
+            .Where(window => handles.Contains(window.WindowHandle)), reason);
         var remaining = handles.Select(WidgetLayerService.FindForeignWindowBelow)
             .Where(hwnd => hwnd != IntPtr.Zero).ToHashSet();
         bool witnessStillBelow = remaining.Contains(witness);
@@ -995,9 +986,12 @@ public sealed partial class WidgetManager
         IEnumerable<IntPtr> windowHandles,
         string reason)
     {
-        _temporaryRaiseLease = WidgetTemporaryRaiseLeasePolicy.Acquire(
-            _temporaryRaiseLease,
-            windowHandles);
+        var requested = windowHandles.Where(static h => h != IntPtr.Zero).Distinct().ToList();
+        if (requested.Count == 0) return _temporaryRaiseLease.Generation;
+        Interlocked.Increment(ref _desktopInputRevision);
+        _pendingDesktopReturns.ExceptWith(requested);
+        ReturnOutsideClickScope(requested, reason);
+        _temporaryRaiseLease = WidgetTemporaryRaiseLeasePolicy.Acquire(_temporaryRaiseLease, requested);
         App.LogVerbose(
             $"[ZOrder] TemporaryRaise acquired reason={reason} " +
             $"generation={_temporaryRaiseLease.Generation} " +
@@ -1072,7 +1066,7 @@ public sealed partial class WidgetManager
             _isTogglingWidgetsDesktopLayer ||
             _sessionManager.IsInteractionActive ||
             ShellContextMenuProxy.IsMenuRoundInFlight ||
-            (expanded && !HasExternalApplicationForeground()) ||
+            (expanded && !HasExternalApplicationForeground() && !IsDesktopShellWindow(Win32Helper.GetForegroundWindow())) ||
             activeVisualWork)
         {
             App.LogVerbose(
@@ -1105,95 +1099,20 @@ public sealed partial class WidgetManager
             return false;
         }
 
-        if (reason.EndsWith("-fallback", StringComparison.Ordinal) &&
-            IsForegroundDeskBoxWindow())
+        IntPtr foreground = Win32Helper.GetForegroundWindow();
+        if (foreground == IntPtr.Zero || IsDeskBoxForegroundWindow(foreground))
         {
-            // Keep the group lease alive while the user is still working inside
-            // DeskBox so leaving to a foreign application later lowers the
-            // entire group in one atomic DeferWindowPos frame instead of
-            // tearing into a two-stage drop.
-            QueueTemporaryRaisedWidgetRestore(
-                reason,
-                generation,
-                TimeSpan.FromMilliseconds(2300));
+            // An internal hand-off is not a desktop return. The current
+            // lease remains valid until actual external activation.
+            if (retryWhenBusy)
+                QueueTemporaryRaisedWidgetRestore(reason, generation, TimeSpan.FromMilliseconds(2300));
             return false;
         }
 
-        IReadOnlyList<IntPtr> handles =
-            _temporaryRaiseLease.ActiveWindowHandles.ToList();
-        _temporaryRaiseLease = WidgetTemporaryRaiseLeasePolicy.Release(
-            _temporaryRaiseLease,
-            generation);
-
-        Dictionary<IntPtr, IDesktopWidgetWindow> windowsByHandle =
-            GetLoadedDesktopWindows()
-                .Where(window => window.WindowHandle != IntPtr.Zero)
-                .GroupBy(window => window.WindowHandle)
-                .ToDictionary(group => group.Key, group => group.First());
-        List<IDesktopWidgetWindow> visibleWindows = handles
-            .Select(handle => windowsByHandle.GetValueOrDefault(handle))
-            .Where(static window => window is { Visible: true })
-            .Cast<IDesktopWidgetWindow>()
-            .ToList();
-        int restored = visibleWindows.Count;
-        IntPtr expandedOwner = expanded ? _expandedWidgetLayerLease.WindowHandle : IntPtr.Zero;
-        if (restored > 1 || (restored == 1 && visibleWindows[0].WindowHandle == expandedOwner))
-        {
-            foreach (IDesktopWidgetWindow window in visibleWindows)
-            {
-                try
-                {
-                    window.PrepareForGroupDesktopRestoreFromManager();
-                }
-                catch (Exception ex)
-                {
-                    App.Log(
-                        $"[WidgetManager] Temporary desktop layer prepare failed " +
-                        $"reason={reason} {FormatHostWindow(window)}: {ex}");
-                }
-            }
-
-            _idlePeerOrderGeneration++;
-            var ordered = visibleWindows.Select(static window => window.WindowHandle).ToList();
-            IdleWidgetZOrderPolicy.PreferPeer(ordered, expandedOwner);
-            _ = WidgetLayerService.RestoreGroupPreservingForeground(
-                ordered,
-                $"temp-raise-{reason}",
-                out RelativeLayerRestoreDisposition disposition);
-            bool placedAtDesktopLayer =
-                disposition != RelativeLayerRestoreDisposition.PreservePeerOrder;
-            foreach (IDesktopWidgetWindow window in visibleWindows)
-            {
-                try
-                {
-                    window.CompleteGroupDesktopRestoreFromManager(placedAtDesktopLayer);
-                }
-                catch (Exception ex)
-                {
-                    App.Log(
-                        $"[WidgetManager] Temporary desktop layer finalize failed " +
-                        $"reason={reason} {FormatHostWindow(window)}: {ex}");
-                }
-            }
-        }
-        else if (restored == 1)
-        {
-            try
-            {
-                visibleWindows[0].ForceRestoreDesktopLayerFromManager();
-            }
-            catch (Exception ex)
-            {
-                App.Log(
-                    $"[WidgetManager] Temporary desktop layer restore failed " +
-                    $"reason={reason} {FormatHostWindow(visibleWindows[0])}: {ex}");
-            }
-        }
-
-        App.Log(
-            $"[ZOrder] TemporaryRaise restored reason={reason} " +
-            $"generation={generation} tracked={handles.Count} restored={restored}");
-        return true;
+        var handles = _temporaryRaiseLease.ActiveWindowHandles.ToHashSet();
+        _temporaryRaiseLease = WidgetTemporaryRaiseLeasePolicy.Release(_temporaryRaiseLease, generation);
+        return ReturnToDesktop(GetLoadedDesktopWindows().Where(w => handles.Contains(w.WindowHandle)),
+            $"temp-raise-{reason}");
     }
 
     private void ClearTemporaryRaiseLease(string reason)
@@ -1272,9 +1191,7 @@ public sealed partial class WidgetManager
                     return true;
                 }
 
-                bool healed = WidgetLayerService.RestoreGroupPreservingForeground(
-                    bandHandles,
-                    $"{reason}-band-repair");
+                bool healed = ReturnToDesktop(bandWindows, $"{reason}-band-repair");
                 bool stillTorn = WidgetLayerService.IsForeignWindowAboveRaisedPeers(
                     bandHandles,
                     exemptShellDesktopWindows: true);
@@ -1419,76 +1336,62 @@ public sealed partial class WidgetManager
             $"handles={string.Join(',', windows.Select(window => $"0x{window.WindowHandle.ToInt64():X}"))}");
     }
 
-    public void ActivateAllVisibleWidgetsFromTitle(IntPtr activeHwnd)
+    public void ActivateAllVisibleWidgetsFromTitle(IntPtr activeHwnd) =>
+        ApplyDynamicClick(activeHwnd, fromTitle: true);
+
+    internal void ApplyDynamicClick(IntPtr activeHwnd, bool fromTitle)
     {
-        if (WidgetLayerService.UsesDesktopPinnedMode())
+        if (BlocksOutsideDismiss || _isTogglingWidgetsDesktopLayer || activeHwnd == IntPtr.Zero ||
+            WidgetLayerService.UsesDesktopPinnedMode() || WidgetLayerService.UsesQuickRevealMode()) return;
+        if (_widgetsRaisedFromTray)
         {
-            return;
+            // A scoped creation reveal may still be active. Clicking an
+            // unrelated visible widget begins a new ordinary click session.
+            if (_presentation.Contains(activeHwnd)) return;
+            ReturnToDesktop(GetLoadedDesktopWindows().Where(w => _presentation.Contains(w.WindowHandle)),
+                "creation-selection-changed");
+            EndPresentation("creation-selection-changed");
         }
 
-        List<IDesktopWidgetWindow> allVisibleWindows =
-            GetLoadedDesktopWindows().Where(window => window.Visible).ToList();
-        if (allVisibleWindows.Count == 0)
-        {
+        var candidates = GetWindowsInIdleHighestFirstOrder(GetLoadedDesktopWindows()
+            .Where(w => w.Visible && !w.IsTrayHideInputSuppressed &&
+                !w.IsHideAnimationRunning && !w.IsTitleBarDragTransitionActive &&
+                Win32Helper.IsWindowVisible(w.WindowHandle) &&
+                !Win32Helper.IsWindowCloaked(w.WindowHandle) &&
+                MonitorAndBackdropInterop.IsIconic(w.WindowHandle) == 0));
+        var selected = DynamicClickScope.Select(candidates, activeHwnd,
+            WidgetLayerService.GetNormalizedDynamicClickRaiseScope(),
+            static w => w.WindowHandle,
+            static h => Win32Helper.MonitorFromWindow(h, Win32Helper.MONITOR_DEFAULTTONEAREST));
+        if (selected.Count == 0) return;
+        var handles = selected.Select(static w => w.WindowHandle).ToList();
+        bool same = _temporaryRaiseLease.ActiveWindowHandles.SequenceEqual(handles);
+        DateTime now = DateTime.UtcNow;
+        if (same && TitleActivationRaisePolicy.ShouldSkipRepeatRaise(
+                _temporaryRaiseLease.IsActive, _lastTitleActivationRaiseWindowHandle == activeHwnd,
+                now - _lastTitleActivationRaiseUtc) &&
+            !WidgetLayerService.IsForeignWindowAboveRaisedPeers(handles, exemptShellDesktopWindows: true))
             return;
-        }
 
-        IntPtr activeMonitor = !WidgetLayerService.UsesDynamicAllDisplaysClickRaiseMode() &&
-                               activeHwnd != IntPtr.Zero
-            ? Win32Helper.MonitorFromWindow(activeHwnd, Win32Helper.MONITOR_DEFAULTTONEAREST)
-            : IntPtr.Zero;
-        List<IDesktopWidgetWindow> visibleWindows = activeMonitor == IntPtr.Zero
-            ? allVisibleWindows
-            : allVisibleWindows
-                .Where(window =>
-                    window.WindowHandle == activeHwnd ||
-                    Win32Helper.MonitorFromWindow(
-                        window.WindowHandle,
-                        Win32Helper.MONITOR_DEFAULTTONEAREST) == activeMonitor)
-                .ToList();
-        if (visibleWindows.Count == 0)
-        {
-            return;
-        }
+        CancelDynamicBlankDesktopPromotion("widget-activated");
+        string reason = fromTitle ? "title-click" : "body-click";
+        // Settle the old scope before raising the new one. Foreign windows
+        // stay barriers for all other passive reordering.
+        long generation = TrackTemporarilyRaisedWidgets(handles, reason);
+        if (handles.Count == 1)
+            WidgetLayerService.DetachSingleDynamicWidgetForInteraction(activeHwnd);
+        if (fromTitle)
+            WidgetLayerService.BringGroupTemporarilyToFront(handles, activeHwnd);
+        else if (handles.Count > 1 && (!same ||
+                 selected.Any(static w => !w.IsRaisedAboveDesktopLayer) ||
+                 WidgetLayerService.IsForeignWindowAboveRaisedPeers(handles, exemptShellDesktopWindows: true)))
+            _ = WidgetLayerService.BringGroupToNormalBandWithoutActivation(handles, reason);
 
-        // Rapid title interaction (press-release-press, or a flyout bouncing
-        // focus back to the title bar) used to replay a full group raise for
-        // every press even while the previous raise was still live. Reuse the
-        // live raise within the suppress window instead of re-issuing the
-        // Z-order transactions (#375).
-        DateTime nowUtc = DateTime.UtcNow;
-        if (TitleActivationRaisePolicy.ShouldSkipRepeatRaise(
-                _temporaryRaiseLease.IsActive,
-                _lastTitleActivationRaiseWindowHandle == activeHwnd,
-                nowUtc - _lastTitleActivationRaiseUtc))
-        {
-            _lastTitleActivationRaiseUtc = nowUtc;
-            App.LogVerbose(
-                $"[ZOrder] TitleActivatedAll reuses live raise " +
-                $"active=0x{activeHwnd.ToInt64():X}");
-            return;
-        }
-
-        CancelDynamicBlankDesktopPromotion("title-group-activated");
-        var handles = GetWindowsInIdleHighestFirstOrder(visibleWindows)
-            .Select(window => window.WindowHandle)
-            .ToList();
+        foreach (var window in selected) window.MarkRaisedAboveDesktopLayerFromManager();
         _lastTitleActivationRaiseWindowHandle = activeHwnd;
-        _lastTitleActivationRaiseUtc = nowUtc;
-        long generation = TrackTemporarilyRaisedWidgets(
-            handles,
-            "title-activated-all");
-        WidgetLayerService.BringGroupTemporarilyToFront(handles, activeHwnd);
-        foreach (IDesktopWidgetWindow window in visibleWindows)
-        {
-            window.MarkRaisedAboveDesktopLayerFromManager();
-        }
-        RebedPassiveOtherDisplaySiblings(visibleWindows, "title-current-display");
-        QueueTemporaryRaisedWidgetRestore(
-            "title-activated-all-fallback",
-            generation,
-            TimeSpan.FromMilliseconds(2300));
-        App.LogVerbose($"[ZOrder] TitleActivatedAll active=0x{activeHwnd.ToInt64():X}");
+        _lastTitleActivationRaiseUtc = now;
+        QueueTemporaryRaisedWidgetRestore($"{reason}-fallback", generation, TimeSpan.FromMilliseconds(2300));
+        ApplyMonitorOcclusionState();
     }
 
     private IntPtr _lastTitleActivationRaiseWindowHandle;
@@ -2169,135 +2072,6 @@ public sealed partial class WidgetManager
         return point.HasValue ? $"{point.Value.X},{point.Value.Y}" : "unknown";
     }
 
-    internal void PromotePeerWidgetsAfterDynamicBodyActivation(
-        IntPtr activeWindowHandle)
-    {
-        if (activeWindowHandle == IntPtr.Zero ||
-            _widgetsRaisedFromTray ||
-            _isTogglingWidgetsDesktopLayer ||
-            WidgetLayerService.UsesDesktopPinnedMode() ||
-            WidgetLayerService.UsesQuickRevealMode() ||
-            !WidgetLayerService.UsesDynamicGroupClickRaiseMode())
-        {
-            return;
-        }
-
-        CancelDynamicBlankDesktopPromotion("group-body-activated");
-        IReadOnlyList<IDesktopWidgetWindow> allVisibleWindows =
-            GetWindowsInIdleHighestFirstOrder(
-                GetLoadedDesktopWindows().Where(static window => window.Visible));
-        if (allVisibleWindows.Count == 0)
-        {
-            return;
-        }
-
-        IntPtr activeMonitor = !WidgetLayerService.UsesDynamicAllDisplaysClickRaiseMode()
-            ? Win32Helper.MonitorFromWindow(activeWindowHandle, Win32Helper.MONITOR_DEFAULTTONEAREST)
-            : IntPtr.Zero;
-        IReadOnlyList<IDesktopWidgetWindow> visibleWindows = activeMonitor == IntPtr.Zero
-            ? allVisibleWindows
-            : allVisibleWindows
-                .Where(window =>
-                    window.WindowHandle == activeWindowHandle ||
-                    Win32Helper.MonitorFromWindow(
-                        window.WindowHandle,
-                        Win32Helper.MONITOR_DEFAULTTONEAREST) == activeMonitor)
-                .ToList();
-        if (visibleWindows.Count == 0)
-        {
-            return;
-        }
-
-        List<IntPtr> handles = visibleWindows
-            .Select(static window => window.WindowHandle)
-            .ToList();
-        List<IntPtr> orderedHandles = handles.Contains(activeWindowHandle)
-            ? handles.Where(handle => handle != activeWindowHandle).Prepend(activeWindowHandle).ToList()
-            : handles;
-        bool needsBandLift =
-            !_temporaryRaiseLease.IsActive ||
-            visibleWindows.Any(static window => !window.IsRaisedAboveDesktopLayer) ||
-            WidgetLayerService.IsForeignWindowAboveRaisedPeers(
-                orderedHandles,
-                exemptShellDesktopWindows: true);
-        if (needsBandLift)
-        {
-            if (!WidgetLayerService.BringGroupToNormalBandWithoutActivation(
-                    orderedHandles,
-                    "dynamic-body-group-activated"))
-            {
-                return;
-            }
-
-            foreach (IDesktopWidgetWindow window in visibleWindows)
-            {
-                window.MarkRaisedAboveDesktopLayerFromManager();
-            }
-        }
-
-        RebedPassiveOtherDisplaySiblings(visibleWindows, "body-current-display");
-        long generation = TrackTemporarilyRaisedWidgets(
-            orderedHandles,
-            "dynamic-body-group-activated");
-        QueueTemporaryRaisedWidgetRestore(
-            "dynamic-body-group-activated-fallback",
-            generation,
-            TimeSpan.FromMilliseconds(2300));
-        ApplyMonitorOcclusionState();
-    }
-
-    internal void RebedDynamicPassiveSiblingsAfterSingleActivation(
-        IntPtr activeWindowHandle,
-        string reason)
-    {
-        if (activeWindowHandle == IntPtr.Zero ||
-            _widgetsRaisedFromTray ||
-            _isTogglingWidgetsDesktopLayer ||
-            WidgetLayerService.UsesDesktopPinnedMode() ||
-            WidgetLayerService.UsesQuickRevealMode() ||
-            WidgetLayerService.UsesDynamicGroupClickRaiseMode())
-        {
-            return;
-        }
-
-        // Preserve an active blank-desktop group summon in Single mode so its
-        // monitor still lowers all summoned siblings when foreground leaves DeskBox.
-        if (!_dynamicBlankDesktopPromoted)
-        {
-            CancelDynamicBlankDesktopPromotion("single-widget-activated");
-        }
-        WidgetLayerService.DetachSingleDynamicWidgetForInteraction(activeWindowHandle);
-        ApplyMonitorOcclusionState();
-
-        IntPtr expandedOwner = _expandedWidgetLayerLease.WindowHandle;
-        List<IDesktopWidgetWindow> passiveSiblings = GetLoadedDesktopWindows()
-            .Where(window =>
-                window.Visible &&
-                !window.IsRaisedAboveDesktopLayer &&
-                window.WindowHandle != IntPtr.Zero &&
-                window.WindowHandle != activeWindowHandle &&
-                window.WindowHandle != expandedOwner &&
-                Win32Helper.IsWindow(window.WindowHandle))
-            .ToList();
-        if (passiveSiblings.Count == 0)
-        {
-            return;
-        }
-
-        bool anyLeakedAboveForeign = passiveSiblings.Any(static sibling =>
-            WidgetLayerService.FindForeignWindowBelow(sibling.WindowHandle) != IntPtr.Zero);
-        if (!anyLeakedAboveForeign)
-        {
-            return;
-        }
-
-        IReadOnlyList<IDesktopWidgetWindow> orderedSiblings =
-            GetWindowsInIdleHighestFirstOrder(passiveSiblings);
-        _ = WidgetLayerService.RestoreGroupPreservingForeground(
-            orderedSiblings.Select(static sibling => sibling.WindowHandle).ToList(),
-            $"dynamic-single-passive-{reason}");
-    }
-
     internal void NotifyPotentialDynamicDesktopClick(
         Win32Helper.POINT screenPoint,
         bool alreadyVerifiedBlank = false)
@@ -2311,6 +2085,7 @@ public sealed partial class WidgetManager
             return;
         }
 
+        long revision = Volatile.Read(ref _desktopInputRevision);
         long nowTick = Environment.TickCount64;
         long previousTick = Volatile.Read(ref _lastDynamicDesktopCandidateTick);
         if (previousTick > 0 && nowTick - previousTick < 120)
@@ -2322,7 +2097,7 @@ public sealed partial class WidgetManager
         if (alreadyVerifiedBlank)
         {
             DeskBox.Platform.UiDispatch.RunOrDefer(
-                () => BeginDynamicBlankDesktopClickTracking(screenPoint));
+                () => BeginDynamicBlankDesktopClickTracking(screenPoint, revision));
             return;
         }
 
@@ -2338,7 +2113,7 @@ public sealed partial class WidgetManager
                 if (DesktopBlankHitTest.IsBlankDesktopPoint(screenPoint))
                 {
                     DeskBox.Platform.UiDispatch.RunOrDefer(
-                        () => BeginDynamicBlankDesktopClickTracking(screenPoint));
+                        () => BeginDynamicBlankDesktopClickTracking(screenPoint, revision));
                 }
             }
             finally
@@ -2348,9 +2123,9 @@ public sealed partial class WidgetManager
         });
     }
 
-    private void BeginDynamicBlankDesktopClickTracking(Win32Helper.POINT pressOrigin)
+    private void BeginDynamicBlankDesktopClickTracking(Win32Helper.POINT pressOrigin, long revision)
     {
-        if (WidgetLayerService.UsesDesktopPinnedMode() ||
+        if (revision != _desktopInputRevision || WidgetLayerService.UsesDesktopPinnedMode() ||
             WidgetLayerService.UsesQuickRevealMode() ||
             _widgetsRaisedFromTray ||
             _isTogglingWidgetsDesktopLayer ||
@@ -2360,9 +2135,6 @@ public sealed partial class WidgetManager
         }
 
         _dynamicBlankDesktopPressOrigin = pressOrigin;
-        _dynamicBlankDesktopMonitor = Win32Helper.MonitorFromPoint(
-            pressOrigin,
-            Win32Helper.MONITOR_DEFAULTTONEAREST);
         if (!Win32Helper.IsLeftMouseButtonDown())
         {
             // Short tap already released before UI dispatch arrived: verify the
@@ -2373,11 +2145,10 @@ public sealed partial class WidgetManager
                 return;
             }
 
-            PromoteWidgetsFromDynamicBlankDesktopClick();
+            CompleteDynamicBlankClick();
             return;
         }
 
-        _dynamicBlankDesktopAwaitingClickRelease = true;
         EnsureDynamicBlankDesktopTimer(intervalMs: 24);
     }
 
@@ -2409,152 +2180,26 @@ public sealed partial class WidgetManager
             return;
         }
 
-        if (_dynamicBlankDesktopAwaitingClickRelease)
+        if (Win32Helper.GetCursorPos(out Win32Helper.POINT current) &&
+            ExceedsSystemDragThreshold(_dynamicBlankDesktopPressOrigin, current))
         {
-            if (Win32Helper.GetCursorPos(out Win32Helper.POINT current) &&
-                ExceedsSystemDragThreshold(_dynamicBlankDesktopPressOrigin, current))
-            {
-                // User started a marquee selection drag on the desktop; keep
-                // widgets resting undisturbed behind foreign windows.
-                CancelDynamicBlankDesktopPromotion("desktop-marquee-drag");
-                return;
-            }
-
-            if (!Win32Helper.IsLeftMouseButtonDown())
-            {
-                _dynamicBlankDesktopAwaitingClickRelease = false;
-                PromoteWidgetsFromDynamicBlankDesktopClick();
-            }
-
+            CancelDynamicBlankDesktopPromotion("desktop-marquee-drag");
             return;
         }
 
-        if (!_dynamicBlankDesktopPromoted)
-        {
-            StopDynamicBlankDesktopTimer();
-            return;
-        }
-
-        IntPtr foreground = Win32Helper.GetForegroundWindow();
-        if (foreground == IntPtr.Zero)
-        {
-            return;
-        }
-
-        if (IsDeskBoxForegroundWindow(foreground) ||
-            ShellContextMenuProxy.IsMenuRoundInFlight)
-        {
-            _dynamicBlankDesktopVisitedDeskBox = true;
-            return;
-        }
-
-        if (!_dynamicBlankDesktopVisitedDeskBox &&
-            (foreground == _dynamicBlankDesktopShellForeground ||
-             IsDesktopShellWindow(foreground) ||
-             IsTaskbarWindow(foreground)))
-        {
-            return;
-        }
-
-        RestoreDynamicBlankDesktopPromotedWidgets("foreground-left-desktop");
+        if (!Win32Helper.IsLeftMouseButtonDown()) CompleteDynamicBlankClick();
     }
 
-    private void PromoteWidgetsFromDynamicBlankDesktopClick()
+    private void CompleteDynamicBlankClick()
     {
-        IReadOnlyList<IDesktopWidgetWindow> allVisibleWindows =
-            GetWindowsInIdleHighestFirstOrder(
-                GetLoadedDesktopWindows().Where(static window => window.Visible));
-        IReadOnlyList<IDesktopWidgetWindow> visibleWindows =
-            !WidgetLayerService.UsesDynamicAllDisplaysClickRaiseMode() &&
-            _dynamicBlankDesktopMonitor != IntPtr.Zero
-                ? RelativeLayerRestorePolicy.FilterToMonitor(
-                    allVisibleWindows,
-                    _dynamicBlankDesktopMonitor,
-                    static window => Win32Helper.MonitorFromWindow(
-                        window.WindowHandle,
-                        Win32Helper.MONITOR_DEFAULTTONEAREST))
-                : allVisibleWindows;
-        if (visibleWindows.Count == 0)
-        {
-            CancelDynamicBlankDesktopPromotion("no-visible-windows");
-            return;
-        }
-
-        List<IntPtr> handles = visibleWindows
-            .Select(static window => window.WindowHandle)
-            .ToList();
-        if (!WidgetLayerService.BringGroupToNormalBandWithoutActivation(
-                handles,
-                "dynamic-blank-desktop"))
-        {
-            CancelDynamicBlankDesktopPromotion("raise-failed");
-            return;
-        }
-
-        _dynamicBlankDesktopPromotedHandles.Clear();
-        foreach (IDesktopWidgetWindow window in visibleWindows)
-        {
-            _dynamicBlankDesktopPromotedHandles.Add(window.WindowHandle);
-            window.MarkRaisedAboveDesktopLayerFromManager();
-        }
-
-        _dynamicBlankDesktopPromoted = true;
-        _dynamicBlankDesktopVisitedDeskBox = false;
-        _dynamicBlankDesktopShellForeground = Win32Helper.GetForegroundWindow();
-        EnsureDynamicBlankDesktopTimer(intervalMs: 80);
-        App.LogVerbose(
-            $"[ZOrder] Dynamic blank-desktop click raised group count={handles.Count}");
-        ApplyMonitorOcclusionState();
-    }
-
-    private void RestoreDynamicBlankDesktopPromotedWidgets(string reason)
-    {
-        bool wasPromoted = _dynamicBlankDesktopPromoted;
-        HashSet<IntPtr>? promotedFilter = _dynamicBlankDesktopPromotedHandles.Count > 0
-            ? new HashSet<IntPtr>(_dynamicBlankDesktopPromotedHandles)
-            : null;
-        CancelDynamicBlankDesktopPromotion(reason);
-        if (!wasPromoted)
-        {
-            return;
-        }
-
-        IReadOnlyList<IDesktopWidgetWindow> visibleWindows =
-            GetWindowsInIdleHighestFirstOrder(
-                GetLoadedDesktopWindows().Where(window =>
-                    window.Visible &&
-                    (promotedFilter is null || promotedFilter.Contains(window.WindowHandle))));
-        if (visibleWindows.Count == 0)
-        {
-            return;
-        }
-
-        foreach (IDesktopWidgetWindow window in visibleWindows)
-        {
-            window.PrepareForGroupDesktopRestoreFromManager();
-        }
-
-        _idlePeerOrderGeneration++;
-        _ = WidgetLayerService.RestoreGroupPreservingForeground(
-            visibleWindows.Select(static window => window.WindowHandle).ToList(),
-            $"dynamic-blank-desktop-{reason}",
-            out RelativeLayerRestoreDisposition disposition);
-        bool placedAtDesktopLayer =
-            disposition != RelativeLayerRestoreDisposition.PreservePeerOrder;
-        foreach (IDesktopWidgetWindow window in visibleWindows)
-        {
-            window.CompleteGroupDesktopRestoreFromManager(placedAtDesktopLayer);
-        }
+        CancelDynamicBlankDesktopPromotion("desktop-click");
+        if (!IsForegroundDeskBoxWindow())
+            RestoreDynamicDesktop("desktop-click");
     }
 
     private void CancelDynamicBlankDesktopPromotion(string reason)
     {
-        _dynamicBlankDesktopPromoted = false;
-        _dynamicBlankDesktopAwaitingClickRelease = false;
-        _dynamicBlankDesktopVisitedDeskBox = false;
-        _dynamicBlankDesktopShellForeground = IntPtr.Zero;
-        _dynamicBlankDesktopMonitor = IntPtr.Zero;
-        _dynamicBlankDesktopPromotedHandles.Clear();
+        Interlocked.Increment(ref _desktopInputRevision);
         StopDynamicBlankDesktopTimer();
     }
 
@@ -2626,42 +2271,6 @@ public sealed partial class WidgetManager
         {
             hostWindow.NotifyTransientPopupDismissedToExternalForeground();
         }
-    }
-
-    private void RebedPassiveOtherDisplaySiblings(
-        IReadOnlyCollection<IDesktopWidgetWindow> raisedWindows,
-        string reason)
-    {
-        if (WidgetLayerService.UsesDynamicAllDisplaysClickRaiseMode())
-        {
-            return;
-        }
-
-        HashSet<IntPtr> raisedHandles = raisedWindows
-            .Select(static window => window.WindowHandle)
-            .ToHashSet();
-        IntPtr expandedOwner = _expandedWidgetLayerLease.WindowHandle;
-        List<IDesktopWidgetWindow> passiveSiblings = GetLoadedDesktopWindows()
-            .Where(window =>
-                window.Visible &&
-                !window.IsRaisedAboveDesktopLayer &&
-                window.WindowHandle != IntPtr.Zero &&
-                !raisedHandles.Contains(window.WindowHandle) &&
-                window.WindowHandle != expandedOwner &&
-                Win32Helper.IsWindow(window.WindowHandle))
-            .ToList();
-        if (passiveSiblings.Count == 0 ||
-            !passiveSiblings.Any(static sibling =>
-                WidgetLayerService.FindForeignWindowBelow(sibling.WindowHandle) != IntPtr.Zero))
-        {
-            return;
-        }
-
-        IReadOnlyList<IDesktopWidgetWindow> orderedSiblings =
-            GetWindowsInIdleHighestFirstOrder(passiveSiblings);
-        _ = WidgetLayerService.RestoreGroupPreservingForeground(
-            orderedSiblings.Select(static sibling => sibling.WindowHandle).ToList(),
-            $"dynamic-passive-other-display-{reason}");
     }
 
 }

@@ -5418,84 +5418,17 @@ public abstract partial class WidgetWindowBase
         CancelDeferredExpandedLayerRestore();
         if (_isRaisedForExpandedState)
         {
-            if (!WidgetLayerService.TryBringAbovePeerWidgetsAtDesktopLayer(HWnd))
-            {
-                WidgetLayerService.BringAbovePeerWidgets(HWnd);
-            }
             AcquireExpandedWidgetLayerLease("expanded-state-reasserted");
             return;
         }
 
-        // A tray-raised group is already above normal application windows, but
-        // the expanding widget still needs to move above its sibling widgets.
-        // Do not mark it for desktop-layer restoration because the manager owns
-        // the raised lifetime of the whole group.
-        if (App.Current.WidgetManager is { WidgetsRaisedFromTray: true })
-        {
-            WidgetLayerService.BringAbovePeerWidgets(HWnd);
-            HoldExpandedPeerLayerLease(restoreDesktopLayer: false);
-            AcquireExpandedWidgetLayerLease("expanded-state-tray-raised");
-            return;
-        }
-
-        // The widget may physically sit above application windows even though
-        // the tray-raised state was already released: the release only clears
-        // TopMost and leaves the windows in place (e.g. the user opened and
-        // closed another window after the raise).  Marking it for desktop-layer
-        // restoration here would push it to HWND_BOTTOM on collapse — below the
-        // app window — while its siblings stay on top.  Detect the physical
-        // Z-order instead and keep the collapse a pure visual change.
-        //
-        // A pinned group floats only through owner-band promotion residue (an
-        // activation or an Explorer-hosted launch). Hover expansion holds no
-        // interaction lease, so the group is re-bedded first; otherwise the
-        // expanded capsule rides the promoted band and floats above covering
-        // applications (#574). Dynamic mode keeps the float-preserving paths.
-        if (!IsPhysicallyAtDesktopBottom() &&
-            WidgetLayerService.UsesDesktopPinnedMode() &&
-            App.Current.WidgetManager?.TryRebedDesktopPinnedGroupBeforeExpand(
-                HWnd,
-                "expanded-state-floating-rebed") == true &&
-            IsPhysicallyAtDesktopBottom())
-        {
-            // Re-bedded: fall through to the bedded expand path below.
-        }
-        else if (!IsPhysicallyAtDesktopBottom())
-        {
-            // A native hover-recovery probe can expand the exposed part of a
-            // capsule while another application is still foreground. Raising
-            // to the top of the normal band here would overtake that app but
-            // would not create a tray/session restore lifetime, leaving the
-            // capsule visually stuck above it. Preserve the foreign foreground
-            // and only reorder this widget among the windows behind it.
-            if (WidgetLayerService.TryBringAbovePeerWidgetsBehindForeground(HWnd))
-            {
-                HoldExpandedPeerLayerLease(restoreDesktopLayer: false);
-                AcquireExpandedWidgetLayerLease("expanded-state-behind-foreground");
-                App.LogVerbose(
-                    $"[ZOrder] RaiseForExpandedState: preserved foreign foreground " +
-                    $"hwnd=0x{HWnd.ToInt64():X}");
-                return;
-            }
-
-            App.LogVerbose(
-                $"[ZOrder] RaiseForExpandedState: widget floats above app window, " +
-                $"skip desktop-restore mark hwnd=0x{HWnd.ToInt64():X}");
-            if (!WidgetLayerService.TryBringAbovePeerWidgetsAtDesktopLayer(HWnd))
-            {
-                WidgetLayerService.BringAbovePeerWidgets(HWnd);
-            }
-            HoldExpandedPeerLayerLease(restoreDesktopLayer: false);
-            AcquireExpandedWidgetLayerLease("expanded-state-floating");
-            return;
-        }
-
-        HoldExpandedPeerLayerLease(restoreDesktopLayer: true);
-        if (!WidgetLayerService.TryBringAbovePeerWidgetsAtDesktopLayer(HWnd))
-        {
-            WidgetLayerService.BringAbovePeerWidgets(HWnd);
-        }
-        AcquireExpandedWidgetLayerLease("expanded-state-desktop");
+        // Hover is only a preference among siblings in the same uninterrupted
+        // band. Never raise an unrelated window or cross a covering app.
+        bool tray = LayerManager is { WidgetsRaisedFromTray: true };
+        if (!tray && WidgetLayerService.UsesDesktopPinnedMode())
+            LayerManager?.TryRebedDesktopPinnedGroupBeforeExpand(HWnd, "expanded-state-floating-rebed");
+        HoldExpandedPeerLayerLease(restoreDesktopLayer: !tray && IsAtDesktopLayer);
+        AcquireExpandedWidgetLayerLease(tray ? "expanded-state-tray-raised" : "expanded-state-desktop");
     }
 
     private void AcquireExpandedWidgetLayerLease(string reason)
@@ -5553,37 +5486,6 @@ public abstract partial class WidgetWindowBase
         LastElevateForInteractionUtc = DateTime.UtcNow;
     }
 
-    /// <summary>
-    /// Walks the Z-order below this window and reports whether it physically
-    /// rests at the desktop layer: the first visible non-DeskBox window below
-    /// it must be a desktop shell window (Progman/WorkerW).  When the first
-    /// foreign window below is a normal app window, this window is currently
-    /// floating above that app (e.g. after a released tray raise).  Minimized
-    /// and cloaked windows are skipped like the shared bedding classifier:
-    /// iconic windows rest at the normal band's bottom by design, so one
-    /// hanging below this widget is not evidence of floating.
-    /// </summary>
-    private bool IsPhysicallyAtDesktopBottom()
-    {
-        const long WS_MINIMIZE = 0x20000000;
-        IntPtr current = Win32Helper.GetWindow(HWnd, Win32Helper.GW_HWNDNEXT);
-        while (current != IntPtr.Zero)
-        {
-            if (Win32Helper.IsWindowVisible(current) &&
-                !Win32Helper.IsWindowCloaked(current) &&
-                (Win32Helper.GetWindowLongPtr(current, Win32Helper.GWL_STYLE).ToInt64() &
-                    WS_MINIMIZE) == 0 &&
-                !App.Current.IsDeskBoxWindow(current))
-            {
-                return DesktopBlankHitTest.IsVerifiedDesktopShellWindow(current, allowDefView: true);
-            }
-
-            current = Win32Helper.GetWindow(current, Win32Helper.GW_HWNDNEXT);
-        }
-
-        return true;
-    }
-
     private void RestoreLayerAfterExpandedState()
     {
         if (!_isRaisedForExpandedState)
@@ -5605,8 +5507,7 @@ public abstract partial class WidgetWindowBase
 
         KeepRaisedUntilDeactivate = false;
         RestoreDesktopLayerWhenIdle = false;
-        IsAtDesktopLayer = true;
-        WidgetLayerService.MoveToDesktopBottom(HWnd, showWindow: false);
+        RestoreWindowToDesktop(showWindow: false, "expanded-state-restored");
         ReleaseExpandedWidgetLayerLease("expanded-state-restored");
     }
 
