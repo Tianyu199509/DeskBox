@@ -20,6 +20,8 @@ use std::{
 
 mod actions;
 mod events;
+#[cfg(test)]
+mod sound_tests;
 type Pending = Arc<Mutex<Receiver<Result<Value>>>>;
 #[derive(Clone, Default)]
 pub(super) struct Session {
@@ -39,6 +41,8 @@ pub(super) struct Session {
     pending: Option<Pending>,
     last: Option<Instant>,
     notice: String,
+    notice_time: Option<Instant>,
+    silent_audio: bool,
 }
 
 impl Runtime {
@@ -186,7 +190,19 @@ impl Runtime {
         {
             return Err("Сценарий превысил лимит данных 512 КБ".into());
         }
-        next.js.notice = field(&result, "notice").chars().take(150).collect();
+        let notice = field(&result, "notice");
+        // A one-second timer tick must not immediately erase its completion message.
+        if !notice.is_empty() {
+            next.js.notice = notice.chars().take(150).collect();
+            next.js.notice_time = Some(Instant::now());
+        } else if next
+            .js
+            .notice_time
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
+        {
+            next.js.notice.clear();
+            next.js.notice_time = None;
+        }
         next.invalidate_dates();
         *self = next;
         Ok(())
@@ -248,6 +264,9 @@ impl Runtime {
                     ui.spinner();
                 }
             });
+            if self.js.silent_audio {
+                ui.weak("Звук виджета отключён. Уведомления показываются здесь.");
+            }
             if !self.js.notice.is_empty() {
                 ui.label(&self.js.notice);
             }

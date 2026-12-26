@@ -8,31 +8,42 @@ use super::{
 use serde_json::{Value, json};
 
 pub(crate) fn specification(id: Option<&str>) -> Result<String> {
-    let mut samples = Vec::new();
-    for &(name, _, raw) in templates::ALL {
-        let doc = super::graph::parse(raw)?;
-        if id == doc["id"].as_str() {
-            return Ok(raw.to_owned());
+    if let Some(id) = id {
+        if id == "glide.script" {
+            return Ok(SCRIPT_EXAMPLE.into());
         }
-        samples.push(json!({"id":doc["id"],"name":name}));
-    }
-    if id == Some("glide.script") {
-        return Ok(SCRIPT_EXAMPLE.into());
-    }
-    if id.is_some() {
+        for &(_, _, raw) in templates::ALL.iter().chain(super::gallery::ALL) {
+            if super::graph::parse(raw)?["id"] == id {
+                return Ok(raw.to_owned());
+            }
+        }
         return Err("Неизвестный шаблон".into());
     }
-    Ok(json!({"schemaVersion":1,"required":["id","name","root","elements"],
-        "templateId":"Pass one of the ids below, or glide.script for the isolated JavaScript example.",
-        "templates":samples,"sources":["clock","calendar","systemMetrics","deviceState"],
-        "events":["onClick","onChange","onSubmit","onRowClick","event.emit"],
-        "composition":"components.<name> = {params, state, root, elements}; nodes {type: Component, component, props}. Bind $props.name and $local.name.",
-        "computed":["count","countIf","sum","avg","min","max","round"],
-        "scripts":"Optional script.entry logic.js and script.inline or separate logicJs. No native imports. Needs in-app user grant at each launch. External clients cannot run scripts.",
-        "lifecycle":"Validate, then test with steps, then stage for local review. Only the user can apply a proposal.",
-        "steps":[{"op":"click","id":"add"},{"op":"assert","state":"count","value":1},{"op":"reload"}],
-        "example":super::graph::parse(templates::ALL[0].2)?
-    }).to_string())
+    Ok(overview()?.to_string())
+}
+
+pub(super) fn overview() -> Result<Value> {
+    let mut samples = Vec::new();
+    for (category, entries) in [("basic", templates::ALL), ("gallery", super::gallery::ALL)] {
+        for &(name, _, raw) in entries {
+            let doc = super::graph::parse(raw)?;
+            samples.push(json!({"id":doc["id"],"name":name,"category":category,"script":doc["script"].is_object()}));
+        }
+    }
+    samples.push(json!({"id":"glide.script","name":"Сценарий","category":"script","script":true}));
+    Ok(
+        json!({"schemaVersion":1,"required":["id","name","root","elements"],
+            "templateId":"Pass one of the ids below, or glide.script for the isolated JavaScript example.",
+            "templates":samples,"sources":super::inputs::KNOWN,
+            "events":["onClick","onChange","onSubmit","onRowClick","event.emit"],
+            "composition":"components.<name> = {params, state, root, elements}; nodes {type: Component, component, props}. Bind $props.name and $local.name.",
+            "computed":["count","countIf","sum","avg","min","max","round"],
+            "scripts":"Optional script.entry logic.js and script.inline or separate logicJs. No native imports. Needs in-app user grant at each launch. External clients cannot run scripts.",
+            "lifecycle":"Validate, then test with steps, then stage for local review. Only the user can apply a proposal.",
+            "steps":[{"op":"click","id":"add"},{"op":"assert","state":"count","value":1},{"op":"reload"}],
+            "example":super::graph::parse(templates::ALL[0].2)?
+        }),
+    )
 }
 
 pub(crate) fn with_script(raw: &str, script: &str) -> Result<String> {

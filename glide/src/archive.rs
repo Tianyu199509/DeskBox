@@ -1,6 +1,9 @@
 //! Portable project backup. Attachments are only read after the user selects them.
 //! No destination names from the ZIP are ever used as filesystem paths.
 mod replay;
+mod staging;
+#[cfg(test)]
+mod transaction_tests;
 use crate::{
     backup::{portable, write_new},
     model::{self, Layout},
@@ -224,14 +227,20 @@ pub(crate) struct Preview {
 /// duplicate entries. Release it only after the new layout is on disk.
 #[derive(Default)]
 pub(crate) struct StageGuard {
-    folder: Option<tempfile::TempDir>,
+    folder: Option<staging::Pending>,
     locks: Vec<fs::File>,
 }
 
 impl StageGuard {
+    pub(crate) fn abort(self, message: String) -> String {
+        match self.folder {
+            Some(pending) => pending.abort(message),
+            None => message,
+        }
+    }
     pub(crate) fn commit(self) -> bool {
         if let Some(dir) = self.folder {
-            let _ = dir.keep();
+            dir.keep();
             true
         } else {
             false
@@ -315,27 +324,23 @@ impl Preview {
             let home = root.join("attachments");
             guard.locks =
                 replay::guard_home(root).ok_or("Не удалось проверить локальную папку вложений.")?;
+            // skip_replays appends its own proof handles after the home folder.
+            let home_index = guard
+                .locks
+                .len()
+                .checked_sub(1)
+                .ok_or("Нет папки вложений.")?;
             self.files
                 .skip_replays(&mut self.layout, &home, &mut guard.locks)?;
             if self.files.is_empty() {
                 return Ok((self.layout, guard));
             }
-            let dir = tempfile::Builder::new()
-                .prefix("restore-")
-                .tempdir_in(home)
-                .map_err(|e| e.to_string())?;
-            for (name, data) in self.files.iter() {
-                let output = dir.path().join(name);
-                write_new(&output, data)?;
-                // A backup can originate outside the current machine. Preserve
-                // Windows attachment checks before publishing restored files.
-                let mut zone = output.into_os_string();
-                zone.push(":Zone.Identifier");
-                fs::File::create_new(zone)
-                    .and_then(|mut f| f.write_all(b"[ZoneTransfer]\r\nZoneId=3\r\n"))
-                    .map_err(|_| "Не удалось записать метку зоны безопасности для вложения")?;
-            }
-            self.files.resolve(&mut self.layout, dir.path());
+            let mut dir = staging::Pending::new(&guard.locks[home_index], &home)?;
+            let path = match dir.write(&self.files) {
+                Ok(path) => path,
+                Err(error) => return Err(dir.abort(error)),
+            };
+            self.files.resolve(&mut self.layout, path);
             guard.folder = Some(dir);
         }
         Ok((self.layout, guard))

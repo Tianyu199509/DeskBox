@@ -416,12 +416,12 @@ impl Task {
     }
 }
 
-fn masked(start: NaiveDate, mask: u8) -> Option<NaiveDate> {
+pub(super) fn masked(start: NaiveDate, mask: u8) -> Option<NaiveDate> {
     (0..7)
         .filter_map(|days| start.checked_add_days(Days::new(days)))
         .find(|day| mask & (1 << day.weekday().num_days_from_sunday()) != 0)
 }
-fn business_day(date: NaiveDate) -> Option<NaiveDate> {
+pub(super) fn business_day(date: NaiveDate) -> Option<NaiveDate> {
     match date.weekday() {
         Weekday::Sat => date.checked_add_days(Days::new(2)),
         Weekday::Sun => date.succ_opt(),
@@ -430,6 +430,22 @@ fn business_day(date: NaiveDate) -> Option<NaiveDate> {
 }
 
 impl Journal {
+    /// Only newly composed recurring tasks get an ID at creation. Keep old
+    /// journals and external series untouched, including the legacy zero.
+    pub(super) fn prepend_new(&mut self, mut task: Task) {
+        if task.repeat != Repeat::None && task.series == 0 {
+            use std::hash::{BuildHasher, RandomState};
+            // Avoid collisions when independent lists are merged. Limit the
+            // identifier to the exact integer range of JSON/JavaScript.
+            let mut id = RandomState::new().hash_one(0u8) & ((1u64 << 53) - 1);
+            while id == 0 || self.tasks.iter().any(|t| t.series == id) {
+                id = (id + 1) & ((1u64 << 53) - 1);
+            }
+            task.series = id;
+        }
+        self.tasks.insert(0, task);
+    }
+
     pub fn toggle(&mut self, index: usize, now: NaiveDateTime) {
         let Some(task) = self.tasks.get_mut(index) else {
             return;

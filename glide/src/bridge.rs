@@ -3,6 +3,8 @@
 use crate::studio;
 #[path = "studio/consent.rs"]
 mod consent;
+#[cfg(test)]
+mod contract_tests;
 #[path = "studio/personal.rs"]
 mod personal;
 use eframe::egui::Ui;
@@ -86,7 +88,7 @@ fn cli_call(profile: &Path, args: &[String]) -> Result<String, String> {
     Ok(reply)
 }
 fn catalog() -> Value {
-    let common = json!({"manifestJson":{"type":"string","maxLength":MAX},"logicJs":{"type":"string","maxLength":131072},
+    let common = json!({"includeSchema":{"type":"boolean"},"detail":{"enum":studio::MODES},"request":{"type":"string","maxLength":4096},"editing":{"type":"boolean"},"category":{"type":"string"},"capabilityId":{"enum":studio::capability_ids().collect::<Vec<_>>()},"includeFullReference":{"type":"boolean"},"manifestJson":{"type":"string","maxLength":MAX},"logicJs":{"type":"string","maxLength":131072},
         "templateId":{"type":"string"},"stageId":{"type":"string"},"baseStageId":{"type":"string"},
         "width":{"type":"integer","minimum":180,"maximum":1024},"height":{"type":"integer","minimum":180,"maximum":1024},
         "theme":{"enum":["dark","light"]},"query":{"type":"string"},"name":{"type":"string"},"id":{"type":"string"},
@@ -94,8 +96,8 @@ fn catalog() -> Value {
         "steps":{"type":"array","maxItems":80,"items":{"type":"object"}},"format":{"enum":["json","dbxwidget"]}});
     let spec = "manifestJson logicJs templateId stageId";
     let tools=[
-        ("glide_get_widget_spec","Read the local widget contract or instantiate one of the named templates","templateId"),
-        ("glide_get_capability_spec","Find supported elements, formulas, actions and local sources","query"),
+        ("glide_get_widget_spec","Read offline guides, browse local templates (detail=market) or get a plan and suggested draft checks","templateId detail request editing width height category query includeSchema"),
+        ("glide_get_capability_spec","Find supported elements, formulas, actions and local sources","query capabilityId includeFullReference"),
         ("glide_get_widget_schema","Read the JSON Schema for this version",""),
         ("glide_get_studio_context","Inspect a supplied draft or the anonymous queue count. No live profile.",spec),
         ("glide_list_widgets","List pending proposals only, without live desktop state",""),
@@ -255,6 +257,9 @@ fn call(profile: &Path, p: &Value) -> Result<String, String> {
                 .get(key)
                 .ok_or("Недопустимое поле команды")?;
             let valid = match rule["type"].as_str() {
+                Some("string") if key == "request" => value.as_str().is_some_and(|v| {
+                    v.chars().count() as u64 <= rule["maxLength"].as_u64().unwrap_or(1024)
+                }),
                 Some("string") => value
                     .as_str()
                     .is_some_and(|v| v.len() as u64 <= rule["maxLength"].as_u64().unwrap_or(1024)),
@@ -300,7 +305,7 @@ fn call(profile: &Path, p: &Value) -> Result<String, String> {
         return consent::send(profile, kind, args);
     }
     match kind{
-        "get_widget_spec"=>return studio::specification(args["templateId"].as_str()),
+        "get_widget_spec"=>return studio::describe(args),
         "get_widget_schema"=>return Ok(studio::schema().to_string()),
         "get_capability_spec"=>return Ok(studio::capabilities(args).to_string()),
         "list_widgets"=>return Ok(json!({"scope":"pendingOnly","stageIds":pending(profile)}).to_string()),

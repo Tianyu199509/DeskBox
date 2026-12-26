@@ -45,6 +45,14 @@ pub(crate) fn capabilities(args: &Value) -> Value {
         "popover.open",
         "popover.close",
         "popover.toggle",
+        "ai.refresh",
+        "ai.run",
+        "job.cancel",
+        "file.pick",
+        "countdown.upsert",
+        "countdown.pin",
+        "countdown.delete",
+        "source.refresh",
         "script.run",
     ];
     let mut entries = Vec::new();
@@ -63,10 +71,17 @@ pub(crate) fn capabilities(args: &Value) -> Value {
         ),
     ] {
         for &name in items {
-            if !name.to_lowercase().contains(&query) && !kind.contains(&query) {
-                continue;
-            }
             let contract = match name {
+                "file.pick" => "Manual local file selection. The manifest cannot supply the path.",
+                "ai.refresh" => "Refresh a declared aiMonitor source.",
+                "ai.run" => {
+                    "jobKey, onComplete. Requires a script and local confirmation before sending."
+                }
+                "job.cancel" => "jobKey. Cancel this instance's pending job.",
+                "source.refresh" => "targetId of a declared source. Grants remain mandatory.",
+                "countdown.upsert" | "countdown.pin" | "countdown.delete" => {
+                    "Requires a countdown source."
+                }
                 "fileText" => {
                     "Manual file grant only. UTF-8/16, tailLines, stateKey or stateMap, itemsPath, fieldMap, targetCollection, maxItems."
                 }
@@ -141,7 +156,7 @@ pub(crate) fn capabilities(args: &Value) -> Value {
             entries.push(json!({"kind":kind,"name":name,"contract":contract}));
         }
     }
-    json!({"matches":entries,"network":false,"optionalPublicGet":"explicit per-source session grant only","shell":false,"autoCommit":false})
+    super::directory::select(args, entries, &query)
 }
 
 pub(crate) fn patch(raw: &str, args: &Value) -> Result<String> {

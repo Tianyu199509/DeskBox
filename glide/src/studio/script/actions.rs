@@ -3,6 +3,52 @@ use super::{Env, Result, Runtime, Value, field, json, worker};
 use crate::studio::{graph, host, rhythm};
 use std::time::Instant;
 
+// DeskBox 1.6.5 CustomWidgetAiAndLocalActionExecutor, audio intents used by
+// the bundled handlers. They only set a local caption. No path, URL, device,
+// executable, media payload or arbitrary track is ever accepted or resolved.
+fn visual_signal(a: &Value) -> Result<()> {
+    let invalid = "Виджет запросил неподдерживаемый звуковой сигнал";
+    let fields = a.as_object().ok_or(invalid)?;
+    let only = |allowed: &[&str]| {
+        fields
+            .keys()
+            .all(|key| key == "type" || allowed.contains(&key.as_str()))
+    };
+    let level = |v: &Value| {
+        v.as_u64()
+            .or_else(|| {
+                let s = v.as_str()?;
+                (s.len() <= 3 && s.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| s.parse::<u64>().ok())?
+            })
+            .is_some_and(|n| n <= 100)
+    };
+    let track = matches!(field(a, "trackId"), "ambient" | "sub");
+    let valid = match field(a, "type") {
+        "audio.cue" => {
+            let cue = match (a.get("cue"), a.get("value")) {
+                (Some(v), None) | (None, Some(v)) => v.as_str(),
+                _ => None,
+            };
+            only(&["cue", "value", "volume"])
+                && matches!(cue, Some("tick" | "soft" | "pop" | "complete" | "bell"))
+                && a.get("volume").is_none_or(level)
+        }
+        "audio.play" => {
+            only(&["trackId", "src", "loop", "volume"])
+                && track
+                && matches!(field(a, "src"), "noise:rain" | "noise:brown" | "noise:pink")
+                && a.get("loop").is_none_or(Value::is_boolean)
+                && a.get("volume").is_none_or(level)
+        }
+        "audio.stop" => only(&["trackId"]) && track,
+        "audio.stopAll" => only(&[]),
+        "audio.setVolume" => only(&["trackId", "value"]) && track && level(&a["value"]),
+        _ => false,
+    };
+    if valid { Ok(()) } else { Err(invalid.into()) }
+}
+
 /// Only the host selects a model or destination. Guests may request one
 /// reviewed text prompt, or cancellation of a job in the same widget.
 pub(super) fn validate_job(a: &Value, allow_cancel: bool) -> Result<()> {
@@ -105,6 +151,10 @@ impl Runtime {
         for action in actions.iter().chain(after.iter()) {
             let kind = field(action, "type");
             match kind {
+                k if k.starts_with("audio.") => {
+                    visual_signal(action)?;
+                    self.js.silent_audio = true;
+                }
                 "popover.open" | "popover.close" | "popover.toggle" => {
                     if kind != "popover.close"
                         && !doc["popovers"][field(action, "popoverId")].is_object()

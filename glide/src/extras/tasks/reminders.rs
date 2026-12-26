@@ -178,7 +178,8 @@ impl Extras {
     pub(crate) fn all_day_settings(&mut self, ui: &mut eframe::egui::Ui) {
         ui.strong("Основной список задач");
         ui.add_enabled_ui(self.unreadable.is_none(), |ui| {
-            self.journal.all_day.controls(ui)
+            self.journal.all_day.controls(ui);
+            self.journal.natural_input.controls(ui);
         });
     }
 

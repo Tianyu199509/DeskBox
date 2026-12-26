@@ -6,6 +6,9 @@ use chrono::{Days, NaiveDateTime, NaiveTime, TimeDelta, Timelike};
 use regex::{Captures, Regex};
 use std::sync::LazyLock;
 
+#[cfg(test)]
+mod parity;
+
 macro_rules! rule {
     ($source:literal) => {{
         static PATTERN: LazyLock<Regex> =
@@ -13,6 +16,11 @@ macro_rules! rule {
         &*PATTERN
     }};
 }
+mod phrases;
+mod preferences;
+mod repeat;
+pub(super) use preferences::Preferences;
+use repeat::Repetition;
 #[derive(Clone)]
 #[cfg_attr(test, derive(Debug))]
 pub(super) struct Plan {
@@ -363,27 +371,6 @@ fn find_clocks(s: &str) -> Result<Vec<ClockMatch>, &'static str> {
     Ok(result)
 }
 fn recurrence(s: &mut String) {
-    if let Some(c) = rule!(r"每周([一二三四五六日天、和]+)").captures(s) {
-        let days = c[1]
-            .chars()
-            .filter_map(|c| {
-                Some(match c {
-                    '一' => "пн",
-                    '二' => "вт",
-                    '三' => "ср",
-                    '四' => "чт",
-                    '五' => "пт",
-                    '六' => "сб",
-                    '日' | '天' => "вс",
-                    _ => return None,
-                })
-            })
-            .collect::<Vec<_>>();
-        s.replace_range(
-            c.get(0).unwrap().range(),
-            &format!(" по {} ", days.join(" ")),
-        );
-    }
     if let Some(c) = rule!(r"每隔([0-9一两二三四五六七八九十]+)天").captures(s)
         && let Some(n) = number(&c[1])
     {
@@ -391,6 +378,8 @@ fn recurrence(s: &mut String) {
     }
     for (source, ru) in [
         ("工作日", "по будням"),
+        ("每周末", "по сб вс"),
+        ("每週末", "по сб вс"),
         ("每天", "ежедневно"),
         ("每月", "ежемесячно"),
         ("每周", "еженедельно"),
@@ -407,13 +396,20 @@ fn recurrence(s: &mut String) {
     }
 }
 
-fn try_plan(text: &str, day: Option<NaiveDate>, now: NaiveDateTime) -> Result<Plan, &'static str> {
+fn try_plan(
+    text: &str,
+    day: Option<NaiveDate>,
+    now: NaiveDateTime,
+    prefs: Preferences,
+) -> Result<Plan, &'static str> {
     let unchanged = || Plan {
         task: plain(text, day, now),
         alternate: None,
         issue: None,
     };
-    if text.len() > 4096
+    if !prefs.enabled
+        || text.len() > 4096
+        || text.contains(['\n', '\r'])
         || text.contains("://")
         || text.contains('\\')
         || rule!(r"(?i)\.(?:pdf|docx?|xlsx?|pptx?|txt|md|png|jpg|zip|exe|lnk)$")
@@ -422,10 +418,12 @@ fn try_plan(text: &str, day: Option<NaiveDate>, now: NaiveDateTime) -> Result<Pl
         return Ok(unchanged());
     }
     let mut s = digits(text);
+    phrases::expand_day(&mut s);
     if rule!(r"(?i)(?:晚点提醒|напомни позже|remind me later)").is_match(&s) {
         return Err("Укажите точное время напоминания.");
     }
     let mut offset = notification(&mut s)?;
+    let weekday = phrases::chinese_week(&mut s, now.date())?;
     let mut alt_t = None;
     let mut clock = None;
     let mut alt_d = None;
@@ -437,8 +435,22 @@ fn try_plan(text: &str, day: Option<NaiveDate>, now: NaiveDateTime) -> Result<Pl
         date = Some(when.date());
         clock = Some(when.time());
         s.replace_range(span, " ");
+        if weekday.is_some()
+            || extract_day(&mut s, now.date())?.0.is_some()
+            || relative(&s).is_some()
+            || !find_clocks(&s)?.is_empty()
+        {
+            return Err(CONFLICT);
+        }
     } else {
         (date, alt_d) = extract_day(&mut s, now.date())?;
+        if date.is_some() && (weekday.is_some() || extract_day(&mut s, now.date())?.0.is_some()) {
+            return Err(CONFLICT);
+        }
+        date = date.or(weekday);
+        if alt_d.is_some() && prefs.month_first {
+            std::mem::swap(&mut date, &mut alt_d);
+        }
         if let Some(m) =
             rule!(r"(?i)\b(?:через|in)\s+([1-9][0-9]{0,3})\s+(?:день|дня|дней|days?)\b")
                 .captures(&s)
@@ -478,18 +490,13 @@ fn try_plan(text: &str, day: Option<NaiveDate>, now: NaiveDateTime) -> Result<Pl
                 clock = Some(due);
                 offset = Some(Some(lead as u16));
             }
-            [] => {
-                if s.contains("今晚") {
-                    date = date.or(Some(now.date()));
-                    clock = NaiveTime::from_hms_opt(19, 0, 0);
-                    s = s.replace("今晚", " ");
-                }
-            }
+            [] => {}
             _ => return Err(CONFLICT),
         }
         for m in clocks.iter().rev() {
             s.replace_range(m.span.clone(), " ");
         }
+        phrases::period(&mut s, prefs, &mut clock)?;
     }
     if alt_t.is_some() && alt_d.is_some() {
         return Err(CONFLICT);
@@ -501,13 +508,11 @@ fn try_plan(text: &str, day: Option<NaiveDate>, now: NaiveDateTime) -> Result<Pl
             .replace(&s, "")
             .into_owned();
     }
-    let title =
-        s.trim_matches(|c: char| c.is_whitespace() || matches!(c, ',' | '，' | '、' | ';' | '。'));
-    let title = if title.is_empty() { text.trim() } else { title };
+    let title = phrases::clean_title(&s, text);
     let input = if let Some(t) = clock {
         format!("{} {title}", t.format("%H:%M"))
     } else {
-        title.to_string()
+        title
     };
     let mut t = Task::parse(&input, date.or(day), now);
     if let Some(d) = date {
@@ -574,27 +579,35 @@ fn try_plan(text: &str, day: Option<NaiveDate>, now: NaiveDateTime) -> Result<Pl
         issue,
     })
 }
+impl Preferences {
+    pub(super) fn parse(self, text: &str, day: Option<NaiveDate>, now: NaiveDateTime) -> Plan {
+        try_plan(text, day, now, self).unwrap_or_else(|e| Plan {
+            task: plain(text, day, now),
+            alternate: None,
+            issue: Some(e),
+        })
+    }
+}
+#[cfg(test)]
 pub(super) fn parse(text: &str, day: Option<NaiveDate>, now: NaiveDateTime) -> Plan {
-    try_plan(text, day, now).unwrap_or_else(|e| Plan {
-        task: plain(text, day, now),
-        alternate: None,
-        issue: Some(e),
-    })
+    Preferences::default().parse(text, day, now)
 }
 
 #[derive(Default)]
 pub(super) struct Draft {
     source: String,
+    preferences: Preferences,
+    save_source: bool,
     day: Option<NaiveDate>,
     anchor: Option<NaiveDateTime>,
     plan: Option<Plan>,
     detached: bool,
     manual: Option<(String, String, String)>,
+    repeat_edit: Option<Repetition>,
     error: Option<&'static str>,
-    clear_time: bool,
-    clear_alarm: bool,
-    clear_repeat: bool,
-    override_schedule: Option<(Option<String>, Option<String>, Option<u16>)>,
+    override_due: Option<(Option<String>, Option<String>)>,
+    override_alarm: Option<Option<u16>>,
+    override_repeat: Option<Repetition>,
 }
 fn caption(t: &Task) -> String {
     let mut s = t
@@ -607,12 +620,27 @@ fn caption(t: &Task) -> String {
     s
 }
 impl Draft {
+    #[cfg(test)]
     pub fn update(&mut self, text: &str, day: Option<NaiveDate>, now: NaiveDateTime) {
+        self.update_with(text, day, now, Preferences::default())
+    }
+
+    pub(super) fn update_with(
+        &mut self,
+        text: &str,
+        day: Option<NaiveDate>,
+        now: NaiveDateTime,
+        prefs: Preferences,
+    ) {
         if text.trim().is_empty() {
             *self = Self::default();
             return;
         }
-        if self.source == text && self.day == day && self.plan.is_some() {
+        if self.source == text
+            && self.day == day
+            && self.preferences == prefs
+            && self.plan.is_some()
+        {
             return;
         }
         let changed_day = self.day != day;
@@ -623,21 +651,30 @@ impl Draft {
             self.anchor = None;
         }
         self.source = text.to_string();
+        self.save_source = false;
+        self.preferences = prefs;
         self.day = day;
         let anchor = *self.anchor.get_or_insert(now);
-        let mut plan = parse(text, day, anchor);
-        if let Some((date, time, alarm)) = &self.override_schedule {
+        let mut plan = prefs.parse(text, day, anchor);
+        if let Some((date, time)) = &self.override_due {
             plan.task.date.clone_from(date);
             plan.task.time.clone_from(time);
-            plan.task.reminder = *alarm;
             plan.issue = None;
             plan.alternate = None;
+        }
+        for task in std::iter::once(&mut plan.task).chain(plan.alternate.iter_mut()) {
+            if let Some(alarm) = self.override_alarm {
+                task.reminder = alarm;
+            }
+            if let Some(repetition) = self.override_repeat {
+                repetition.apply(task);
+            }
         }
         self.plan = Some(plan);
     }
     pub fn selected(&self) -> Option<Task> {
         let plan = self.plan.as_ref()?;
-        if self.manual.is_some() {
+        if self.manual.is_some() || self.repeat_edit.is_some() {
             return None;
         }
         if self.detached {
@@ -647,30 +684,38 @@ impl Draft {
             return None;
         }
         let mut t = plan.task.clone();
-        if self.clear_time {
-            t.time = None;
-        }
-        if self.clear_alarm || self.clear_time {
-            t.reminder = None;
-        }
-        if self.clear_repeat || self.clear_time {
-            t.repeat = Repeat::None;
-            t.every = 0;
-            t.weekday_mask = 0;
+        if self.save_source && t.notes.is_empty() && t.text != self.source.trim() {
+            t.notes = self.source.trim().to_owned();
         }
         Some(t)
     }
-    fn choose(&mut self, t: Task) {
-        self.override_schedule = Some((t.date.clone(), t.time.clone(), t.reminder));
+    fn choose(&mut self, mut t: Task) {
+        // Never cache the optional source note. Revoking the checkbox or
+        // changing the draft must revoke consent before the task is added.
+        t.notes.clear();
+        let previous = self.plan.as_ref().map(|plan| &plan.task);
+        let repetition = Repetition::from(&t);
+        if self.detached || previous.map(Repetition::from) != Some(repetition) {
+            self.override_repeat = Some(repetition);
+            repetition.apply(&mut t);
+        }
+        if self.detached
+            || self.plan.as_ref().is_some_and(|p| p.issue.is_some())
+            || previous.is_none_or(|old| old.date != t.date || old.time != t.time)
+        {
+            self.override_due = Some((t.date.clone(), t.time.clone()));
+        }
+        if self.detached || previous.is_none_or(|old| old.reminder != t.reminder) {
+            self.override_alarm = Some(t.reminder);
+        }
         self.plan = Some(Plan {
             task: t,
             alternate: None,
             issue: None,
         });
         self.manual = None;
+        self.repeat_edit = None;
         self.error = None;
-        self.clear_alarm = false;
-        self.clear_time = false;
         self.detached = false;
     }
     pub fn ui(&mut self, ui: &mut Ui) {
@@ -682,6 +727,19 @@ impl Draft {
         else {
             return;
         };
+        if let Some(edit) = &mut self.repeat_edit {
+            edit.ui(ui);
+            ui.horizontal(|ui| {
+                if ui.button("Применить").clicked() {
+                    let mut t = task;
+                    self.repeat_edit.unwrap().apply(&mut t);
+                    self.choose(t);
+                } else if ui.button("Отмена").clicked() {
+                    self.repeat_edit = None;
+                }
+            });
+            return;
+        }
         if let Some((date, time, lead_text)) = &mut self.manual {
             let mut apply = false;
             let mut cancel = false;
@@ -716,6 +774,9 @@ impl Draft {
                     && (lead_text.trim().is_empty() || minutes.is_some())
                 {
                     let mut t = task;
+                    if self.detached {
+                        Repetition::default().apply(&mut t);
+                    }
                     t.date = Some(d.to_string());
                     t.time = time_value.map(|t| t.format("%H:%M").to_string());
                     t.reminder = minutes;
@@ -733,16 +794,33 @@ impl Draft {
             return;
         }
         if self.detached {
-            if ui
-                .small_button("Без срока  ·  вернуть распознавание")
-                .clicked()
-            {
-                *self = Self::default();
-            }
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .small_button("Без срока  ·  вернуть распознавание")
+                    .clicked()
+                {
+                    *self = Self::default();
+                } else if ui.small_button("Срок…").clicked() {
+                    self.manual = Some((
+                        Local::now().format("%d.%m.%Y").to_string(),
+                        String::new(),
+                        String::new(),
+                    ));
+                }
+            });
             return;
         }
         if let Some(reason) = issue {
             ui.colored_label(ui.visuals().warn_fg_color, reason);
+        }
+        if issue.is_none() && task.date.is_some() && task.text != self.source.trim() {
+            ui.checkbox(
+                &mut self.save_source,
+                "Сохранить исходную фразу в пояснении",
+            )
+            .on_hover_text(
+                "Только для этой задачи. Пояснения входят в её экспорт и резервные копии.",
+            );
         }
         ui.horizontal_wrapped(|ui| {
             if let Some(alt) = alternate {
@@ -772,7 +850,13 @@ impl Draft {
                         .on_hover_text("Убрать время, напоминание и повтор")
                         .clicked()
                 {
-                    self.clear_time = true;
+                    let mut edited = t.clone();
+                    edited.time = None;
+                    edited.reminder = None;
+                    Repetition::default().apply(&mut edited);
+                    self.choose(edited);
+                    self.override_repeat = Some(Repetition::default());
+                    self.override_alarm = Some(None);
                 }
                 if let Some(n) = t.reminder
                     && ui
@@ -783,14 +867,21 @@ impl Draft {
                         })
                         .clicked()
                 {
-                    self.clear_alarm = true;
+                    let mut edited = t.clone();
+                    edited.reminder = None;
+                    self.choose(edited);
                 }
                 if t.repeat != Repeat::None
                     && ui
-                        .small_button(format!("{} ×", t.repeat.caption()))
+                        .small_button(format!("{} ×", Repetition::from(&t).caption()))
                         .clicked()
                 {
-                    self.clear_repeat = true;
+                    let mut edited = t.clone();
+                    Repetition::default().apply(&mut edited);
+                    self.choose(edited);
+                }
+                if ui.small_button("Повтор…").clicked() {
+                    self.repeat_edit = Some(Repetition::from(&t));
                 }
             }
             if ui.small_button("Срок…").clicked() {
@@ -811,6 +902,7 @@ impl Draft {
                     .clicked()
             {
                 self.detached = true;
+                self.save_source = false;
             }
         });
     }

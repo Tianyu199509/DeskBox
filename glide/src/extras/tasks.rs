@@ -715,7 +715,9 @@ impl Extras {
         let query = (date.is_none() && !self.draft.trim().is_empty())
             .then(|| batch::Query::parse(&self.task_ui.filter));
         let day = date.or_else(|| query.as_ref()?.inherited_day(now.date()));
-        self.task_ui.schedule_draft.update(&self.draft, day, now);
+        self.task_ui
+            .schedule_draft
+            .update_with(&self.draft, day, now, self.journal.natural_input);
         query
     }
 
@@ -732,7 +734,7 @@ impl Extras {
         if let Some(query) = query {
             query.inherit_marker(&mut task);
         }
-        self.journal.tasks.insert(0, task);
+        self.journal.prepend_new(task);
         self.task_ui.editing = None;
         self.task_ui.filter.clear();
         self.draft.clear();
@@ -742,7 +744,13 @@ impl Extras {
     pub(super) fn task_input(&mut self, ui: &mut Ui, date: Option<NaiveDate>) {
         ui.horizontal(|ui| {
             let hint = date.map_or_else(
-                || "Новая задача, например «Звонок завтра в 10:00»".to_owned(),
+                || {
+                    if !self.journal.natural_input.enabled {
+                        "Новая задача".to_owned()
+                    } else {
+                        "Новая задача, например «Звонок завтра в 10:00»".to_owned()
+                    }
+                },
                 |day| format!("Задача на {}", day.format("%d.%m")),
             );
             let edit = ui.add(
@@ -824,6 +832,11 @@ impl Extras {
             state.editing = None;
         }
         let total = j.tasks.len();
+        if total == 0 {
+            ui.menu_button("Распознавание сроков", |ui| {
+                j.natural_input.controls(ui)
+            });
+        }
         if total > 0 && (wide || state.editing.is_none()) {
             let done = j.tasks.iter().filter(|t| t.done).count();
             ui.horizontal_wrapped(|ui| {
@@ -838,6 +851,7 @@ impl Extras {
                     ui.checkbox(&mut state.important, "Только важные");
                     ui.checkbox(&mut j.manual_task_order,"Ручной порядок").on_hover_text("Перетаскивание включает этот режим. Снимите флажок для сортировки по важности и сроку.");
                     j.all_day.ui(ui);
+                    ui.menu_button("Распознавание сроков", |ui| j.natural_input.controls(ui));
                     batch::Query::choose(ui, &mut state.filter);
                     if ui.button("Выбрать все видимые").clicked() {
                         let query = batch::Query::parse(&state.filter);

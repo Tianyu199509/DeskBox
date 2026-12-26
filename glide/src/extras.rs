@@ -78,6 +78,12 @@ struct Journal {
     manual_task_order: bool,
     #[serde(default, skip_serializing_if = "reminders::AllDay::standard")]
     all_day: reminders::AllDay,
+    #[serde(
+        default,
+        deserialize_with = "natural::Preferences::read",
+        skip_serializing_if = "natural::Preferences::standard"
+    )]
+    natural_input: natural::Preferences,
     calendar: crate::glance::CalendarMode,
     festivals: bool,
     solar_terms: bool,
@@ -173,6 +179,8 @@ impl Extras {
         let mut next: Journal =
             serde_json::from_value(data.clone()).map_err(|_| "Проверьте формат записей")?;
         next.selected = next.selected.min(next.notes.len().saturating_sub(1));
+        // A journal edit (e.g. via MCP) grants no control over list preferences.
+        next.natural_input = self.journal.natural_input;
         self.note_ui.remap(&self.journal.notes, &mut next.notes);
         self.restore_reminder_target(&mut next.tasks);
         self.journal = next;
@@ -196,7 +204,10 @@ impl Extras {
         }
         match kind {
             Kind::Tasks if text.len() <= 65536 => {
-                let parsed = natural::parse(text, None, Local::now().naive_local());
+                let parsed =
+                    self.journal
+                        .natural_input
+                        .parse(text, None, Local::now().naive_local());
                 if let Some(issue) = parsed.issue {
                     return Err(format!("{issue} Откройте «Задачи», чтобы выбрать срок."));
                 }
@@ -211,7 +222,7 @@ impl Extras {
                 }) {
                     return Err("Такая задача уже есть в списке".into());
                 }
-                self.journal.tasks.insert(0, task);
+                self.journal.prepend_new(task);
                 self.task_ui.reset_list();
                 self.task_epoch += 1;
             }
@@ -379,6 +390,7 @@ impl Extras {
                 "old_style",
                 "manual_task_order",
                 "all_day",
+                "natural_input",
                 "calendar",
                 "festivals",
                 "solar_terms",

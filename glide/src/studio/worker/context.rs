@@ -191,9 +191,13 @@ pub(super) const BRIDGE: &str = r#"
                 case "collection.remove":collections.remove(k,id);break;
                 case "collection.clear":collections.clear(k);break;
                 case "collection.set":collections.set(k,a.items);break;
-                case "toast.show":ui.toast(a.text||a.message,a.tone);break;
+                case "toast.show":ui.toast([a.title,a.text||a.message].filter(Boolean).join(" · "),a.tone);break;
                 case "clipboard.copy":ui.copy(a.text??a.value);break;
                 case "source.refresh":ui.refreshSource(a.targetId??a.sourceId);break;
+                // Only a bounded, visual notification. The host checks every
+                // field before accepting the rest of the transaction.
+                case "audio.cue":case "audio.play":case "audio.stop":
+                case "audio.stopAll":case "audio.setVolume":
                 case "popover.open":case "popover.close":case "popover.toggle":
                 case "pomodoro.toggle":case "pomodoro.reset":case "pomodoro.extend":case "pomodoro.setPhase":
                 case "pomodoro.cyclePhase":case "pomodoro.skip":case "pomodoro.sedentaryConfirm":case "pomodoro.sedentarySnooze":

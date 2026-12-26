@@ -912,6 +912,11 @@ impl Desk {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn restore_test_modal(&mut self, ctx: &Context) {
+        self.modal(ctx);
+    }
+
     fn modal(&mut self, ctx: &Context) {
         let Some(mut dialog) = self.dialog.take() else {
             return;
@@ -1094,7 +1099,7 @@ impl Desk {
                     l.extras["visible"] = false.into();
                 }
                 if let Err(e) = crate::model::save(&self.path, &l) {
-                    self.error = e;
+                    self.error = guard.abort(e);
                     return;
                 }
                 guard.commit();
