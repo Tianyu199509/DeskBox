@@ -1453,8 +1453,7 @@ IsHideAnimationRunning = true;
             ResumeContentFromMonitorOcclusion();
         }
 
-        AppWindow.Show(false);
-        Win32Helper.ShowWindow(HWnd, Win32Helper.SW_SHOWNOACTIVATE);
+        ShowNativeWindowWithoutActivation();
         WidgetLayerService.BringToFront(HWnd);
         HoldTemporaryTopMost();
     }

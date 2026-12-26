@@ -112,7 +112,7 @@ public sealed class DesktopPinnedBeddingSelfHealContractTests
         Assert.Contains("PlaceDesktopMembers(", layerService);
         string attach = SliceMethod(layerService,
             "private static bool TryAttachToDesktopIconView(",
-            "private static void DetachFromDesktopIconLayerIfNeeded");
+            "internal static void DetachFromDesktopIconLayerIfNeeded");
         Assert.DoesNotContain("Win32Helper.HWND_BOTTOM", attach, StringComparison.Ordinal);
     }
 

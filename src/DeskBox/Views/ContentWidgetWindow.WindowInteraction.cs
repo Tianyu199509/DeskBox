@@ -1127,21 +1127,34 @@ public sealed partial class ContentWidgetWindow
     {
         InvalidateWindowInteractions();
         Visible = true;
-        SuppressAppWindowCompactVisibilityNotification = true;
-        try
-        {
-            AppWindow.Show(false);
-        }
-        finally
-        {
-            SuppressAppWindowCompactVisibilityNotification = false;
-        }
-        Win32Helper.ShowWindow(HWnd, Win32Helper.SW_SHOWNOACTIVATE);
+        ShowNativeWindowWithoutActivation();
         UpdatePersistedVisibility(isVisible: true, persistVisibility);
 
         ApplyBackdropPreference();
         NotifyCompactHostVisibilityChanged(true);
         QueueVisibleContentResume();
+    }
+
+    private void ShowNativeWindowWithoutActivation()
+    {
+        if (Win32Helper.IsWindowVisible(HWnd) && MonitorAndBackdropInterop.IsIconic(HWnd) == 0)
+            return;
+
+        // Show(false) can still move an owned HWND's entire owner band.
+        // Release the old desktop owner before either show call. The caller
+        // establishes the new layer synchronously after the show.
+        WidgetLayerService.DetachFromDesktopIconLayerIfNeeded(HWnd);
+        bool suppressed = SuppressAppWindowCompactVisibilityNotification;
+        SuppressAppWindowCompactVisibilityNotification = true;
+        try
+        {
+            AppWindow.Show(false);
+            Win32Helper.ShowWindow(HWnd, Win32Helper.SW_SHOWNOACTIVATE);
+        }
+        finally
+        {
+            SuppressAppWindowCompactVisibilityNotification = suppressed;
+        }
     }
 
     private bool _isSuspendedForMonitorOcclusion;

@@ -1574,7 +1574,7 @@ public sealed partial class ContentWidgetWindow
     private void ActivateForTitleRename()
     {
         if (!CanRevealOnDisplay()) return;
-        AppWindow.Show();
+        ShowNativeWindowWithoutActivation();
         ActivateForKeyboardInput("widget-title-rename", expectTextInput: true);
     }
 

@@ -1101,7 +1101,7 @@ public static partial class WidgetLayerService
         return processId == (uint)Environment.ProcessId;
     }
 
-    private static void DetachFromDesktopIconLayerIfNeeded(IntPtr windowHandle)
+    internal static void DetachFromDesktopIconLayerIfNeeded(IntPtr windowHandle)
     {
         lock (s_desktopLayerLock)
         {
@@ -1127,16 +1127,12 @@ public static partial class WidgetLayerService
             windowHandle,
             Win32Helper.GWLP_HWNDPARENT,
             attachment.OriginalOwner);
-        Win32Helper.SetWindowPos(
-            windowHandle,
-            Win32Helper.HWND_NOTOPMOST,
-            0,
-            0,
-            0,
-            0,
-            Win32Helper.SWP_NOMOVE |
-                Win32Helper.SWP_NOSIZE |
-                Win32Helper.SWP_NOACTIVATE);
+        if (Win32Helper.IsWindowTopMost(windowHandle))
+        {
+            Win32Helper.SetWindowPos(windowHandle, Win32Helper.HWND_NOTOPMOST, 0, 0, 0, 0,
+                Win32Helper.SWP_NOMOVE | Win32Helper.SWP_NOSIZE |
+                Win32Helper.SWP_NOACTIVATE | Win32Helper.SWP_NOOWNERZORDER);
+        }
         s_desktopLayerAttachments.Remove(windowHandle);
         App.LogVerbose($"[WidgetLayer] DesktopPinned owner detached hwnd=0x{windowHandle.ToInt64():X}");
     }

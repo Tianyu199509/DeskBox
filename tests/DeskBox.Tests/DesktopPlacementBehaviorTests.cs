@@ -5,6 +5,26 @@ namespace DeskBox.Tests;
 public sealed class DesktopPlacementBehaviorTests
 {
     [Fact]
+    public void RevealReleasesTheDesktopOwnerBeforeShowingTheHiddenWindow()
+    {
+        using var host = new TestWindow();
+        using var view = new TestWindow(parent: host.Handle);
+        using var widget = new TestWindow();
+        Assert.True(WidgetLayerService.RestoreDesktopIconLayer(
+            [widget.Handle], view.Handle, false, "pinned", out _));
+        Assert.Equal(view.Handle, Owner(widget.Handle));
+        Win32Helper.ShowWindow(widget.Handle, Win32Helper.SW_HIDE);
+
+        WidgetLayerService.DetachFromDesktopIconLayerIfNeeded(widget.Handle);
+        Assert.Equal(IntPtr.Zero, Owner(widget.Handle));
+        Assert.False(Win32Helper.IsWindowVisible(widget.Handle));
+        Win32Helper.ShowWindow(widget.Handle, Win32Helper.SW_SHOWNOACTIVATE);
+        WidgetLayerService.HoldGroupTopMostWithoutActivation([widget.Handle]);
+        Assert.True(Win32Helper.IsWindowTopMost(widget.Handle));
+        Assert.False(Win32Helper.IsWindowTopMost(host.Handle));
+    }
+
+    [Fact]
     public void PinnedFileClickRestoresAnOwnedWindowBeforeTheForegroundObserverRuns()
     {
         using var wallpaper = new TestWindow();
