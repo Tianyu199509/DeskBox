@@ -1330,7 +1330,7 @@ public sealed partial class FileSurfaceContent
             {
                 HideStackPopoverReorderIndicator();
                 ClearLaunchDropTarget();
-                if (!string.IsNullOrWhiteSpace(session.StackReorderKey))
+                if (!CanDropOnRecycleTile(session, childTarget.Path))
                 {
                     ClearFolderDropTarget();
                     session.Route = ElevatedDragTargetRoute.Blocked;
@@ -1804,7 +1804,7 @@ public sealed partial class FileSurfaceContent
         {
             PersistSurfaceReorder();
             ClearLaunchDropTarget();
-            if (!string.IsNullOrWhiteSpace(session.StackReorderKey))
+            if (!CanDropOnRecycleTile(session, iconHitItem.Path))
             {
                 ClearFolderDropTarget();
                 session.Route = ElevatedDragTargetRoute.Blocked;
@@ -2727,6 +2727,12 @@ public sealed partial class FileSurfaceContent
         });
     }
 
+    private static bool CanDropOnRecycleTile(ElevatedPointerDragSession session, string target) =>
+        (session.IsSecondaryButtonDrag || (!session.LastCtrlDown && !session.LastAltDown)) &&
+        RecycleDropPolicy.AllowsBatch(session.SourcePaths, target, stackKey: session.StackReorderKey) &&
+        RecycleDropPolicy.AllowsOrigin(PathOriginClassifier.ClassifySources(
+            session.SourcePaths, PathOriginClassifier.DefaultHoverProbeBudget));
+
     private void QueueElevatedAsyncDropCommit(
         ElevatedPointerDragSession session,
         ElevatedDragTargetRoute route,
@@ -3004,7 +3010,7 @@ public sealed partial class FileSurfaceContent
                 break;
 
             case ElevatedDragTargetRoute.SameSurfaceRecycleBinDrop:
-                if (session.TargetChildItem is { } binTile)
+                if (session.TargetChildItem is { } binTile && CanDropOnRecycleTile(session, binTile.Path))
                 {
                     if (session.IsSecondaryButtonDrag)
                     {
@@ -3336,9 +3342,9 @@ public sealed partial class FileSurfaceContent
                 }
 
                 if (FileItemDragPackage.IsProtectedCopyOnlySource(sourcePaths) ||
-                    PathOriginClassifier.ClassifySources(
-                        sourcePaths,
-                        TimeSpan.FromMilliseconds(80)).IsMoveProtectedSystemOrSharedSource)
+                    !RecycleDropPolicy.AllowsBatch(sourcePaths, null) ||
+                    !RecycleDropPolicy.AllowsOrigin(PathOriginClassifier.ClassifySources(
+                        sourcePaths, PathOriginClassifier.DefaultHoverProbeBudget)))
                 {
                     return T("Widget.CannotMoveToFolder");
                 }
@@ -3587,9 +3593,10 @@ public sealed partial class FileSurfaceContent
         SourceOriginSnapshot origin = PathOriginClassifier.ClassifySources(
             validPaths,
             PathOriginClassifier.DefaultDropProbeBudget);
-        if (FileItemDragPackage.IsProtectedCopyOnlySource(validPaths) ||
-            origin.HasAppExecutionAliasSource ||
-            origin.IsMoveProtectedSystemOrSharedSource)
+        if (validPaths.Length != session.SourcePaths.Length ||
+            !RecycleDropPolicy.AllowsBatch(validPaths, null, stackKey: session.StackReorderKey) ||
+            !RecycleDropPolicy.AllowsOrigin(origin) ||
+            FileItemDragPackage.IsProtectedCopyOnlySource(validPaths))
         {
             return false;
         }

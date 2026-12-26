@@ -4778,15 +4778,16 @@ public sealed partial class FileSurfaceContent :
     {
         try
         {
+            string[] snapshot = paths.ToArray();
+            var batch = await Task.Run(() => RecycleDropPolicy.Capture(snapshot, binShortcutPath));
+            if (batch is null || _isDisposed)
+            {
+                if (!_isDisposed) ShowUnavailableDropFeedback();
+                return [];
+            }
+
             var (result, deletedPaths) =
-                await ViewModel.DeleteDroppedPathsForBinAsync(
-                    paths
-                        .Where(path => !string.Equals(
-                            path,
-                            binShortcutPath,
-                            StringComparison.OrdinalIgnoreCase))
-                        .ToArray(),
-                    _hostWindowHandle);
+                await ViewModel.DeleteDroppedPathsForBinAsync(batch, _hostWindowHandle);
             UpdateEmptyState();
             if (result.DeletedCount > 0 && result.Failures.Count == 0)
             {
@@ -5748,7 +5749,9 @@ public sealed partial class FileSurfaceContent :
                 return false;
             }
 
-            if (forcedIntent is FileDropIntent.Copy or FileDropIntent.Shortcut or FileDropIntent.None)
+            if (!RecycleDropPolicy.AllowsEffect(allowedEffects, forcedIntent) ||
+                !RecycleDropPolicy.AllowsBatch(paths, binTile.Path, containsTemporaryFiles,
+                    itemOrigins, capturedSelfDrag?.StackReorderKey, preMaterializationSkippedCount))
             {
                 return false;
             }

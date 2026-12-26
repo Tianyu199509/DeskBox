@@ -1007,10 +1007,11 @@ public sealed partial class SearchPopupWindow
                     }
                 }
 
+                var batch = await Task.Run(() => RecycleDropPolicy.Capture(draggedPaths, null));
+                if (batch is null) return false;
                 IReadOnlySet<string> deleted = await binFileService.DeleteEntriesWithShellAsync(
-                    draggedPaths,
-                    recycle: true,
-                    ownerHandle: _hwnd, onOutcome: null, requireAllSources: true);
+                    batch.Paths, recycle: true, ownerHandle: _hwnd, onOutcome: null,
+                    requireAllSources: true, verifyBeforeRecycle: batch.Matches);
                 if (deleted.Count > 0)
                 {
                     DesktopToastHudService.Shared.TryShow(

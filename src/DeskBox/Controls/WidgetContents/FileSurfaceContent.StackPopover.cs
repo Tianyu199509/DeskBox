@@ -5478,7 +5478,9 @@ public sealed partial class FileSurfaceContent
 
             if (childBehavior == ItemDropBehavior.RecycleBinDelete)
             {
-                if (sourcePaths.Contains(childTarget.Path, StringComparer.OrdinalIgnoreCase))
+                if (!RecycleDropPolicy.AllowsBatch(sourcePaths, childTarget.Path) ||
+                    !RecycleDropPolicy.AllowsOrigin(PathOriginClassifier.ClassifySources(
+                        sourcePaths, PathOriginClassifier.DefaultHoverProbeBudget)))
                 {
                     ClearFolderDropTarget();
                     return string.Empty;
@@ -5656,7 +5658,10 @@ public sealed partial class FileSurfaceContent
 
         if (isRecycleBinTarget)
         {
-            if (!allItemsTemporary)
+            if (sourceCanMove && !allItemsTemporary && RecycleDropPolicy.AllowsEffect(allowedEffects) &&
+                RecycleDropPolicy.AllowsBatch(sourcePaths, targetItem?.Path, containsTemporaryFiles) &&
+                RecycleDropPolicy.AllowsOrigin(PathOriginClassifier.ClassifySources(
+                    sourcePaths, PathOriginClassifier.DefaultHoverProbeBudget)))
             {
                 AddItem(
                     T("Widget.DropOnRecycleBinHint"),
@@ -5941,6 +5946,11 @@ public sealed partial class FileSurfaceContent
                 StackPopoverRightDropChoice.Shortcut => FileDropIntent.Shortcut,
                 _ => null,
             };
+        }
+        else if (childBehavior == ItemDropBehavior.RecycleBinDelete)
+        {
+            if (controlDown == true || altDown == true || !canSourceMove) return false;
+            forcedIntent = FileDropIntent.Move;
         }
         else if (!shouldLaunch)
         {

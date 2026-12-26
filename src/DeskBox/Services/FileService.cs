@@ -1828,17 +1828,8 @@ public sealed partial class FileService
         bool recycle,
         IntPtr ownerHandle)
     {
-        string[] pathList = paths as string[] ?? paths.ToArray();
-        foreach (string p in pathList)
-        {
-            if (!string.IsNullOrWhiteSpace(p))
-            {
-                DragDrop.StoreVirtualizedPathPolicy.ThrowIfWriteBlockedDestination(Path.GetFullPath(p));
-            }
-        }
-
         return await DeleteEntriesWithShellCoreAsync(
-            pathList,
+            paths,
             recycle,
             ownerHandle,
             onOutcome: null);
@@ -1881,6 +1872,9 @@ public sealed partial class FileService
         {
             return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         }
+
+        foreach (string path in normalizedPaths)
+            DragDrop.StoreVirtualizedPathPolicy.ThrowIfWriteBlockedDestination(path);
 
         return await Task.Run(() =>
             DeleteEntriesWithShell(

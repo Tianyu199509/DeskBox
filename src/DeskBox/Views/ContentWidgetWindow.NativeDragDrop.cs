@@ -2014,12 +2014,10 @@ public sealed partial class ContentWidgetWindow
             SourceOriginSnapshot binOrigin = PathOriginClassifier.ClassifySources(
                 args.Paths,
                 PathOriginClassifier.DefaultDropProbeBudget);
-            bool binIsDeskBoxDrag = ActiveDeskBoxDragRegistry.TryMatch(args.Paths, out _, out _);
-            if (!binAllTemporary &&
-                !ActiveDeskBoxDragRegistry.IsActiveCollapsedStackDrag(args.Paths) &&
-                !binOrigin.HasAppExecutionAliasSource &&
-                !binOrigin.IsMoveProtectedSystemOrSharedSource &&
-                (binIsDeskBoxDrag || (args.AllowedEffects & NativeDropEffectPolicy.Move) != 0))
+            if (!binAllTemporary && RecycleDropPolicy.AllowsOrigin(binOrigin) &&
+                RecycleDropPolicy.AllowsEffect(args.AllowedEffects) &&
+                RecycleDropPolicy.AllowsBatch(args.Paths, itemTarget?.Path,
+                    args.ContainsTemporaryFiles, args.ItemOrigins, skipped: args.MaterializationSkippedCount))
             {
                 AddNativeRightChoice(
                     menu,
@@ -2555,10 +2553,9 @@ public sealed partial class ContentWidgetWindow
                     _nativeCustomRecycleBinHovered = false;
                     if (droppedOnCustomRecycleBin)
                     {
-                        bool allRealPaths = !containsTemporaryFiles &&
-                            (itemOrigins is null ||
-                             itemOrigins.All(static kind => kind == DroppedItemOriginKind.RealFileSystemPath));
-                        if (allRealPaths)
+                        if (RecycleDropPolicy.AllowsEffect(allowedEffects, forcedIntent) &&
+                            RecycleDropPolicy.AllowsBatch(paths, null, containsTemporaryFiles, itemOrigins,
+                                capturedSelfDrag?.StackReorderKey, materializationSkippedCount))
                         {
                             accepted = await custom.HandleNativeRecycleBinDropAsync(paths, screenX, screenY, HWnd) > 0;
                         }

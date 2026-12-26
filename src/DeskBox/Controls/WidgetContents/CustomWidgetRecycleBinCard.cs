@@ -859,11 +859,10 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
             return;
         }
 
-        if (DeskBoxDragData.HasDroppedFiles(e.DataView))
+        if (DeskBoxDragData.HasDroppedFiles(e.DataView) &&
+            RecycleDropPolicy.AllowsXaml(e.AllowedOperations, e.Modifiers))
         {
-            e.AcceptedOperation = (e.AllowedOperations & DataPackageOperation.Copy) != 0
-                ? DataPackageOperation.Copy
-                : DataPackageOperation.Move;
+            e.AcceptedOperation = DataPackageOperation.Move;
             e.DragUIOverride.Caption = LocalizationService.TranslateForCulture(
                 _cultureResolver(),
                 "Widget.DropOnRecycleBinHint");
@@ -891,7 +890,12 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
         }
 
         e.Handled = true;
-        DataPackageOperation allowedOperations = e.AllowedOperations;
+        if (!RecycleDropPolicy.AllowsXaml(e.AllowedOperations, e.Modifiers))
+        {
+            e.AcceptedOperation = DataPackageOperation.None;
+            SetDragHover(false);
+            return;
+        }
         DragOperationDeferral deferral = e.GetDeferral();
         try
         {
@@ -899,22 +903,19 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
             var paths = new List<string>();
             if (DeskBoxDragData.GetRawInternalSourcePaths(e.DataView).Any())
             {
-                using var batch = await DeskBoxDragData.TryGetDroppedFilesAsync(e.DataView);
-                paths.AddRange(batch.Files.Select(f => f.Path));
+                paths.AddRange(DeskBoxDragData.GetRawInternalSourcePaths(e.DataView));
             }
             else if (e.DataView.Contains(StandardDataFormats.StorageItems))
             {
                 IReadOnlyList<IStorageItem> items = await e.DataView.GetStorageItemsAsync();
                 foreach (IStorageItem item in items)
                 {
-                    if (!string.IsNullOrWhiteSpace(item.Path))
-                    {
-                        paths.Add(item.Path);
-                    }
+                    if (string.IsNullOrWhiteSpace(item.Path)) return;
+                    paths.Add(item.Path);
                 }
             }
 
-            if (paths.Count == 0)
+            if (!RecycleDropPolicy.AllowsBatch(paths, null))
             {
                 SetDragHover(false);
                 e.AcceptedOperation = DataPackageOperation.None;
@@ -936,11 +937,8 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
                     string.IsNullOrWhiteSpace(matchedWidgetId) ? "custom-recycle-bin" : matchedWidgetId);
             }
 
-            int recycled = await HandleDroppedPathsAsync(paths);
-            // The bin already performed the operation. Never authorize a
-            // second deletion by the source, including on partial results.
-            e.AcceptedOperation = recycled == paths.Count && allowedOperations.HasFlag(DataPackageOperation.Copy)
-                ? DataPackageOperation.Copy : DataPackageOperation.None;
+            // The target owns deletion. Never delegate cleanup to the source.
+            await HandleDroppedPathsAsync(paths);
         }
         catch (Exception ex)
         {
@@ -950,6 +948,7 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
         }
         finally
         {
+            SetDragHover(false);
             deferral.Complete();
         }
     }

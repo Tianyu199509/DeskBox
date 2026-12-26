@@ -252,6 +252,10 @@ internal sealed class CustomWidgetRecycleBinService
         int failedCount = 0;
         var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        var verified = await Task.Run(() => RecycleDropPolicy.Capture(rawPaths, null)).ConfigureAwait(false);
+        if (verified is null)
+            return new CustomWidgetRecycleBatchOutcome(0, rawPaths.Count, 0, []);
+
         Func<string, IntPtr, Task<bool>> deleteHandler = CustomWidgetHostActionBridge.RecycleEntryHandler
             ?? (static (path, hwnd) => new FileService().DeleteEntryAsync(path, recycle: true, ownerHandle: hwnd));
 
@@ -294,7 +298,7 @@ internal sealed class CustomWidgetRecycleBinService
                 continue;
             }
 
-            if (IsProtectedFromWidgetRecycle(fullPath))
+            if (IsProtectedFromWidgetRecycle(fullPath) || !verified.Matches(fullPath))
             {
                 blockedCount++;
                 continue;

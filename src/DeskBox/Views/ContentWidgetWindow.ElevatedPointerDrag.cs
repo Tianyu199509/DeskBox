@@ -461,7 +461,11 @@ public sealed partial class ContentWidgetWindow
                     fileAdapter.CurrentFolderPath,
                     fileAdapter.ViewModel.MappedFolderPath ?? _config.MappedFolderPath,
                     SettingsService.Settings.FileWidget.DefaultManagedStorageRootPath);
-            FileDropIntent snapshotIntent = ResolveElevatedDropIntent(
+            bool binTarget = capturedTarget is not null &&
+                ItemDropBehaviorPolicy.Resolve(capturedTarget) == ItemDropBehavior.RecycleBinDelete;
+            FileDropIntent snapshotIntent = binTarget
+                ? (controlDown == true || altDown == true || !canSourceMove ? FileDropIntent.None : FileDropIntent.Move)
+                : ResolveElevatedDropIntent(
                 sourcePaths,
                 destination,
                 hasMappedFolder: !string.IsNullOrWhiteSpace(destination),
@@ -543,6 +547,11 @@ public sealed partial class ContentWidgetWindow
         }
 
         bool wasRecycleBinHovered = _nativeCustomRecycleBinHovered;
+        if (wasRecycleBinHovered && (controlDown == true || altDown == true || !canSourceMove))
+        {
+            LeaveElevatedPointerDrag();
+            return false;
+        }
         NotifyCompactDropCompletedFromHost();
         LeaveElevatedPointerDrag();
         _nativeCustomRecycleBinHovered = wasRecycleBinHovered;
