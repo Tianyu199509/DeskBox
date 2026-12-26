@@ -232,6 +232,15 @@ internal static class ActiveDeskBoxDragRegistry
         TryMatchDetailed(paths, out MatchedDragEntry matched, utcNow) &&
         !string.IsNullOrWhiteSpace(matched.StackReorderKey);
 
+    internal static bool IsLiveSession(string id)
+    {
+        lock (Gate)
+        {
+            var now = DateTime.UtcNow;
+            return Active.Any(entry => entry.SessionId == id && now - entry.RegisteredAtUtc <= EntryLifetime);
+        }
+    }
+
     internal static bool HasActiveDragForWidget(
         string? widgetId,
         DateTime? utcNow = null)

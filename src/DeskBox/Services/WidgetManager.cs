@@ -153,12 +153,6 @@ public sealed partial class WidgetManager
     private readonly IQuickCaptureSettings? _quickCaptureSettings;
     private const string ManagedShortcutDescriptionPrefix = "DeskBox mapped widget shortcut:";
 
-    /// <summary>
-    /// Retry cadence for a layer refresh deferred behind an animating tray
-    /// toggle (longest animation tier runs ~700ms, so a few retries settle).
-    /// </summary>
-    private const int LayerRefreshDuringToggleRetryDelayMs = 250;
-
     private readonly SettingsService _settingsService;
     private readonly FileService _fileService;
     private readonly OrganizerService _organizerService;
@@ -859,29 +853,11 @@ public sealed partial class WidgetManager
             return;
         }
 
-        if (_sessionManager.HasExternalOperation)
+        // Coalesce changes into the existing operation/toggle completion.
+        // A delayed timer must not reapply a previous mode during a new reveal.
+        if (_sessionManager.HasExternalOperation || _isTogglingWidgetsDesktopLayer)
         {
             _refreshAfterOperation = true;
-            return;
-        }
-
-        if (_isTogglingWidgetsDesktopLayer)
-        {
-            // A raise/hide toggle is animating. This refresh force-restores
-            // every visible window, and show animations have no
-            // CanRestoreDesktopLayer guard — running it mid-animation would
-            // dismantle the band being raised (the QR topmost band
-            // especially). This path is also the only immediate re-layerer
-            // for already-visible windows on QR→dynamic switches, so the
-            // refresh is deferred until the toggle settles, never dropped.
-            UiDispatch.RunOrDefer(async () =>
-            {
-                await Task.Delay(LayerRefreshDuringToggleRetryDelayMs);
-                if (!App.IsShuttingDown)
-                {
-                    RefreshVisibleWidgetDesktopLayers(reason);
-                }
-            });
             return;
         }
 

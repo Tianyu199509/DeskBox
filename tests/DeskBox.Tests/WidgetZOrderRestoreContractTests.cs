@@ -824,12 +824,13 @@ public sealed class WidgetZOrderRestoreContractTests
         // immediate re-layerer for visible windows on QR→dynamic switches,
         // so a deferral during the toggle must re-invoke, not drop.
         Assert.Contains("_isTogglingWidgetsDesktopLayer", refresh, StringComparison.Ordinal);
-        int deferredCall = refresh.IndexOf(
-            "RefreshVisibleWidgetDesktopLayers(reason);",
-            refresh.IndexOf("_isTogglingWidgetsDesktopLayer", StringComparison.Ordinal),
-            StringComparison.Ordinal);
-        Assert.True(deferredCall > 0,
-            "the deferred branch must re-invoke the refresh after the retry delay");
+        Assert.Contains("_refreshAfterOperation = true", refresh);
+        var tray = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Services/WidgetManager.TrayAnimation.cs"));
+        Assert.Contains("ApplyDeferredLayerSettings();", tray);
+        var presentation = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Features/Interaction/WidgetManager.Presentation.cs"));
+        Assert.Contains("if (LayerSettingsChanged()) ApplyWidgetLayerModeIfChanged();", presentation);
+        Assert.DoesNotContain("Task.Delay(", refresh);
     }
 
     private static string SliceMethod(string source, string startMarker, string endMarker)

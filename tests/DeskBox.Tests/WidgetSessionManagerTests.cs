@@ -80,6 +80,23 @@ public sealed class WidgetSessionManagerTests
     }
 
     [Fact]
+    public void LostDropEndOnlyReleasesUnregisteredGesturesOutsideAModalWait()
+    {
+        var session = new WidgetSessionManager();
+        var old = session.BeginInteraction("old", WidgetInteractionKind.FileDrag, 1, "old");
+        var live = session.BeginInteraction("live", WidgetInteractionKind.FileDrag, 1, "live");
+        var modal = session.BeginInteraction("prompt", WidgetInteractionKind.Shell, 2);
+        session.ReconcileAbandonedDrags(_ => false);
+        Assert.True(old.IsCurrent);
+        modal.Dispose();
+        session.ReconcileAbandonedDrags(id => id == "live");
+        Assert.False(old.IsCurrent);
+        Assert.True(live.IsCurrent);
+        live.Dispose();
+        Assert.False(session.IsInteractionActive);
+    }
+
+    [Fact]
     public void LongRunningShellAndDragOperationsSurviveTheControlWatchdog()
     {
         var session = new WidgetSessionManager();

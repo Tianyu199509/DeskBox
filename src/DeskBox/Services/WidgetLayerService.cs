@@ -209,23 +209,41 @@ public static partial class WidgetLayerService
     public static void HoldGroupTopMostWithoutActivation(
         IReadOnlyList<IntPtr> windowHandles)
     {
-        List<IntPtr> handles = windowHandles
-            .Where(handle => handle != IntPtr.Zero && Win32Helper.IsWindow(handle))
-            .Distinct()
-            .ToList();
-
-        // Set the lowest peer first so the final call leaves the first input
-        // handle visually highest inside the topmost band.
-        for (int index = handles.Count - 1; index >= 0; index--)
+        var handles = windowHandles.Where(CanHold).Distinct().ToList();
+        if (handles.Count == 0) return;
+        foreach (var handle in handles)
         {
-            IntPtr handle = handles[index];
             ApplyDesktopPinnedActivationStyle(handle);
             DetachFromDesktopIconLayerIfNeeded(handle);
-            Win32Helper.SetWindowTopMost(handle);
         }
+        if (Committed()) return;
 
-        App.LogVerbose(
-            $"[ZOrder] Topmost overlay group held count={handles.Count}");
+        // A normal-band HWND immediately behind the last topmost HWND can
+        // occupy the requested slot without acquiring WS_EX_TOPMOST. Request
+        // the band explicitly for every peer, lowest first, in one transaction.
+        const uint flags = Win32Helper.SWP_NOMOVE | Win32Helper.SWP_NOSIZE |
+            Win32Helper.SWP_NOACTIVATE | Win32Helper.SWP_NOOWNERZORDER;
+        IntPtr batch = Win32Helper.BeginDeferWindowPos(handles.Count);
+        for (int i = handles.Count - 1; i >= 0 && batch != IntPtr.Zero; --i)
+            batch = Win32Helper.DeferWindowPos(batch, handles[i], Win32Helper.HWND_TOPMOST,
+                0, 0, 0, 0, flags);
+        if (batch != IntPtr.Zero && Win32Helper.EndDeferWindowPos(batch) && Committed()) return;
+
+        // A dialog or hide may have started during the commit. Never replay
+        // the show operation or touch another process's replacement HWND.
+        if (!handles.All(CanHold)) return;
+        for (int i = handles.Count - 1; i >= 0; --i)
+        {
+            if (!CanHold(handles[i])) return;
+            _ = Win32Helper.SetWindowPos(handles[i], Win32Helper.HWND_TOPMOST, 0, 0, 0, 0, flags);
+        }
+        if (!Committed()) App.LogVerbose($"[ZOrder] Overlay order not committed count={handles.Count}");
+
+        bool Committed() => handles.All(Win32Helper.IsWindowTopMost) &&
+            (handles.Count == 1 || IsPeerOrderAlreadyApplied(handles));
+        static bool CanHold(IntPtr h) => Win32Helper.IsWindowInCurrentProcess(h) &&
+            Win32Helper.IsWindowVisible(h) && MonitorAndBackdropInterop.IsIconic(h) == 0 &&
+            !Win32Helper.IsWindowCloaked(h);
     }
 
     public static void BringToFront(IntPtr windowHandle)

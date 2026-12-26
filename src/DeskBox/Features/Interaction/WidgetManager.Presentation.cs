@@ -173,20 +173,10 @@ public sealed partial class WidgetManager
     {
         if (operation.Epoch != _sessionManager.Epoch || App.IsShuttingDown ||
             _sessionManager.HasExternalOperation) return;
-        if (_hideAfterOperation)
+        if (_isTogglingWidgetsDesktopLayer) return;
+        if (_hideAfterOperation || _refreshAfterOperation)
         {
-            _hideAfterOperation = false;
-            _refreshAfterOperation = false;
-            _ = SetAllWidgetsVisibleAsync(false);
-            return;
-        }
-        if (_refreshAfterOperation)
-        {
-            _refreshAfterOperation = false;
-            if (LayerSettingsChanged())
-                ApplyWidgetLayerModeIfChanged();
-            else
-                RefreshVisibleWidgetDesktopLayers("interaction-finished");
+            ApplyDeferredLayerSettings();
             return;
         }
         if (_sessionManager.IsInteractionActive) return;
@@ -202,7 +192,7 @@ public sealed partial class WidgetManager
             // A real outside hand-off is resolved by the normal foreground monitor.
         }
         if (!_widgetsRaisedFromTray && !IsForegroundDeskBoxWindow())
-            RestoreTemporarilyRaisedWidgetsToDesktopLayer($"{operation.Reason}-interaction-ended");
+            RestoreDynamicDesktop($"{operation.Reason}-interaction-ended");
         QueueIdleWidgetZOrderNormalization(operation.Reason);
         App.Current?.ReconcileQuiescenceWorkingSetTrimSchedule();
     }
@@ -220,7 +210,20 @@ public sealed partial class WidgetManager
 
     private void ApplyDeferredLayerSettings()
     {
-        if (!_refreshAfterOperation || _isTogglingWidgetsDesktopLayer || _sessionManager.HasExternalOperation) return;
+        if (_isTogglingWidgetsDesktopLayer || _sessionManager.HasExternalOperation) return;
+        if (_hideAfterOperation)
+        {
+            _hideAfterOperation = false;
+            _refreshAfterOperation = false;
+            if (LayerSettingsChanged())
+            {
+                // Explicit hide wins over the implicit show on QuickReveal exit.
+                ApplyWidgetLayerModeIfChanged(RefreshVisibleWidgetDesktopLayers, keepHidden: true);
+            }
+            _ = SetAllWidgetsVisibleAsync(false);
+            return;
+        }
+        if (!_refreshAfterOperation) return;
         _refreshAfterOperation = false;
         if (LayerSettingsChanged()) ApplyWidgetLayerModeIfChanged();
         else RefreshVisibleWidgetDesktopLayers("deferred-layer-setting");

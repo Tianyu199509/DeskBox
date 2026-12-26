@@ -433,7 +433,7 @@ public sealed partial class WidgetManager
 
     private void ApplyWidgetLayerModeIfChanged() => ApplyWidgetLayerModeIfChanged(RefreshVisibleWidgetDesktopLayers);
 
-    internal void ApplyWidgetLayerModeIfChanged(Action<string> refreshLayers)
+    internal void ApplyWidgetLayerModeIfChanged(Action<string> refreshLayers, bool keepHidden = false)
     {
         if (!LayerSettingsChanged()) return;
         _presentation.Advance();
@@ -464,7 +464,7 @@ public sealed partial class WidgetManager
             CancelImeLayerObservation();
             _showDesktopSession.Reset();
             App.Log($"[WidgetManager] Keep visible on show desktop changed -> {keepVisibleOnShowDesktop}");
-            if (_widgetsRaisedFromTray && scopeChanged && !showDesktopVisibilityChanged) return;
+            if (keepHidden || (_widgetsRaisedFromTray && scopeChanged && !showDesktopVisibilityChanged)) return;
             refreshLayers(scopeChanged ? "click-scope-changed" : "show-desktop-visibility-changed");
             return;
         }
@@ -481,6 +481,7 @@ public sealed partial class WidgetManager
         _lastKeepWidgetsVisibleOnShowDesktop = keepVisibleOnShowDesktop;
         WidgetLayerService.InvalidateDesktopIconViewCache();
         App.Log($"[WidgetManager] Widget layer mode changed {previousMode}->{layerMode}");
+        if (keepHidden) return;
         if (string.Equals(layerMode, SettingsService.WidgetLayerModeQuickReveal, StringComparison.Ordinal))
         {
             _ = SetAllWidgetsVisibleAsync(false);
@@ -648,21 +649,17 @@ public sealed partial class WidgetManager
         }
 
         TimeSpan elapsed = DateTime.UtcNow - _interactionLeakObservedUtc;
-        // A live Shell prompt, drop choice or managed drag can legitimately
-        // have an external foreground for longer than the control watchdog.
-        if (_sessionManager.HasExternalOperation || ActiveDeskBoxDragRegistry.HasActiveDrag)
-        {
-            _interactionLeakObservedUtc = DateTime.UtcNow;
-            return;
-        }
-
         TimeSpan threshold = WidgetLayerService.UsesDesktopPinnedMode()
             ? InteractionLeakThreshold * 2
             : InteractionLeakThreshold;
-        if (elapsed < threshold)
-        {
-            return;
-        }
+        if (elapsed < threshold || _sessionManager.HasPendingDialog ||
+            ActiveDeskBoxDragRegistry.HasActivePointerDragSession || Win32Helper.IsAnyMouseButtonDown()) return;
+
+        // Unregistered long-dead sessions may be retired without touching
+        // another drag or a user waiting in the Shell.
+        _sessionManager.ReconcileAbandonedDrags(ActiveDeskBoxDragRegistry.IsLiveSession);
+        if (!_sessionManager.IsInteractionActive || _sessionManager.HasExternalOperation ||
+            ActiveDeskBoxDragRegistry.HasActiveDrag) return;
 
         App.Log(
             "[TrayBatch] Interaction watchdog reset " +

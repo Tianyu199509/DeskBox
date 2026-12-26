@@ -278,6 +278,31 @@ public sealed class DesktopPlacementBehaviorTests
         Assert.True(Above(host, window));
     }
 
+    [Fact]
+    public void QuickRevealHoldsAllVisibleMembersAndLeavesHiddenMinimizedAndIndependentWindowsAlone()
+    {
+        using var first = new TestWindow();
+        using var second = new TestWindow();
+        using var hidden = new TestWindow(visible: false);
+        using var minimized = new TestWindow();
+        using var tool = new TestWindow(topMost: true);
+        Win32Helper.ShowWindow(minimized.Handle, 7);
+        IntPtr[] group = [first.Handle, second.Handle, first.Handle, hidden.Handle, minimized.Handle];
+        WidgetLayerService.HoldGroupTopMostWithoutActivation(group);
+        Assert.True(Win32Helper.IsWindowTopMost(first.Handle));
+        Assert.True(Win32Helper.IsWindowTopMost(second.Handle));
+        Assert.True(Above(first.Handle, second.Handle));
+        Assert.False(Win32Helper.IsWindowVisible(hidden.Handle));
+        Assert.False(Win32Helper.IsWindowTopMost(hidden.Handle));
+        Assert.NotEqual(0, MonitorAndBackdropInterop.IsIconic(minimized.Handle));
+        Assert.False(Win32Helper.IsWindowTopMost(minimized.Handle));
+        WidgetLayerService.YieldWindowForPrompt(first.Handle);
+        WidgetLayerService.YieldWindowForPrompt(second.Handle);
+        Assert.False(Win32Helper.IsWindowTopMost(first.Handle));
+        Assert.False(Win32Helper.IsWindowTopMost(second.Handle));
+        Assert.True(Win32Helper.IsWindowTopMost(tool.Handle));
+    }
+
     private static IntPtr Owner(IntPtr hwnd) =>
         Win32Helper.GetWindowLongPtr(hwnd, Win32Helper.GWLP_HWNDPARENT);
 

@@ -98,6 +98,14 @@ public sealed class WidgetSessionManager
     public WidgetInteraction BeginInteraction(string reason) =>
         BeginInteraction(reason, WidgetInteractionKind.Control, IntPtr.Zero);
 
+    internal void ReconcileAbandonedDrags(Func<string, bool> isLive)
+    {
+        if (HasPendingDialog || !HasFileDrag) return;
+        foreach (var op in _active.Values.Where(op => op.Kind == WidgetInteractionKind.FileDrag &&
+                     op.DragId is { } id && !isLive(id)).ToArray())
+            op.Dispose();
+    }
+
     internal void HandoffDrag(string dragId)
     {
         // Payload ownership outlives the gesture. Only the matching transfer
