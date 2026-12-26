@@ -30,7 +30,7 @@ public partial class WidgetViewModel
     private const int ProgressiveRematerializationInitialSlice = 24;
     private const int ProgressiveRematerializationSliceChunk = 24;
 
-    public ObservableCollection<WidgetItem> RenderedItems { get; } = [];
+    public ObservableCollection<WidgetItem> RenderedItems { get; private set; } = [];
     private int _viewportMinimum = RenderWindowInitialSize;
     private bool _publishingDirectory;
 
@@ -687,7 +687,10 @@ public partial class WidgetViewModel
             var page = source as IReadOnlyList<WidgetItem> ?? source.ToArray();
             if (CurrentFolderPath is { } path && FolderSession.Position(path) is { } saved)
                 _renderWindowBudget = Math.Max(_viewportMinimum, saved.RequiredPrefix(page, _viewportMinimum));
-            ReplaceDirectoryPage(page);
+            // Native AOT projects the exact ObservableCollection<T> type to
+            // WinUI. Populate off the binding, then switch the source once.
+            RenderedItems = new ObservableCollection<WidgetItem>(page.Take(EffectiveRenderTarget));
+            OnPropertyChanged(nameof(RenderedItems));
         }
         else
         {
@@ -704,21 +707,6 @@ public partial class WidgetViewModel
                 $"[RenderWindow] visible={VisibleItemCount} " +
                 $"rendered={RenderedItems.Count} budget={_renderWindowBudget}");
         }
-    }
-
-    // Keep the WinUI ItemsSource and its recycling pool attached. No entries
-    // are shared across directories, so the ordinary move/search diff is
-    // unnecessary. A deep visit must not emit thousands of individual removals.
-    private void ReplaceDirectoryPage(IReadOnlyList<WidgetItem> page)
-    {
-        int count = Math.Min(page.Count, EffectiveRenderTarget);
-        if (RenderedItems.Count > RenderWindowActivationThreshold)
-            RenderedItems.Clear();
-        while (RenderedItems.Count > count)
-            RenderedItems.RemoveAt(RenderedItems.Count - 1);
-        int overlap = RenderedItems.Count;
-        for (int i = 0; i < overlap; i++) RenderedItems[i] = page[i];
-        for (int i = overlap; i < count; i++) RenderedItems.Add(page[i]);
     }
 
     /// <summary>

@@ -7,8 +7,13 @@ internal enum FolderVisit { New, Back, Forward, Recovery, Reset }
 internal sealed record FolderLocation(string Path, string Name);
 
 internal sealed record FolderViewport(
-    string? Anchor, int Index, double Top, double Offset, double Width, bool List)
+    string? Anchor, int Index, double Top, double Offset, double Width, bool List, bool AtEnd = false)
 {
+    internal static bool IsAtEnd(double offset, double scrollableHeight, bool canGrow) =>
+        !canGrow && scrollableHeight > 0.5 && offset >= scrollableHeight - 1;
+
+    internal bool RestoreEnd(int index, int count) => AtEnd && count > 0 && index == count - 1;
+
     // The file may have moved after a sort or a change on disk. A missing
     // anchor falls back to its previous position within the remaining range.
     internal (WidgetItem? Item, int Index) Locate(IReadOnlyList<WidgetItem> items)

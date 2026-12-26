@@ -21,12 +21,15 @@ public sealed class FolderNavigationSessionTests : IDisposable
         var oldPage = vm.RenderedItems;
         int mutations = 0;
         oldPage.CollectionChanged += (_, _) => mutations++;
-        vm.RenderWindowSourceChanged += () => notifications.Add(vm.RenderedItems.Count);
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(WidgetViewModel.RenderedItems)) notifications.Add(vm.RenderedItems.Count);
+        };
 
         Assert.True(await vm.NavigateIntoFolderAsync(vm.Items.Single()));
         Assert.Equal(45, Assert.Single(notifications));
-        Assert.Equal(45, mutations);
-        Assert.Same(oldPage, vm.RenderedItems);
+        Assert.Equal(0, mutations);
+        Assert.NotSame(oldPage, vm.RenderedItems);
         var childPage = Assert.IsType<ObservableCollection<WidgetItem>>(vm.RenderedItems);
         Assert.Equal(420, vm.Items.Count);
         Assert.Same(vm.Items[44], vm.RenderedItems[44]);
@@ -36,16 +39,15 @@ public sealed class FolderNavigationSessionTests : IDisposable
         await vm.RefreshFolderContentsAsync();
         Assert.Same(first, vm.RenderedItems[0]);
         Assert.True(first.IsCut && first.IsSelected);
+        Assert.Empty(notifications);
         Assert.Same(childPage, vm.RenderedItems);
 
         vm.EnsureRenderWindowCoversViewport(420);
         vm.FolderSession.Save(child, new FolderViewport(first.Path, 0, 0, 0, 450, false));
         notifications.Clear();
-        mutations = 0;
         Assert.True(await vm.NavigateUpAsync());
         Assert.Equal(1, Assert.Single(notifications));
-        Assert.Equal(2, mutations);
-        Assert.Same(oldPage, vm.RenderedItems);
+        Assert.IsType<ObservableCollection<WidgetItem>>(vm.RenderedItems);
         Assert.Equal(child, vm.RenderedItems.Single().Path);
         Assert.True(vm.Config.FileAddedAtByPath.ContainsKey(first.Path));
         notifications.Clear();
@@ -62,7 +64,10 @@ public sealed class FolderNavigationSessionTests : IDisposable
         using var vm = await CreateAsync(root);
         var folder = vm.Items.Single();
         var changes = new List<int>();
-        vm.RenderWindowSourceChanged += () => changes.Add(vm.RenderedItems.Count);
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(WidgetViewModel.RenderedItems)) changes.Add(vm.RenderedItems.Count);
+        };
         Directory.Move(child, Path.Combine(_temp, "away"));
         Assert.False(await vm.NavigateIntoFolderAsync(folder));
         Assert.Empty(changes);
@@ -72,6 +77,19 @@ public sealed class FolderNavigationSessionTests : IDisposable
         Assert.Equal(0, Assert.Single(changes));
         Assert.True(await vm.NavigateUpAsync());
         Assert.Equal(child, vm.RenderedItems.Single().Path);
+    }
+
+    [Fact]
+    public void BottomAnchorOnlyFollowsTheEndOfACompleteUnchangedTail()
+    {
+        Assert.False(FolderViewport.IsAtEnd(0, 0, false));
+        Assert.False(FolderViewport.IsAtEnd(499, 500, true));
+        Assert.False(FolderViewport.IsAtEnd(401, 500, false));
+        Assert.True(FolderViewport.IsAtEnd(499.8, 500, false));
+        var bottom = new FolderViewport("tail", 419, 300, 14000, 475, true, AtEnd: true);
+        Assert.True(bottom.RestoreEnd(419, 420));
+        Assert.False(bottom.RestoreEnd(419, 421));
+        Assert.False((bottom with { AtEnd = false }).RestoreEnd(419, 420));
     }
 
     [Fact]

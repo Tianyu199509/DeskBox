@@ -3,6 +3,7 @@ using DeskBox.Services;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 
 namespace DeskBox.Controls.WidgetContents;
 
@@ -25,7 +26,8 @@ public sealed partial class FileSurfaceContent
             return;
         }
 
-        int index = VisibleItemRange(view, viewer).First;
+        bool atEnd = FolderViewport.IsAtEnd(viewer.VerticalOffset, viewer.ScrollableHeight, ViewModel.CanGrowRenderWindow);
+        int index = atEnd ? view.Items.Count - 1 : VisibleItemRange(view, viewer).First;
         if (index < 0 || index >= view.Items.Count || view.Items[index] is not WidgetItem anchor)
         {
             return;
@@ -34,7 +36,7 @@ public sealed partial class FileSurfaceContent
         double top = view.ContainerFromIndex(index) is FrameworkElement element && element.IsLoaded
             ? element.TransformToVisual(viewer).TransformPoint(default).Y : 0;
         ViewModel.FolderSession.Save(path, new FolderViewport(anchor.Path, index, top,
-            viewer.VerticalOffset, viewer.ViewportWidth, ViewModel.IsListMode));
+            viewer.VerticalOffset, viewer.ViewportWidth, ViewModel.IsListMode, atEnd));
     }
 
     private void QueueFolderViewportRestore(string? exitedFolderPath = null, bool directoryChanged = false)
@@ -83,30 +85,61 @@ public sealed partial class FileSurfaceContent
                 ViewModel.EnsureRenderWindowCoversViewport(index + 1);
             }
 
-            void Align()
+            if (anchor is null)
             {
-                if (!StillCurrent() || !ReferenceEquals(view, GetMainItemsView())) return;
-                double offset = saved.Offset;
-                if (anchor is not null && view.ContainerFromItem(anchor) is FrameworkElement { IsLoaded: true } element)
-                {
-                    double top = element.TransformToVisual(viewer).TransformPoint(default).Y;
-                    bool sameLayout = ViewModel.IsListMode == saved.List && Math.Abs(viewer.ViewportWidth - saved.Width) < 1;
-                    offset = viewer.VerticalOffset + top - (sameLayout ? saved.Top : 0);
-                }
-                double target = Math.Clamp(offset, 0, viewer.ScrollableHeight);
-                if (Math.Abs(target - viewer.VerticalOffset) > 0.5)
-                    viewer.ChangeView(null, target, null, true);
-            }
-
-            if (anchor is null || view.ContainerFromItem(anchor) is FrameworkElement { IsLoaded: true })
-            {
-                Align();
+                AlignFolderOffset(viewer, saved.Offset);
                 return;
             }
-
-            // Only an unrealized anchor requires an additional layout pass.
-            if (view.Items.Contains(anchor)) view.ScrollIntoView(anchor, ScrollIntoViewAlignment.Leading);
-            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, Align);
+            App.SafeFireAndForget(() => RestoreAnchorAsync(view, viewer, saved, index, anchor, StillCurrent),
+                nameof(RestoreAnchorAsync));
         });
+    }
+
+    private static bool AlignFolderOffset(ScrollViewer viewer, double offset)
+    {
+        double target = Math.Clamp(offset, 0, viewer.ScrollableHeight);
+        if (Math.Abs(target - viewer.VerticalOffset) <= 0.5) return true;
+        viewer.ChangeView(null, target, null, true);
+        return false;
+    }
+
+    // A virtualizing panel estimates the extent until it measures the destination
+    // rows. An absolute offset from a previous layout can be several pages off.
+    // Only a nonzero saved position takes this path. Never force UpdateLayout.
+    private async Task RestoreAnchorAsync(ListViewBase view, ScrollViewer viewer, FolderViewport saved,
+        int index, WidgetItem anchor, Func<bool> current)
+    {
+        bool interrupted = false;
+        PointerEventHandler pointer = (_, _) => interrupted = true;
+        KeyEventHandler key = (_, _) => interrupted = true;
+        view.AddHandler(UIElement.PointerPressedEvent, pointer, true);
+        view.AddHandler(UIElement.PointerWheelChangedEvent, pointer, true);
+        view.AddHandler(UIElement.PreviewKeyDownEvent, key, true);
+        try
+        {
+            bool end = saved.RestoreEnd(index, view.Items.Count);
+            for (int pass = 0; pass < 5; pass++)
+            {
+                if (pass > 0) await Task.Delay(32 * pass);
+                if (interrupted || !current() || !ReferenceEquals(view, GetMainItemsView()) ||
+                    index >= view.Items.Count || !ReferenceEquals(view.Items[index], anchor)) return;
+                if (view.ContainerFromIndex(index) is not FrameworkElement { IsLoaded: true, ActualHeight: > 0 } row)
+                {
+                    view.ScrollIntoView(anchor, ScrollIntoViewAlignment.Leading);
+                    continue;
+                }
+                double top = row.TransformToVisual(viewer).TransformPoint(default).Y;
+                bool sameLayout = ViewModel.IsListMode == saved.List && Math.Abs(viewer.ViewportWidth - saved.Width) < 1;
+                double offset = end ? viewer.ScrollableHeight :
+                    viewer.VerticalOffset + top - (sameLayout ? saved.Top : 0);
+                if (AlignFolderOffset(viewer, offset) && (!end || pass > 0)) return;
+            }
+        }
+        finally
+        {
+            view.RemoveHandler(UIElement.PreviewKeyDownEvent, key);
+            view.RemoveHandler(UIElement.PointerWheelChangedEvent, pointer);
+            view.RemoveHandler(UIElement.PointerPressedEvent, pointer);
+        }
     }
 }
