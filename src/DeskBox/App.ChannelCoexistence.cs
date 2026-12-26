@@ -76,6 +76,7 @@ public partial class App
             Environment.Exit(0);
         }
 
+        PreflightStoreSwitch(culture, isRtl);
         (Mutex? handedOffMutex, bool acquired) =
             ChannelCoexistenceService.TrySignalGracefulExitAndAcquirePrimaryMutex(
                 owner,
@@ -126,6 +127,7 @@ public partial class App
 
         string culture = global::DeskBox.Services.LocalizationService.ResolvePersistedOrAmbientCultureName();
         bool isRtl = CustomWidgetLocaleCatalog.IsRightToLeftCulture(culture);
+        PreflightStoreSwitch(culture, isRtl);
         string title = LocalizationService.TranslateForCulture(culture, "ChannelCoexistence.LegacySwitchPrompt.Title");
         string bodyTemplate = LocalizationService.TranslateForCulture(culture, "ChannelCoexistence.LegacySwitchPrompt.Body");
         string currentLabel = GetLocalizedChannelDisplayName(culture, DistributionService.CurrentChannel);
@@ -177,6 +179,30 @@ public partial class App
             }
 
             legacy = stillLegacy;
+        }
+    }
+
+    private void PreflightStoreSwitch(string culture, bool isRtl)
+    {
+        if (!DistributionService.IsMicrosoftStore) return;
+        while (true)
+        {
+            try
+            {
+                ChannelMigrationService.PreflightStoreSwitch(DeskBoxDataPathService.Current, Log);
+                return;
+            }
+            catch (Exception ex)
+            {
+                Log($"[StoreMigration] Switch preflight failed before Direct shutdown. {ex}");
+                DrainLogQueue();
+                if (SingleInstanceAndActivationInterop.RetryStoreUpgrade(
+                    StoreProfileUpgrade.DescribeFailure(ex, culture), DeskBoxDataPathService.Current.LogFilePath,
+                    isRtl)) continue;
+                _nativeNotificationService?.Dispose();
+                StartupHealth.Cancel();
+                Environment.Exit(0);
+            }
         }
     }
 

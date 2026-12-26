@@ -623,7 +623,9 @@ public partial class SettingsViewModel
         {
             App.Log($"[Update] StartDownloadedUpdateInstall failed: {result.ErrorMessage ?? "unknown"}");
             _showManualUpdateFallback = IsDirectInstallerUpdateDelivery;
-            string localizedError = GetFriendlyInstallFailureText(result.ErrorMessage);
+            string localizedError = result.FailureCode is { } code
+                ? _localizationService.T(InstallFailureBodyKey(code))
+                : GetFriendlyInstallFailureText(result.ErrorMessage);
             (_appUpdateService as RemoteAppUpdateService)?.RefreshState();
             if (string.IsNullOrWhiteSpace(_appUpdateService.LastDownloadedInstallerPath))
             {
@@ -640,7 +642,9 @@ public partial class SettingsViewModel
             UpdateDetailText = localizedError;
             result = result.BlockedByPolicy
                 ? AppUpdateInstallResult.PolicyBlocked(localizedError)
-                : AppUpdateInstallResult.Failed(localizedError);
+                : result.FailureCode is { } failure
+                    ? AppUpdateInstallResult.Rejected(failure, localizedError)
+                    : AppUpdateInstallResult.Failed(localizedError);
         }
 
         NotifyUpdateActionPropertiesChanged();
@@ -749,7 +753,10 @@ public partial class SettingsViewModel
         {
             AppUpdateDownloadFailureKind.Cancelled => _localizationService.T("Settings.Update.Detail.DownloadCancelled"),
             AppUpdateDownloadFailureKind.HashMissing => _localizationService.T("Settings.Update.Detail.HashMissing"),
-            AppUpdateDownloadFailureKind.HashMismatch or AppUpdateDownloadFailureKind.SignatureInvalid =>
+            AppUpdateDownloadFailureKind.UnsafePath => _localizationService.T("Settings.Update.InstallUnsafePathBody"),
+            AppUpdateDownloadFailureKind.FileSystem => _localizationService.T("Settings.Update.InstallAccessDeniedBody"),
+            AppUpdateDownloadFailureKind.SignatureInvalid => _localizationService.T("Settings.Update.InstallPublisherInvalidBody"),
+            AppUpdateDownloadFailureKind.HashMismatch =>
                 _localizationService.T("Settings.Update.Detail.HashMismatch"),
             AppUpdateDownloadFailureKind.InvalidManifest => _localizationService.T("Settings.Update.Detail.InvalidManifest"),
             _ when !string.IsNullOrWhiteSpace(result.ErrorMessage) =>
@@ -822,6 +829,19 @@ public partial class SettingsViewModel
         return _localizationService.T("Settings.Update.Detail.Failed");
     }
 
+    internal static string InstallFailureBodyKey(string? outcome) => App.NormalizeUpdateInstallOutcome(outcome) switch
+    {
+        "path-mismatch" => "Settings.Update.InstallPathMismatchBody",
+        "access-denied" => "Settings.Update.InstallAccessDeniedBody",
+        "files-in-use" => "Settings.Update.InstallFilesInUseBody",
+        "unsafe-path" => "Settings.Update.InstallUnsafePathBody",
+        "hash-invalid" => "Settings.Update.Detail.HashMismatch",
+        "publisher-invalid" => "Settings.Update.InstallPublisherInvalidBody",
+        "version-invalid" => "Settings.Update.InstallVersionInvalidBody",
+        "verification-failed" => "Settings.Update.InstallVerificationFailedBody",
+        _ => "Settings.Update.InstallFailedBody"
+    };
+
     private string GetFriendlyInstallFailureText(string? errorMessage)
     {
         if (string.IsNullOrWhiteSpace(errorMessage))
@@ -839,11 +859,10 @@ public partial class SettingsViewModel
             return _localizationService.T("Settings.Update.Detail.HashMissing");
         }
 
-        if (errorMessage.Contains("signature verification", StringComparison.OrdinalIgnoreCase) ||
-            errorMessage.Contains("managed update directory", StringComparison.OrdinalIgnoreCase))
-        {
-            return _localizationService.T("Settings.Update.Detail.HashMismatch");
-        }
+        if (errorMessage.Contains("managed update directory", StringComparison.OrdinalIgnoreCase))
+            return _localizationService.T("Settings.Update.InstallUnsafePathBody");
+        if (errorMessage.Contains("signature verification", StringComparison.OrdinalIgnoreCase))
+            return _localizationService.T("Settings.Update.InstallPublisherInvalidBody");
 
         if (errorMessage.Contains("TIMEOUT", StringComparison.OrdinalIgnoreCase) ||
             errorMessage.Contains("timed out", StringComparison.OrdinalIgnoreCase) ||

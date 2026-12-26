@@ -1234,7 +1234,8 @@ public partial class App : Application
         return normalized switch
         {
             "cancelled" or "path-mismatch" or "blocked-by-policy" or "failed" or
-            "files-in-use" or "access-denied" or "verification-failed" => normalized,
+            "files-in-use" or "access-denied" or "verification-failed" or
+            "unsafe-path" or "publisher-invalid" or "hash-invalid" or "version-invalid" => normalized,
             _ => null
         };
     }

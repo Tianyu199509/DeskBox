@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using DeskBox.Models;
+using DeskBox.Platform;
 
 namespace DeskBox.Services;
 
@@ -23,13 +24,14 @@ public sealed partial class ReleaseNotesService
     public const int MaxCharacters = SimpleMarkdownRenderer.MaxCharacters;
     private static readonly HttpClient s_sharedHttpClient = CreateHttpClient();
     private readonly HttpClient _httpClient;
-    private readonly string _cacheRootPath;
+    private readonly string? _customCacheRoot;
+    private string CacheRoot => _customCacheRoot != null
+        ? UpdatePathPolicy.ResolveRoot(_customCacheRoot)
+        : UpdatePathPolicy.Child(UpdatePathPolicy.ResolveRoot(DeskBoxDataPathService.Current.UpdatesDirectory), "release-notes");
 
     public ReleaseNotesService(string? cacheRootPath = null, HttpClient? httpClient = null)
     {
-        _cacheRootPath = string.IsNullOrWhiteSpace(cacheRootPath)
-            ? Path.Combine(DeskBoxDataPathService.Current.UpdatesDirectory, "release-notes")
-            : cacheRootPath;
+        _customCacheRoot = string.IsNullOrWhiteSpace(cacheRootPath) ? null : cacheRootPath;
         _httpClient = httpClient ?? s_sharedHttpClient;
     }
 
@@ -121,12 +123,12 @@ public sealed partial class ReleaseNotesService
     {
         try
         {
-            if (!Directory.Exists(_cacheRootPath))
+            if (!Directory.Exists(CacheRoot))
             {
                 return [];
             }
 
-            return Directory.GetFiles(_cacheRootPath, "*.md")
+            return Directory.GetFiles(CacheRoot, "*.md")
                 .Select(path => CacheFileNamePattern.Match(Path.GetFileName(path)))
                 .Where(match => match.Success)
                 .Select(match => match.Groups["version"].Value)
@@ -227,14 +229,10 @@ public sealed partial class ReleaseNotesService
         string locale,
         CancellationToken cancellationToken)
     {
-        string path = GetCachePath(version, locale);
-        if (!File.Exists(path))
-        {
-            return null;
-        }
-
         try
         {
+            string path = GetCachePath(CacheRoot, version, locale);
+            if (!File.Exists(path)) return null;
             await using FileStream stream = new(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             return await ReadLimitedTextAsync(stream, cancellationToken);
         }
@@ -257,9 +255,11 @@ public sealed partial class ReleaseNotesService
 
         try
         {
-            Directory.CreateDirectory(_cacheRootPath);
-            string path = GetCachePath(version, locale);
-            string temporaryPath = path + ".tmp";
+            string root = CacheRoot;
+            Directory.CreateDirectory(root);
+            using var pin = new UpdatePathPolicy.DirectoryLease(root);
+            string path = GetCachePath(root, version, locale);
+            string temporaryPath = UpdatePathPolicy.Child(root, Path.GetRandomFileName());
             await File.WriteAllTextAsync(temporaryPath, content, Encoding.UTF8, cancellationToken);
             File.Move(temporaryPath, path, overwrite: true);
         }
@@ -269,13 +269,13 @@ public sealed partial class ReleaseNotesService
         }
     }
 
-    private string GetCachePath(string version, string locale)
+    private static string GetCachePath(string root, string version, string locale)
     {
         string safeVersion = SanitizePathSegment(version);
         string safeLocale = string.IsNullOrWhiteSpace(locale)
             ? "all"
             : SanitizePathSegment(locale);
-        return Path.Combine(_cacheRootPath, $"{safeVersion}.{safeLocale}.md");
+        return UpdatePathPolicy.Child(root, $"{safeVersion}.{safeLocale}.md");
     }
 
     private static string CombineInlineReleaseNotes(AppUpdateManifest manifest)

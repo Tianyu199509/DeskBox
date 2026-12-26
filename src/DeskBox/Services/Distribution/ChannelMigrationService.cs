@@ -35,7 +35,7 @@ internal sealed record ChannelMigrationOutcome(
 /// launch never freezes a stale snapshot or writes migration sentinels while
 /// the other edition is still running.
 /// </summary>
-internal static class ChannelMigrationService
+internal static partial class ChannelMigrationService
 {
     internal const string DirectSyncWatermarkFileName = ".direct-sync-watermark.v1";
     internal const string StoreImportDeclinedMarkerFileName = ".store-import-declined.v1";
@@ -114,7 +114,7 @@ internal static class ChannelMigrationService
                 maxSupportedSchemaVersion,
                 dataPaths.LegacyStoreAppDataRoot,
                 dataPaths.LegacyStoreRecoveryRoot,
-                dataPaths.IsCustomUserDataRoot ? null : ResolveStoreLocalCache(),
+                dataPaths.IsCustomUserDataRoot ? null : GetPackageCache(dataPaths.RootPath, log),
                 dataPaths.IsCustomUserDataRoot)
             : RunDirectStartupImportFromStore(
                 dataPaths.RootPath,
@@ -139,10 +139,10 @@ internal static class ChannelMigrationService
             {
                 return Path.Combine(Windows.Storage.ApplicationData.Current.LocalCacheFolder.Path, "Local");
             }
-            catch (System.Runtime.InteropServices.COMException)
+            catch (System.Runtime.InteropServices.COMException ex)
             {
-                // Fall back to the Win32 path resolver on systems without this WinRT broker.
-                return null;
+                // The virtual view alone cannot establish which profile owns this data.
+                throw new IOException("Package cache unavailable.", ex) { Data = { ["StoreEntry"] = "LocalCache" } };
             }
         }
 #endif
@@ -167,6 +167,7 @@ internal static class ChannelMigrationService
         string? packageLocalCache = null,
         bool customProfile = false)
     {
+        CheckProfileRoot(storeDurableRoot);
         StoreProfileUpgrade.RecoverInterruptedSwap(storeDurableRoot, customProfile ? null : legacyStoreAppDataRoot);
         // A relocated profile has already been selected. Only a confirmed
         // import from a newer Direct installation may replace it.
@@ -181,11 +182,32 @@ internal static class ChannelMigrationService
                     offer.Documents, offer.Created.LocalDateTime, offer.WidgetCount));
         }
 
-        string? physicalCache = packageLocalCache == null ? null : Path.Combine(packageLocalCache, "DeskBox");
+        string? cacheAlias = packageLocalCache == null ? null : Path.Combine(packageLocalCache, "DeskBox");
+        string? cacheLocal = null;
+        if (!customProfile && packageLocalCache != null)
+        {
+            try
+            {
+                cacheLocal = ResolvePackageLocal(packageLocalCache, log);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A bad archive must not strand an already selected profile or
+                // an in-progress import from another source.
+                var owner = StoreProfileUpgrade.ResolvePendingSource(storeDurableRoot, legacyStoreAppDataRoot,
+                    cacheAlias, directOrLegacyRoot);
+                if (!StoreProfileUpgrade.HasSelectedProfile(storeDurableRoot) &&
+                    owner is not (StoreProfileUpgrade.PendingSource.Direct or StoreProfileUpgrade.PendingSource.Store) &&
+                    (legacyStoreAppDataRoot == null || !StoreProfileUpgrade.HasProfileFiles(Path.Combine(legacyStoreAppDataRoot, "data"))))
+                    throw;
+                log?.Invoke($"[StoreMigration] Optional package cache deferred: {ex.Message}");
+            }
+        }
+        string? physicalCache = cacheLocal == null ? null : Path.Combine(cacheLocal, "DeskBox");
         string logicalData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "DeskBox", "data");
         var pending = customProfile ? StoreProfileUpgrade.PendingSource.None :
-            StoreProfileUpgrade.ResolvePendingSource(storeDurableRoot, legacyStoreAppDataRoot, physicalCache, directOrLegacyRoot);
+            StoreProfileUpgrade.ResolvePendingSource(storeDurableRoot, legacyStoreAppDataRoot, physicalCache, directOrLegacyRoot, cacheAlias);
         bool migratedFromLegacyStoreSubfolder = false;
         if (!customProfile && !string.IsNullOrWhiteSpace(legacyStoreAppDataRoot) &&
             pending is StoreProfileUpgrade.PendingSource.None or StoreProfileUpgrade.PendingSource.Store)
@@ -202,15 +224,15 @@ internal static class ChannelMigrationService
             }
         }
 
-        if (!customProfile && physicalCache != null && packageLocalCache != null && pending != StoreProfileUpgrade.PendingSource.Direct)
+        if (!customProfile && physicalCache != null && cacheLocal != null && pending != StoreProfileUpgrade.PendingSource.Direct)
         {
             if (!string.IsNullOrWhiteSpace(legacyStoreAppDataRoot))
                 StoreProfileUpgrade.RepairInterruptedAttachments(legacyStoreAppDataRoot, physicalCache,
-                    storeDurableRoot, storeRecoveryRoot, logicalData);
+                    storeDurableRoot, storeRecoveryRoot, logicalData, cacheAlias);
             bool adoptedCache = StoreProfileUpgrade.Import(physicalCache,
-                Path.Combine(packageLocalCache, "DeskBox-Recovery"), storeDurableRoot, storeRecoveryRoot,
+                Path.Combine(cacheLocal, "DeskBox-Recovery"), storeDurableRoot, storeRecoveryRoot,
                 split: false, logicalData: logicalData,
-                approveRecovery: isInteractiveLaunch ? ApproveRecovery : null);
+                approveRecovery: isInteractiveLaunch ? ApproveRecovery : null, sourceAlias: cacheAlias);
             if (adoptedCache)
                 return new ChannelMigrationOutcome(ChannelMigrationOutcomeKind.MigratedFromLegacyStoreLocalCache);
         }

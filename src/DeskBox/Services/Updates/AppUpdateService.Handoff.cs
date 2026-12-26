@@ -33,8 +33,9 @@ public sealed partial class AppUpdateService
             try
             {
                 helper.EnableRaisingEvents = true;
-                if (WaitHandle.WaitAny([ready, exited], TimeSpan.FromSeconds(6)) != 0 || helper.HasExited)
-                    return AppUpdateInstallResult.Failed("Update helper did not acknowledge startup.");
+                if (WaitHandle.WaitAny([ready, exited], TimeSpan.FromSeconds(12)) != 0 || helper.HasExited)
+                    return helper.HasExited ? PreflightFailure(helper.ExitCode) :
+                        AppUpdateInstallResult.Failed("Update helper timed out during verification.");
             }
             finally { helper.Exited -= OnExit; }
 
@@ -66,6 +67,18 @@ public sealed partial class AppUpdateService
             }
         }
     }
+
+    internal static AppUpdateInstallResult PreflightFailure(int exitCode) => exitCode switch
+    {
+        20 => AppUpdateInstallResult.Rejected("path-mismatch"),
+        23 => AppUpdateInstallResult.Rejected("access-denied"),
+        24 => AppUpdateInstallResult.Rejected("files-in-use"),
+        25 => AppUpdateInstallResult.Rejected("unsafe-path"),
+        26 => AppUpdateInstallResult.Rejected("hash-invalid"),
+        27 => AppUpdateInstallResult.Rejected("publisher-invalid"),
+        28 => AppUpdateInstallResult.Rejected("version-invalid"),
+        _ => AppUpdateInstallResult.Failed("Update helper did not acknowledge startup.")
+    };
 
     private async Task ObserveInstallerExitAsync(Process helper, EventWaitHandle proceed)
     {

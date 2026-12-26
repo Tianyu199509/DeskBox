@@ -648,6 +648,11 @@ public sealed partial class SettingsWindow
         var result = ViewModel.StartDownloadedUpdateInstall(confirmedPath);
         if (!result.Success)
         {
+            if (result.FailureCode is { } failure && failure != "hash-invalid")
+            {
+                await ShowUpdateInstallResultDialogAsync(failure);
+                return;
+            }
             if (result.BlockedByPolicy)
             {
                 await ShowUpdateInstallResultDialogAsync("blocked-by-policy");
@@ -920,14 +925,7 @@ public sealed partial class SettingsWindow
                 OfferMicrosoftStoreSecondaryAction: true);
         }
 
-        string body = App.NormalizeUpdateInstallOutcome(outcome) switch
-        {
-            "path-mismatch" => "Settings.Update.InstallPathMismatchBody",
-            "access-denied" => "Settings.Update.InstallAccessDeniedBody",
-            "files-in-use" => "Settings.Update.InstallFilesInUseBody",
-            "verification-failed" => "Settings.Update.InstallVerificationFailedBody",
-            _ => "Settings.Update.InstallFailedBody"
-        };
+        string body = SettingsViewModel.InstallFailureBodyKey(outcome);
         return new UpdateInstallResultDialogSpec("Settings.Update.InstallFailedTitle", body);
     }
 
