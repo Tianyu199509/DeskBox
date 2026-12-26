@@ -14,6 +14,17 @@ internal sealed record FolderViewport(
 
     internal bool RestoreEnd(int index, int count) => AtEnd && count > 0 && index == count - 1;
 
+    internal static FolderViewport? ResolveReturn(FolderViewport? saved,
+        IReadOnlyList<WidgetItem> entries, string? exitedFolder)
+    {
+        // Invoking the last row can scroll it to focus just before Save runs.
+        // Prefer that exact folder to a provisional first-visible row.
+        if (entries.Count == 0 || string.IsNullOrEmpty(exitedFolder) ||
+            !StringComparer.OrdinalIgnoreCase.Equals(entries[^1].Path, exitedFolder))
+            return saved;
+        return new(exitedFolder, entries.Count - 1, 0, 0, 0, false, AtEnd: true);
+    }
+
     // The file may have moved after a sort or a change on disk. A missing
     // anchor falls back to its previous position within the remaining range.
     internal (WidgetItem? Item, int Index) Locate(IReadOnlyList<WidgetItem> items)

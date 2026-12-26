@@ -90,6 +90,14 @@ public sealed class FolderNavigationSessionTests : IDisposable
         Assert.True(bottom.RestoreEnd(419, 420));
         Assert.False(bottom.RestoreEnd(419, 421));
         Assert.False((bottom with { AtEnd = false }).RestoreEnd(419, 420));
+        WidgetItem[] rows = [new() { Path = "first" }, new() { Path = "tail", IsFolder = true }];
+        var focusShift = new FolderViewport("first", 0, 0, 1, 475, true);
+        var restored = FolderViewport.ResolveReturn(focusShift, rows, "TAIL");
+        Assert.NotNull(restored);
+        Assert.Same(rows[1], restored.Locate(rows).Item);
+        Assert.True(restored.RestoreEnd(1, rows.Length));
+        Assert.Same(focusShift, FolderViewport.ResolveReturn(focusShift, rows, "first"));
+        Assert.Same(focusShift, FolderViewport.ResolveReturn(focusShift, rows, null));
     }
 
     [Fact]

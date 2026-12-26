@@ -46,8 +46,8 @@ public sealed partial class FileSurfaceContent
         {
             return;
         }
-        var saved = ViewModel.FolderSession.Position(path);
-        if (saved is null && !directoryChanged)
+        var position = ViewModel.FolderSession.Position(path);
+        if (position is null && !directoryChanged)
         {
             return;
         }
@@ -62,6 +62,8 @@ public sealed partial class FileSurfaceContent
                 return;
             }
             var view = GetMainItemsView();
+            var projection = ViewModel.DisplayedItems as IReadOnlyList<WidgetItem> ?? ViewModel.DisplayedItems.ToArray();
+            var saved = FolderViewport.ResolveReturn(position, projection, exitedFolderPath);
             if (saved is null)
             {
                 if (exitedFolderPath is not null)
@@ -72,7 +74,6 @@ public sealed partial class FileSurfaceContent
             }
 
             if (GetRenderWindowScrollViewer(view) is not { } viewer) return;
-            var projection = ViewModel.DisplayedItems as IReadOnlyList<WidgetItem> ?? ViewModel.DisplayedItems.ToArray();
             var (anchor, index) = saved.Locate(projection);
             if (index == 0 && saved.Offset <= 0)
             {
@@ -117,12 +118,22 @@ public sealed partial class FileSurfaceContent
         view.AddHandler(UIElement.PreviewKeyDownEvent, key, true);
         try
         {
-            bool end = saved.RestoreEnd(index, view.Items.Count);
-            for (int pass = 0; pass < 5; pass++)
+            bool end = saved.RestoreEnd(index, ViewModel.RenderedItems.Count);
+            // A list estimates its extent again when metadata and row heights
+            // arrive. Follow the live end for a bounded interval, without
+            // holding the navigation gate or scrolling on each layout event.
+            for (int pass = 0; pass < (end ? 7 : 4); pass++)
             {
-                if (pass > 0) await Task.Delay(32 * pass);
+                if (pass > 0) await Task.Delay(40 * pass);
                 if (interrupted || !current() || !ReferenceEquals(view, GetMainItemsView()) ||
-                    index >= view.Items.Count || !ReferenceEquals(view.Items[index], anchor)) return;
+                    index >= ViewModel.RenderedItems.Count || !ReferenceEquals(ViewModel.RenderedItems[index], anchor)) return;
+                if (end)
+                {
+                    if (index != ViewModel.RenderedItems.Count - 1) return;
+                    if (pass == 0) view.ScrollIntoView(anchor, ScrollIntoViewAlignment.Default);
+                    else AlignFolderOffset(viewer, viewer.ScrollableHeight);
+                    continue;
+                }
                 if (view.ContainerFromIndex(index) is not FrameworkElement { IsLoaded: true, ActualHeight: > 0 } row)
                 {
                     view.ScrollIntoView(anchor, ScrollIntoViewAlignment.Leading);
@@ -130,9 +141,8 @@ public sealed partial class FileSurfaceContent
                 }
                 double top = row.TransformToVisual(viewer).TransformPoint(default).Y;
                 bool sameLayout = ViewModel.IsListMode == saved.List && Math.Abs(viewer.ViewportWidth - saved.Width) < 1;
-                double offset = end ? viewer.ScrollableHeight :
-                    viewer.VerticalOffset + top - (sameLayout ? saved.Top : 0);
-                if (AlignFolderOffset(viewer, offset) && (!end || pass > 0)) return;
+                double offset = viewer.VerticalOffset + top - (sameLayout ? saved.Top : 0);
+                if (AlignFolderOffset(viewer, offset)) return;
             }
         }
         finally
