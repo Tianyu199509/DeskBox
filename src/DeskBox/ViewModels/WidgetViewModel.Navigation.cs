@@ -651,8 +651,7 @@ public partial class WidgetViewModel
         _currentFolderPath = normalized;
         if (IsAtMappedRoot) _browseOnce = false;
         ScheduleStackDateBoundaryRefresh();
-        if (replacingItems) ResetRenderWindow(leavingDirectory: true);
-        else ResetRenderWindow();
+        if (!replacingItems) ResetRenderWindow();
         UpdateFolderNavigationPresentation();
     }
 

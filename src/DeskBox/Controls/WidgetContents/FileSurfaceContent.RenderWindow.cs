@@ -158,7 +158,7 @@ public sealed partial class FileSurfaceContent
         UpdateIconViewport(itemsView);
         if (ReferenceEquals(itemsView, ItemsGrid))
         {
-            ViewModel.EnsureRenderWindowCoversViewport(
+            ViewModel.SetViewportMinimum(
                 WidgetViewModel.ComputeViewportRenderMinimum(
                     viewportWidth,
                     viewportHeight,
@@ -172,7 +172,7 @@ public sealed partial class FileSurfaceContent
             // first realized container and fall back to a conservative small
             // row height (over-rendering beats stranding items).
             double rowHeight = EstimateListRowHeight(itemsView);
-            ViewModel.EnsureRenderWindowCoversViewport(
+            ViewModel.SetViewportMinimum(
                 WidgetViewModel.ComputeViewportRenderMinimum(
                     viewportWidth,
                     viewportHeight,

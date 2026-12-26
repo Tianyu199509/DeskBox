@@ -34,10 +34,10 @@ public sealed partial class FileSurfaceContent
         double top = view.ContainerFromIndex(index) is FrameworkElement element && element.IsLoaded
             ? element.TransformToVisual(viewer).TransformPoint(default).Y : 0;
         ViewModel.FolderSession.Save(path, new FolderViewport(anchor.Path, index, top,
-            viewer.VerticalOffset, viewer.ViewportWidth, ViewModel.IsListMode, view.Items.Count));
+            viewer.VerticalOffset, viewer.ViewportWidth, ViewModel.IsListMode));
     }
 
-    private void QueueFolderViewportRestore(string? exitedFolderPath = null)
+    private void QueueFolderViewportRestore(string? exitedFolderPath = null, bool directoryChanged = false)
     {
         int revision = ++_viewportRevision;
         if (_isDisposed || ViewModel.CurrentFolderPath is not { } path)
@@ -45,7 +45,7 @@ public sealed partial class FileSurfaceContent
             return;
         }
         var saved = ViewModel.FolderSession.Position(path);
-        if (saved is null && exitedFolderPath is null)
+        if (saved is null && !directoryChanged)
         {
             return;
         }
@@ -62,46 +62,30 @@ public sealed partial class FileSurfaceContent
             var view = GetMainItemsView();
             if (saved is null)
             {
-                ScrollExitedFolderIntoView(exitedFolderPath!);
+                if (exitedFolderPath is not null)
+                    ScrollExitedFolderIntoView(exitedFolderPath);
+                else if (GetRenderWindowScrollViewer(view) is { VerticalOffset: > 0.5 } scrolled)
+                    scrolled.ChangeView(null, 0, null, true);
                 return;
             }
 
-            // The old visible row may be beyond the first render window. Resolve
-            // against the sorted projection, not the first 30 realized items.
-            var projection = ViewModel.DisplayedItems;
-            int index = 0;
-            WidgetItem? anchor = null;
-            foreach (var item in projection)
+            if (GetRenderWindowScrollViewer(view) is not { } viewer) return;
+            var projection = ViewModel.DisplayedItems as IReadOnlyList<WidgetItem> ?? ViewModel.DisplayedItems.ToArray();
+            var (anchor, index) = saved.Locate(projection);
+            if (index == 0 && saved.Offset <= 0)
             {
-                if (string.Equals(item.Path, saved.Anchor, StringComparison.OrdinalIgnoreCase))
-                {
-                    anchor = item;
-                    break;
-                }
-                index++;
+                if (viewer.VerticalOffset > 0.5) viewer.ChangeView(null, 0, null, true);
+                return;
             }
-            if (anchor is null)
-            {
-                index = saved.Index;
-            }
-            if (index > 0)
+            if (index >= view.Items.Count && projection.Count != 0)
             {
                 ViewModel.CompleteProgressiveRematerializationNow();
-                ViewModel.EnsureRenderWindowCoversViewport(Math.Max(index + 1, saved.Rendered));
+                ViewModel.EnsureRenderWindowCoversViewport(index + 1);
             }
 
-            if (anchor is not null && view.Items.Contains(anchor))
+            void Align()
             {
-                view.ScrollIntoView(anchor, ScrollIntoViewAlignment.Leading);
-            }
-            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
-            {
-                if (!StillCurrent() || !ReferenceEquals(view, GetMainItemsView()) ||
-                    GetRenderWindowScrollViewer(view) is not { } viewer)
-                {
-                    return;
-                }
-
+                if (!StillCurrent() || !ReferenceEquals(view, GetMainItemsView())) return;
                 double offset = saved.Offset;
                 if (anchor is not null && view.ContainerFromItem(anchor) is FrameworkElement { IsLoaded: true } element)
                 {
@@ -109,8 +93,20 @@ public sealed partial class FileSurfaceContent
                     bool sameLayout = ViewModel.IsListMode == saved.List && Math.Abs(viewer.ViewportWidth - saved.Width) < 1;
                     offset = viewer.VerticalOffset + top - (sameLayout ? saved.Top : 0);
                 }
-                viewer.ChangeView(null, Math.Clamp(offset, 0, viewer.ScrollableHeight), null, true);
-            });
+                double target = Math.Clamp(offset, 0, viewer.ScrollableHeight);
+                if (Math.Abs(target - viewer.VerticalOffset) > 0.5)
+                    viewer.ChangeView(null, target, null, true);
+            }
+
+            if (anchor is null || view.ContainerFromItem(anchor) is FrameworkElement { IsLoaded: true })
+            {
+                Align();
+                return;
+            }
+
+            // Only an unrealized anchor requires an additional layout pass.
+            if (view.Items.Contains(anchor)) view.ScrollIntoView(anchor, ScrollIntoViewAlignment.Leading);
+            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, Align);
         });
     }
 }

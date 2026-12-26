@@ -319,7 +319,7 @@ public sealed class ItemMutationBatchContractTests
             StringComparison.Ordinal);
 
         int addedTimes = hydration.IndexOf(
-            "ApplyPersistedAddedTimes(items);",
+            "ApplyPersistedAddedTimes(items, confirmedRoots);",
             guard,
             StringComparison.Ordinal);
         int sync = hydration.IndexOf(

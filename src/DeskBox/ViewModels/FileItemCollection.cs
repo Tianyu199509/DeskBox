@@ -6,8 +6,8 @@ using DeskBox.Models;
 namespace DeskBox.ViewModels;
 
 /// <summary>
-/// Only for the unbound file source. Initial load and committed directory
-/// switches can publish a snapshot. The XAML render window stays incremental.
+/// Publishes a complete directory or its visible prefix in one notification.
+/// Refreshes and scroll growth continue to use incremental changes.
 /// </summary>
 internal sealed class FileItemCollection : ObservableCollection<WidgetItem>
 {
@@ -18,12 +18,13 @@ internal sealed class FileItemCollection : ObservableCollection<WidgetItem>
         return true;
     }
 
-    internal void ReplaceDirectory(IReadOnlyList<WidgetItem> snapshot)
+    internal void ReplaceDirectory(IReadOnlyList<WidgetItem> snapshot, int limit = int.MaxValue)
     {
+        int count = Math.Min(snapshot.Count, limit);
         CheckReentrancy();
         Items.Clear();
-        if (Items is List<WidgetItem> buffer) buffer.EnsureCapacity(snapshot.Count);
-        for (int i = 0; i < snapshot.Count; ++i) Items.Add(snapshot[i]);
+        if (Items is List<WidgetItem> buffer) buffer.EnsureCapacity(count);
+        for (int i = 0; i < count; ++i) Items.Add(snapshot[i]);
         OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
         OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
         OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
