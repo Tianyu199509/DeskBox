@@ -106,7 +106,8 @@ public sealed partial class DisplaySettingsSection
                 (mode,target) => _ = ChangeDisplayAsync(new(DisplayRuleAction.Place,row.ApplyWidgetId,row.BoundScreenId,target)),
                 (only,home) => _ = ChangeDisplayAsync(new(only ? DisplayRuleAction.Restrict :
                     DisplayRuleAction.Clear,row.ApplyWidgetId,home)));
-        host.Children.Add(button);
+        if (offline || _screens.Count > 1 || NewWidgetsCard.Visibility == Visibility.Visible)
+            host.Children.Add(button);
         return new SettingsCard
         {
             HeaderIcon = new FontIcon { Glyph = row.GroupMemberCount > 1 ? "\uF246" : "\uE8FD" },

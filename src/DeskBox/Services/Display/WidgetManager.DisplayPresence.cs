@@ -184,6 +184,9 @@ public sealed partial class WidgetManager
                 !IsSessionCandidate(active) || ScreenPresence.Hidden(settings, active))
                 throw new InvalidOperationException("Widget unavailable");
             window.RevealFromTray(autoRestore: true);
+            // The locator's own timer now owns this window. An older startup
+            // batch may still settle, but must not lower the target early.
+            _temporaryRaiseLease = WidgetTemporaryRaiseLeasePolicy.Forget(_temporaryRaiseLease, window.WindowHandle);
             if (WidgetAnimationSettings.NormalizeEffect(settings.WidgetShell.WidgetAnimationEffect)
                 != SettingsService.WidgetAnimationEffectNone)
                 window.EmphasizeNewPlacement();

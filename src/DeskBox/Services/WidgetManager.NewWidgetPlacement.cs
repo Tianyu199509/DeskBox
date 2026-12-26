@@ -22,6 +22,20 @@ public sealed partial class WidgetManager
     internal static Task<RectInt32[]> ReadCreationHintsAsync() =>
         CanCreateWidgetWindowOnCurrentThread() ? DesktopPlacementHints.ReadAsync() : Task.FromResult(Array.Empty<RectInt32>());
 
+    private void AddPlacedWidget(WidgetConfig config)
+    {
+        _settingsService.MutateGraphUnderLock(() =>
+        {
+            var settings = _settingsService.Settings;
+            settings.Widgets.Add(config);
+            _topologyLayoutService.RecordCreatedSurfaces(settings, [config]);
+        });
+    }
+
+    private void RecordCreatedBatch(IReadOnlyList<WidgetConfig> created) =>
+        _settingsService.MutateGraphUnderLock(() =>
+            _topologyLayoutService.RecordCreatedSurfaces(_settingsService.Settings, created));
+
     /// <summary>
     /// Applies the new-widget placement funnel (spec 5.8) BEFORE the config
     /// joins <c>Settings.Widgets</c>: resolves the target display, places the

@@ -241,7 +241,7 @@ public sealed partial class WidgetManager
 
             ApplyNewWidgetPlacement(config);
             _ = DeskBox.Services.Storage.WidgetFolderIdentityService.RefreshPersistedIdentityIfPresent(config);
-            _settingsService.Settings.Widgets.Add(config);
+            AddPlacedWidget(config);
             ManagedStorageOwnershipFileOps.RegisterManagedFolders(
                 GetManagedStorageRootPath(),
                 [folderName],

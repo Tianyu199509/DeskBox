@@ -371,6 +371,14 @@ internal sealed partial class WidgetTopologyLayoutService
             // Runtime configs are the live projection. Refresh the outgoing
             // profile before replacing them so a final drag/resize cannot be
             // lost even if its debounced file write has not happened yet.
+            // Recover a committed creation if the process exited between the
+            // organization receipt and its post-commit display checkpoint.
+            if (settings.AdaptiveDisplayLayout && topology.Key == previousKey)
+            {
+                var created = settings.Widgets.Where(w => w.LastUserPlacementUtc is not null &&
+                    w.LastUserPlacementTopologyKey == previousKey && !sourceProfile.Surfaces.ContainsKey(w.Id)).ToArray();
+                RecordCreatedSurfaces(settings, created, topology);
+            }
             CaptureAllSurfaces(settings, sourceProfile, incoming: topology);
         }
 

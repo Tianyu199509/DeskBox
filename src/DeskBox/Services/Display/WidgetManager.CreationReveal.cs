@@ -5,8 +5,20 @@ namespace DeskBox.Services;
 
 public sealed partial class WidgetManager
 {
-    internal Task RevealCreatedBatchAsync(IReadOnlyList<WidgetConfig> configs) =>
-        configs.Count == 0 ? Task.CompletedTask : RevealCreatedOrEnabledAsync(configs[0], batch: configs);
+    internal async Task RevealCreatedBatchAsync(IReadOnlyList<WidgetConfig> configs)
+    {
+        if (configs.Count == 0) return;
+        if (!HasUiThreadAccess())
+        {
+            await RunOnUiThreadAsync(() => RevealCreatedBatchAsync(configs));
+            return;
+        }
+        // The organizer has committed the files and receipt. Earlier capture
+        // would leave phantom entries if the transaction were rolled back.
+        RecordCreatedBatch(configs);
+        _settingsService.SaveDebounced(notifySubscribers: false);
+        await RevealCreatedOrEnabledAsync(configs[0], batch: configs);
+    }
 
     private Task<ContentWidgetWindow> PresentNewWidgetAsync(WidgetConfig config, bool revealPeers) =>
         revealPeers ? RevealCreatedOrEnabledAsync(config)

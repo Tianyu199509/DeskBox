@@ -167,7 +167,7 @@ public sealed partial class WidgetManager
                 Height = _settingsService.Settings.DefaultWidgetHeight
             };
             ApplyNewWidgetPlacement(config, new() { IconCells = cells });
-            _settingsService.Settings.Widgets.Add(config);
+            AddPlacedWidget(config);
         }
 
         // Deep review R18 (item C): batch "open all" over N quick-capture
@@ -283,7 +283,7 @@ public sealed partial class WidgetManager
         };
 
         ApplyNewWidgetPlacement(config, new() { IconCells = cells });
-        _settingsService.Settings.Widgets.Add(config);
+        AddPlacedWidget(config);
         await _settingsService.SaveAsync();
         await TryAdoptOrphanedTodoStoreAsync(config);
         await SeedTodoGuideAsync(config);
@@ -708,7 +708,7 @@ public sealed partial class WidgetManager
         ApplyDefaultFeatureWidgetChromeMode(config, kind);
 
         ApplyNewWidgetPlacement(config, new() { IconCells = cells });
-        _settingsService.Settings.Widgets.Add(config);
+        AddPlacedWidget(config);
         await _settingsService.SaveAsync();
 
         return await PresentNewWidgetAsync(config, revealPeers);
@@ -789,7 +789,7 @@ public sealed partial class WidgetManager
         await GlanceWidgetStore.ForWidget(config.Id).SaveAsync(data);
 
         ApplyNewWidgetPlacement(config, new(SourceSurfaceId: sourceWidgetId) { IconCells = await ReadCreationHintsAsync() });
-        _settingsService.Settings.Widgets.Add(config);
+        AddPlacedWidget(config);
         await _settingsService.SaveAsync();
 
         if (featureEnabled)
@@ -1176,7 +1176,7 @@ public sealed partial class WidgetManager
         }
 
         ApplyNewWidgetPlacement(config, new() { IconCells = await ReadCreationHintsAsync() });
-        _settingsService.Settings.WidgetLayout.Widgets.Add(config);
+        AddPlacedWidget(config);
         await _settingsService.SaveAsync();
 
         await PresentNewWidgetAsync(config, revealPeers);
@@ -2676,7 +2676,7 @@ public sealed partial class WidgetManager
             {
                 config = CreateDefaultFeatureWidgetConfig(kind, isEnabled: false);
                 ApplyNewWidgetPlacement(config);
-                _settingsService.Settings.Widgets.Add(config);
+                AddPlacedWidget(config);
             }
             else
             {

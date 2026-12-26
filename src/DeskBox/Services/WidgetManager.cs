@@ -1129,7 +1129,7 @@ public sealed partial class WidgetManager
             config.NeedsInitialPlacement = true;
         }
 
-        _settingsService.Settings.Widgets.Add(config);
+        AddPlacedWidget(config);
         await _settingsService.SaveAsync();
 
         await RevealCreatedOrEnabledAsync(config);
@@ -1182,7 +1182,7 @@ public sealed partial class WidgetManager
                 ApplyNewWidgetPlacement(config, new() { IconCells = await ReadCreationHintsAsync() });
                 if (!_settingsService.Settings.WidgetLayout.Widgets.Any(w => string.Equals(w.Id, config.Id, StringComparison.Ordinal)))
                 {
-                    _settingsService.Settings.WidgetLayout.Widgets.Add(config);
+                    AddPlacedWidget(config);
                     await _settingsService.SaveAsync();
                 }
 
@@ -1235,7 +1235,7 @@ public sealed partial class WidgetManager
         _ = DeskBox.Services.Storage.WidgetFolderIdentityService.RefreshPersistedIdentityIfPresent(config);
 
         ApplyNewWidgetPlacement(config, new() { IconCells = cells });
-        _settingsService.Settings.Widgets.Add(config);
+        AddPlacedWidget(config);
         await SyncMappedWidgetShortcutAsync(config);
         await _settingsService.SaveAsync();
 
@@ -2262,6 +2262,7 @@ public sealed partial class WidgetManager
                 CommitInitialNewWidgetAuthority(config);
             }
 
+            RecordCreatedBatch(pending);
             _settingsService.SaveDebounced();
             foreach (WidgetConfig config in pending)
             {

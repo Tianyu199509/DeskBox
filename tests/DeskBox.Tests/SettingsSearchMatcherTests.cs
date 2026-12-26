@@ -31,6 +31,15 @@ public sealed class SettingsSearchMatcherTests
     }
 
     [Fact]
+    public void LocateWidgetSearchOpensTheDisplayPageDirectly()
+    {
+        var target = Assert.Single(SettingsSearchCatalog.Entries, e => e.HeaderKey == "DisplayScope.Locate");
+        Assert.Equal("Displays", target.SectionTag);
+        Assert.True(SettingsSearchMatcher.GetSettingScore("定位格子", target.HeaderKey, "定位格子", "", "")
+            < SettingsSearchMatcher.NoMatch);
+    }
+
+    [Fact]
     public void MissingWidgetSearchOffersSeparateRecoveryTargets()
     {
         var results = SettingsSearchCatalog.Entries

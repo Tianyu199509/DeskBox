@@ -72,10 +72,66 @@ internal sealed partial class WidgetTopologyLayoutService
         }
     }
 
-    // Only a committed gesture records a screen. Activate, recalibration, borrowed
-    // placements and window readback never write these frames.
+    // Enabling adaptive placement is a user decision. Adopt what is on screen
+    // before recalibration can replay a pre-upgrade or previously active frame.
+    internal void SetAdaptiveLayout(AppSettings settings, bool enabled, WidgetDisplayTopologySnapshot? snapshot = null)
+    {
+        if (settings.AdaptiveDisplayLayout == enabled) return;
+        if (!enabled) { settings.AdaptiveDisplayLayout = false; return; }
+        var topology = snapshot ?? CaptureCurrentTopology();
+        if (!topology.CanPersist) throw new InvalidOperationException("Display layout is not stable.");
+        if (settings.ActiveWidgetTopologyKey != topology.Key ||
+            !settings.WidgetTopologyLayouts.TryGetValue(topology.Key, out var profile) ||
+            !HaveSameProjectionMetadata(profile.Monitors, topology.Monitors))
+        {
+            if (!string.IsNullOrEmpty(settings.ActiveWidgetTopologyKey))
+                throw new InvalidOperationException("Display layout changed during activation.");
+            Activate(settings, topology);
+            profile = settings.WidgetTopologyLayouts[topology.Key];
+        }
+        CaptureAllSurfaces(settings, profile);
+        foreach (var monitor in profile.Monitors)
+            CaptureArrangement(settings, profile, monitor, null, null);
+        settings.AdaptiveDisplayLayout = true;
+    }
+
+    // Record only creations already committed to the active graph. Rollbacks,
+    // borrowed display positions and intermediate animation frames are excluded.
+    internal void RecordCreatedSurfaces(AppSettings settings, IReadOnlyList<WidgetConfig> created,
+        WidgetDisplayTopologySnapshot? snapshot = null)
+    {
+        if (!settings.AdaptiveDisplayLayout || created.Count == 0 ||
+            settings.ActiveWidgetTopologyKey is not { } key ||
+            !settings.WidgetTopologyLayouts.TryGetValue(key, out var profile)) return;
+        var topology = snapshot ?? CaptureCurrentTopology();
+        if (!topology.CanPersist || topology.Key != key ||
+            !HaveSameProjectionMetadata(profile.Monitors, topology.Monitors)) return;
+
+        var added = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var config in created)
+        {
+            if (config.NeedsInitialPlacement || config.LastUserPlacementUtc is null ||
+                config.LastUserPlacementTopologyKey != key || !settings.Widgets.Contains(config) ||
+                WidgetGroupSettings.FindByMember(settings, config.Id) is not null ||
+                settings.DeletedWidgetIds.Contains(config.Id)) continue;
+            var entry = CaptureWidgetLayout(config, profile.Monitors);
+            if (entry.Reference is not { } reference || !IsCapturedOnIntendedMonitor(config, null, entry, profile) ||
+                ResolveRealizationMonitor(entry, profile.Monitors) is not { } monitor) continue;
+            entry.IsAuthoritative = true;
+            entry.AuthoredAtUtc = config.LastUserPlacementUtc;
+            reference.DisplayMode = AdaptiveMode(monitor);
+            reference.InitialSnapSpacing = SettingsService.NormalizeWidgetSnapSpacing(settings.WidgetShell.WidgetSnapSpacing);
+            profile.Surfaces.TryAdd(config.Id, entry);
+            added.Add(config.Id);
+        }
+        if (added.Count == 0) return;
+        foreach (var monitor in profile.Monitors)
+            CaptureArrangement(settings, profile, monitor, null, null, added: added);
+    }
+
     private static void CaptureArrangement(AppSettings settings, WidgetTopologyLayoutProfile profile,
-        WidgetTopologyMonitorProfile monitor, string editedId, int? edges, bool resizedHeight = false)
+        WidgetTopologyMonitorProfile monitor, string? editedId, int? edges, bool resizedHeight = false,
+        IReadOnlySet<string>? added = null)
     {
         if (string.IsNullOrEmpty(monitor.StableId) ||
             DisplayPlacementResolver.IsDegenerateIdentity(monitor.StableId)) return;
@@ -88,11 +144,22 @@ internal sealed partial class WidgetTopologyLayoutService
         var prior = frames?.LastOrDefault(f => f?.Screen == monitor.StableId && f.Mode == mode);
         foreach (var (id, config, group) in EnumerateSurfaces(settings))
         {
-            if (!LayoutParticipation.Occupies(settings, config) || IsBorrowedFallbackSurface(config, group, profile)) continue;
+            if (config.NeedsInitialPlacement || settings.DeletedWidgetIds.Contains(config.Id) ||
+                IsBorrowedFallbackSurface(config, group, profile)) continue;
+            // A feature switch, parked instance or closing host is not deletion.
+            // Adding a new surface also must not rewrite any existing anchors.
+            bool inactive = LayoutParticipation.InactiveReason(settings, config) is not null;
+            if ((inactive || added is not null && !added.Contains(id)) &&
+                prior?.Members?.GetValueOrDefault(id) is { } saved)
+            {
+                members[id] = saved;
+                continue;
+            }
+            if (ScreenPresence.Hidden(settings, config)) continue;
             var layout = group is null ? CaptureWidgetLayout(config, profile.Monitors) :
                 CaptureGroupLayout(group, profile.Monitors);
             if (ResolveRealizationMonitor(layout, profile.Monitors) != monitor) continue;
-            if (layout.Reference is not { } r) return;
+            if (layout.Reference is not { } r) continue;
             bool compact = LayoutParticipation.Compact(shell, config, group);
             if (compact && IsInCapsuleBar(shell)) continue;
             if (compact) r = CompactReference(shell, config, layout, r);
@@ -100,15 +167,12 @@ internal sealed partial class WidgetTopologyLayoutService
             int? mask = id == editedId ? edges : prior?.Members?.GetValueOrDefault(id)?.SnapEdges;
             if (mask is null && profile.Surfaces.TryGetValue(id, out var stored))
                 mask = (FrameTuningFor(stored, monitor) ?? stored.Reference)?.SnappedEdges;
-            members[id] = new(rect.Left, rect.Top, r.Width, r.Height, compact, mask ?? 0);
+            var box = new ArrangedSurface(rect.Left, rect.Top, r.Width, r.Height, compact, mask ?? 0);
+            if (inactive && !ArrangementPlanner.Fits(box, width, height, scale)) continue;
+            members[id] = box;
         }
-        if (!members.ContainsKey(editedId)) return;
-        // Editing a neighbour while a widget is disabled must not discard
-        // its last hand-placed rectangle for this display mode.
-        if (prior?.Members is { } saved)
-            foreach (var (id, config, _) in EnumerateSurfaces(settings))
-                if (config.IsDisabled && saved.TryGetValue(id, out var box))
-                    members.TryAdd(id, box);
+        if (members.Count == 0 || editedId is not null && !members.ContainsKey(editedId) ||
+            added is not null && !members.Keys.Any(added.Contains)) return;
         var frame = new DisplayArrangement(monitor.StableId, mode, width, height,
             SettingsService.NormalizeWidgetSnapSpacing(shell.WidgetSnapSpacing), members);
         if (!ArrangementPlanner.Valid(frame, scale))
@@ -121,7 +185,7 @@ internal sealed partial class WidgetTopologyLayoutService
         // width or replaces the last whole-screen checkpoint containing it.
         foreach (var recovered in ColumnReferences(profile, monitor.StableId))
             if (profile.ColumnHeights?.Contains(recovered) != true) RememberColumn(profile, recovered);
-        if (resizedHeight && ColumnHeightPlanner.Capture(frame, editedId) is { } column)
+        if (resizedHeight && editedId is not null && ColumnHeightPlanner.Capture(frame, editedId) is { } column)
             RememberColumn(profile, column);
         frames = profile.Arrangements ??= [];
         frames.RemoveAll(f => f is null || f.Screen == monitor.StableId && f.Mode == mode);

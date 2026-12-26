@@ -11,18 +11,21 @@ internal static class ArrangementPlanner
     private static int Px(double dip, double scale) => (int)Math.Round(dip * scale);
     private static int Size(double dip, double scale) => WidgetPositioningService.ToPhysicalPixels(dip, scale);
 
+    internal static bool Fits(ArrangedSurface b, double width, double height, double scale, bool checkPixels = true) =>
+        b.Width > 0 && b.Height > 0 && b.X >= -1 && b.Y >= -1 &&
+        b.X + b.Width <= width + 1 && b.Y + b.Height <= height + 1 &&
+        (!checkPixels || WorkspaceLayout.Inside(new(Px(b.X, scale), Px(b.Y, scale), Size(b.Width, scale), Size(b.Height, scale)),
+            Px(width, scale), Px(height, scale)));
+
     internal static bool Valid(DisplayArrangement f, double scale, bool checkPixels = true)
     {
         if (f.Width is not (> 0 and <= 100000) || f.Height is not (> 0 and <= 100000) ||
             f.Spacing is not (>= 0 and <= 1024) || f.Members.Count is 0 or > 256) return false;
-        var boxes = new List<RectInt32>();
         foreach (var b in f.Members.Values)
         {
-            if (b is null || !(b.Width > 0 && b.Height > 0 && b.X >= -1 && b.Y >= -1 &&
-                b.X + b.Width <= f.Width + 1 && b.Y + b.Height <= f.Height + 1)) return false;
-            if (checkPixels) boxes.Add(new(Px(b.X, scale), Px(b.Y, scale), Size(b.Width, scale), Size(b.Height, scale)));
+            if (b is null || !Fits(b, f.Width, f.Height, scale, checkPixels)) return false;
         }
-        return !checkPixels || WorkspaceLayout.InBounds(boxes, Px(f.Width, scale), Px(f.Height, scale));
+        return true;
     }
 
     // Only a single, explicitly captured display frame can express layering.
@@ -100,7 +103,7 @@ internal static class ArrangementPlanner
         {
             // Preserve offsets within a stack, including on mixed DPI desktops.
             // A stack that crosses the work area edge shifts as one unit first.
-            fit = FitLayeredFrame(projected, slots, width, height);
+            fit = FitLayeredFrame(projected, slots, width, height, scale, snap, grow);
         }
         else if (!sameFrame || changedGap || projected.Any(p => p.WorkAreaEdges != 0) ||
             !WorkspaceLayout.Valid(slots, width, height))
@@ -120,14 +123,26 @@ internal static class ArrangementPlanner
             var extra = live[i];
             var space = new WorkspaceLayout(new(0, 0, width, height), obstacles, Px(snap ?? 0, scale), Size(32, scale));
             if (!space.TryCommit(extra.Preferred, extra.Locked, extra.MinimumWidth, extra.MinimumHeight, out var next))
-                return AdaptiveDisplayPlan.Compute(live, width, height, scale, snap, grow, out result);
+            {
+                // Missing members must never evict a saved layout. If the screen is full,
+                // keep the returning surface accessible without moving its neighbours.
+                next = Constrain(extra.Preferred, width, height);
+                fit = AdaptiveFit.Limited;
+            }
             result[i] = next;
             obstacles.Add(new(next));
         }
         return fit;
     }
 
-    private static AdaptiveFit FitLayeredFrame(AdaptiveItem[] items, RectInt32[] slots, int width, int height)
+    private static RectInt32 Constrain(RectInt32 box, int width, int height)
+    {
+        int w = Math.Clamp(box.Width, 1, width), h = Math.Clamp(box.Height, 1, height);
+        return new(Math.Clamp(box.X, 0, width - w), Math.Clamp(box.Y, 0, height - h), w, h);
+    }
+
+    private static AdaptiveFit FitLayeredFrame(AdaptiveItem[] items, RectInt32[] slots, int width, int height,
+        double scale, double? snap, bool grow)
     {
         var roots = Enumerable.Range(0, items.Length).ToArray();
         int Root(int i)
@@ -143,25 +158,70 @@ internal static class ArrangementPlanner
             if (a.Left < b.Right && b.Left < a.Right && a.Top < b.Bottom && b.Top < a.Bottom)
                 roots[Root(i)] = Root(j);
         }
-        var fit = AdaptiveFit.Exact;
-        foreach (var stack in Enumerable.Range(0, slots.Length).GroupBy(Root))
+        // A connected set is a single obstacle to the regular screen solver.
+        // Keep the actual rectangles when they already fit (an unrelated widget
+        // may occupy empty space inside a non-rectangular stack's envelope).
+        var groups = Enumerable.Range(0, slots.Length).GroupBy(Root).Select(g => g.ToArray()).ToArray();
+        var units = new AdaptiveItem[groups.Length];
+        for (int k = 0; k < groups.Length; k++)
         {
-            int left = stack.Min(i => slots[i].X), top = stack.Min(i => slots[i].Y);
-            int right = stack.Max(i => slots[i].X + slots[i].Width);
-            int bottom = stack.Max(i => slots[i].Y + slots[i].Height);
-            int dx = right - left > width ? 0 : Math.Clamp(0, -left, width - right);
-            int dy = bottom - top > height ? 0 : Math.Clamp(0, -top, height - bottom);
-            foreach (int i in stack)
+            var group = groups[k];
+            var first = items[group[0]];
+            if (group.Length == 1)
             {
+                units[k] = first;
+                continue;
+            }
+
+            var members = group.Select(i => items[i]).ToArray();
+            var source = new ElasticRect(members.Min(m => m.Source.Left), members.Min(m => m.Source.Top),
+                members.Max(m => m.Source.Right), members.Max(m => m.Source.Bottom));
+            int left = group.Min(i => slots[i].X), top = group.Min(i => slots[i].Y);
+            int right = group.Max(i => slots[i].X + slots[i].Width);
+            int bottom = group.Max(i => slots[i].Y + slots[i].Height);
+            units[k] = first with
+            {
+                Source = source, Preferred = new(left, top, right - left, bottom - top),
+                Pinned = members.Any(m => m.Pinned), Locked = members.Any(m => m.Locked),
+                FixedContent = members.Any(m => m.FixedContent), Capsule = false,
+                MinimumWidth = members.Max(m => m.MinimumWidth), MinimumHeight = members.Max(m => m.MinimumHeight),
+                SnapEdges = 0, WorkAreaEdges = 0
+            };
+        }
+
+        bool collision = false;
+        for (int i = 0; !collision && i < slots.Length; i++)
+        for (int j = 0; j < i; j++)
+            if (Root(i) != Root(j) && WorkspaceLayout.Intersects(slots[i], slots[j]))
+            {
+                collision = true;
+                break;
+            }
+        if (!collision && WorkspaceLayout.InBounds(slots, width, height)) return AdaptiveFit.Exact;
+
+        var fit = AdaptiveDisplayPlan.Compute(units, width, height, scale, snap, grow, out var target);
+        for (int k = 0; k < groups.Length; k++)
+        {
+            var from = units[k].Preferred;
+            var to = Constrain(target[k], width, height);
+            foreach (int i in groups[k])
+            {
+                if (groups[k].Length == 1) { slots[i] = to; continue; }
                 var r = slots[i];
-                int w = Math.Clamp(r.Width, 1, width), h = Math.Clamp(r.Height, 1, height);
-                if (w != r.Width || h != r.Height)
-                    fit = items[i].Locked || fit == AdaptiveFit.Limited ? AdaptiveFit.Limited : AdaptiveFit.Compressed;
-                slots[i] = new(Math.Clamp(r.X + (items[i].Pinned ? 0 : dx), 0, width - w),
-                    Math.Clamp(r.Y + (items[i].Pinned ? 0 : dy), 0, height - h), w, h);
+                int w = Extent(r.Width, from.Width, to.Width, items[i].MinimumWidth, items[i].Locked);
+                int h = Extent(r.Height, from.Height, to.Height, items[i].MinimumHeight, items[i].Locked);
+                slots[i] = new(to.X + Offset(r.X - from.X, from.Width - r.Width, to.Width - w),
+                    to.Y + Offset(r.Y - from.Y, from.Height - r.Height, to.Height - h), w, h);
             }
         }
         return fit;
+
+        static int Offset(int start, int originalSlack, int newSlack) =>
+            originalSlack <= 0 ? 0 : Math.Clamp((int)Math.Round(start * (double)newSlack / originalSlack), 0, newSlack);
+
+        static int Extent(int size, int original, int available, int minimum, bool locked) =>
+            locked ? Math.Min(size, available) : Math.Clamp((int)Math.Round(size * (double)available / original),
+                Math.Min(Math.Min(size, minimum), available), available);
     }
 
     private static bool[] FarAnchors(List<ElasticRect> members, double limit, bool vertical)
