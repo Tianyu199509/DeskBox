@@ -1847,6 +1847,21 @@ public sealed partial class FileService
             paths, recycle, ownerHandle, onOutcome, requireAllSources, verifyBeforeRecycle);
     }
 
+    // Both recycle targets submit the original batch once. The Shell can
+    // pause for a confirmation, so a preflight check alone is insufficient.
+    internal async Task<ShellDeleteOutcome> RecycleDroppedEntriesAsync(
+        RecycleDropSnapshot batch, IntPtr ownerHandle)
+    {
+        if (batch.Paths.Count == 0 || !Win32Helper.IsWindowInCurrentProcess(ownerHandle))
+            throw new OperationCanceledException();
+
+        ShellDeleteOutcome? receipt = null;
+        await DeleteEntriesWithShellCoreAsync(
+            batch.Paths, recycle: true, ownerHandle, outcome => receipt = outcome,
+            requireAllSources: true, verifyBeforeRecycle: batch.Matches).ConfigureAwait(false);
+        return receipt ?? throw new OperationCanceledException();
+    }
+
     private async Task<IReadOnlySet<string>> DeleteEntriesWithShellCoreAsync(
         IEnumerable<string> paths,
         bool recycle,

@@ -38,6 +38,21 @@ public sealed class RecycleDropPolicyTests
     }
 
     [Fact]
+    public void NativeRecycleMustKeepTheExactReleaseTargetThroughMenuAndTabSwitches()
+    {
+        var host = new object();
+        var card = new object();
+        var released = new RecycleDropTarget(host, card, 17);
+        Assert.True(released.Matches(new(host, card, 17)));
+        Assert.False(released.Matches(new(host, card, 18)));
+        Assert.False(released.Matches(new(new object(), card, 17)));
+        Assert.False(released.Matches(new(host, new object(), 17)));
+        Assert.False(released.Matches(default));
+        Assert.False(default(RecycleDropTarget).Matches(released));
+        Assert.True(default(RecycleDropTarget).Matches(default));
+    }
+
+    [Fact]
     public void RejectEntireBatchForSelfDropVirtualMissingOrCollapsedSources()
     {
         string bin = @"C:\DeskBox-test\Bin.lnk", ordinary = @"C:\DeskBox-test\abc.txt";
@@ -50,6 +65,17 @@ public sealed class RecycleDropPolicyTests
         Assert.False(RecycleDropPolicy.AllowsBatch([@"C:\"], bin));
         Assert.False(RecycleDropPolicy.AllowsBatch(["relative.txt"], bin));
         Assert.Null(RecycleDropPolicy.Capture([Path.Combine(Environment.SystemDirectory,"kernel32.dll")], bin));
+    }
+
+    [Theory]
+    [InlineData(0, 0, "")]
+    [InlineData(2, 0, "已移入回收站 2 项")]
+    [InlineData(2, 2, "已永久删除 2 项")]
+    [InlineData(3, 1, "已永久删除 1 项 · 已移入回收站 2 项")]
+    public void MixedReceiptsOnlyDescribeActuallyRecycledItemsAsRecoverable(
+        int deleted, int permanent, string message)
+    {
+        Assert.Equal(message, FileDeleteFeedback.Completed("zh-CN", deleted, permanent));
     }
 
     [Fact]

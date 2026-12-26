@@ -294,9 +294,9 @@ public sealed class CustomWidgetContentAdapter :
 
     public bool HasRecycleBinDropTarget => ViewModel.HasRecycleBinDropTarget;
 
-    internal bool IsScreenPointOverRecycleBin(int screenX, int screenY, IntPtr hostHwnd) =>
-        MaterializedView is CustomWidgetContent content &&
-        content.TryGetHoveredRecycleBinCard(screenX, screenY, hostHwnd) is not null;
+    internal CustomWidgetRecycleBinCard? ResolveRecycleBin(int x, int y, IntPtr host) =>
+        MaterializedView is CustomWidgetContent content
+            ? content.TryGetHoveredRecycleBinCard(x, y, host) : null;
 
     internal bool UpdateNativeRecycleBinDragHover(
         int screenX,
@@ -308,15 +308,6 @@ public sealed class CustomWidgetContentAdapter :
 
     internal void ClearNativeRecycleBinDragHover() =>
         (MaterializedView as CustomWidgetContent)?.ClearRecycleBinNativeDragHover();
-
-    internal Task<int> HandleNativeRecycleBinDropAsync(
-        IReadOnlyList<string> paths,
-        int? screenX,
-        int? screenY,
-        IntPtr hostHwnd) =>
-        MaterializedView is CustomWidgetContent content
-            ? content.HandleNativeRecycleBinDropAsync(paths, screenX, screenY, hostHwnd)
-            : Task.FromResult(0);
 
     public void BeginResponsiveLayoutTransition(
         double targetContentWidth,

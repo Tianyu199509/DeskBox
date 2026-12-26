@@ -434,8 +434,6 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
         AnimateDragHoverVisuals(active, durationMs: active ? 167 : 120);
     }
 
-    internal bool IsDragHoverActive => _dropHoverActive;
-
     public async Task<int> HandleDroppedPathsAsync(IReadOnlyList<string> paths)
     {
         SetDragHover(false);
@@ -444,16 +442,14 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
             return 0;
         }
 
-        using var operation = WidgetManager.TrackWindowOperation(_ownerHwndResolver(), "custom-recycle", WidgetInteractionKind.Shell);
+        IntPtr owner = _ownerHwndResolver();
+        if (!Win32Helper.IsWindowInCurrentProcess(owner)) return 0;
+        using var operation = WidgetManager.TrackWindowOperation(owner, "custom-recycle", WidgetInteractionKind.Shell);
         CustomWidgetRecycleBatchOutcome outcome = await CustomWidgetRecycleBinService.Shared
-            .RecycleDroppedFilesWithUndoAsync(
-                paths,
-                _ownerHwndResolver(),
-                _cultureResolver());
-        if (outcome.RecycledCount > 0)
-        {
+            .RecycleDroppedFilesWithUndoAsync(paths, owner, _cultureResolver());
+        if (outcome.RecycledCount > 0 && !_isDisposed && owner == _ownerHwndResolver() &&
+            operation is not { IsCurrent: false })
             PlaySwallowAnimation();
-        }
 
         return outcome.RecycledCount;
     }
@@ -834,14 +830,15 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
                 RequestedTheme = NeutralInteractionBrush.ResolveEffectiveElementTheme(this)
             };
 
-            using var operation = WidgetManager.TrackWindowOperation(_ownerHwndResolver(), "custom-empty", WidgetInteractionKind.Shell);
+            IntPtr owner = _ownerHwndResolver();
+            if (!Win32Helper.IsWindowInCurrentProcess(owner)) return;
+            using var operation = WidgetManager.TrackWindowOperation(owner, "custom-empty", WidgetInteractionKind.Choice);
             ContentDialogResult result = await dialog.ShowAsync();
-            if (result != ContentDialogResult.Primary)
-            {
-                return;
-            }
+            if (result != ContentDialogResult.Primary || _isDisposed || operation is { IsCurrent: false } ||
+                owner != _ownerHwndResolver() || !Win32Helper.IsWindowInCurrentProcess(owner)) return;
 
-            await CustomWidgetRecycleBinService.Shared.EmptyAllBinsConfirmedAsync(_ownerHwndResolver());
+            using var shell = WidgetManager.TrackWindowOperation(owner, "custom-empty-confirmed", WidgetInteractionKind.Shell);
+            await CustomWidgetRecycleBinService.Shared.EmptyAllBinsConfirmedAsync(owner);
         }
         catch
         {

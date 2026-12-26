@@ -83,6 +83,20 @@ internal static class RecycleDropPolicy
     }
 }
 
+/// <summary>
+/// Destructive native drops need the same surface and element at release
+/// and commit. A hover flag or a later hit on a different tab is insufficient.
+/// </summary>
+internal readonly record struct RecycleDropTarget(object? Surface, object? Item, long Generation)
+{
+    internal bool Requested => Item is not null;
+
+    internal bool Matches(RecycleDropTarget live) =>
+        !Requested && !live.Requested ||
+        Requested && Surface is not null && Generation == live.Generation &&
+        ReferenceEquals(Surface, live.Surface) && ReferenceEquals(Item, live.Item);
+}
+
 internal sealed class RecycleDropSnapshot(
     IReadOnlyList<string> paths, IReadOnlyDictionary<string, FileService.FileTransferSourceIdentity> identities)
 {

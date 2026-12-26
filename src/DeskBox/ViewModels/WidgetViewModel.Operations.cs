@@ -1238,18 +1238,12 @@ public partial class WidgetViewModel
         string[] completed = [];
         try
         {
-            FileService.ShellDeleteOutcome? shellOutcome = null;
-            IReadOnlySet<string> deletedPaths =
-                await _fileService.DeleteEntriesWithShellAsync(
-                    paths,
-                    recycle: true,
-                    ownerHandle,
-                    outcome => shellOutcome = outcome,
-                    requireAllSources: true, verifyBeforeRecycle: batch.Matches);
+            var shellOutcome = await _fileService.RecycleDroppedEntriesAsync(batch, ownerHandle);
+            var deletedPaths = shellOutcome.DeletedPaths;
             completed = deletedPaths.ToArray();
             if (shellOutcome is { RecycleLocations.Count: > 0 })
                 await RememberRecycledAsync(shellOutcome);
-            permanentlyDeletedCount = shellOutcome?.PermanentlyDeletedPaths.Count ?? 0;
+            permanentlyDeletedCount = shellOutcome.PermanentlyDeletedPaths.Count;
             if (shellOutcome is { Failures.Count: > 0 })
             {
                 foreach (FileService.ShellDeleteItemFailure failure in shellOutcome.Failures)

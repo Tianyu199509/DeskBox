@@ -4837,14 +4837,9 @@ public sealed partial class FileSurfaceContent :
             // The bin gained contents: its state-aware icon must
             // re-render even though the shortcut file never changed.
             await RefreshRecycleBinItemIconsAsync();
-            bool nukeConfirmed = result.PermanentlyDeletedCount > 0 &&
-                result.PermanentlyDeletedCount == result.DeletedCount;
             ShowFeedback(new WidgetFeedbackRequest(
-                _localizationService.Format(
-                    nukeConfirmed
-                        ? "Widget.PermanentlyDeletedCount"
-                        : "Widget.MovedToRecycleBin",
-                    result.DeletedCount),
+                FileDeleteFeedback.Completed(_localizationService.CurrentCultureName,
+                    result.DeletedCount, result.PermanentlyDeletedCount),
                 WidgetFeedbackSeverity.Success,
                 "recycle-bin-drop"));
         }
@@ -7783,15 +7778,9 @@ public sealed partial class FileSurfaceContent :
                 return;
             }
 
-            bool reportPermanent = permanently ||
-                (result.PermanentlyDeletedCount > 0 &&
-                 result.PermanentlyDeletedCount == result.DeletedCount);
             ShowFeedback(new WidgetFeedbackRequest(
-                _localizationService.Format(
-                    reportPermanent
-                        ? "Widget.PermanentlyDeletedCount"
-                        : "Widget.MovedToRecycleBin",
-                    result.DeletedCount),
+                FileDeleteFeedback.Completed(_localizationService.CurrentCultureName,
+                    result.DeletedCount, permanently ? result.DeletedCount : result.PermanentlyDeletedCount),
                 WidgetFeedbackSeverity.Success,
                 permanently ? "file-permanent-delete" : "file-delete"));
             return;

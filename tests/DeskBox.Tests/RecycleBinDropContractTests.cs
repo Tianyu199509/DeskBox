@@ -151,16 +151,15 @@ public sealed class RecycleBinDropContractTests
         Assert.True(methodStart >= 0, "path-based bin delete exists");
         string methodRegion = operations[methodStart..];
 
-        // Shell delete carries the confirmation (recycle: true), and the
-        // model entries of deleted paths must leave Items in the same pass.
-        Assert.Contains(
-            "_fileService.DeleteEntriesWithShellAsync(",
-            methodRegion,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "recycle: true,",
-            methodRegion,
-            StringComparison.Ordinal);
+        Assert.Contains("_fileService.RecycleDroppedEntriesAsync(batch, ownerHandle)", methodRegion, StringComparison.Ordinal);
+        string fileService = ReadRepositoryFile("src/DeskBox/Services/FileService.cs");
+        int submit = fileService.IndexOf("Task<ShellDeleteOutcome> RecycleDroppedEntriesAsync(", StringComparison.Ordinal);
+        Assert.True(submit >= 0);
+        string batch = fileService[submit..fileService.IndexOf("private async Task", submit, StringComparison.Ordinal)];
+        Assert.Contains("recycle: true,", batch, StringComparison.Ordinal);
+        Assert.Contains("requireAllSources: true, verifyBeforeRecycle: batch.Matches", batch, StringComparison.Ordinal);
+        Assert.Contains("RecycleBatchHandler = FileService.RecycleDroppedEntriesAsync",
+            ReadRepositoryFile("src/DeskBox/App.CustomWidgetStudio.cs"), StringComparison.Ordinal);
         Assert.Contains(
             "RemoveStackMemberOverridePaths(",
             methodRegion,

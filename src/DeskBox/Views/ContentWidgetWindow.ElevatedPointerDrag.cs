@@ -335,10 +335,18 @@ public sealed partial class ContentWidgetWindow
             return false;
         }
 
+        var recycleTarget = CaptureRecycleTarget(screenX, screenY);
+        if (recycleTarget.Requested && (controlDown == true || altDown == true))
+        {
+            LeaveElevatedPointerDrag();
+            return false;
+        }
+
         // Decision 3A: if the pointer released directly on an inactive group
         // tab pill before hover-dwell completed, switch to that tab first so
         // the drop targets the tab under the cursor (never the old active tab).
-        if (!await TryEnsureGroupTabDropTargetAsync(screenX, screenY))
+        if (!await TryEnsureGroupTabDropTargetAsync(screenX, screenY) ||
+            !recycleTarget.Matches(CaptureRecycleTarget(screenX, screenY)))
         {
             LeaveElevatedPointerDrag();
             return false;
@@ -393,7 +401,7 @@ public sealed partial class ContentWidgetWindow
                 NativeRightDropChoice choice = await ShowNativeRightButtonDropChoiceAsync(
                     rightArgs,
                     launchItem,
-                    capturedTarget);
+                    capturedTarget, recycleTarget);
                 if (choice == NativeRightDropChoice.Cancel)
                 {
                     NotifyCompactDropCompletedFromHost();
@@ -435,7 +443,7 @@ public sealed partial class ContentWidgetWindow
                     forcedIntent: forcedChoiceIntent,
                     allowedEffects: allowedEffects,
                     capturedItemTarget: effectiveTarget,
-                    hasCapturedItemTarget: effectiveTarget is not null);
+                    hasCapturedItemTarget: effectiveTarget is not null, recycleTarget: recycleTarget);
             }
 
             if (launchItem is not null)
@@ -493,7 +501,7 @@ public sealed partial class ContentWidgetWindow
                 forcedIntent: forcedIntent,
                 allowedEffects: allowedEffects,
                 capturedItemTarget: capturedTarget,
-                hasCapturedItemTarget: capturedTarget is not null);
+                hasCapturedItemTarget: capturedTarget is not null, recycleTarget: recycleTarget);
         }
 
         if (!CurrentContentAcceptsFileDrops())
@@ -504,7 +512,6 @@ public sealed partial class ContentWidgetWindow
 
         if (isSecondaryButtonDrag)
         {
-            bool wasSecondaryRecycleBinHovered = _nativeCustomRecycleBinHovered;
             var rightArgs = new NativeDropIntentEventArgs(
                 Paths: sourcePaths,
                 ScreenX: screenX,
@@ -517,11 +524,10 @@ public sealed partial class ContentWidgetWindow
                 KeyState: 0,
                 AllowedEffects: allowedEffects);
             LeaveElevatedPointerDrag();
-            _nativeCustomRecycleBinHovered = wasSecondaryRecycleBinHovered;
             NativeRightDropChoice choice = await ShowNativeRightButtonDropChoiceAsync(
                 rightArgs,
                 launchTarget: null,
-                itemTarget: null);
+                itemTarget: null, recycleTarget: recycleTarget);
             NotifyCompactDropCompletedFromHost();
             if (choice == NativeRightDropChoice.Cancel)
             {
@@ -543,18 +549,16 @@ public sealed partial class ContentWidgetWindow
                     NativeRightDropChoice.Shortcut => FileDropIntent.Shortcut,
                     _ => null,
                 },
-                allowedEffects: allowedEffects);
+                allowedEffects: allowedEffects, recycleTarget: recycleTarget);
         }
 
-        bool wasRecycleBinHovered = _nativeCustomRecycleBinHovered;
-        if (wasRecycleBinHovered && (controlDown == true || altDown == true || !canSourceMove))
+        if (recycleTarget.Requested && !canSourceMove)
         {
             LeaveElevatedPointerDrag();
             return false;
         }
         NotifyCompactDropCompletedFromHost();
         LeaveElevatedPointerDrag();
-        _nativeCustomRecycleBinHovered = wasRecycleBinHovered;
         return await ImportNativeFileDropAsync(
             sourcePaths,
             containsTemporaryFiles: false,
@@ -562,7 +566,7 @@ public sealed partial class ContentWidgetWindow
             screenX: screenX,
             screenY: screenY,
             forcedIntent: null,
-            allowedEffects: allowedEffects);
+            allowedEffects: allowedEffects, recycleTarget: recycleTarget);
     }
 
     private bool TryLaunchElevatedShortcutDrop(
