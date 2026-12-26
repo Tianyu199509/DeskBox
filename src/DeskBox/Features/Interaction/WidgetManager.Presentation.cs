@@ -83,7 +83,15 @@ public sealed partial class WidgetManager
 {
     private readonly WidgetPresentation _presentation = new();
     private bool _hideAfterOperation;
+    // Do not queue a setting value. The user can undo a mode or scope
+    // change while a modal prompt is still open. Compare the final values
+    // to the last applied ones and track explicit refreshes separately.
     private bool _refreshAfterOperation;
+    internal bool HasDeferredLayerWork =>
+        _hideAfterOperation || _refreshAfterOperation || LayerSettingsChanged();
+
+    private bool LayerChangeBlocked => BlocksOutsideDismiss ||
+        _isTogglingWidgetsDesktopLayer || _trayVisibilityOperationGate.CurrentCount == 0;
 
     private bool BlocksOutsideDismiss => _sessionManager.HasExternalOperation ||
         ActiveDeskBoxDragRegistry.HasActivePointerDragSession;
@@ -174,12 +182,15 @@ public sealed partial class WidgetManager
         if (operation.Epoch != _sessionManager.Epoch || App.IsShuttingDown ||
             _sessionManager.HasExternalOperation) return;
         if (_isTogglingWidgetsDesktopLayer) return;
-        if (_hideAfterOperation || _refreshAfterOperation)
+        if (HasDeferredLayerWork)
         {
             ApplyDeferredLayerSettings();
             return;
         }
-        if (_sessionManager.IsInteractionActive) return;
+        // A surface can finish disposal before XAML has initialized or
+        // after its dispatcher has gone away. No focus or timer work then.
+        if (_sessionManager.IsInteractionActive || App.UiDispatcherQueue is null ||
+            App.Current is null) return;
         RetryDesktopReturns();
         if (_widgetsRaisedFromTray && WidgetLayerService.UsesQuickRevealMode())
         {
@@ -210,7 +221,7 @@ public sealed partial class WidgetManager
 
     private void ApplyDeferredLayerSettings()
     {
-        if (_isTogglingWidgetsDesktopLayer || _sessionManager.HasExternalOperation) return;
+        if (LayerChangeBlocked || App.IsShuttingDown) return;
         if (_hideAfterOperation)
         {
             _hideAfterOperation = false;
@@ -218,15 +229,15 @@ public sealed partial class WidgetManager
             if (LayerSettingsChanged())
             {
                 // Explicit hide wins over the implicit show on QuickReveal exit.
-                ApplyWidgetLayerModeIfChanged(RefreshVisibleWidgetDesktopLayers, keepHidden: true);
+                ApplyWidgetLayerModeIfChanged(RefreshVisibleWidgetDesktopLayersCore, keepHidden: true);
             }
             _ = SetAllWidgetsVisibleAsync(false);
             return;
         }
-        if (!_refreshAfterOperation) return;
+        bool refresh = _refreshAfterOperation;
         _refreshAfterOperation = false;
         if (LayerSettingsChanged()) ApplyWidgetLayerModeIfChanged();
-        else RefreshVisibleWidgetDesktopLayers("deferred-layer-setting");
+        else if (refresh) RefreshVisibleWidgetDesktopLayers("deferred-layer-setting");
     }
 
     private bool JoinTransitionWindow(IDesktopWidgetWindow window, bool replacingRaisedSurface)

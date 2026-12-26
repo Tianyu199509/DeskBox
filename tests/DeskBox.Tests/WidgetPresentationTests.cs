@@ -4,6 +4,33 @@ namespace DeskBox.Tests;
 
 public sealed class WidgetPresentationTests
 {
+    [Theory]
+    [InlineData(SettingsService.WidgetLayerModeDynamic, SettingsService.WidgetLayerModeQuickReveal)]
+    [InlineData(SettingsService.WidgetLayerModeDesktopPinned, SettingsService.WidgetLayerModeDynamic)]
+    [InlineData(SettingsService.WidgetLayerModeQuickReveal, SettingsService.WidgetLayerModeDesktopPinned)]
+    public void RevertingAModeDuringAFilePromptLeavesNoDeferredRefresh(string original, string intermediate)
+    {
+        var root = Directory.CreateTempSubdirectory("DeskBox-layer-operation-");
+        try
+        {
+            var settings = new SettingsService(root.FullName);
+            settings.Settings.WidgetLayerMode = original;
+            var files = new FileService();
+            var manager = new WidgetManager(settings, files, TestOrganizerServices.Create(settings, files),
+                new ThemeService(settings), new QuickCaptureService(new QuickCaptureStore(root.FullName)),
+                () => root.FullName, recycleManagedFolderDeletes: false);
+            using var prompt = manager.SessionManager.BeginInteraction("dialog", WidgetInteractionKind.Shell, 1);
+            settings.Settings.WidgetLayerMode = intermediate;
+            manager.ApplyWidgetLayerModeIfChanged(_ => Assert.Fail("changed during prompt"));
+            Assert.True(manager.HasDeferredLayerWork);
+            settings.Settings.WidgetLayerMode = original;
+            manager.ApplyWidgetLayerModeIfChanged(_ => Assert.Fail("reapplied old setting"));
+            Assert.False(manager.HasDeferredLayerWork);
+            Assert.True(prompt.IsCurrent);
+        }
+        finally { root.Delete(true); }
+    }
+
     [Fact]
     public void AStaleExitCannotHideANewPresentationOrConsumeANewerRequest()
     {

@@ -247,7 +247,6 @@ public sealed partial class WidgetManager
         finally
         {
             _isTogglingWidgetsDesktopLayer = false;
-            ApplyDeferredLayerSettings();
         }
     }
 

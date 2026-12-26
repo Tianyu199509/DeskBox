@@ -431,17 +431,13 @@ public sealed partial class WidgetManager
             _lastClickScope != SettingsService.NormalizeDynamicClickRaiseScopeSetting(shell.DynamicClickRaiseScope);
     }
 
-    private void ApplyWidgetLayerModeIfChanged() => ApplyWidgetLayerModeIfChanged(RefreshVisibleWidgetDesktopLayers);
+    private void ApplyWidgetLayerModeIfChanged() => ApplyWidgetLayerModeIfChanged(RefreshVisibleWidgetDesktopLayersCore);
 
     internal void ApplyWidgetLayerModeIfChanged(Action<string> refreshLayers, bool keepHidden = false)
     {
         if (!LayerSettingsChanged()) return;
         _presentation.Advance();
-        if (_sessionManager.HasExternalOperation || _isTogglingWidgetsDesktopLayer)
-        {
-            _refreshAfterOperation = true;
-            return;
-        }
+        if (LayerChangeBlocked) return;
         string scope = SettingsService.NormalizeDynamicClickRaiseScopeSetting(
             _settingsService.Settings.WidgetShell.DynamicClickRaiseScope);
         bool scopeChanged = scope != _lastClickScope;
@@ -594,6 +590,7 @@ public sealed partial class WidgetManager
 
         if (_sessionManager.IsInteractionActive)
         {
+            if (App.UiDispatcherQueue is null) return;
             EnsureInteractionLeakWatchdogArmed();
         }
         else

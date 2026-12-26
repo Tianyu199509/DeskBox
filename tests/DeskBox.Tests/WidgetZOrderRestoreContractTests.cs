@@ -819,16 +819,15 @@ public sealed class WidgetZOrderRestoreContractTests
             "public void RefreshVisibleWidgetDesktopLayers(",
             "private void ApplyAppearancePreview()");
 
-        // T3 (2026-10-18): force-restoring visible windows mid-animation
-        // dismantles the band being raised; this path is also the only
-        // immediate re-layerer for visible windows on QR→dynamic switches,
-        // so a deferral during the toggle must re-invoke, not drop.
-        Assert.Contains("_isTogglingWidgetsDesktopLayer", refresh, StringComparison.Ordinal);
+        Assert.Contains("if (LayerChangeBlocked)", refresh);
         Assert.Contains("_refreshAfterOperation = true", refresh);
-        var tray = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Services/WidgetManager.TrayAnimation.cs"));
-        Assert.Contains("ApplyDeferredLayerSettings();", tray);
+        Assert.Contains("if (_widgetsRaisedFromTray) return;", refresh);
+        string gate = SliceMethod(source, "private async Task ExecuteTrayVisibilityOperationAsync(", "public WidgetManager(");
+        Assert.True(gate.IndexOf("ApplyDeferredLayerSettings();", StringComparison.Ordinal) >
+            gate.IndexOf("_trayVisibilityOperationGate.Release();", StringComparison.Ordinal));
         var presentation = File.ReadAllText(TestPaths.FromRepository(
             "src/DeskBox/Features/Interaction/WidgetManager.Presentation.cs"));
+        Assert.Contains("_isTogglingWidgetsDesktopLayer || _trayVisibilityOperationGate.CurrentCount == 0", presentation);
         Assert.Contains("if (LayerSettingsChanged()) ApplyWidgetLayerModeIfChanged();", presentation);
         Assert.DoesNotContain("Task.Delay(", refresh);
     }

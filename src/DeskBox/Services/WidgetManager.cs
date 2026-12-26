@@ -549,6 +549,9 @@ public sealed partial class WidgetManager
         {
             App.LogVerbose($"[TrayToggle] operation-end source={source}");
             _trayVisibilityOperationGate.Release();
+            // Covers ordinary show/hide, creation, and tray raises. A
+            // queued successor owns the next opportunity to drain the work.
+            ApplyDeferredLayerSettings();
         }
     }
 
@@ -853,14 +856,26 @@ public sealed partial class WidgetManager
             return;
         }
 
-        // Coalesce changes into the existing operation/toggle completion.
-        // A delayed timer must not reapply a previous mode during a new reveal.
-        if (_sessionManager.HasExternalOperation || _isTogglingWidgetsDesktopLayer)
+        // The settings IPC and the local settings event may arrive in
+        // either order. A duplicate refresh has no authority to hide a live
+        // Quick Reveal or end a newer explicitly raised group.
+        if (LayerSettingsChanged())
+        {
+            ApplyWidgetLayerModeIfChanged();
+            return;
+        }
+        if (_widgetsRaisedFromTray) return;
+        if (LayerChangeBlocked)
         {
             _refreshAfterOperation = true;
             return;
         }
 
+        RefreshVisibleWidgetDesktopLayersCore(reason);
+    }
+
+    private void RefreshVisibleWidgetDesktopLayersCore(string reason)
+    {
         App.Log($"[WidgetManager] Refresh visible widget desktop layers reason={reason}");
         if (WidgetLayerService.UsesQuickRevealMode())
         {
