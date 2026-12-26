@@ -66,6 +66,7 @@ public sealed partial class RecommendationFolderOverlayControl : UserControl
     public RecommendationFolderOverlayControl()
     {
         InitializeComponent();
+        FolderDragGhostImage.ImageFailed += FileIconArtwork.OnImageFailed;
         FolderAppsRepeater.ElementPrepared += OnOverlayAppsElementPrepared;
         FolderAppsRepeater.ElementClearing += OnOverlayAppsElementClearing;
         HiddenAppsRepeater.ElementPrepared += OnOverlayAppsElementPrepared;
@@ -730,7 +731,7 @@ public sealed partial class RecommendationFolderOverlayControl : UserControl
             if (_overlayPressedInFolder)
             {
                 FolderDragGhostTitle.Text = _overlayPressedItem.AppDisplayName;
-                FolderDragGhostImage.Source = _overlayPressedItem.Icon;
+                FolderDragGhostImage.Source = _overlayPressedItem.Icon ?? FileIconArtwork.Current[FileIconArtwork.Kind.Application];
                 FolderDragGhostBorder.Visibility = Visibility.Visible;
                 SearchRecommendationLayoutEngine.AnimateDragGhostPickup(
                     FolderDragGhostBorder,

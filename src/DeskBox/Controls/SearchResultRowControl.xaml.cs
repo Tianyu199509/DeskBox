@@ -97,6 +97,9 @@ public sealed partial class SearchResultRowControl : UserControl
         return null;
     }
 
+    internal static ImageSource? ResolveDisplayIcon(SearchResultItem? item) =>
+        item is null ? null : FileIconArtwork.SearchIcon(item) ?? ResolveNativeWidgetSvgIcon(item);
+
     public static readonly DependencyProperty IsSelectedProperty =
         DependencyProperty.Register(
             nameof(IsSelected),
@@ -107,6 +110,7 @@ public sealed partial class SearchResultRowControl : UserControl
     public SearchResultRowControl()
     {
         InitializeComponent();
+        FileIcon.ImageFailed += FileIconArtwork.OnImageFailed;
         _defaultBackground = RowRoot.Background;
         _defaultBorderBrush = RowRoot.BorderBrush;
         PointerEntered += OnRowPointerEntered;
@@ -371,13 +375,9 @@ public sealed partial class SearchResultRowControl : UserControl
     public void RefreshIconVisuals()
     {
         var item = Item;
-        if (item is not null && item.Icon is null)
-        {
-            item.Icon = ResolveNativeWidgetSvgIcon(item);
-        }
-
-        bool hasIcon = item?.Icon is not null;
-        FileIcon.Source = item?.Icon;
+        var source = ResolveDisplayIcon(item);
+        bool hasIcon = source is not null;
+        if (!ReferenceEquals(FileIcon.Source, source)) FileIcon.Source = source;
         FileIcon.Visibility = hasIcon ? Visibility.Visible : Visibility.Collapsed;
         GlyphBlock.Visibility = hasIcon ? Visibility.Collapsed : Visibility.Visible;
         TypeText.Text = item?.TypeDisplay;

@@ -601,18 +601,23 @@ public partial class WidgetViewModel
     internal void OnFileIconFailed(WidgetItem item)
     {
         if (_isDisposed || _isIconHydrationDormant || !Items.Contains(item)) return;
+        if (item.IsSharedTypeIcon && item.Icon is { } failed)
+            WidgetIconService.Shared.DiscardFailedPreview(item, failed);
         item.Icon = null;
         item.IsProvisionalIcon = false;
         item.IsSharedTypeIcon = false;
         IconDeliveryDiagnostics.RecordWidget(false, false);
 
-        // A non-null BitmapImage can fail after assignment. Keep the glyph on
+        // A non-null BitmapImage can fail after assignment. Keep the embedded image on
         // repeat failures instead of starting another unbounded cache-clear loop.
-        int version = HashCode.Combine(item.Path, IconRequestVersion.Capture(item, ComputeCurrentIconRequestSignature()));
+        int version = FailedImageVersion(item);
         if (item.LastFailedIconVersion == version) return;
         item.LastFailedIconVersion = version;
         _ = RecoverFailedImageAsync(item, version);
     }
+
+    private int FailedImageVersion(WidgetItem item) =>
+        HashCode.Combine(item.Path, IconRequestVersion.Capture(item, ComputeCurrentIconRequestSignature()));
 
     private async Task RecoverFailedImageAsync(WidgetItem item, int version)
     {
@@ -913,13 +918,14 @@ public partial class WidgetViewModel
 
     private Task StartTypePreviews(WidgetItem[] items, int generation, CancellationToken token)
     {
-        var groups = items.Where(item => item.Icon is null)
-            .GroupBy(WidgetIconService.TypeKey, StringComparer.OrdinalIgnoreCase)
-            .Where(group => group.Key is not null);
+        bool CanPreview(WidgetItem item) => item.Icon is null &&
+            (item.LastFailedIconVersion is not int failed || failed != FailedImageVersion(item));
+        var groups = items.Where(CanPreview)
+            .GroupBy(WidgetIconService.PreviewKey, StringComparer.OrdinalIgnoreCase);
         return Task.WhenAll(groups.Select(async group =>
         {
             var candidates = group.Select(item => (item, path: item.Path)).ToArray();
-            var image = await WidgetIconService.Shared.GetTypeAsync(group.Key!).WaitAsync(token);
+            var image = await WidgetIconService.Shared.GetTypeAsync(group.Key).WaitAsync(token);
             if (image is null) return;
             await WaitForCompactTransitionHydrationPauseAsync(generation, token);
             await RunOnHydrationCollectionThreadAsync(() =>
@@ -927,7 +933,7 @@ public partial class WidgetViewModel
                 if (_isDisposed || _isIconHydrationDormant || token.IsCancellationRequested) return false;
                 foreach (var (item, path) in candidates)
                 {
-                    if (item.Icon is not null || !CanApplyHydrationResult(item, path, generation)) continue;
+                    if (!CanPreview(item) || !CanApplyHydrationResult(item, path, generation)) continue;
                     item.IsSharedTypeIcon = true;
                     item.IsProvisionalIcon = true;
                     item.Icon = image;

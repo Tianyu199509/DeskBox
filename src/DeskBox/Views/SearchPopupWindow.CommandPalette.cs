@@ -596,7 +596,7 @@ public sealed partial class SearchPopupWindow
         _displayedDetailsItem = item;
 
         // 1. Hero Icon (prepared as fallback; hidden whenever a rich visual preview image is expected/loaded)
-        ImageSource? heroIcon = item.Icon ?? Controls.SearchResultRowControl.ResolveNativeWidgetSvgIcon(item);
+        ImageSource? heroIcon = Controls.SearchResultRowControl.ResolveDisplayIcon(item);
         if (heroIcon is not null)
         {
             DetailsHeroImage.Source = heroIcon;

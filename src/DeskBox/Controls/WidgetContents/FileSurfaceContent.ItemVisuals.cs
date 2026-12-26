@@ -2744,6 +2744,19 @@ public sealed partial class FileSurfaceContent
         }
     }
 
+    private void StackIcon_ImageFailed(object sender, ExceptionRoutedEventArgs args)
+    {
+        if (sender is not Image { DataContext: WidgetStackItem stack, Source: { } failed } image) return;
+
+        // A recycled preview must not invalidate the member that replaced it.
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!ReferenceEquals(image.DataContext, stack) || !ReferenceEquals(image.Source, failed)) return;
+            foreach (var item in stack.Members.Take(4))
+                if (ReferenceEquals(item.Icon, failed)) ViewModel.OnFileIconFailed(item);
+        });
+    }
+
     private void StackSurface_Loaded(
         object sender,
         RoutedEventArgs e)

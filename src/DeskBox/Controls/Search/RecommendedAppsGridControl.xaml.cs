@@ -49,28 +49,23 @@ internal sealed class RecommendationIconSlots
     private readonly Dictionary<FrameworkElement, (object Owner, List<Slot> Slots)> _cards =
         new(ReferenceEqualityComparer.Instance);
 
-    private readonly record struct Slot(SearchResultItem Item, Image Image, FontIcon? Placeholder)
+    private readonly record struct Slot(SearchResultItem Item, Image Image, bool Miniature)
     {
         internal void Update(bool clear = false)
         {
-            ImageSource? source = clear ? null : Item.Icon;
+            if (clear) Image.ImageFailed -= FileIconArtwork.OnImageFailed;
+            // A folder plate keeps empty slots until the real miniature is ready.
+            ImageSource? source = clear ? null : Item.Icon ??
+                (Miniature ? null : FileIconArtwork.Current[FileIconArtwork.Kind.Application]);
             if (!ReferenceEquals(Image.Source, source))
             {
                 Image.Source = source;
             }
 
-            // Miniatures have no individual fallback; the folder plate stays visible.
-            FrameworkElement visual = Placeholder is null ? Image : Placeholder;
-            Visibility visibility = GetSlotVisibility(Placeholder is not null, source is not null, clear);
-            if (visual.Visibility != visibility)
-            {
-                visual.Visibility = visibility;
-            }
+            Visibility visibility = source is null ? Visibility.Collapsed : Visibility.Visible;
+            if (Image.Visibility != visibility) Image.Visibility = visibility;
         }
     }
-
-    internal static Visibility GetSlotVisibility(bool isPlaceholder, bool hasIcon, bool clear) =>
-        !clear && (isPlaceholder ? !hasIcon : hasIcon) ? Visibility.Visible : Visibility.Collapsed;
 
     internal static SearchResultItem? GetSlotItem(object? owner, int index) => owner switch
     {
@@ -99,7 +94,8 @@ internal sealed class RecommendationIconSlots
             string name = isFolder ? $"FolderMiniIcon{i}" : "SingleAppIcon";
             if (Part<Image>(card, name) is { } image)
             {
-                var slot = new Slot(item, image, isFolder ? null : Part<FontIcon>(card, "AppIconPlaceholder"));
+                var slot = new Slot(item, image, isFolder);
+                image.ImageFailed += FileIconArtwork.OnImageFailed;
                 slot.Update();
                 slots.Add(slot);
             }
@@ -211,6 +207,7 @@ public sealed partial class RecommendedAppsGridControl : UserControl
     public RecommendedAppsGridControl()
     {
         InitializeComponent();
+        RecDragGhostImage.ImageFailed += FileIconArtwork.OnImageFailed;
         RecommendedAppsRepeater.ElementPrepared += OnRecommendedAppsElementPrepared;
         RecommendedAppsRepeater.ElementClearing += OnRecommendedAppsElementClearing;
     }

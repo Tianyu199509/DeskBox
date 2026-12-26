@@ -28,10 +28,8 @@
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
                     <Grid Grid.Row="0" Width="40" Height="40" HorizontalAlignment="Center">
-                        <FontIcon x:Name="AppIconPlaceholder" Glyph="&#xE71D;" FontSize="26"
-                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                  AutomationProperties.AccessibilityView="Raw" IsHitTestVisible="False"/>
-                        <Image x:Name="SingleAppIcon" Width="36" Height="36" Stretch="Uniform"/>
+                        <Image x:Name="SingleAppIcon" Width="36" Height="36" Stretch="Uniform"
+                               AutomationProperties.AccessibilityView="Raw" IsHitTestVisible="False"/>
                     </Grid>
                     <TextBlock Grid.Row="1" Text="{x:Bind AppDisplayName, Mode=OneTime}" FontSize="12"
                                helpers:WidgetTextShadow.Cast="False"

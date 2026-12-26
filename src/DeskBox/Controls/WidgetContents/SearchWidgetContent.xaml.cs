@@ -1275,35 +1275,23 @@ public sealed partial class SearchWidgetContent : UserControl
             contentGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             contentGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-            var iconHost = new Grid
-            {
-                Width = 20,
-                Height = 20,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            var fallbackIcon = new FontIcon
-            {
-                FontFamily = ResolveSymbolFontFamily(),
-                FontSize = 14,
-                Foreground = ResolveThemeBrush("TextFillColorSecondaryBrush"),
-                Glyph = item.Glyph,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            iconHost.Children.Add(fallbackIcon);
-
+            FrameworkElement iconHost;
             string? detailPath = item.Source.DetailPath;
-            if (!string.IsNullOrWhiteSpace(detailPath))
+            if (FileIconArtwork.ForSearch(item.Source.Kind, detailPath ?? item.Source.Title) is { } kind)
             {
-                var iconImage = new Image
+                var image = new Image { Width = 20, Height = 20, Stretch = Stretch.Uniform, Source = FileIconArtwork.Current[kind] };
+                image.ImageFailed += FileIconArtwork.OnImageFailed;
+                iconHost = image;
+                if (!string.IsNullOrWhiteSpace(detailPath))
+                    _ = LoadRecentOpenedIconAsync(detailPath, image, generation);
+            }
+            else
+            {
+                iconHost = new FontIcon
                 {
-                    Width = 20,
-                    Height = 20,
-                    Stretch = Stretch.Uniform,
-                    Visibility = Visibility.Collapsed
+                    Width = 20, Height = 20, FontFamily = ResolveSymbolFontFamily(), FontSize = 14,
+                    Foreground = ResolveThemeBrush("TextFillColorSecondaryBrush"), Glyph = item.Glyph
                 };
-                iconHost.Children.Add(iconImage);
-                _ = LoadRecentOpenedIconAsync(detailPath, iconImage, fallbackIcon, generation);
             }
 
             var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 1 };
@@ -1348,7 +1336,6 @@ public sealed partial class SearchWidgetContent : UserControl
     private async Task LoadRecentOpenedIconAsync(
         string detailPath,
         Image iconImage,
-        FontIcon fallbackIcon,
         int generation)
     {
         try
@@ -1364,12 +1351,10 @@ public sealed partial class SearchWidgetContent : UserControl
             }
 
             iconImage.Source = bitmap;
-            iconImage.Visibility = Visibility.Visible;
-            fallbackIcon.Visibility = Visibility.Collapsed;
         }
         catch
         {
-            // Keep fallback glyph if native shell icon lookup fails for stale paths.
+            // Keep the shared artwork for stale paths.
         }
     }
 

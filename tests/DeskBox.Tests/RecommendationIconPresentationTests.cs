@@ -1,23 +1,19 @@
 using System.Xml.Linq;
 using DeskBox.Controls.Search;
 using DeskBox.Models;
-using Microsoft.UI.Xaml;
 
 namespace DeskBox.Tests;
 
 public sealed class RecommendationIconPresentationTests
 {
-    [Theory]
-    [InlineData(true, false, false, Visibility.Visible)]
-    [InlineData(true, true, false, Visibility.Collapsed)]
-    [InlineData(false, false, false, Visibility.Collapsed)]
-    [InlineData(false, true, false, Visibility.Visible)]
-    [InlineData(true, false, true, Visibility.Collapsed)]
-    [InlineData(false, true, true, Visibility.Collapsed)]
-    public void MissingIcons_ShowOnlyAppPlaceholders_AndClearingHidesBoth(
-        bool isPlaceholder, bool hasIcon, bool clear, Visibility expected)
+    [Fact]
+    public void OnlySingleAppsUsePlaceholdersAndClearingDropsTheSourceAndHandler()
     {
-        Assert.Equal(expected, RecommendationIconSlots.GetSlotVisibility(isPlaceholder, hasIcon, clear));
+        var control = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Controls/Search/RecommendedAppsGridControl.xaml.cs"));
+        Assert.Contains("clear ? null : Item.Icon", control);
+        Assert.Contains("Miniature ? null : FileIconArtwork.Current[FileIconArtwork.Kind.Application]", control);
+        Assert.Contains("if (clear) Image.ImageFailed -= FileIconArtwork.OnImageFailed", control);
+        Assert.Contains("source is null ? Visibility.Collapsed : Visibility.Visible", control);
     }
 
     [Fact]
@@ -45,13 +41,13 @@ public sealed class RecommendationIconPresentationTests
     [Theory]
     [InlineData("RecommendedAppsGridControl")]
     [InlineData("RecommendationFolderOverlayControl")]
-    public void Placeholder_SharesTheAppImageHost_WithoutInterceptingDrag(string control)
+    public void Placeholder_UsesTheSameImageWithoutInterceptingDrag(string control)
     {
         var xaml = XDocument.Load(TestPaths.FromRepository($"src/DeskBox/Controls/Search/{control}.xaml"));
         XName name = XNamespace.Get("http://schemas.microsoft.com/winfx/2006/xaml") + "Name";
         XElement Find(string part) => xaml.Descendants().Single(e => (string?)e.Attribute(name) == part);
-        var placeholder = Find("AppIconPlaceholder");
-        Assert.Same(Find("SingleAppIcon").Parent, placeholder.Parent);
+        Assert.DoesNotContain(xaml.Descendants(), e => (string?)e.Attribute(name) == "AppIconPlaceholder");
+        var placeholder = Find("SingleAppIcon");
         Assert.Equal("False", (string?)placeholder.Attribute("IsHitTestVisible"));
         Assert.Equal("Raw", (string?)placeholder.Attribute("AutomationProperties.AccessibilityView"));
         if (control == "RecommendedAppsGridControl")

@@ -9,6 +9,7 @@ using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
@@ -270,6 +271,7 @@ public sealed partial class SearchPopupWindow
                 draggedPaths,
                 forceCopyOnly,
                 originTag: "search-results",
+                preview: FileIconArtwork.SearchIcon(candidate.Item) ?? FileIconArtwork.Current[FileIconArtwork.Kind.Document],
                 useSecondaryDragButton: candidate.IsRightButtonDrag);
             if (dropSucceeded && IsPopupVisible) _viewModel.Session.MarkDropped(draggedPaths);
             shouldAutoHide = AutoHideEnabled && dropSucceeded &&
@@ -518,7 +520,8 @@ public sealed partial class SearchPopupWindow
             dropSucceeded = await ExecuteElevatedSearchOutboundDragAsync(
                 draggedPaths,
                 forceCopyOnly: true,
-                originTag);
+                originTag,
+                preview: FileIconArtwork.Current[FileIconArtwork.Kind.Application]);
             shouldAutoHide = AutoHideEnabled && dropSucceeded &&
                              !RecommendedAppsGrid.IsEditMode &&
                              !Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Menu);
@@ -560,6 +563,7 @@ public sealed partial class SearchPopupWindow
         string[] draggedPaths,
         bool forceCopyOnly,
         string originTag,
+        ImageSource preview,
         bool useSecondaryDragButton = false)
     {
         if (!await CheckSearchDragSourcesAsync(draggedPaths))
@@ -590,6 +594,7 @@ public sealed partial class SearchPopupWindow
                 draggedPaths,
                 forceCopyOnly,
                 originTag,
+                preview,
                 useSecondaryDragButton,
                 hasAppAlias);
         }
@@ -723,6 +728,7 @@ public sealed partial class SearchPopupWindow
         string[] draggedPaths,
         bool forceCopyOnly,
         string originTag,
+        ImageSource preview,
         bool useSecondaryDragButton = false,
         bool hasAppAlias = false)
     {
@@ -731,7 +737,7 @@ public sealed partial class SearchPopupWindow
         string title = draggedPaths.Length == 1
             ? Path.GetFileName(draggedPaths[0])
             : draggedPaths.Length.ToString();
-        ghost.BeginSession(icon: null, fallbackGlyph: "\uE8A5", title, draggedPaths.Length);
+        ghost.BeginSession(preview, title, draggedPaths.Length);
 
         DeskBox.Controls.WidgetContents.FileSurfaceContent? hoveredPopover = null;
         ContentWidgetWindow? hoveredWidget = null;

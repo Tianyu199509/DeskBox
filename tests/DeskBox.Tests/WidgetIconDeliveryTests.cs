@@ -95,17 +95,74 @@ public sealed class WidgetIconDeliveryTests
     }
 
     [Theory]
-    [InlineData("photo.JPG", false, false, "\uE91B")]
-    [InlineData("photo.webp", false, false, "\uE91B")]
-    [InlineData("photo.png", true, false, "\uE8B7")]
-    [InlineData("photo.png", false, true, "\uE71B")]
-    [InlineData("app.EXE", false, false, "\uECAA")]
-    [InlineData("notes.txt", false, false, "\uE7C3")]
-    public void PictureFallbackPreservesFolderShortcutAndApplicationPriority(
-        string path, bool folder, bool shortcut, string expected)
+    [InlineData("photo.JPG", false, false, ".JPG")]
+    [InlineData("report.pdf", false, false, ".pdf")]
+    [InlineData("photo.png", true, false, "<folder>")]
+    [InlineData("photo.png", false, true, "<document>")]
+    [InlineData("link.lnk", false, true, "<document>")]
+    [InlineData("app.EXE", false, false, "<application>")]
+    [InlineData("icon.ico", false, false, "<document>")]
+    [InlineData("LICENSE", false, false, "<document>")]
+    public void DisplayHintsPreserveFileIdentity(string path, bool folder, bool shortcut, string expected)
     {
         var item = new WidgetItem { Path = path, IsFolder = folder, IsShortcut = shortcut };
-        Assert.Equal(expected, item.FallbackGlyph);
+        Assert.Equal(expected, WidgetIconService.PreviewKey(item));
+        Assert.Null(item.Icon);
+        Assert.False(item.IsProvisionalIcon);
+    }
+
+    [Fact]
+    public void ReusedItemNotifiesTheImageBindingWhenSourceChanges()
+    {
+        var item = new WidgetItem();
+        int notifications = 0;
+        item.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(WidgetItem.DisplayIcon)) notifications++;
+        };
+        item.Path = "example.txt";
+        item.IsShortcut = true;
+        item.IsFolder = true;
+        Assert.Equal(3, notifications);
+    }
+
+    [Theory]
+    [InlineData("folder.png", true, false, "Folder")]
+    [InlineData("a.LNK", false, true, "Document")]
+    [InlineData("sample.PnG", false, false, "Picture")]
+    [InlineData("app.EXE", false, false, "Application")]
+    [InlineData("notes", false, false, "Document")]
+    public void SearchAndFileCellsAgreeWithoutFilesystemAccess(string path, bool folder, bool shortcut, string kind)
+    {
+        var file = FileIconArtwork.ForFile(path, folder, shortcut);
+        Assert.Equal(kind, file.ToString());
+        Assert.Equal(file, FileIconArtwork.ForSearch(folder ? SearchResultKind.Folder : SearchResultKind.File, path));
+    }
+
+    [Fact]
+    public void DisplayHintsDoNotPromoteShortcutTargetsOrOverrideNonFileActions()
+    {
+        Assert.Equal(FileIconArtwork.Kind.Document, FileIconArtwork.ForFile("target.exe", shortcut: true));
+        Assert.Equal(FileIconArtwork.Kind.Application, FileIconArtwork.ForSearch(SearchResultKind.PackagedApp, "App"));
+        foreach (var kind in Enum.GetValues<SearchResultKind>())
+        {
+            if (kind is SearchResultKind.File or SearchResultKind.Folder or SearchResultKind.PackagedApp) continue;
+            var item = new SearchResultItem { Kind = kind, Title = "test.png" };
+            Assert.Null(FileIconArtwork.SearchIcon(item));
+            Assert.Null(item.Icon);
+            Assert.False(item.IconResolved);
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void WindowsSuppliesStandardFileArtwork(int id)
+    {
+        var png = IconHelper.GetStockIconPngBytes((uint)id, 64);
+        Assert.NotNull(png);
+        Assert.True(png.Length > 32);
     }
 
     private static IconHelper.ResolvedWidgetIconResult DeferredResult =>

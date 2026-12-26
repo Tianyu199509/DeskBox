@@ -454,6 +454,9 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <Content Update="Assets\SupportIcons\*.svg" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- Pre-rendered by scripts/render-file-placeholders.cjs. Available before XAML's first image decode. -->
+    <Content Remove="Assets\FilePlaceholders\**\*" />
+    <EmbeddedResource Include="Assets\FilePlaceholders\*.bgra.gz" LogicalName="DeskBox.FilePlaceholders.%(Filename)%(Extension)" />
     <Content Update="Assets\SettingsNavIcons\*.svg">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>

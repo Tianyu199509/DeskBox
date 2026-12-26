@@ -140,6 +140,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         _themeService = (App.Current as App)?.ThemeService;
 
         InitializeComponent();
+        DetailsHeroImage.ImageFailed += FileIconArtwork.OnImageFailed;
 
         _hwnd = WindowNative.GetWindowHandle(this);
         _viewModel.OwnerWindowHandle = _hwnd;

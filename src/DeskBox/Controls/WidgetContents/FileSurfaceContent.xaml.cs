@@ -257,6 +257,7 @@ public sealed partial class FileSurfaceContent :
         _localizationService = localizationService;
         ViewModel = viewModel;
 
+        _ = FileIconArtwork.Current;
         InitializeComponent();
         _titledPadding = Root.Padding;
         ArchiveToolCatalog.WarmUp();
