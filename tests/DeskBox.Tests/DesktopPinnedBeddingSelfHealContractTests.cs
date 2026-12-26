@@ -56,8 +56,7 @@ public sealed class DesktopPinnedBeddingSelfHealContractTests
             rebed,
             StringComparison.Ordinal);
         // The repair path must not issue raw bottom-flattening calls of its
-        // own; all movement goes through the group restore primitive whose
-        // per-window attach already short-circuits for bedded windows.
+        // own; the group restore checks the committed order before moving.
         Assert.DoesNotContain("SetWindowToBottom", rebed, StringComparison.Ordinal);
         Assert.DoesNotContain("MoveToDesktopBottom", rebed, StringComparison.Ordinal);
     }
@@ -97,19 +96,27 @@ public sealed class DesktopPinnedBeddingSelfHealContractTests
     }
 
     [Fact]
-    public void AttachPath_ShortCircuitsForAlreadyBeddedWindows()
+    public void ClickAndGroupRestoresShareHostPlacementBeforeAnyUnattachedFallback()
     {
         string layerService = File.ReadAllText(TestPaths.FromRepository(
             "src/DeskBox/Services/WidgetLayerService.cs"));
-        string attach = SliceMethod(
+        string single = SliceMethod(
             layerService,
-            "private static bool TryAttachToDesktopIconLayer",
+            "public static bool MoveToDesktopBottom(",
+            "internal static IntPtr ClearTopMostPreservingForeground(");
+        string group = SliceMethod(
+            layerService,
+            "private static bool RestoreGroupToDesktopBottomAtomically(",
+            "private static IntPtr FindLowestForeignWindowAnchor(");
+        foreach (string path in new[] { single, group })
+        {
+            Assert.Contains("GetRestingDesktopView()", path, StringComparison.Ordinal);
+            Assert.Contains("return RestoreDesktopIconLayer(", path, StringComparison.Ordinal);
+        }
+        string attach = SliceMethod(layerService,
+            "private static bool TryAttachToDesktopIconView(",
             "private static void DetachFromDesktopIconLayerIfNeeded");
-
-        Assert.Contains("IsWindowBeddedAtDesktopLayer(windowHandle)", attach, StringComparison.Ordinal);
-        // The skip must not bypass a genuinely leaked window: it requires the
-        // owner to already be attached AND the physical bedding walk to pass.
-        Assert.Contains("ownerWasAlreadyAttached", attach, StringComparison.Ordinal);
+        Assert.DoesNotContain("Win32Helper.HWND_BOTTOM", attach, StringComparison.Ordinal);
     }
 
     private static string SliceMethod(string source, string startMarker, string endMarker)

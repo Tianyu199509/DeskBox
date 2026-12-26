@@ -421,7 +421,8 @@ public sealed class WidgetZOrderRestoreContractTests
             "UsesDesktopPinnedMode()",
             tryBring,
             StringComparison.Ordinal);
-        Assert.Contains("placeAtBottom: false", tryBring, StringComparison.Ordinal);
+        Assert.Contains("TryAttachRestingWindowWithoutChangingLevel(", tryBring, StringComparison.Ordinal);
+        Assert.DoesNotContain("RestoreDesktopIconLayer(", tryBring, StringComparison.Ordinal);
         Assert.Contains("HWND_TOP", tryBring, StringComparison.Ordinal);
         Assert.DoesNotContain("MoveToDesktopBottom", tryBring, StringComparison.Ordinal);
     }

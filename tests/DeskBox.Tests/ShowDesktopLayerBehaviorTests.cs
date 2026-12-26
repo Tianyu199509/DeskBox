@@ -160,6 +160,149 @@ public sealed class ShowDesktopLayerBehaviorTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void PinnedFileClickRestoresAnOwnedWindowBeforeTheForegroundObserverRuns()
+    {
+        using var wallpaper = new TestWindow();
+        using var host = new TestWindow();
+        using var view = new TestWindow(parent: host.Handle);
+        using var peer = new TestWindow();
+        using var widget = new TestWindow();
+        PlaceAfter(wallpaper.Handle, Win32Helper.HWND_BOTTOM);
+        PlaceAfter(host.Handle, Win32Helper.HWND_BOTTOM);
+        PlaceAfter(wallpaper.Handle, host.Handle);
+        Assert.True(WidgetLayerService.RestoreDesktopIconLayer(
+            [widget.Handle], view.Handle, false, "initial", out _));
+        PlaceAfter(widget.Handle, peer.Handle);
+        var session = new ShowDesktopLayerSession();
+        var log = new List<string>();
+        void Observe(IntPtr foreground) => session.Observe(view.Handle, foreground,
+            () => [new(widget.Handle, true)], "foreground", log.Add);
+
+        for (int click = 0; click < 3; click++)
+        {
+            Observe(host.Handle);
+            PlaceAfter(widget.Handle, host.Handle);
+            Assert.True(Above(host.Handle, widget.Handle));
+            Assert.True(WidgetLayerService.RestoreDesktopIconLayer(
+                [widget.Handle], view.Handle, false, "file-surface-pointer", out bool moved));
+            Assert.True(moved);
+            Assert.True(Above(widget.Handle, host.Handle));
+            Assert.True(Above(peer.Handle, widget.Handle));
+            Assert.True(Above(host.Handle, wallpaper.Handle));
+            Assert.Equal(view.Handle, Owner(widget.Handle));
+            Assert.False(Win32Helper.IsWindowTopMost(widget.Handle));
+            Observe(widget.Handle);
+        }
+        Assert.DoesNotContain(log, line => line.Contains("action=place", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void PinnedGroupUsesTheHostBoundaryAndDoesNotMoveHealthyPeersOnTheNextClick()
+    {
+        using var host = new TestWindow();
+        using var view = new TestWindow(parent: host.Handle);
+        using var first = new TestWindow();
+        using var second = new TestWindow();
+        using var peer = new TestWindow();
+        using var app = new TestWindow();
+        IntPtr[] handles = [first.Handle, second.Handle];
+        bool Restore(out bool moved) => WidgetLayerService.RestoreDesktopIconLayer(
+            handles, view.Handle, false, "pinned-siblings", out moved);
+        Assert.True(Restore(out _));
+
+        // The second target is the host's immediate predecessor. The first
+        // has slipped behind it. Never use a member of the batch as anchor.
+        PlaceAfter(peer.Handle, app.Handle);
+        PlaceAfter(host.Handle, peer.Handle);
+        PlaceAfter(second.Handle, peer.Handle);
+        PlaceAfter(first.Handle, host.Handle);
+        Assert.True(Restore(out bool changed));
+        Assert.True(changed);
+        Assert.True(Above(app.Handle, peer.Handle));
+        Assert.True(Above(peer.Handle, first.Handle));
+        Assert.True(Above(first.Handle, second.Handle));
+        Assert.True(Above(second.Handle, host.Handle));
+        Assert.Equal(view.Handle, Owner(first.Handle));
+        Assert.Equal(view.Handle, Owner(second.Handle));
+
+        // A healthy peer between members is not a reason to reorder them.
+        PlaceAfter(peer.Handle, first.Handle);
+        Assert.True(Restore(out changed));
+        Assert.False(changed);
+        Assert.True(Above(first.Handle, peer.Handle));
+        Assert.True(Above(peer.Handle, second.Handle));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PinnedRestoreChecksTheCommittedOrderAndRetriesAtMostOnce(bool blockBoth)
+    {
+        using var host = new TestWindow();
+        using var view = new TestWindow(parent: host.Handle);
+        using var widget = new TestWindow();
+        bool Restore(out bool moved) => WidgetLayerService.RestoreDesktopIconLayer(
+            [widget.Handle], view.Handle, false, "click", out moved);
+        Assert.True(Restore(out _));
+        PlaceAfter(widget.Handle, host.Handle);
+
+        // USER32 can accept the request without committing the requested
+        // order. Suppress the first move (or both) inside our test HWND.
+        int requests = 0;
+        bool unsafeMove = false;
+        const uint required = Win32Helper.SWP_NOACTIVATE | Win32Helper.SWP_NOOWNERZORDER;
+        Win32Helper.SubclassProc filter = (hwnd, msg, wParam, lParam, _, _) =>
+        {
+            if (msg == Win32Helper.WM_WINDOWPOSCHANGING &&
+                Win32Helper.TryReadWindowPos(lParam, out var pos) &&
+                (pos.flags & Win32Helper.SWP_NOZORDER) == 0)
+            {
+                requests++;
+                unsafeMove |= pos.hwndInsertAfter == Win32Helper.HWND_BOTTOM ||
+                    (pos.flags & required) != required || (pos.flags & Win32Helper.SWP_SHOWWINDOW) != 0;
+                if (requests == 1 || blockBoth)
+                    Win32Helper.SuppressWindowPosZOrder(lParam, pos);
+            }
+            return Win32Helper.DefSubclassProc(hwnd, msg, wParam, lParam);
+        };
+        Assert.True(Win32Helper.SetWindowSubclass(widget.Handle, filter, 783, 0));
+        try
+        {
+            Assert.Equal(!blockBoth, Restore(out bool moved));
+            Assert.Equal(!blockBoth, moved);
+            Assert.Equal(2, requests);
+            Assert.False(unsafeMove);
+            Assert.Equal(!blockBoth, Above(widget.Handle, host.Handle));
+            if (!blockBoth)
+            {
+                Assert.True(Restore(out moved));
+                Assert.False(moved);
+                Assert.Equal(2, requests);
+            }
+        }
+        finally
+        {
+            Win32Helper.RemoveWindowSubclass(widget.Handle, filter, 783);
+        }
+    }
+
+    [Fact]
+    public void PinnedRestoreShowsOnlyOnAnExplicitShowRequest()
+    {
+        using var host = new TestWindow();
+        using var view = new TestWindow(parent: host.Handle);
+        using var widget = new TestWindow(visible: false);
+        PlaceAfter(widget.Handle, host.Handle);
+        bool Restore(bool show) => WidgetLayerService.RestoreDesktopIconLayer(
+            [widget.Handle], view.Handle, show, "visibility", out _);
+        Assert.True(Restore(false));
+        Assert.False(Win32Helper.IsWindowVisible(widget.Handle));
+        Assert.True(Restore(true));
+        Assert.True(Win32Helper.IsWindowVisible(widget.Handle));
+        Assert.True(Above(widget.Handle, host.Handle));
+    }
+
+    [Fact]
     public void DesktopForegroundRepairsBelowHostWithoutPromotingANormalWidget()
     {
         using var host = new TestWindow();

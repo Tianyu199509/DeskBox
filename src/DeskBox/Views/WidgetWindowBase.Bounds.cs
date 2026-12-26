@@ -906,8 +906,8 @@ public abstract partial class WidgetWindowBase
             // lets the XAML routed handler recognize this same click and skip
             // its own duplicate reassert; the stamp must be written in this
             // frame because the routed event is dispatched right after the
-            // native message. The bedding surgery itself (owner rewrite +
-            // HWND_BOTTOM) is window work and runs one dispatcher turn later,
+            // native message. Ownership and host-relative placement run
+            // one dispatcher turn later,
             // off the win32k callback frame (drag-freeze family).
             _desktopPinnedNativeSuppressionTimestamp = DateTime.UtcNow.Ticks;
             long suppressSeq = _desktopPinnedActivationSequence;

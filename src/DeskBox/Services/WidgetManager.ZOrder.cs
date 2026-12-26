@@ -806,7 +806,7 @@ public sealed partial class WidgetManager
     /// whole owner band above application windows, so without this the
     /// siblings linger above covering apps until the next idle normalization
     /// and read as the whole group flashing to the front (#574). Bedded
-    /// siblings short-circuit inside the attach path, so the steady state
+    /// siblings skip placement once their order is verified, so the steady state
     /// costs no z-order transactions. The expanded-capsule lease owner is
     /// exempt as well: it legitimately owns the top of the widget band until
     /// it collapses, and bedding it would bury it beneath sibling widgets.

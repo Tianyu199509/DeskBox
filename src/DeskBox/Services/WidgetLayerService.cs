@@ -19,8 +19,6 @@ public static partial class WidgetLayerService
     private static readonly Dictionary<IntPtr, DesktopLayerAttachment> s_desktopLayerAttachments = [];
     private static IntPtr s_cachedDesktopIconView;
     private static bool s_startupDesktopLayerAttachmentDeferred;
-    [ThreadStatic]
-    private static bool t_lastAttachMovedZOrder;
     private static long s_lastAnyWidgetMouseActivateTick;
 
     internal static void BeginStartupDesktopLayerAttachmentDeferral()
@@ -83,22 +81,13 @@ public static partial class WidgetLayerService
     {
         ApplyDesktopPinnedActivationStyle(windowHandle);
 
-        IntPtr host = GetPromotedDesktopHost(windowHandle);
-        if (host != IntPtr.Zero)
+        IntPtr view = GetRestingDesktopView();
+        if (view != IntPtr.Zero)
         {
-            return RestoreAboveShowDesktopHost([windowHandle], host, showWindow);
+            return RestoreDesktopIconLayer([windowHandle], view, showWindow, "single-bottom", out bool moved) && moved;
         }
 
-        // Desktop-pinned mode always rests inside Explorer. Dynamic mode uses
-        // the same owner only when the user wants widgets to survive Win+D.
-        if (ShouldAttachRestingWindowToDesktop() &&
-            TryAttachToDesktopIconLayer(
-                windowHandle,
-                showWindow: showWindow))
-        {
-            return t_lastAttachMovedZOrder;
-        }
-
+        // Only an unattached mode or a missing Explorer host needs absolute bottom.
         DetachFromDesktopIconLayerIfNeeded(windowHandle);
         Win32Helper.ClearWindowTopMost(windowHandle);
         Win32Helper.SetWindowToBottom(windowHandle);
@@ -464,8 +453,7 @@ public static partial class WidgetLayerService
     /// </summary>
     public static bool TryBringAbovePeerWidgetsAtDesktopLayer(IntPtr windowHandle)
     {
-        // Ownership of SHELLDLL_DefView only enforces a minimum position
-        // (above the owner); it never confines the window to the owner band.
+        // Ownership of SHELLDLL_DefView does not confine the window to the desktop.
         // HWND_TOP therefore reaches the top of the whole normal band — above
         // every application — so the expanded capsule is instead inserted
         // directly below the nearest visible foreign window above the group:
@@ -473,12 +461,11 @@ public static partial class WidgetLayerService
         IntPtr host = GetPromotedDesktopHost(windowHandle);
         if (host != IntPtr.Zero)
         {
-            return TryAttachToDesktopIconLayer(windowHandle, placeAtBottom: false, showWindow: false, preserveTopMost: true) &&
+            return TryAttachRestingWindowWithoutChangingLevel(windowHandle, preserveTopMost: true) &&
                 PlaceAboveShowDesktopHost(windowHandle, host, showWindow: false, raiseAbovePeers: true);
         }
 
-        if (!ShouldAttachRestingWindowToDesktop() ||
-            !TryAttachToDesktopIconLayer(windowHandle, placeAtBottom: false))
+        if (!TryAttachRestingWindowWithoutChangingLevel(windowHandle))
         {
             return false;
         }
@@ -983,7 +970,8 @@ public static partial class WidgetLayerService
     private static bool ApplyWindowOrderHighestToLowest(
         IReadOnlyList<IntPtr> handles,
         IntPtr boundary,
-        string reason)
+        string reason,
+        bool showWindow = false)
     {
         if (handles.Count == 0)
         {
@@ -993,11 +981,12 @@ public static partial class WidgetLayerService
         lock (s_desktopLayerLock)
         {
             IntPtr insertAfter = boundary;
-            const uint flags =
+            uint flags =
                 Win32Helper.SWP_NOMOVE |
                 Win32Helper.SWP_NOSIZE |
                 Win32Helper.SWP_NOACTIVATE |
                 Win32Helper.SWP_NOOWNERZORDER;
+            if (showWindow) flags |= Win32Helper.SWP_SHOWWINDOW;
 
             IntPtr deferred = Win32Helper.BeginDeferWindowPos(handles.Count);
             if (deferred != IntPtr.Zero)
@@ -1223,13 +1212,15 @@ public static partial class WidgetLayerService
     private static bool ShouldAttachRestingWindowToDesktop() =>
         RelativeLayerRestorePolicy.KeepsWidgetsOnDesktop(TryGetCurrentSettings()?.WidgetShell);
 
+    private static IntPtr GetRestingDesktopView() =>
+        ShouldAttachRestingWindowToDesktop() && !Volatile.Read(ref s_startupDesktopLayerAttachmentDeferred)
+            ? FindDesktopIconView() : IntPtr.Zero;
+
     private static bool TryAttachRestingWindowWithoutChangingLevel(
-        IntPtr windowHandle)
+        IntPtr windowHandle, bool preserveTopMost = false)
     {
-        return ShouldAttachRestingWindowToDesktop() &&
-               TryAttachToDesktopIconLayer(
-                   windowHandle,
-                   placeAtBottom: false);
+        IntPtr view = GetRestingDesktopView();
+        return view != IntPtr.Zero && TryAttachToDesktopIconView(windowHandle, view, preserveTopMost);
     }
 
     internal static bool IsWindowOwnedByDesktopIconLayer(IntPtr windowHandle)
@@ -1243,50 +1234,22 @@ public static partial class WidgetLayerService
         return owner != IntPtr.Zero && IsVerifiedDesktopIconView(owner);
     }
 
-    private static bool TryAttachToDesktopIconLayer(
-        IntPtr windowHandle,
-        bool placeAtBottom = true,
-        bool showWindow = true,
-        bool preserveTopMost = false)
-    {
-        if (windowHandle == IntPtr.Zero || !Win32Helper.IsWindow(windowHandle))
-        {
-            return false;
-        }
-
-        if (Volatile.Read(ref s_startupDesktopLayerAttachmentDeferred))
-        {
-            App.LogVerbose(
-                $"[Startup] Desktop-layer attach deferred hwnd=0x{windowHandle.ToInt64():X}");
-            return false;
-        }
-
-        IntPtr desktopIconView = FindDesktopIconView();
-        if (desktopIconView == IntPtr.Zero)
-        {
-            App.Log("[WidgetLayer] DesktopPinned attach skipped: desktop icon view not found");
-            return false;
-        }
-
-        return TryAttachToDesktopIconView(windowHandle, desktopIconView, placeAtBottom, showWindow, preserveTopMost);
-    }
-
+    // Ownership and placement are separate. The caller can restore a whole
+    // group atomically without first pushing individual HWNDs past Explorer.
     private static bool TryAttachToDesktopIconView(
-        IntPtr windowHandle, IntPtr desktopIconView, bool placeAtBottom, bool showWindow, bool preserveTopMost)
+        IntPtr windowHandle, IntPtr desktopIconView, bool preserveTopMost)
     {
+        if (windowHandle == IntPtr.Zero || !Win32Helper.IsWindow(windowHandle)) return false;
         lock (s_desktopLayerLock)
         {
-            bool ownerWasAlreadyAttached =
-                s_desktopLayerAttachments.ContainsKey(windowHandle) &&
-                Win32Helper.GetWindowLongPtr(windowHandle, Win32Helper.GWLP_HWNDPARENT) == desktopIconView;
+            IntPtr owner = Win32Helper.GetWindowLongPtr(windowHandle, Win32Helper.GWLP_HWNDPARENT);
             if (!s_desktopLayerAttachments.ContainsKey(windowHandle))
             {
-                s_desktopLayerAttachments[windowHandle] = new DesktopLayerAttachment(
-                    Win32Helper.GetWindowLongPtr(windowHandle, Win32Helper.GWLP_HWNDPARENT));
+                s_desktopLayerAttachments[windowHandle] = new DesktopLayerAttachment(owner);
             }
 
             int setError = 0;
-            if (Win32Helper.GetWindowLongPtr(windowHandle, Win32Helper.GWLP_HWNDPARENT) != desktopIconView)
+            if (owner != desktopIconView)
             {
                 Win32Helper.SetLastError(0);
                 _ = Win32Helper.SetWindowLongPtr(
@@ -1305,67 +1268,19 @@ public static partial class WidgetLayerService
                 return false;
             }
 
-            // A suppressed desktop-pinned click funnels through here on every
-            // message (WM_MOUSEACTIVATE plus the XAML routed event). When the
-            // owner is unchanged and the window already rests in the desktop
-            // band, re-issuing HWND_BOTTOM / HWND_NOTOPMOST transactions only
-            // repaints the DefView owner band and reads as flicker under a
-            // covering application (#241/#249/#449). HWND_NOTOPMOST on an
-            // already non-topmost window is documented as a no-op, so both
-            // transactions are skipped for an already-bedded window.
-            if (placeAtBottom &&
-                ownerWasAlreadyAttached &&
-                !Win32Helper.IsWindowTopMost(windowHandle) &&
-                IsWindowBeddedAtDesktopLayer(windowHandle))
-            {
-                t_lastAttachMovedZOrder = false;
-                return true;
-            }
-
-            bool clearedTopMost = false;
             if (!preserveTopMost && Win32Helper.IsWindowTopMost(windowHandle))
             {
                 Win32Helper.ClearWindowTopMost(windowHandle);
-                clearedTopMost = true;
             }
-
-            if (placeAtBottom)
-            {
-                uint flags = Win32Helper.SWP_NOMOVE |
-                    Win32Helper.SWP_NOSIZE |
-                    Win32Helper.SWP_NOACTIVATE;
-                if (showWindow)
-                {
-                    flags |= Win32Helper.SWP_SHOWWINDOW;
-                }
-
-                Win32Helper.SetWindowPos(
-                    windowHandle,
-                    Win32Helper.HWND_BOTTOM,
-                    0,
-                    0,
-                    0,
-                    0,
-                    flags);
-            }
-
-            t_lastAttachMovedZOrder = placeAtBottom || clearedTopMost;
-            App.LogVerbose(
-                $"[WidgetLayer] Desktop owner attached hwnd=0x{windowHandle.ToInt64():X} " +
-                $"defView=0x{desktopIconView.ToInt64():X} bottom={placeAtBottom}");
             return true;
         }
     }
 
     /// <summary>
-    /// Walks the Z order below a desktop-pinned widget and reports whether it
-    /// already rests in the Explorer desktop band: only DeskBox-owned windows,
-    /// shell desktop windows (Progman/WorkerW/SHELLDLL_DefView), and visually
-    /// meaningless windows (hidden, minimized, cloaked) may sit between the
-    /// widget and the band bottom. A visible foreign application window below
-    /// the widget means the group is floating above that application.
+    /// The unattached fallback only checks for foreign windows. When a
+    /// DefView exists, IsRestingDesktopOrder must also find its exact root.
     /// </summary>
-    internal static bool IsWindowBeddedAtDesktopLayer(IntPtr windowHandle)
+    private static bool IsBeddedWithoutDesktopHost(IntPtr windowHandle)
     {
         if (windowHandle == IntPtr.Zero || !Win32Helper.IsWindow(windowHandle))
         {
@@ -1944,26 +1859,20 @@ public static partial class WidgetLayerService
         IReadOnlyList<IntPtr> handles,
         string reason)
     {
-        bool attachToDesktop = ShouldAttachRestingWindowToDesktop();
-        foreach (IntPtr handle in handles)
+        foreach (IntPtr handle in handles) ApplyDesktopPinnedActivationStyle(handle);
+        IntPtr view = GetRestingDesktopView();
+        if (view != IntPtr.Zero)
         {
-            ApplyDesktopPinnedActivationStyle(handle);
-            if (attachToDesktop)
-            {
-                if (!TryAttachToDesktopIconLayer(handle, placeAtBottom: false))
-                {
-                    DetachFromDesktopIconLayerIfNeeded(handle);
-                }
-            }
-            else
-            {
-                DetachFromDesktopIconLayerIfNeeded(handle);
-            }
+            return RestoreDesktopIconLayer(handles, view, showWindow: false, reason, out _);
         }
+
+        // Dynamic without Win+D persistence and startup before Explorer is
+        // ready have no host boundary. Preserve their legacy fallback.
+        foreach (IntPtr handle in handles) DetachFromDesktopIconLayerIfNeeded(handle);
 
         bool alreadyBedded = handles.All(static handle =>
             !Win32Helper.IsWindowTopMost(handle) &&
-            IsWindowBeddedAtDesktopLayer(handle));
+            IsBeddedWithoutDesktopHost(handle));
         if (alreadyBedded &&
             (handles.Count < 2 || IsPeerOrderAlreadyApplied(handles)))
         {
@@ -1989,7 +1898,7 @@ public static partial class WidgetLayerService
 
         if (handles.Count == 1)
         {
-            if (!IsWindowBeddedAtDesktopLayer(handles[0]))
+            if (!IsBeddedWithoutDesktopHost(handles[0]))
             {
                 _ = Win32Helper.SetWindowPos(
                     handles[0],
