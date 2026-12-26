@@ -1,3 +1,7 @@
+mod dates;
+mod details;
+mod layout;
+mod paint;
 use super::{
     Draft,
     graph::{field, list},
@@ -17,8 +21,38 @@ struct Scene<'a> {
 
 pub(super) fn display(ui: &mut Ui, draft: &mut Draft, live: bool) {
     let doc = &draft.manifest;
-    draft.run.sources.refresh(doc);
+    draft
+        .run
+        .sources
+        .refresh_with_settings(doc, &draft.run.settings);
+    if let Err(e) = draft
+        .run
+        .bin
+        .frame(ui, live, &draft.instance, &mut draft.run.sources.values)
+    {
+        draft.run.error = e.to_string();
+    }
+    draft.run.draw_timer(doc, live);
+    draft.run.offer_host(ui, doc, live);
+    let previous = draft.run.inputs.revision();
+    let resolved = draft.run.bind_addresses(doc);
+    draft
+        .run
+        .inputs
+        .show(ui, resolved.as_ref().unwrap_or(doc), live);
+    if previous != draft.run.inputs.revision() {
+        draft.run.invalidate_dates();
+    }
     let ready = draft.run.script_controls(ui, doc, live);
+    draft.run.inference_ui(ui, doc, ready);
+    draft.run.pick_ui(ui, doc, ready);
+    ui.add_enabled_ui(ready, |ui| draft.run.preferences(ui, doc));
+    if list(doc, "sources")
+        .iter()
+        .any(|s| s["type"] == "countdown")
+    {
+        ui.add_enabled_ui(ready, |ui| draft.run.countdown_ui(ui, doc));
+    }
     if !list(doc, "sources").is_empty() {
         ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
@@ -177,23 +211,55 @@ impl Scene<'_> {
             .find(|s| !s.is_empty())
             .unwrap_or_default();
         let bind = state_key(field(n, "bind"));
-        let current = self
-            .run
-            .state
-            .get(bind)
-            .cloned()
-            .unwrap_or_else(|| get("value"));
+        let pref = bind
+            .strip_prefix("$settings.")
+            .or_else(|| bind.strip_prefix("settings."));
+        let current = match pref {
+            Some(k) => self.run.settings.get(k),
+            None => self.run.visible_state(bind),
+        }
+        .cloned()
+        .unwrap_or_else(|| get("value"));
         let color = tone(ui, &s("color"));
         let mut clicked = false;
         let mut changed = None;
         let mut submitted = false;
         match ty {
-            "Wrap" | "Stack" | "Grid" | "Scroll" | "AdaptiveRow" | "Card" | "Expander" => {
-                let horizontal = matches!(ty, "Wrap" | "AdaptiveRow")
-                    || field(n, "orientation") == "horizontal"
-                    || (ty == "Grid"
-                        && field(n, "columns").contains(',')
-                        && !field(n, "rows").contains(','));
+            "InfoBar" => details::info(ui, id, n, &s("title"), &s("text")),
+            "InfoBadge" => {
+                let value = s("value");
+                Frame::new()
+                    .inner_margin(Margin::symmetric(7, 3))
+                    .corner_radius(12)
+                    .fill(tint(ui))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(value).font(bold(12.)));
+                    });
+            }
+            "DropDownButton" => self.menu(ui, &env, id, n, &label),
+            "RichText" => self.rich(ui, &env, n, &label),
+            "CalendarGrid" | "DatePicker" => {
+                let fallback = get("value");
+                changed = self.date_control(ui, id, n, &current, &fallback);
+            }
+            "Canvas" => self.canvas(ui, id, n, &env),
+            "Chart" | "HeatmapGrid" => self.chart(ui, n, &env),
+            "RecycleBin" => {
+                if let Err(e) = self
+                    .run
+                    .bin
+                    .show(ui, self.live, &mut self.run.sources.values)
+                {
+                    self.run.error = e;
+                }
+            }
+            "Grid" => self.grid(ui, n, item),
+            "Tabs" => changed = self.tabs(ui, n, item, &current),
+            "ModuleStack" => self.modules(ui, n, item, &current),
+            "ZStack" => self.overlay(ui, n, item),
+            "Wrap" | "Stack" | "Scroll" | "AdaptiveRow" | "Card" | "Expander" => {
+                let horizontal =
+                    matches!(ty, "Wrap" | "AdaptiveRow") || field(n, "orientation") == "horizontal";
                 let gap = bounded(&get("spacing"), 7.).clamp(0., 28.) as f32;
                 ui.spacing_mut().item_spacing = Vec2::splat(gap);
                 if ty == "Card" {
@@ -300,7 +366,7 @@ impl Scene<'_> {
                 };
                 let response = ui.add(
                     edit.hint_text(label)
-                        .char_limit(4096)
+                        .char_limit(if ty == "TextArea" { 16384 } else { 4096 })
                         .desired_width(ui.available_width().max(48.)),
                 );
                 if response.changed() {
@@ -423,12 +489,7 @@ impl Scene<'_> {
             }
             .show(ui, self.run, &mut self.remaining),
             "List" | "ItemsWrap" | "ItemsGrid" | "BarList" | "Sparkline" => {
-                let mut rows = self
-                    .run
-                    .rows
-                    .get(collection(n))
-                    .cloned()
-                    .unwrap_or_default();
+                let mut rows = self.values(&env, n, "items");
                 rows.truncate(bounded(&get("maxItems"), 500.).clamp(1., 500.) as usize);
                 if ty == "Sparkline" || ty == "BarList" {
                     let mut samples = rows
@@ -506,10 +567,20 @@ impl Scene<'_> {
             if !field(n, "popover").is_empty() {
                 self.run.popover = field(n, "popover").to_owned();
             }
+            self.run.js.event(id, "click", None);
             self.fire(&env, &n["onClick"]);
         }
         if let Some(value) = changed {
-            if !bind.is_empty() {
+            if let Some(key) = pref {
+                if let Err(e) = self.run.set_preference(key, value.clone()) {
+                    self.run.error = e;
+                    return;
+                }
+            } else if !bind.is_empty() {
+                if self.run.inputs.state(bind).is_some() {
+                    self.run.error = "Поле источника доступно только для чтения".into();
+                    return;
+                }
                 let old = self.run.state.insert(bind.to_owned(), value.clone());
                 if !self.run.within_quota() {
                     if let Some(prev) = old {
@@ -521,6 +592,7 @@ impl Scene<'_> {
                     return;
                 }
             }
+            self.run.js.event(id, "change", None);
             self.fire(
                 &Env {
                     doc,
@@ -531,6 +603,7 @@ impl Scene<'_> {
             );
         }
         if submitted {
+            self.run.js.event(id, "submit", None);
             self.fire(&env, &n["onSubmit"]);
         }
     }

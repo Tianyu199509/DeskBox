@@ -1,4 +1,4 @@
-# Checks only the Glide Rust process, its own framebuffers and an isolated profile.
+﻿# Checks only the Glide Rust process, its own framebuffers and an isolated profile.
 param([string]$Exe = "$PSScriptRoot\target\release\glide-rust.exe")
 $ErrorActionPreference = "Stop"
 $exePath = (Resolve-Path -LiteralPath $Exe).Path
@@ -39,18 +39,39 @@ $extra.weather.data.hourly=@{
 }
 $layout = @{panels=@($panel);dark=$true;single_click=$false;icon_size=40;extras=$extra}
 $profileFile = Join-Path $out "layout.json"
+$extra.weather.data.details=@{pressure=1012;clouds=60;visibility_m=9200;precipitation_mm=0.2;uv=3;sunrise="05:00";sunset="18:12"}
 $layout | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $profileFile -Encoding utf8
 $previous = $env:GLIDE_RUST_TEST_PROFILE
 $env:GLIDE_RUST_TEST_PROFILE = $out
 try {
     $p = Start-Process -FilePath $exePath -WorkingDirectory $out -ArgumentList "--check-ui" -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $out "errors.txt")
-    if (!$p.WaitForExit(60000)) { throw "Проверка не завершилась. PID $($p.Id)" }
+    if (!$p.WaitForExit(120000)) { throw "Проверка не завершилась. PID $($p.Id)" }
     if ($p.ExitCode -ne 0) { throw "Ошибка запуска $($p.ExitCode)" }
+    $testInstall = Join-Path $out 'installation\GlideRust'
+    if (!(Test-Path -LiteralPath (Join-Path $testInstall 'release-selection.dpapi')) -or
+        (Get-FileHash -LiteralPath (Join-Path $testInstall 'Glide Rust.exe')).Hash -ne (Get-FileHash -LiteralPath $exePath).Hash) {
+        throw "Установка в тестовую папку не прошла проверку"
+    }
     $frames = Get-ChildItem -LiteralPath (Join-Path $out "frames") -Filter "*.png" -File
     $after = Get-Content -LiteralPath $profileFile -Raw | ConvertFrom-Json
-    if ($frames.Count -lt 22 -or $after.panels.Count -ne 1 -or $after.extras.tasks.Count -ne 3 -or $after.extras.notes.Count -ne 2) {
-        throw "Не все кадры или данные сохранены в $out"
+    if ($frames.Count -lt 49 -or $after.panels.Count -ne 1 -or $after.extras.tasks.Count -ne 3 -or $after.extras.notes.Count -ne 2) {
+        throw "Сохранено кадров $($frames.Count), панелей $($after.panels.Count), задач $($after.extras.tasks.Count), заметок $($after.extras.notes.Count). Профиль $out"
     }
+    foreach ($screen in "studio-world","studio-bin","studio-countdown","studio-focus","studio-system","studio-agenda","studio-feed","studio-forecast") {
+        foreach ($suffix in "", "-light") {
+            $frame = Join-Path $out "frames\$screen$suffix.png"
+            if (!(Test-Path -LiteralPath $frame) -or (Get-Item -LiteralPath $frame).Length -lt 8000) { throw "Нет кадра $frame" }
+        }
+    }
+    $diagnostics = [System.IO.Compression.ZipFile]::OpenRead((Join-Path $out "diagnostics.zip"))
+    try{
+        if($diagnostics.Entries.Count -ne 6){throw "Неверный состав отчёта"}
+        foreach($entry in $diagnostics.Entries){
+            $reader = [IO.StreamReader]::new($entry.Open())
+            try{$body=$reader.ReadToEnd()}finally{$reader.Dispose()}
+            if($body.Contains($out) -or $body.Contains("Встреча с командой") -or $body.Contains("Подготовить проект") -or $body.Contains("Очень длинное название города") -or $body.Contains("Казань")){throw "Личные данные в диагностике"}
+        }
+    }finally{$diagnostics.Dispose()}
     $manifest = @{schemaVersion=1;id="check";name="Пример";root="a";elements=@{a=@{type="Text";text="Образец"}}} | ConvertTo-Json -Depth 6 -Compress
     $calls = @(
         @{jsonrpc="2.0";id=1;method="initialize";params=@{protocolVersion="2025-06-18"}}
@@ -67,10 +88,16 @@ try {
     $server = Start-Process -FilePath $exePath -WorkingDirectory $out -ArgumentList "--mcp" -WindowStyle Hidden -PassThru -RedirectStandardInput $inputFile -RedirectStandardOutput $outputFile
     if (!$server.WaitForExit(10000) -or $server.ExitCode -ne 0) {throw "Ошибка MCP"}
     $replies = @(Get-Content -LiteralPath $outputFile -Encoding utf8 | ForEach-Object {ConvertFrom-Json $_})
-    if ($replies.Count -ne 5 -or $replies[0].result.serverInfo.name -ne "glide-rust" -or $replies[1].result.tools.Count -lt 13 -or
+    if ($replies.Count -ne 5 -or $replies[0].result.serverInfo.name -ne "glide-rust" -or $replies[1].result.tools.Count -lt 32 -or
         $replies[2].result.isError -ne $false -or $replies[3].result.isError -ne $false -or $replies[4].result.isError -ne $true -or
         @(Get-ChildItem (Join-Path $out "inbox") -File -Filter "*.json").Count -ne 1 -or $hash -ne (Get-FileHash -LiteralPath $profileFile).Hash) {
         throw "Ошибка проверки изоляции MCP в $out"
+    }
+    foreach ($name in "glide_todo_list","glide_todo_add","glide_note_merge","glide_note_open","glide_todo_note_batch","glide_upsert_widget","glide_push_widget_data") {
+        if($name -notin $replies[1].result.tools.name){throw "Нет команды $name"}
+    }
+    foreach ($name in "preferences","preferences-keys","preferences-applied","panels-review","restore-review","search-widget","glance","glance-month","glance-editorial","glance-today","glance-week","weather-details","panel","widget","instance","bar","quick"){
+        if(!(Test-Path -LiteralPath (Join-Path $out "frames\$name.png"))){throw "Не найден кадр $name"}
     }
     $jsFile = Join-Path $out "script-result.json"
     $worker = Start-Process -FilePath $exePath -WorkingDirectory $out -ArgumentList "--studio","selftest" -WindowStyle Hidden -PassThru -RedirectStandardOutput $jsFile

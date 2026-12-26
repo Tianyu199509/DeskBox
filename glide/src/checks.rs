@@ -9,6 +9,8 @@ use std::{path::PathBuf, time::Duration};
 pub struct Checks {
     out: PathBuf,
     pass: usize,
+    review_started: Option<std::time::Instant>,
+    awaiting_preferences: Option<std::time::Instant>,
 }
 impl Checks {
     pub fn new(profile: Option<&PathBuf>) -> Option<Self> {
@@ -17,7 +19,12 @@ impl Checks {
         {
             return None;
         }
-        Some(Self { out, pass: 0 })
+        Some(Self {
+            out,
+            pass: 0,
+            review_started: None,
+            awaiting_preferences: None,
+        })
     }
     pub fn run(&mut self, ctx: &Context, d: &mut Desk) {
         let ix = self.pass / 5;
@@ -35,8 +42,30 @@ impl Checks {
             ("notes", Page::Tool(Tool::Notes)),
             ("calendar", Page::Tool(Tool::Calendar)),
             ("weather", Page::Tool(Tool::Weather)),
+            ("weather-details", Page::Tool(Tool::Weather)),
+            ("search-widget", Page::Tool(Tool::Search)),
             ("glance", Page::Tool(Tool::Glance)),
+            ("glance-today", Page::Tool(Tool::Glance)),
+            ("glance-week", Page::Tool(Tool::Glance)),
+            ("glance-month", Page::Tool(Tool::Glance)),
+            ("glance-editorial", Page::Tool(Tool::Glance)),
             ("studio", Page::Tool(Tool::Studio)),
+            ("studio-bin", Page::Tool(Tool::Studio)),
+            ("studio-bin-light", Page::Tool(Tool::Studio)),
+            ("studio-world", Page::Tool(Tool::Studio)),
+            ("studio-system", Page::Tool(Tool::Studio)),
+            ("studio-system-light", Page::Tool(Tool::Studio)),
+            ("studio-agenda", Page::Tool(Tool::Studio)),
+            ("studio-agenda-light", Page::Tool(Tool::Studio)),
+            ("studio-feed", Page::Tool(Tool::Studio)),
+            ("studio-feed-light", Page::Tool(Tool::Studio)),
+            ("studio-forecast", Page::Tool(Tool::Studio)),
+            ("studio-forecast-light", Page::Tool(Tool::Studio)),
+            ("studio-focus", Page::Tool(Tool::Studio)),
+            ("studio-countdown", Page::Tool(Tool::Studio)),
+            ("studio-world-light", Page::Tool(Tool::Studio)),
+            ("studio-focus-light", Page::Tool(Tool::Studio)),
+            ("studio-countdown-light", Page::Tool(Tool::Studio)),
             ("rules", Page::Rules),
             ("clipboard", Page::Tool(Tool::Clipboard)),
             ("search", Page::Settings),
@@ -45,6 +74,8 @@ impl Checks {
             ("apps", Page::Settings),
             ("about", Page::Settings),
             ("copies", Page::Settings),
+            ("panels-review", Page::Settings),
+            ("restore-review", Page::Settings),
             ("light", Page::Settings),
         ];
         let Some(&(name, page)) = pages.get(ix) else {
@@ -54,7 +85,16 @@ impl Checks {
                 d.layout.dark = true;
                 crate::style::theme(ctx, true);
                 d.visible = true;
-                d.pins = vec![Pin::new(Tool::Glance, 0)];
+                d.pins = vec![Pin::new(Tool::Glance, 0), Pin::new(Tool::Tasks, 1)];
+                if let Some(panel) = d.layout.panels.first()
+                    && panel.tabs.len() >= 2
+                {
+                    d.groups = crate::groups::Groups::read(&serde_json::json!([{
+                        "host":Surface::Panel(panel.id),
+                        "order":[Surface::Folder(panel.tabs[0].id),Surface::Tool(Tool::Tasks),Surface::Folder(panel.tabs[1].id)],
+                        "current":null
+                    }]));
+                }
                 let mut pin = Pin::new(Tool::Weather, 2);
                 pin.w = 510.;
                 pin.h = 421.;
@@ -73,11 +113,26 @@ impl Checks {
                     p.collapsed = true;
                 }
             }
+            if stage == 3 && self.pass.is_multiple_of(5) {
+                let _ =
+                    crate::maintenance::install_fixture(&self.out.with_file_name("installation"));
+                let _ = d.diagnostic_fixture(
+                    ctx.pixels_per_point(),
+                    &self.out.with_file_name("diagnostics.zip"),
+                );
+            }
             if stage == 4 {
                 d.quick = Some(false);
                 d.quick_query = "=3×(8+2)".into();
             }
-            if stage >= 6 {
+            if stage >= 6
+                && (self.out.join("preferences-applied.png").exists()
+                    || self
+                        .awaiting_preferences
+                        .get_or_insert_with(std::time::Instant::now)
+                        .elapsed()
+                        >= Duration::from_secs(35))
+            {
                 d.quick = None;
                 d.visible = false;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -88,10 +143,21 @@ impl Checks {
         };
         d.visible = false;
         if self.pass.is_multiple_of(5) {
+            d.studio.fixture(name);
+            if name.starts_with("studio-") || name == "rules" {
+                d.layout.dark = !name.ends_with("-light");
+                crate::style::theme(ctx, d.layout.dark);
+            }
+            d.glance.fixture(name);
+            d.weather.fixture_view(name);
             d.go(page);
+            if name == "settings" {
+                d.open_preferences = true;
+            }
             d.settings_page = match name {
                 "keys" => 2,
-                "copies" => 3,
+                "copies" | "restore-review" => 3,
+                "panels-review" => 1,
                 "capsules" => {
                     d.options.unified = true;
                     d.options.vertical = true;
@@ -100,6 +166,29 @@ impl Checks {
                 "apps" => 4,
                 "about" => 5,
                 _ => 0,
+            };
+            self.review_started = name.ends_with("-review").then(std::time::Instant::now);
+            d.dialog = match name {
+                "panels-review" => {
+                    let mut panel = crate::model::Panel::new(crate::model::Tab::new(
+                        r"Q:\Проекты\Эскизы".into(),
+                    ));
+                    panel
+                        .tabs
+                        .push(crate::model::Tab::new(r"Q:\Проекты\Материалы".into()));
+                    Some(crate::workspace::Dialog::Panels(vec![panel]))
+                }
+                "restore-review" => {
+                    d.persist_extras();
+                    let mut snapshot = d.layout.clone();
+                    if let Some(tasks) = snapshot.extras["tasks"].as_array_mut() {
+                        tasks.truncate(1);
+                    }
+                    Some(crate::workspace::Dialog::Restore(Box::new(
+                        crate::backup::Restore::local(snapshot),
+                    )))
+                }
+                _ => None,
             };
             if name == "light" {
                 d.layout.dark = false;
@@ -110,6 +199,15 @@ impl Checks {
             }
         }
         if self.pass % 5 == 2 {
+            // The window can repaint several times before the modal fade has
+            // finished. Wait for the dialog without blocking the UI thread.
+            if let Some(started) = self.review_started {
+                let remaining = Duration::from_millis(380).saturating_sub(started.elapsed());
+                if !remaining.is_zero() {
+                    ctx.request_repaint_after(remaining);
+                    return;
+                }
+            }
             let path = self.out.join(format!("{name}.png"));
             capture(ctx, path);
         }
@@ -121,7 +219,7 @@ impl Checks {
         let name = match key {
             Surface::Instance(_) => "instance",
             Surface::Note(_) => "note",
-            Surface::Panel(_) => "panel",
+            Surface::Panel(_) | Surface::Folder(_) => "panel",
             Surface::Tool(_) => "widget",
             Surface::Bar => "bar",
             Surface::Alert => "alert",

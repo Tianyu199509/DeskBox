@@ -1,4 +1,5 @@
 # Build an x64 portable binary, without embedding local source or account paths.
+param([ValidateRange(1,64)][int]$Jobs = 4,[switch]$Offline)
 $ErrorActionPreference = "Stop"
 $oldFlags = $env:CARGO_ENCODED_RUSTFLAGS
 Push-Location -LiteralPath $PSScriptRoot
@@ -12,7 +13,9 @@ try {
         $flags += "--remap-path-prefix=$($root.Replace('\','/'))=$aliasName"
     }
     $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
-    cargo build --release --locked --target x86_64-pc-windows-msvc -j 4
+    $extra = @()
+    if ($Offline) { $extra += "--offline" }
+    cargo build --release --locked --target x86_64-pc-windows-msvc -j $Jobs @extra
     if ($LASTEXITCODE -ne 0) { throw "Ошибка сборки Glide Rust" }
     $exe = Join-Path $PSScriptRoot "target\x86_64-pc-windows-msvc\release\glide-rust.exe"
     $content = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))

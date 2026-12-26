@@ -167,3 +167,5 @@ __pycache__/
 /README.zh-CN.md
 /SECURITY.md
 /SUPPORT.md
+
+.planning/

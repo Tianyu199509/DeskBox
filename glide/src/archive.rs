@@ -17,14 +17,106 @@ use zip::{ZipArchive, write::SimpleFileOptions};
 const LIMIT: usize = 192 * 1024 * 1024;
 const MAX_FILES: usize = 512;
 const TOKEN: &str = "@glide-attachment/";
-fn links(layout: &mut Layout, mut visit: impl FnMut(&mut serde_json::Value)) {
+/// In-memory transfer metadata. ZIP members and layout JSON keep their
+/// original format. None means a full restore, otherwise each selected
+/// collection starts at the first imported row after the local prefix.
+type Imported = Option<[Option<usize>; 2]>;
+#[derive(Default)]
+pub(crate) struct Files {
+    entries: Vec<(String, Vec<u8>)>,
+    imported: Imported,
+}
+impl From<Vec<(String, Vec<u8>)>> for Files {
+    fn from(entries: Vec<(String, Vec<u8>)>) -> Self {
+        Self {
+            entries,
+            imported: None,
+        }
+    }
+}
+impl std::ops::Deref for Files {
+    type Target = [(String, Vec<u8>)];
+    fn deref(&self) -> &Self::Target {
+        &self.entries
+    }
+}
+impl Files {
+    /// All tokens in an accepted ZIP were matched to actual archive members
+    /// during load. A local string that looks like a token supplies no proof
+    /// that the attachment itself is the same.
+    pub(crate) fn embeds(&self, row: &serde_json::Value) -> bool {
+        !self.is_empty()
+            && row["files"].as_array().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|v| v.as_str().is_some_and(|s| s.starts_with(TOKEN)))
+            })
+    }
+    fn referenced(&self, layout: &mut Layout) -> BTreeSet<String> {
+        let mut names = BTreeSet::new();
+        links_in(layout, self.imported, |v| {
+            if let Some(name) = v.as_str().and_then(|s| s.strip_prefix(TOKEN)) {
+                names.insert(name.to_owned());
+            }
+        });
+        names
+    }
+    pub(crate) fn restrict(
+        &mut self,
+        layout: &mut Layout,
+        starts: [Option<usize>; 2],
+    ) -> Result<(), String> {
+        if self.is_empty() {
+            return Ok(());
+        }
+        self.imported = Some(starts);
+        let names = self.referenced(layout);
+        self.entries.retain(|(name, _)| names.contains(name));
+        self.validate(&names)
+    }
+    fn validate(&self, required: &BTreeSet<String>) -> Result<(), String> {
+        let mut unique = BTreeSet::new();
+        if self.len() > MAX_FILES
+            || required.len() != self.len()
+            || self.entries.iter().any(|(name, _)| {
+                !safe(name) || !required.contains(name) || !unique.insert(name.to_lowercase())
+            })
+        {
+            return Err("Набор вложений не соответствует выбранным записям.".into());
+        }
+        Ok(())
+    }
+    pub(crate) fn resolve(&self, layout: &mut Layout, dir: &Path) {
+        let included: BTreeSet<_> = self.entries.iter().map(|(name, _)| name.as_str()).collect();
+        links_in(layout, self.imported, |v| {
+            if let Some(name) = v.as_str().and_then(|s| s.strip_prefix(TOKEN))
+                && included.contains(name)
+            {
+                *v = serde_json::json!(dir.join(name));
+            }
+        });
+    }
+}
+
+fn links(layout: &mut Layout, visit: impl FnMut(&mut serde_json::Value)) {
+    links_in(layout, None, visit);
+}
+fn links_in(
+    layout: &mut Layout,
+    imported: Imported,
+    mut visit: impl FnMut(&mut serde_json::Value),
+) {
     let mut entries = |data: &mut serde_json::Value| {
-        for field in ["tasks", "notes"] {
+        for (field, start) in ["tasks", "notes"]
+            .into_iter()
+            .zip(imported.unwrap_or([Some(0); 2]))
+        {
+            let Some(start) = start else { continue };
             if let Some(items) = data.get_mut(field).and_then(|v| v.as_array_mut()) {
-                for item in items {
+                for item in items.iter_mut().skip(start) {
                     if let Some(paths) = item.get_mut("files").and_then(|v| v.as_array_mut()) {
                         for file in paths {
-                            visit(file)
+                            visit(file);
                         }
                     }
                 }
@@ -32,10 +124,11 @@ fn links(layout: &mut Layout, mut visit: impl FnMut(&mut serde_json::Value)) {
         }
     };
     entries(&mut layout.extras);
-    if let Some(instances) = layout
-        .extras
-        .get_mut("instances")
-        .and_then(|v| v.as_array_mut())
+    if imported.is_none()
+        && let Some(instances) = layout
+            .extras
+            .get_mut("instances")
+            .and_then(|v| v.as_array_mut())
     {
         for instance in instances {
             if let Some(data) = instance.get_mut("data") {
@@ -44,6 +137,7 @@ fn links(layout: &mut Layout, mut visit: impl FnMut(&mut serde_json::Value)) {
         }
     }
 }
+
 fn candidates(l: &Layout) -> BTreeSet<PathBuf> {
     let mut paths = BTreeSet::new();
     links(&mut l.clone(), |v| {
@@ -120,9 +214,9 @@ fn safe(name: &str) -> bool {
         && !name.ends_with([' ', '.'])
         && !name.chars().any(char::is_control)
 }
-struct Preview {
-    layout: Layout,
-    files: Vec<(String, Vec<u8>)>,
+pub(crate) struct Preview {
+    pub(crate) layout: Layout,
+    pub(crate) files: crate::backup::Files,
 }
 fn load(file: &Path) -> Result<Preview, String> {
     let f = fs::File::open(file).map_err(|e| e.to_string())?;
@@ -156,6 +250,9 @@ fn load(file: &Path) -> Result<Preview, String> {
         files.push((name.to_owned(), content));
     }
     let mut layout = portable(&model::decode(&data.ok_or("Нет раскладки Glide Rust")?)?);
+    if layout.extras.get("glideCloud").is_some() {
+        return Err("Откройте облачную копию как отдельный файл JSON".into());
+    }
     if layout
         .panels
         .iter()
@@ -173,20 +270,41 @@ fn load(file: &Path) -> Result<Preview, String> {
     if refs != files.iter().map(|(n, _)| n.clone()).collect() {
         return Err("Набор вложений не соответствует раскладке".into());
     }
-    Ok(Preview { layout, files })
+    Ok(Preview {
+        layout,
+        files: files.into(),
+    })
 }
 impl Preview {
-    fn restore(mut self, root: &Path) -> Result<Layout, String> {
+    fn plan(self) -> crate::backup::Restore {
+        crate::backup::Restore::archive(self.layout, self.files)
+    }
+    #[cfg(test)]
+    fn restore(self, root: &Path) -> Result<Layout, String> {
+        let (l, guard) = self.stage(root)?;
+        if let Some(d) = guard {
+            let _ = d.keep();
+        }
+        Ok(l)
+    }
+    // Nothing is unpacked while previewing. Until the profile has been
+    // committed the new folder is held exclusively by this transaction.
+    pub(crate) fn stage(
+        mut self,
+        root: &Path,
+    ) -> Result<(Layout, Option<tempfile::TempDir>), String> {
         if !self.files.is_empty() {
+            self.files
+                .validate(&self.files.referenced(&mut self.layout))?;
             let home = root.join("attachments");
             fs::create_dir_all(&home).map_err(|e| e.to_string())?;
             let dir = tempfile::Builder::new()
                 .prefix("restore-")
                 .tempdir_in(home)
                 .map_err(|e| e.to_string())?;
-            for (name, data) in self.files {
+            for (name, data) in self.files.iter() {
                 let output = dir.path().join(name);
-                write_new(&output, &data)?;
+                write_new(&output, data)?;
                 // A backup can originate outside the current machine. Preserve
                 // Windows attachment checks before publishing restored files.
                 let mut zone = output.into_os_string();
@@ -195,14 +313,10 @@ impl Preview {
                     .and_then(|mut f| f.write_all(b"[ZoneTransfer]\r\nZoneId=3\r\n"))
                     .map_err(|_| "Не удалось записать метку зоны безопасности для вложения")?;
             }
-            let path = dir.keep();
-            links(&mut self.layout, |v| {
-                if let Some(file) = v.as_str().and_then(|s| s.strip_prefix(TOKEN)) {
-                    *v = serde_json::json!(path.join(file));
-                }
-            });
+            self.files.resolve(&mut self.layout, dir.path());
+            return Ok((self.layout, Some(dir)));
         }
-        Ok(self.layout)
+        Ok((self.layout, None))
     }
 }
 #[derive(Default)]
@@ -227,12 +341,10 @@ impl Desk {
       }
     }
     if let Some(p)=&a.preview{
-      ui.label(format!("Панелей — {}, вложений — {}. Вложения будут распакованы в новую папку до подтверждения раскладки.",p.layout.panels.len(),p.files.len()));
-      ScrollArea::vertical().id_salt("attachment-check").max_height(110.).show(ui,|ui|{for(n,b) in &p.files{ui.weak(format!("{n} · {} байт",b.len()));}});
-      if ui.button("Распаковать и проверить раскладку").clicked(){
-          match a.preview.take().unwrap().restore(self.path.parent().unwrap()){
-             Ok(l)=>self.dialog=Some(Dialog::Restore(l)),Err(e)=>a.status=e
-          }
+      ui.label(format!("Панелей — {}, вложений — {}. Файлы останутся в архиве до подтверждения.",p.layout.panels.len(),p.files.len()));
+      ScrollArea::vertical().id_salt("attachment-check").max_height(110.).show(ui,|ui|{for(n,b) in p.files.iter(){ui.weak(format!("{n} · {} байт",b.len()));}});
+      if ui.button("Выбрать разделы…").clicked(){
+          if let Some(preview)=a.preview.take(){self.dialog=Some(Dialog::Restore(Box::new(preview.plan())));}
       }else if ui.button("Отмена").clicked(){a.preview=None;}
       return
     }
@@ -288,7 +400,7 @@ mod tests {
         let p = temp.path().join("Отдельно.txt");
         fs::write(&p, "Запись").unwrap();
         let l = Layout {
-            extras: serde_json::json!({"instances":[{"id":3,"data":{"tasks":[{"files":[p]}],"clipboard_pins":["private"]}}]}),
+            extras: serde_json::json!({"instances":[{"id":3,"pin":crate::widgets::Pin::new(crate::widgets::Tool::Tasks,0),"data":{"tasks":[{"files":[p]}],"clipboard_pins":["private"]}}]}),
             ..Default::default()
         };
         let out = temp.path().join("backup.zip");
@@ -306,6 +418,27 @@ mod tests {
                 .unwrap()
                 .contains("ZoneId=3")
         );
+    }
+
+    #[test]
+    fn unpack_waits_for_final_confirmation_and_survives_failed_saves_without_orphans() {
+        let tmp = tempfile::tempdir().unwrap();
+        let make = || Preview {
+            layout: Layout {
+                extras: serde_json::json!({"notes":[{"files":["@glide-attachment/000-report.txt"]}]}),
+                ..Layout::default()
+            },
+            files: vec![("000-report.txt".to_string(), vec![42])].into(),
+        };
+        let canceled = make().plan();
+        drop(canceled);
+        assert!(!tmp.path().join("attachments").exists());
+        let (l, files) = make().plan().prepare(&Layout::default()).unwrap();
+        let (rewritten, guard) = Preview { layout: l, files }.stage(tmp.path()).unwrap();
+        let path = PathBuf::from(rewritten.extras["notes"][0]["files"][0].as_str().unwrap());
+        assert!(path.exists());
+        drop(guard);
+        assert!(!path.exists());
     }
     #[test]
     fn reject_escapes() {

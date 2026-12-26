@@ -1,10 +1,19 @@
 //! Windows GSMTC integration. Slow providers never run on the UI thread.
-//! Covers come from the current local media session. LRC is explicit, per song.
+//! Covers come from the current local media session. Local lyrics require opt-in.
 use super::*;
-use std::{
-    io::{Cursor, Read},
-    path::Path,
-};
+mod artwork;
+mod library;
+mod local;
+mod local_files;
+mod lyrics;
+use library::Library;
+mod timeline;
+mod view;
+mod volume;
+use super::spectrum::{Layout, button_size};
+use lyrics::Lyrics;
+use std::io::Cursor;
+use timeline::Timeline;
 use windows::Media::{
     Control::{
         GlobalSystemMediaTransportControlsSession as Session,
@@ -16,6 +25,7 @@ use windows::Storage::Streams::DataReader;
 
 enum Command {
     Refresh,
+    Volume(volume::Change),
     Prev,
     Toggle,
     Next,
@@ -28,6 +38,7 @@ enum Command {
 #[derive(Default)]
 struct Track {
     provider: String,
+    levels: volume::Levels,
     players: Vec<String>,
     selected: Option<String>,
     title: String,
@@ -44,54 +55,29 @@ struct Track {
     failed: bool,
 }
 
-#[derive(Clone, Copy)]
-struct Timeline {
-    start: i64,
-    length: i64,
-    current: i64,
-    rate: f64,
-    measured: Instant,
-    seek: bool,
-}
-const TICKS: f64 = 10_000_000.;
 impl Timeline {
-    fn position(&self) -> i64 {
-        let delta = (self.measured.elapsed().as_secs_f64() * self.rate * TICKS) as i64;
-        self.current.saturating_add(delta).clamp(0, self.length)
-    }
-    fn timestamp(ticks: i64) -> String {
-        let seconds = ticks / 10_000_000;
-        format!("{}:{:02}", seconds / 60, seconds % 60)
-    }
     fn query(session: &Session, rate: f64, seek: bool) -> Option<Self> {
         let t = session.GetTimelineProperties().ok()?;
         let start = t.StartTime().ok()?.Duration;
-        let length = t.EndTime().ok()?.Duration.checked_sub(start)?;
-        if length <= 0 {
+        let length = t.EndTime().ok()?.Duration.saturating_sub(start).max(0);
+        let raw = t.Position().ok()?.Duration.saturating_sub(start).max(0);
+        if length == 0 && raw == 0 {
             return None;
         }
-        let mut current = t.Position().ok()?.Duration.saturating_sub(start);
-        if rate > 0.
-            && let Ok(updated) = t.LastUpdatedTime()
-        {
-            let unix_ticks = updated
-                .UniversalTime
-                .saturating_sub(116_444_736_000_000_000);
-            let now = chrono::Utc::now().timestamp_micros().saturating_mul(10);
-            let elapsed = now.saturating_sub(unix_ticks);
-            if (0..864_000_000_000).contains(&elapsed) {
-                current = current.saturating_add((elapsed as f64 * rate) as i64);
-            }
-        }
+        let stamp = t.LastUpdatedTime().map_or(0, |t| t.UniversalTime);
+        let now = chrono::Utc::now().timestamp_micros().saturating_mul(10);
+        let age = now.saturating_sub(stamp.saturating_sub(116_444_736_000_000_000));
         Some(Self {
             start,
             length,
-            current,
+            current: timeline::reported(raw, length, rate, age),
             rate,
             measured: Instant::now(),
-            seek,
+            seek: seek && length > 0,
+            snapshot: Some((raw, stamp)),
         })
     }
+
     fn draw(self, ui: &mut Ui) -> Option<Command> {
         let position = self.position();
         let now = Self::timestamp(position);
@@ -178,13 +164,11 @@ fn cover(props: &Properties) -> Option<egui::ColorImage> {
 }
 
 fn tint_from(image: &egui::ColorImage) -> egui::Color32 {
-    let mut totals = [0usize; 3];
-    for c in image.pixels() {
-        totals[0] += c.r() as usize;
-        totals[1] += c.g() as usize;
-        totals[2] += c.b() as usize;
-    }
-    let [r, g, b] = totals.map(|value| (value / image.pixels().len().max(1)) as u8);
+    let Some(rgb) = artwork::dominant(image.pixels().iter().map(|p| [p.r(), p.g(), p.b(), p.a()]))
+    else {
+        return egui::Color32::TRANSPARENT;
+    };
+    let [r, g, b] = artwork::backdrop(rgb);
     egui::Color32::from_rgba_unmultiplied(r, g, b, 62)
 }
 
@@ -235,7 +219,9 @@ impl Track {
             .SourceAppUserModelId()
             .unwrap_or_default()
             .to_string_lossy();
+        let (levels, volume_failed) = volume::update(&provider, &command);
         let failed = match command {
+            Command::Volume(_) => volume_failed,
             Command::Refresh | Command::Choose(_) => false,
             Command::Prev => !session.TrySkipPreviousAsync()?.join()?,
             Command::Next => !session.TrySkipNextAsync()?.join()?,
@@ -257,11 +243,12 @@ impl Track {
         let controls = playback.Controls()?;
         let playing = playback.PlaybackStatus()? == Status::Playing;
         let rate = if playing {
-            playback
-                .PlaybackRate()
-                .and_then(|r| r.Value())
-                .unwrap_or(1.)
-                .clamp(0., 8.)
+            timeline::normalize_rate(
+                playback
+                    .PlaybackRate()
+                    .and_then(|r| r.Value())
+                    .unwrap_or(1.),
+            )
         } else {
             0.
         };
@@ -274,7 +261,13 @@ impl Track {
             .and_then(|p| p.Title().ok())
             .unwrap_or_default()
             .to_string_lossy();
-        if title.is_empty() {
+        let timeline = Timeline::query(
+            &session,
+            rate,
+            controls.IsPlaybackPositionEnabled().unwrap_or(false),
+        )
+        .or_else(|| Timeline::fallback(&title, rate));
+        if title.trim().is_empty() {
             title = "Медиаплеер".into();
         }
         let artist = props
@@ -295,6 +288,7 @@ impl Track {
             None
         };
         Ok(Self {
+            levels,
             provider,
             players,
             selected: selected.clone(),
@@ -324,83 +318,8 @@ impl Track {
                     .and_then(|v| v.Value())
                     .unwrap_or(LoopMode::None)
             }),
-            playback: Timeline::query(
-                &session,
-                rate,
-                controls.IsPlaybackPositionEnabled().unwrap_or(false),
-            ),
+            playback: timeline,
         })
-    }
-}
-
-#[derive(Default)]
-struct Lyrics {
-    rows: Vec<(i64, String)>,
-    error: bool,
-}
-impl Lyrics {
-    fn parse(text: &str) -> Self {
-        let mut rows = Vec::new();
-        let mut offset = 0i64;
-        for line in text.trim_start_matches('\u{feff}').lines() {
-            let mut tail = line.trim();
-            let mut times = Vec::new();
-            while let Some((tag, remainder)) =
-                tail.strip_prefix('[').and_then(|t| t.split_once(']'))
-            {
-                tail = remainder;
-                if let Some(raw) = tag.strip_prefix("offset:") {
-                    offset = raw.parse().unwrap_or(0);
-                    continue;
-                }
-                let Some((min, sec)) = tag.split_once(':') else {
-                    continue;
-                };
-                let (Ok(min), Ok(sec)) = (min.parse::<u16>(), sec.parse::<f64>()) else {
-                    continue;
-                };
-                if (0.0..60.).contains(&sec) {
-                    times.push((min as i64) * 60_000 + (sec * 1000.).round() as i64);
-                }
-            }
-            // Bound repeated timestamps even for a malformed local document.
-            for ms in times.into_iter().take(32) {
-                rows.push((ms, tail.trim().chars().take(500).collect::<String>()));
-                if rows.len() >= 8000 {
-                    return Self {
-                        error: true,
-                        ..Default::default()
-                    };
-                }
-            }
-        }
-        for (ms, _) in &mut rows {
-            *ms = ms.saturating_sub(offset);
-        }
-        rows.sort_by_key(|row| row.0);
-        Self {
-            error: rows.is_empty(),
-            rows,
-        }
-    }
-    fn open(path: &Path) -> Self {
-        let mut text = String::new();
-        let result = std::fs::File::open(path)
-            .and_then(|f| f.take(512 * 1024 + 1).read_to_string(&mut text));
-        if result.is_err() || text.len() > 512 * 1024 {
-            return Self {
-                error: true,
-                ..Default::default()
-            };
-        }
-        Self::parse(&text)
-    }
-    fn current(&self, ms: i64) -> Option<&str> {
-        let i = self
-            .rows
-            .partition_point(|(at, _)| *at <= ms)
-            .checked_sub(1)?;
-        Some(self.rows[i].1.as_str())
     }
 }
 
@@ -412,6 +331,8 @@ pub(super) struct Media {
     pending: bool,
     unavailable: bool,
     cover: Option<(egui::TextureHandle, egui::Color32)>,
+    appearance: view::Appearance,
+    library: Library,
     lyrics: Lyrics,
     spectrum: super::spectrum::Spectrum,
 }
@@ -452,6 +373,8 @@ impl Media {
             pending: false,
             unavailable: false,
             cover: None,
+            appearance: Default::default(),
+            library: Library::default(),
             lyrics: Lyrics::default(),
             spectrum: Default::default(),
         }
@@ -470,6 +393,7 @@ impl Media {
                 rate: 0.,
                 measured: Instant::now(),
                 seek: true,
+                snapshot: None,
             }),
             ..Default::default()
         });
@@ -482,18 +406,32 @@ impl Media {
             self.last = Some(Instant::now());
         }
     }
-    fn update(&mut self, ui: &Ui) {
+    fn update(&mut self, ctx: &egui::Context) {
         match self.rx.try_recv() {
             Ok(mut track) => {
                 if self.track.as_ref().map(Track::identity) != track.as_ref().map(Track::identity) {
+                    self.spectrum.stop();
+                    self.library.set_track(track.as_ref().and_then(|t| {
+                        local::Song::new(
+                            &t.title,
+                            &t.artist,
+                            &t.album,
+                            t.playback
+                                .map_or(0, |p| p.length.max(0) as u64 / 10_000_000),
+                        )
+                    }));
                     self.lyrics = Lyrics::default();
                     self.cover = None;
+                } else if let (Some(old), Some(next)) = (
+                    self.track.as_ref().and_then(|t| t.playback),
+                    track.as_mut().and_then(|t| t.playback.as_mut()),
+                ) {
+                    next.follow(old);
                 }
                 if let Some(image) = track.as_mut().and_then(|t| t.cover.take()) {
                     let color = tint_from(&image);
                     self.cover = Some((
-                        ui.ctx()
-                            .load_texture("album", image, egui::TextureOptions::LINEAR),
+                        ctx.load_texture("album", image, egui::TextureOptions::LINEAR),
                         color,
                     ));
                 }
@@ -505,7 +443,14 @@ impl Media {
         }
     }
     pub fn ui(&mut self, ui: &mut Ui) {
-        self.update(ui);
+        self.update(ui.ctx());
+        if !self.unavailable {
+            self.library.tick(&mut self.lyrics);
+        }
+        let size = ui.available_size();
+        if self.unavailable || self.track.is_none() {
+            self.spectrum.stop();
+        }
         if self.unavailable {
             ui.weak("Windows не предоставила доступ к плееру.");
             if ui.button("Повторить").clicked() {
@@ -521,6 +466,7 @@ impl Media {
                 } else {
                     ui.heading("Нет воспроизведения");
                     ui.weak("Запустите музыку в браузере или плеере.");
+                    self.library.menu(ui, &mut self.lyrics, false);
                 }
                 return;
             };
@@ -550,7 +496,11 @@ impl Media {
                     }
                 });
                 ui.menu_button("···", |ui| {
+                    track.levels.show(ui, &track.provider, &mut next);
+                    ui.separator();
+                    self.appearance.options(ui);
                     self.spectrum.options(ui);
+                    self.library.menu(ui, &mut self.lyrics, true);
                     if let Some(enabled) = track.shuffle
                         && ui.selectable_label(enabled, "Вперемешку").clicked()
                     {
@@ -569,71 +519,52 @@ impl Media {
                             }
                         }
                     }
-                    if ui.button("Открыть текст .lrc…").clicked()
-                        && !isolated()
-                        && let Some(path) = rfd::FileDialog::new()
-                            .add_filter("LRC", &["lrc"])
-                            .pick_file()
-                    {
-                        self.lyrics = Lyrics::open(&path);
-                        ui.close();
-                    }
-                    if !self.lyrics.rows.is_empty() && ui.button("Скрыть текст").clicked()
-                    {
-                        self.lyrics = Lyrics::default();
-                        ui.close();
-                    }
                 });
+                self.spectrum.badge(ui);
             });
-            let tint = self
-                .cover
-                .as_ref()
-                .map_or_else(|| well(ui), |(_, color)| *color);
-            egui::Frame::new()
-                .inner_margin(10)
-                .corner_radius(14)
-                .fill(tint)
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        if let Some((art, _)) = &self.cover {
-                            let side = if ui.available_width() >= 500. {
-                                108.
-                            } else {
-                                55.
-                            };
-                            ui.add(
-                                egui::Image::new((art.id(), vec2(side, side))).corner_radius(10),
-                            );
-                        }
-                        ui.vertical(|ui| {
-                            ui.add(
-                                Label::new(RichText::new(&track.title).font(bold(16.))).truncate(),
-                            )
-                            .on_hover_text(&track.title);
-                            if !track.artist.is_empty() {
-                                ui.add(Label::new(RichText::new(&track.artist).weak()).truncate());
-                            }
-                            if !track.album.is_empty() {
-                                ui.add(
-                                    Label::new(RichText::new(&track.album).small().weak())
-                                        .truncate(),
-                                );
-                            }
-                        });
-                    });
-                });
-            if let Some(playback) = track.playback
-                && let Some(seek) = playback.draw(ui)
-            {
-                next = Some(seek);
+            let layout = self.appearance.layout.resolve(size.x, size.y);
+            self.spectrum.begin(ui, track.playing, layout);
+            self.header(ui, track, layout, size.y);
+            let playback = track.playback.unwrap_or_else(|| Timeline::local(0.));
+            if playback.length > 0 {
+                if let Some(seek) = playback.draw(ui) {
+                    next = Some(seek);
+                }
+            } else if !self.appearance.hide_missing {
+                let elapsed = Timeline::timestamp(playback.position());
+                let duration = self
+                    .lyrics
+                    .duration
+                    .map(|ms| Timeline::timestamp(ms * 10_000))
+                    .unwrap_or_else(|| "—".into());
+                ui.weak(format!("Примерное время  {elapsed} / {duration}"));
             }
+            let progress = if playback.length > 0 {
+                playback.position() as f32 / playback.length as f32
+            } else {
+                0.
+            };
+            if let Some(fraction) = self
+                .spectrum
+                .strip(ui, progress.clamp(0., 1.), playback.seek)
+            {
+                next =
+                    Some(Command::Seek(playback.start.saturating_add(
+                        (fraction as f64 * playback.length as f64) as i64,
+                    )));
+            }
+            let side = button_size(ui.available_width());
+
             ui.horizontal(|ui| {
-                ui.add_space(((ui.available_width() - 130.) * 0.5).max(0.));
+                ui.add_space(
+                    ((ui.available_width() - 3. * side - 4. - 2. * ui.spacing().item_spacing.x)
+                        * 0.5)
+                        .max(0.),
+                );
                 if ui
                     .add_enabled(
                         track.prev,
-                        symbol_button(ui, "\u{e892}").min_size(vec2(38., 28.)),
+                        symbol_button(ui, "\u{e892}").min_size(vec2(side, side)),
                     )
                     .on_hover_text("Предыдущая запись")
                     .clicked()
@@ -653,7 +584,7 @@ impl Media {
                             .color(on_accent(ui)),
                         )
                         .fill(accent(ui))
-                        .min_size(vec2(33., 33.))
+                        .min_size(vec2(side + 4., side + 4.))
                         .corner_radius(17),
                     )
                     .on_hover_text(if track.playing {
@@ -668,7 +599,7 @@ impl Media {
                 if ui
                     .add_enabled(
                         track.next,
-                        symbol_button(ui, "\u{e893}").min_size(vec2(38., 28.)),
+                        symbol_button(ui, "\u{e893}").min_size(vec2(side, side)),
                     )
                     .on_hover_text("Следующая запись")
                     .clicked()
@@ -676,20 +607,9 @@ impl Media {
                     next = Some(Command::Next);
                 }
             });
-            if self.lyrics.error {
-                ui.weak("Для синхронизации нужен LRC в UTF-8 с временными метками.");
+            if let Some(seek) = self.lyrics.show(ui, playback) {
+                next = Some(seek);
             }
-            if !self.lyrics.rows.is_empty() {
-                if let Some(p) = track.playback {
-                    let line = self.lyrics.current(p.position() / 10_000).unwrap_or("…");
-                    ui.vertical_centered(|ui| {
-                        ui.label(RichText::new(line).font(bold(15.)).color(accent(ui)));
-                    });
-                } else {
-                    ui.weak("Плеер не передаёт позицию воспроизведения.");
-                }
-            }
-            self.spectrum.show(ui, track.playing);
             if track.failed {
                 ui.weak("Плеер отклонил команду.");
             }
@@ -703,14 +623,50 @@ impl Media {
         {
             self.send(Command::Refresh);
         }
-        ui.ctx()
-            .request_repaint_after(Duration::from_millis(if self.pending {
+        ui.ctx().request_repaint_after(Duration::from_millis(
+            if self.pending || self.library.busy() {
                 100
-            } else if !self.lyrics.rows.is_empty() {
+            } else if !self.lyrics.hidden && !self.lyrics.rows.is_empty() {
                 200
             } else {
                 1000
-            }));
+            },
+        ));
+    }
+}
+
+// Read the same SMTC snapshot as the player. Metadata only, no lyrics,
+// process lists, artwork path or audio buffer in the widget payload.
+impl Media {
+    pub(super) fn for_widget(&mut self, ctx: &egui::Context) -> Value {
+        use serde_json::json;
+        self.update(ctx);
+        if !self.pending
+            && !self.unavailable
+            && self
+                .last
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+        {
+            self.send(Command::Refresh);
+        }
+        let Some(t) = &self.track else {
+            return json!({"hasSession":false,"isPlaying":false,"status":"Нет воспроизведения","progressPercent":0});
+        };
+        let (pos, len) = t
+            .playback
+            .map(|v| (v.position(), v.length))
+            .unwrap_or_default();
+        let limit = |s: &str| s.chars().take(300).collect::<String>();
+        json!({"hasSession":true,"isPlaying":t.playing,"status":if t.playing{"Играет"}else{"Пауза"},
+            "title":limit(&t.title),"artist":limit(&t.artist),"album":limit(&t.album),"sourceApp":limit(&t.provider),
+            "coverPath":"","positionSeconds":pos/10_000_000,"durationSeconds":len/10_000_000,
+            "positionText":Timeline::timestamp(pos),"durationText":Timeline::timestamp(len),
+            "progressPercent":if len>0{(100.*pos as f64/len as f64).clamp(0.,100.)}else{0.}})
+    }
+}
+impl Extras {
+    pub(crate) fn widget_media(&mut self, ctx: &egui::Context) -> Value {
+        self.media.get_or_insert_with(Media::start).for_widget(ctx)
     }
 }
 
@@ -720,7 +676,7 @@ mod tests {
     #[test]
     fn local_timestamp_order_offset_and_seeking() {
         let l = Lyrics::parse(
-            "[offset:100]\n[00:02.50]Вторая\n[00:01.25][00:05.25]Первая\n[99:xx]неверно",
+            "[offset:-100]\n[00:02.50]Вторая\n[00:01.25][00:05.25]Первая\n[99:xx]неверно",
         );
         assert_eq!(l.current(1149), None);
         assert_eq!(l.current(1150), Some("Первая"));
@@ -741,4 +697,28 @@ mod tests {
         );
         assert!(decode_cover(vec![0; 100]).is_none());
     }
+}
+
+#[test]
+fn pause_smoothing_and_seek_respect_track_duration() {
+    let old = Timeline {
+        start: 0,
+        length: 600_000_000,
+        current: 80_000_000,
+        rate: 1.,
+        measured: Instant::now() - Duration::from_secs(2),
+        seek: true,
+        snapshot: None,
+    };
+    let mut stopped = Timeline { rate: 0., ..old };
+    stopped.follow(old);
+    assert!((100_000_000..112_000_000).contains(&stopped.position()));
+    let mut seek = Timeline {
+        current: 500_000_000,
+        rate: 0.,
+        ..old
+    };
+    seek.follow(old);
+    assert_eq!(seek.position(), 500_000_000);
+    assert_eq!(Timeline::timestamp(3661 * 10000000), "1:01:01");
 }

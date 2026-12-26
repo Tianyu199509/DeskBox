@@ -1,4 +1,7 @@
 use super::*;
+mod conversion;
+mod markup;
+mod mirror;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -10,18 +13,184 @@ use std::{
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Note {
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub mcp: Value,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(super) mirror_id: String,
     #[serde(skip)]
     pub(super) window: Option<Popout>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub appearance: String,
     pub body: String,
     pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_order: Option<usize>,
     pub archived: bool,
     pub files: Vec<PathBuf>,
+}
+
+const PALETTE: [(&str, &str, [u8; 3]); 6] = [
+    ("", "По теме", [145, 150, 160]),
+    ("stickyYellow", "Лимонный", [240, 184, 45]),
+    ("mint", "Мятный", [26, 176, 131]),
+    ("rose", "Розовый", [230, 97, 146]),
+    ("mistBlue", "Туманно-голубой", [68, 157, 229]),
+    ("paper", "Бумага", [186, 155, 108]),
+];
+fn note_color(key: &str) -> Option<egui::Color32> {
+    let [r, g, b] = PALETTE.iter().skip(1).find(|(id, _, _)| *id == key)?.2;
+    Some(egui::Color32::from_rgb(r, g, b))
+}
+fn note_tint(ui: &mut Ui, key: &str) {
+    if let Some(color) = note_color(key) {
+        ui.painter().rect_filled(
+            ui.available_rect_before_wrap(),
+            10,
+            color.gamma_multiply(0.12),
+        );
+    }
+}
+fn copy_view(notes: &[&Note], paths: bool) -> String {
+    let mut records = Vec::new();
+    for (i, note) in notes.iter().enumerate() {
+        let mut body = note.body.clone();
+        if paths && !note.files.is_empty() {
+            body = format!("Текст\n{body}\n\nВложения ({})", note.files.len());
+            for path in &note.files {
+                body.push_str(&format!("\nПуть — {}", path.display()));
+            }
+        }
+        if notes.len() > 1 {
+            body = format!("Заметка {}\n{body}", i + 1);
+        }
+        records.push(body);
+    }
+    records.join("\n\n---\n\n")
+}
+
+fn palette(ui: &mut Ui, current: &str) -> Option<String> {
+    let mut picked = None;
+    ui.menu_button("Цвет заметки", |ui| {
+        for (id, label, _) in PALETTE {
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(10., 10.), Sense::hover());
+                ui.painter().circle_filled(
+                    rect.center(),
+                    4.,
+                    note_color(id).unwrap_or_else(|| quiet(ui)),
+                );
+                if ui.selectable_label(id == current, label).clicked() {
+                    picked = Some(id.to_owned());
+                    ui.close();
+                }
+            });
+        }
+    });
+    picked
 }
 
 #[derive(Clone)]
 pub(super) struct Popout {
     id: u64,
     topmost: bool,
+}
+
+impl Journal {
+    pub(super) fn convert_task(&mut self, index: usize) -> Result<(), &'static str> {
+        let task = self.tasks.get(index).ok_or("Задача не найдена.")?;
+        let body = conversion::markdown(&task.text, &task.steps, &task.notes)?;
+        self.notes.push(Note {
+            body,
+            files: task.files.clone(),
+            ..Default::default()
+        });
+        self.selected = self.notes.len() - 1;
+        if task.important {
+            NoteUi::set_pinned(&mut self.notes, &BTreeSet::from([self.selected]), true);
+        }
+        Ok(())
+    }
+}
+
+impl Note {
+    fn as_tasks(&self) -> Result<Vec<Task>, &'static str> {
+        let drafts = conversion::split(&self.body, self.heading(), !self.files.is_empty())?;
+        let created = Local::now().naive_local().to_string();
+        // Converting text must not create reminders, external IDs or sync bindings.
+        let mut tasks: Vec<_> = drafts
+            .into_iter()
+            .map(|d| Task {
+                text: d.text,
+                steps: d.steps,
+                notes: d.notes,
+                done: d.done,
+                important: self.pinned,
+                created_at: Some(created.clone()),
+                completed_at: d.done.then(|| created.clone()),
+                ..Default::default()
+            })
+            .collect();
+        if let Some(first) = tasks.first_mut() {
+            first.files.clone_from(&self.files);
+        }
+        Ok(tasks)
+    }
+
+    pub(super) fn heading(&self) -> Option<&str> {
+        self.mcp["title"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+    pub(super) fn search_text(&self) -> String {
+        match self.heading() {
+            Some(heading) if !self.body.starts_with(heading) => format!("{heading}\n{}", self.body),
+            _ => self.body.clone(),
+        }
+    }
+    fn display_title(&self) -> String {
+        title(self.heading().unwrap_or(&self.body))
+    }
+    pub(super) fn matches_query(&self, lower: &str) -> bool {
+        self.body.to_lowercase().contains(lower)
+            || self
+                .heading()
+                .is_some_and(|v| v.to_lowercase().contains(lower))
+            || self.mcp["tags"].as_array().is_some_and(|tags| {
+                tags.iter()
+                    .filter_map(Value::as_str)
+                    .any(|tag| tag.to_lowercase().contains(lower.trim_start_matches('#')))
+            })
+    }
+    fn set_appearance(&mut self, key: &str) {
+        if self.mcp.is_null() || self.mcp.is_object() {
+            self.mcp["appearance"] = if key.is_empty() { "default" } else { key }.into();
+        }
+        self.appearance = key.into();
+    }
+    fn edit_title(&mut self, ui: &mut Ui) {
+        if !(self.mcp.is_null() || self.mcp.is_object()) {
+            return;
+        }
+        let mut title = self.mcp["title"].as_str().unwrap_or_default().to_owned();
+        if ui
+            .add(
+                TextEdit::singleline(&mut title)
+                    .char_limit(160)
+                    .desired_width(215.)
+                    .hint_text("Заголовок или первая строка"),
+            )
+            .changed()
+        {
+            if title.is_empty() {
+                if let Some(m) = self.mcp.as_object_mut() {
+                    m.remove("title");
+                }
+            } else {
+                self.mcp["title"] = title.into();
+            }
+        }
+    }
 }
 
 impl From<&str> for Note {
@@ -52,7 +221,16 @@ pub(super) fn read_notes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<N
         .into_iter()
         .map(|s| match s {
             Stored::Plain(s) => s.into(),
-            Stored::Rich(n) => n,
+            Stored::Rich(mut n) => {
+                if let Some(k) = n.mcp["appearance"].as_str() {
+                    if k == "default" {
+                        n.appearance.clear();
+                    } else if note_color(k).is_some() {
+                        n.appearance = k.into();
+                    }
+                }
+                n
+            }
         })
         .collect())
 }
@@ -60,7 +238,13 @@ pub(super) fn write_notes<S: serde::Serializer>(notes: &[Note], s: S) -> Result<
     use serde::ser::SerializeSeq;
     let mut seq = s.serialize_seq(Some(notes.len()))?;
     for note in notes {
-        if !note.pinned && !note.archived && note.files.is_empty() {
+        if !note.pinned
+            && !note.archived
+            && note.files.is_empty()
+            && note.mcp.is_null()
+            && note.mirror_id.is_empty()
+            && note.appearance.is_empty()
+        {
             seq.serialize_element(&note.body)?;
         } else {
             seq.serialize_element(note)?;
@@ -263,6 +447,9 @@ fn markdown(ui: &mut Ui, text: &str) {
 fn read_markdown(path: &Path) -> Result<String, String> {
     let mut text = String::new();
     let limit = 512 * 1024;
+    if !crate::files::operations::local_meta(path)?.is_file() {
+        return Err("Нужен обычный файл".into());
+    }
     let file = fs::File::open(path).map_err(|e| e.to_string())?;
     file.take(limit + 1)
         .read_to_string(&mut text)
@@ -288,6 +475,9 @@ pub(super) struct NoteUi {
     seen: BTreeMap<PathBuf, (Option<usize>, String)>,
     write_paths: BTreeSet<PathBuf>,
     checked: Option<Instant>,
+    pub(super) export: mirror::Mirror,
+    recursive: bool,
+    folder_write: bool,
 }
 
 fn store_markdown(folder: &Path, body: &str, name: &str) -> Result<PathBuf, String> {
@@ -323,7 +513,7 @@ fn replace_markdown(path: &Path, old: &str, text: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let backup = folder.join(".glide-history");
     fs::create_dir_all(&backup).map_err(|e| e.to_string())?;
-    if !backup.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+    if !crate::files::operations::local_meta(&backup).is_ok_and(|m| m.is_dir()) {
         return Err("Нельзя создать резервную копию".into());
     }
     store_markdown(&backup, old, "before-")?;
@@ -335,6 +525,34 @@ fn replace_markdown(path: &Path, old: &str, text: &str) -> Result<(), String> {
 }
 
 impl NoteUi {
+    pub fn remap(&mut self, old: &[Note], new: &mut [Note]) {
+        let mut used = BTreeSet::new();
+        let mut mapping = BTreeMap::new();
+        for (i, note) in old.iter().enumerate() {
+            let mut matches = new.iter().enumerate().filter(|(index, next)| {
+                !used.contains(index)
+                    && if let Some(id) = note.mcp["id"].as_str() {
+                        next.mcp["id"].as_str() == Some(id)
+                    } else {
+                        note.body == next.body && note.files == next.files
+                    }
+            });
+            if let Some((index, _)) = matches.next()
+                && matches.next().is_none()
+            {
+                used.insert(index);
+                mapping.insert(i, index);
+                new[index].window = note.window.clone();
+            }
+        }
+        for (path, (index, _)) in &mut self.seen {
+            *index = index.and_then(|i| mapping.get(&i).copied());
+            if index.is_none() {
+                self.write_paths.remove(path);
+            }
+        }
+        self.merge.clear();
+    }
     fn set_write(&mut self, j: &Journal, enabled: bool) -> Result<(), String> {
         let folder = self.folder.as_deref().ok_or("Нет папки")?;
         let i = j.selected;
@@ -403,23 +621,14 @@ impl NoteUi {
             return;
         }
         self.checked = Some(Instant::now());
-        let Ok(items) = fs::read_dir(folder) else {
+        let Ok((items, mut skipped)) = mirror::paths(folder, self.recursive) else {
             self.status = "Нет доступа к папке заметок".into();
             return;
         };
         let mut changed = 0;
         let mut total = 0;
-        let mut skipped = 0;
         let mut conflicts = 0;
-        for entry in items.flatten().take(1000) {
-            let path = entry.path();
-            if !path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("md"))
-                || !entry.file_type().is_ok_and(|t| t.is_file())
-            {
-                continue;
-            }
+        for path in items {
             if total > 4 * 1024 * 1024 || self.seen.len() >= 100 && !self.seen.contains_key(&path) {
                 skipped += 1;
                 continue;
@@ -488,6 +697,9 @@ impl NoteUi {
                 changed += 1;
                 Some(j.notes.len() - 1)
             };
+            if self.folder_write && index.is_some() && !self.seen.contains_key(&path) {
+                self.write_paths.insert(path.clone());
+            }
             self.seen.insert(path, (index, text));
         }
         if changed != 0 || skipped != 0 || conflicts != 0 {
@@ -500,7 +712,140 @@ impl NoteUi {
         }
     }
 
-    fn picker(&mut self, ui: &mut Ui, j: &mut Journal) {
+    fn pin_order(notes: &[Note]) -> Vec<usize> {
+        let mut ids = notes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| n.pinned.then_some(i))
+            .collect::<Vec<_>>();
+        ids.sort_by_key(|&i| notes[i].pin_order.unwrap_or(usize::MAX));
+        ids
+    }
+    fn set_pinned(notes: &mut [Note], ids: &BTreeSet<usize>, pinned: bool) {
+        let mut order = Self::pin_order(notes);
+        order.retain(|i| !ids.contains(i));
+        let mut next = Vec::new();
+        for &i in ids {
+            if let Some(n) = notes.get_mut(i) {
+                n.pinned = pinned;
+                n.pin_order = None;
+                if pinned {
+                    next.push(i);
+                }
+            }
+        }
+        for (rank, i) in next.into_iter().chain(order).enumerate() {
+            notes[i].pin_order = Some(rank);
+        }
+    }
+    fn move_rows(&mut self, j: &mut Journal, ids: &[usize], m: reorder::Move) -> bool {
+        let Some(note) = j.notes.get(m.source) else {
+            return false;
+        };
+        let pinned = note.pinned;
+        let visible = ids
+            .iter()
+            .copied()
+            .filter(|&i| j.notes.get(i).is_some_and(|n| n.pinned == pinned))
+            .collect::<Vec<_>>();
+        if pinned {
+            // Reorder only the independently persisted pin ranks. The original
+            // journal rows and all open editors keep their physical positions.
+            let mut ranks = vec![None; j.notes.len()];
+            for (rank, index) in Self::pin_order(&j.notes).into_iter().enumerate() {
+                ranks[index] = Some(rank);
+            }
+            let mut keys = (0..j.notes.len()).collect::<Vec<_>>();
+            if reorder::apply(&mut keys, &visible, &self.merge, m).is_none() {
+                return false;
+            }
+            for i in visible {
+                j.notes[keys[i]].pin_order = ranks[i];
+            }
+            return true;
+        }
+        if let Some(map) = reorder::apply(&mut j.notes, &visible, &self.merge, m) {
+            self.merge = self
+                .merge
+                .iter()
+                .filter_map(|&i| map.get(i).copied())
+                .collect();
+            j.selected = map.get(j.selected).copied().unwrap_or_default();
+            for (id, _) in self.seen.values_mut() {
+                *id = id.and_then(|i| map.get(i).copied());
+            }
+            return true;
+        }
+        false
+    }
+    fn change_selected(&mut self, j: &mut Journal, mut apply: impl FnMut(&mut Note)) {
+        for index in std::mem::take(&mut self.merge) {
+            if let Some(note) = j.notes.get_mut(index) {
+                apply(note);
+            }
+        }
+    }
+
+    fn selection_menu(&mut self, ui: &mut Ui, j: &mut Journal, ids: &[usize]) {
+        self.merge.retain(|i| ids.contains(i));
+        if self.merge.is_empty() {
+            return;
+        }
+        ui.separator();
+        let chosen = ids
+            .iter()
+            .filter(|i| self.merge.contains(i))
+            .map(|&i| &j.notes[i])
+            .collect::<Vec<_>>();
+        let pinned = chosen.iter().all(|n| n.pinned);
+        let with_files = chosen.iter().any(|n| !n.files.is_empty());
+        if ui.button("Скопировать выбранные").clicked() && !isolated() {
+            ui.ctx().copy_text(copy_view(&chosen, false));
+            ui.close();
+        }
+        if with_files
+            && ui
+                .button("Копировать с путями вложений")
+                .on_hover_text("Включить локальные пути к файлам в текст")
+                .clicked()
+            && !isolated()
+        {
+            ui.ctx().copy_text(copy_view(&chosen, true));
+            ui.close();
+        }
+        if ui
+            .button(if pinned {
+                "Открепить выбранные"
+            } else {
+                "Закрепить выбранные"
+            })
+            .clicked()
+        {
+            Self::set_pinned(&mut j.notes, &std::mem::take(&mut self.merge), !pinned);
+            ui.close();
+        }
+        if ui
+            .button(if self.archive {
+                "Вернуть из архива"
+            } else {
+                "В архив"
+            })
+            .clicked()
+        {
+            let archived = !self.archive;
+            self.change_selected(j, |n| n.archived = archived);
+            ui.close();
+        }
+        if let Some(color) = palette(ui, "-") {
+            self.change_selected(j, |n| n.set_appearance(&color));
+            ui.close();
+        }
+        if ui.small_button("Снять выделение").clicked() {
+            self.merge.clear();
+        }
+    }
+
+    fn picker(&mut self, ui: &mut Ui, j: &mut Journal, epoch: &mut u64) {
         ui.add(
             TextEdit::singleline(&mut self.filter)
                 .desired_width(190.)
@@ -512,22 +857,34 @@ impl NoteUi {
             .iter()
             .enumerate()
             .filter(|(_, n)| {
-                n.archived == self.archive
-                    && n.body.to_lowercase().contains(&self.filter.to_lowercase())
+                n.archived == self.archive && n.matches_query(&self.filter.to_lowercase())
             })
             .map(|(i, _)| i)
             .collect();
-        ids.sort_by_key(|&i| !j.notes[i].pinned);
+        ids.sort_by_key(|&i| {
+            let n = &j.notes[i];
+            (
+                !n.pinned,
+                if n.pinned {
+                    n.pin_order.unwrap_or(usize::MAX)
+                } else {
+                    0
+                },
+            )
+        });
+        let list = ui.make_persistent_id(("note-order", *epoch, j.notes.len(), self.archive));
+        let mut requested = None;
         ScrollArea::vertical()
             .id_salt("notes-list")
             .max_height(200.)
             .show(ui, |ui| {
-                for i in ids {
-                    ui.horizontal(|ui| {
+                for &i in &ids {
+                    let row = ui.horizontal(|ui| {
+                        reorder::grip(ui, list, i, &mut self.merge);
                         let mut selected = self.merge.contains(&i);
                         if ui
                             .checkbox(&mut selected, "")
-                            .on_hover_text("Выбрать для объединения")
+                            .on_hover_text("Выбрать для объединения или переноса")
                             .changed()
                         {
                             if selected {
@@ -539,16 +896,29 @@ impl NoteUi {
                         let name = format!(
                             "{}{}",
                             if j.notes[i].pinned { "• " } else { "" },
-                            title(&j.notes[i].body)
+                            j.notes[i].display_title()
                         );
-                        let name = crate::style::ellipsis(ui, &name, bold(13.), 180.);
+                        if let Some(color) = note_color(&j.notes[i].appearance) {
+                            let (r, _) = ui.allocate_exact_size(vec2(9., 10.), Sense::hover());
+                            ui.painter().circle_filled(r.center(), 4., color);
+                        }
+                        let name = crate::style::ellipsis(ui, &name, bold(13.), 166.);
                         if ui.selectable_value(&mut j.selected, i, name).clicked() {
                             self.preview = false;
                             ui.close();
                         }
                     });
+                    if let Some(m) = reorder::target(ui, row.response, list, i) {
+                        requested = Some(m);
+                    }
                 }
             });
+        if let Some(m) = requested
+            && self.move_rows(j, &ids, m)
+        {
+            *epoch += 1;
+        }
+        self.selection_menu(ui, j, &ids);
         if ui
             .add_enabled(
                 self.merge.len() > 1,
@@ -563,6 +933,21 @@ impl NoteUi {
 }
 
 impl Extras {
+    pub(crate) fn open_journal_note(&mut self, index: usize, topmost: bool) -> Result<(), String> {
+        let note = self
+            .journal
+            .notes
+            .get_mut(index)
+            .ok_or("Заметка не найдена")?;
+        note.window
+            .get_or_insert_with(|| Popout {
+                id: next_transient_id(),
+                topmost,
+            })
+            .topmost = topmost;
+        self.journal.selected = index;
+        Ok(())
+    }
     pub fn note_windows(&self) -> Vec<(u64, egui::ViewportBuilder)> {
         self.journal
             .notes
@@ -604,6 +989,7 @@ impl Extras {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().inner_margin(14))
             .show(ui, |ui| {
+                note_tint(ui, &note.appearance);
                 let Some(state) = &mut note.window else {
                     return;
                 };
@@ -629,17 +1015,13 @@ impl Extras {
                 }
                 ui.separator();
                 ScrollArea::vertical().show(ui, |ui| {
-                    if ui
-                        .add(
-                            TextEdit::multiline(&mut note.body)
-                                .id_salt(("popout", id))
-                                .desired_rows(12)
-                                .desired_width(f32::INFINITY)
-                                .hint_text("Текст заметки…")
-                                .frame(egui::Frame::NONE),
-                        )
-                        .changed()
-                    {
+                    if markup::editor(
+                        ui,
+                        &mut note.body,
+                        ui.make_persistent_id(("popout", id)),
+                        12,
+                        false,
+                    ) {
                         ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
                     }
                 });
@@ -652,7 +1034,12 @@ impl Extras {
         j.selected = j
             .notes
             .iter()
-            .position(|n| !n.archived && n.body.trim().is_empty() && n.files.is_empty())
+            .position(|n| {
+                !n.archived
+                    && n.heading().is_none()
+                    && n.body.trim().is_empty()
+                    && n.files.is_empty()
+            })
             .unwrap_or_else(|| {
                 j.notes.push(Note::default());
                 j.notes.len() - 1
@@ -676,11 +1063,11 @@ impl Extras {
             let width = (ui.available_width() - 135.).max(40.);
             let name = crate::style::ellipsis(
                 ui,
-                &title(&j.notes[j.selected].body),
+                &j.notes[j.selected].display_title(),
                 bold(13.),
                 width - 20.,
             );
-            ui.menu_button(dropdown(ui, &name), |ui| state.picker(ui, j));
+            ui.menu_button(dropdown(ui, &name), |ui| state.picker(ui, j,&mut self.note_epoch));
             if ui
                 .add(primary(ui, "+"))
                 .on_hover_text("Новая заметка")
@@ -710,6 +1097,10 @@ impl Extras {
                 state.preview = !state.preview;
             }
             ui.menu_button("···", |ui| {
+                let mut pinned=j.notes[j.selected].pinned;
+                if ui.checkbox(&mut pinned, "Закрепить в списке").changed(){
+                    NoteUi::set_pinned(&mut j.notes,&BTreeSet::from([j.selected]),pinned);
+                }
                 let note = &mut j.notes[j.selected];
                 if ui
                     .button(if note.window.is_some() {
@@ -730,25 +1121,26 @@ impl Extras {
                     ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
                     ui.close();
                 }
-                ui.checkbox(&mut note.pinned, "Закрепить в списке");
+                note.edit_title(ui);
+                if let Some(key)=palette(ui,&note.appearance){note.set_appearance(&key);}
                 ui.checkbox(&mut note.archived, "В архиве");
-                if ui.button("Создать задачу").clicked() && !note.body.trim().is_empty()
-                {
-                    let mut lines = note.body.trim().lines();
-                    let line = lines
-                        .next()
-                        .unwrap_or_default()
-                        .trim_start_matches('#')
-                        .trim()
-                        .trim_start_matches("- [ ] ")
-                        .trim_start_matches("- [x] ");
-                    let mut task = Task::parse(line, None, Local::now().naive_local());
-                    task.notes = lines.collect::<Vec<_>>().join("\n");
-                    task.files = note.files.clone();
-                    j.tasks.insert(0, task);
-                    self.task_ui.editing = None;
-                    self.task_epoch += 1;
-                    state.status = "Задача создана. Заметка сохранена.".into();
+                if ui.button("Создать задачу").on_hover_text(
+                    "Пункты списка без заголовка, пояснений и вложений станут отдельными задачами. В остальных случаях они станут шагами одной задачи."
+                ).clicked() {
+                    match note.as_tasks() {
+                        Ok(tasks) => {
+                            let count = tasks.len();
+                            j.tasks.splice(..0, tasks);
+                            self.task_ui.editing = None;
+                            self.task_epoch += 1;
+                            state.status = format!("Создано задач — {count}. Заметка сохранена.");
+                        }
+                        Err(e) => state.status = e.into(),
+                    }
+                    ui.close();
+                }
+                if !note.files.is_empty() && ui.button("Копировать с путями вложений").on_hover_text("Включить локальные пути к файлам в текст").clicked() && !isolated(){
+                    ui.ctx().copy_text(copy_view(&[note],true));
                     ui.close();
                 }
                 if ui.button("Скопировать текст").clicked() && !isolated() {
@@ -774,7 +1166,21 @@ impl Extras {
                     }
                     ui.close();
                 }
-                if state.folder.is_some() {
+                ui.menu_button("Зеркало всех заметок",|ui|state.export.menu(ui,&mut j.notes,&self.profile));
+                if state.folder.is_some(){
+                    if ui.checkbox(&mut state.recursive,"Включая вложенные папки").changed(){
+                        state.checked=None;
+                        if !state.recursive{state.write_paths.retain(|p|p.parent()==state.folder.as_deref());}
+                    }
+                    if ui.checkbox(&mut state.folder_write,"Обновлять все связанные файлы до выхода")
+                        .on_hover_text("Изменения записываются только в связанные Markdown-файлы. В конфликте сохраняются обе версии.").changed(){
+                        state.write_paths.clear();
+                        if state.folder_write{
+                            state.write_paths.extend(state.seen.iter().filter(|(_, (i,_))|i.is_some()).map(|(p,_)|p.clone()));
+                        }
+                        state.checked=None;
+                    }
+
                     let path=state.seen.iter().find(|(_, (i,_))|*i==Some(j.selected)).map(|(p,_)|p);
                     let writing=path.is_some_and(|p|state.write_paths.contains(p));
                     if let Some(p)=path {ui.weak(p.file_name().unwrap_or_default().to_string_lossy());}
@@ -791,6 +1197,7 @@ impl Extras {
                     if ui.button("Обновить сейчас").clicked(){state.checked=None; state.refresh(j); ui.close();}
                     if ui.button("Отключить папку").clicked() {
                         state.folder = None;
+                        state.recursive=false; state.folder_write=false;
                         state.seen.clear();
                         state.write_paths.clear();
                         state.status.clear();
@@ -843,6 +1250,7 @@ impl Extras {
             }
             self.note_epoch += 1;
         }
+        state.export.status(ui);
         if !state.status.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 if ui.small_button("×").clicked() {
@@ -853,22 +1261,12 @@ impl Extras {
         }
         let key = (self.note_epoch, j.selected);
         let note = &mut j.notes[j.selected];
+        note_tint(ui, &note.appearance);
         ScrollArea::vertical().id_salt(key).show(ui, |ui| {
-            let width = ui.available_width();
             if state.preview {
                 markdown(ui, &note.body);
             } else {
-                let edit = ui.add(
-                    TextEdit::multiline(&mut note.body)
-                        .id_salt(key)
-                        .frame(egui::Frame::NONE)
-                        .desired_width(width)
-                        .desired_rows(6)
-                        .hint_text("Первая строка станет заголовком…"),
-                );
-                if focus {
-                    edit.request_focus();
-                }
+                markup::editor(ui, &mut note.body, ui.make_persistent_id(key), 6, focus);
             }
             ui.separator();
             attachments(ui, &mut note.files, &mut state.status, &self.profile);
@@ -879,6 +1277,133 @@ impl Extras {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn conversion_keeps_attachments_and_priority_without_sync_identity() {
+        let source = Note {
+            body: "- [ ] Встреча\n- [x] Отчёт".into(),
+            mcp: serde_json::json!({"id":"synthetic","title":"Завтра в 14:00"}),
+            files: vec!["вымышленный-файл.txt".into()],
+            pinned: true,
+            ..Default::default()
+        };
+        let mut journal = Journal::default();
+        journal.notes.push(source);
+        journal.tasks = journal.notes[0].as_tasks().unwrap();
+        assert_eq!(journal.tasks.len(), 1);
+        let t = &journal.tasks[0];
+        assert_eq!(t.text, "Завтра в 14:00");
+        assert!(t.important && t.mcp.is_null() && t.date.is_none() && t.reminder.is_none());
+        assert_eq!(t.files, journal.notes[0].files);
+        journal.convert_task(0).unwrap();
+        assert_eq!(journal.notes.len(), 2);
+        assert_eq!(journal.selected, 1);
+        let note = &journal.notes[1];
+        assert_eq!(note.files, journal.notes[0].files);
+        assert!(note.pinned && note.mcp.is_null());
+        assert_eq!(NoteUi::pin_order(&journal.notes), [1, 0]);
+        assert_eq!(note.body, "# Завтра в 14:00\n\n- [ ] Встреча\n- [x] Отчёт");
+    }
+
+    #[test]
+    fn conversion_of_completed_rows_sets_timestamp_and_rejects_oversize_before_append() {
+        let note = Note::from("- [X] Проверено\n- [ ] Ждёт");
+        let mut j = Journal::default();
+        j.tasks.extend(note.as_tasks().unwrap());
+        assert!(j.tasks[0].completed_at.is_some());
+        assert!(j.tasks[1].completed_at.is_none());
+        assert_eq!(j.tasks[0].created_at, j.tasks[0].completed_at);
+        j.tasks[0].notes = "н".repeat(262144);
+        let before = j.notes.len();
+        assert!(j.convert_task(0).is_err());
+        assert_eq!(j.notes.len(), before);
+        assert_eq!(j.tasks.len(), 2);
+    }
+    #[test]
+    fn parity06_latest_pin_precedes_old_without_touching_open_rows() {
+        let mut notes = ["Север", "Запад", "Юг", "Восток"].map(Note::from);
+        NoteUi::set_pinned(&mut notes, &BTreeSet::from([0]), true);
+        NoteUi::set_pinned(&mut notes, &BTreeSet::from([1, 3]), true);
+        assert_eq!(NoteUi::pin_order(&notes), [1, 3, 0]);
+        NoteUi::set_pinned(&mut notes, &BTreeSet::from([1]), false);
+        assert_eq!(NoteUi::pin_order(&notes), [3, 0]);
+        assert!(!notes[1].pinned && notes[1].pin_order.is_none());
+    }
+    #[test]
+    fn parity06_pinned_drag_preserves_physical_order_and_selection() {
+        let mut j = Journal {
+            selected: 1,
+            notes: ["Город", "Озеро", "Тропа"].map(Note::from).to_vec(),
+            ..Default::default()
+        };
+        for n in &mut j.notes {
+            n.pinned = true;
+        }
+        let mut picker = NoteUi::default();
+        assert!(picker.move_rows(
+            &mut j,
+            &[0, 1, 2],
+            reorder::Move {
+                source: 2,
+                target: 0,
+                after: false
+            }
+        ));
+        assert_eq!(j.notes[0].body, "Город");
+        assert_eq!(j.selected, 1);
+        let mut data: Journal = serde_json::from_value(serde_json::to_value(&j).unwrap()).unwrap();
+        let labels = rendered_labels(|ui| {
+            picker.picker(ui, &mut data, &mut 0);
+        });
+        assert!(labels.find("Тропа").unwrap() < labels.find("Город").unwrap());
+        assert!(labels.find("Город").unwrap() < labels.find("Озеро").unwrap());
+    }
+    #[test]
+    fn moves_duplicates_together_and_keeps_open_note_and_markdown_binding() {
+        let mut j = Journal {
+            selected: 2,
+            notes: ["a", "pinned", "a", "hidden", "last"]
+                .map(Note::from)
+                .to_vec(),
+            ..Default::default()
+        };
+        j.notes[1].pinned = true;
+        j.notes[2].window = Some(Popout {
+            id: 33,
+            topmost: true,
+        });
+        let mut ui = NoteUi {
+            merge: BTreeSet::from([0, 2]),
+            ..Default::default()
+        };
+        ui.seen.insert("note.md".into(), (Some(2), "a".into()));
+        let rows = [1, 0, 2, 4];
+        assert!(!ui.move_rows(
+            &mut j,
+            &rows,
+            reorder::Move {
+                source: 2,
+                target: 1,
+                after: false
+            }
+        ));
+        assert!(ui.move_rows(
+            &mut j,
+            &rows,
+            reorder::Move {
+                source: 2,
+                target: 4,
+                after: true
+            }
+        ));
+        assert_eq!(
+            j.notes.iter().map(|n| n.body.as_str()).collect::<Vec<_>>(),
+            ["last", "pinned", "a", "hidden", "a"]
+        );
+        assert_eq!(j.selected, 4);
+        assert_eq!(j.notes[4].window.as_ref().unwrap().id, 33);
+        assert_eq!(ui.seen[Path::new("note.md")].0, Some(4));
+        assert_eq!(ui.merge, BTreeSet::from([2, 4]));
+    }
     #[test]
     fn copies_are_unique_and_sync_keeps_both_revisions() {
         let dir = tempfile::tempdir().unwrap();
@@ -933,6 +1458,65 @@ mod tests {
         assert!(Extras::new(&app.value()).note_windows().is_empty());
     }
 
+    #[test]
+    fn parity04_note_appearance_survives_roundtrip() {
+        let source =
+            serde_json::json!({"notes":[{"body":"Проверка","appearance":"mint"},"Обычная запись"]});
+        let value = Extras::new(&source).value();
+        assert_eq!(value["notes"][0]["appearance"], "mint");
+        assert_eq!(value["notes"][1], "Обычная запись");
+    }
+
+    #[test]
+    fn parity04_multiple_notes_offer_pin_and_batch_copy() {
+        let mut j = Journal::default();
+        j.notes.extend(["Первая", "Вторая"].map(Note::from));
+        let mut state = NoteUi::default();
+        state.merge.extend([0, 1]);
+        let mut epoch = 0;
+        let labels = rendered_labels(|ui| state.picker(ui, &mut j, &mut epoch));
+        assert!(
+            labels.contains("Скопировать выбранные") && labels.contains("Закрепить выбранные"),
+            "{labels}"
+        );
+    }
+
+    #[test]
+    fn parity04_selection_keeps_unmarked_notes_and_paths_private() {
+        let mut j = Journal {
+            notes: ["Первая", "Вторая", "Третья"].map(Note::from).to_vec(),
+            ..Default::default()
+        };
+        j.notes[2].files.push("пример.png".into());
+        let mut state = NoteUi::default();
+        state.merge.extend([0, 2]);
+        state.change_selected(&mut j, |n| {
+            n.pinned = true;
+            n.appearance = "mint".into();
+        });
+        assert!(!j.notes[1].pinned && j.notes[1].appearance.is_empty());
+        assert!(j.notes[2].pinned && j.notes[0].appearance == "mint");
+        let selection = [&j.notes[0], &j.notes[2]];
+        assert_eq!(
+            copy_view(&selection, false),
+            "Заметка 1\nПервая\n\n---\n\nЗаметка 2\nТретья"
+        );
+        assert!(copy_view(&selection, true).contains("Путь — пример.png"));
+        assert_eq!(copy_view(&[&j.notes[0]], true), "Первая");
+    }
+    #[test]
+    fn parity05_mcp_title_and_palette_are_visible() {
+        let mut extras = Extras::new(
+            &serde_json::json!({"notes":[{"body":"Текст","mcp":{"title":"Путевые записи","appearance":"mint"}}]}),
+        );
+        assert_eq!(extras.search("Путевые").len(), 1);
+        let state = &mut extras.note_ui;
+        state.filter = "Путевые".into();
+        let labels =
+            rendered_labels(|ui| state.picker(ui, &mut extras.journal, &mut extras.note_epoch));
+        assert!(labels.contains("Путевые записи"), "{labels}");
+        assert_eq!(extras.value()["notes"][0]["appearance"], "mint");
+    }
     #[test]
     fn capture_prefers_an_empty_note() {
         let mut e =

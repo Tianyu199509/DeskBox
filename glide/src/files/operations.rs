@@ -220,6 +220,12 @@ impl Receipt {
             stamp: id,
         }
     }
+    pub fn verified(operation: &str, output: PathBuf, id: Stamp) -> Self {
+        Self {
+            stamp: Some(id),
+            ..Self::created(operation, output)
+        }
+    }
     pub fn moved(operation: &str, src: PathBuf, output: PathBuf, id: Stamp) -> Self {
         Self {
             source: Some(src),
@@ -255,7 +261,7 @@ impl Receipt {
     }
 }
 
-pub(super) fn stage(dir: &Path) -> Result<tempfile::TempDir> {
+pub(crate) fn stage(dir: &Path) -> Result<tempfile::TempDir> {
     tempfile::Builder::new()
         .prefix(".glide-rust-")
         .tempdir_in(dir)
@@ -395,6 +401,31 @@ impl Format {
             Self::TarGz => "TAR.GZ",
         }
     }
+}
+
+/// Package a single verified item inside a temporary directory on the target volume.
+pub(crate) fn archive_file(source: &Path, target: &Path, before: Stamp) -> Result<()> {
+    let mut input = locked(source, false)?;
+    if info(&input)? != before || !local_meta(source)?.is_file() {
+        return Err("Источник изменился".into());
+    }
+    let mut archive = ZipWriter::new(File::create_new(target).map_err(err)?);
+    let opts = SimpleFileOptions::default().large_file(before.size >= u32::MAX as u64);
+    archive.start_file(part(source)?, opts).map_err(err)?;
+    let copied = io::copy(&mut input, &mut archive).map_err(err)?;
+    if copied != before.size {
+        return Err("Неполный архив".into());
+    }
+    archive.finish().map_err(err)?.sync_all().map_err(err)?;
+    if let Some(bytes) = zone_bytes(source)? {
+        fs::write(zone_stream(target), bytes).map_err(err)?;
+    }
+    let mut check = zip::ZipArchive::new(File::open(target).map_err(err)?).map_err(err)?;
+    let mut item = check.by_index(0).map_err(err)?;
+    if io::copy(&mut item, &mut io::sink()).map_err(err)? != before.size {
+        return Err("Архив повреждён".into());
+    }
+    Ok(())
 }
 
 pub(super) fn pack_as(paths: &[PathBuf], format: Format) -> Result<PathBuf> {

@@ -19,6 +19,7 @@ pub(super) enum Create {
 }
 
 pub(super) enum Prompt {
+    Membership(Vec<PathBuf>, bool),
     Attachments(super::attachments::Dialog),
     New(PathBuf, Create, String),
     Website(PathBuf, String, String),
@@ -190,6 +191,7 @@ impl FileView {
     }
 
     pub(super) fn prompt(&mut self, ui: &Ui, p: Prompt) {
+        self.drop_target = None;
         self.prompt = Some((ui.ctx().viewport_id(), p));
         ui.ctx().request_repaint();
     }
@@ -260,6 +262,7 @@ impl FileView {
                 self.quicklook.toggle(ui.ctx(), path);
                 ui.close();
             }
+            self.peek_menu(ui, path);
             if ui.button("Просмотр    Пробел").clicked() {
                 self.show_preview(ui.ctx(), path.clone());
                 ui.close();
@@ -305,7 +308,15 @@ impl FileView {
         match task.try_recv() {
             Ok(report) => {
                 let count = report.receipts.len();
+                if let Some(target) = self.drop_target.take() {
+                    self.assign_drop(target, &report.receipts);
+                }
                 if let Some((i, receipt)) = report.undone {
+                    if receipt.source.is_some()
+                        && let Some(path) = &receipt.undone
+                    {
+                        self.renamed.push((receipt.output.clone(), path.clone()));
+                    }
                     if let Some(slot) = self.history.get_mut(i) {
                         self.notice.set(format!(
                             "Перемещено в «{}»",
@@ -324,6 +335,9 @@ impl FileView {
                         self.notice.set(format!("Готово · {count}"));
                     }
                     for receipt in report.receipts {
+                        if let Some(from) = &receipt.source {
+                            self.renamed.push((from.clone(), receipt.output.clone()));
+                        }
                         self.history.push_front(receipt);
                     }
                     self.history.truncate(200);
@@ -337,6 +351,7 @@ impl FileView {
             Err(_) => self.notice.set("Не удалось завершить операцию"),
         }
         self.job = None;
+        self.drop_target = None;
     }
 
     /// In-panel confirmation, also usable inside small frameless viewports.
@@ -349,10 +364,22 @@ impl FileView {
         let mut close = ui.input(|i| i.key_pressed(Key::Escape));
         let mut action = None;
         let mut undo = None;
+        let mut membership = None;
         ui.spacing_mut().item_spacing = vec2(7., 6.);
         ui.spacing_mut().button_padding = vec2(9., 5.);
         ScrollArea::vertical().id_salt("file-confirm").auto_shrink([false,false]).show(ui,|ui|{
+            if !matches!(&prompt,Prompt::Membership(..)) && let Some(target)=&self.drop_target {
+                ui.label(format!("Добавить в стопку «{}»",target.title()));
+            }
             match &mut prompt {
+                Prompt::Membership(paths,detach)=>{
+                    let Some(target)=&self.drop_target else {close=true;return;};
+                    let verb=if *detach{"Вынуть из стопки"}else{"Добавить в стопку"};
+                    caption(ui,&format!("{verb} «{}»? · {}",target.title(),paths.len()));
+                    ui.weak("Изменится только состав стопок. Все файлы останутся на месте.");
+                    if let Some(path)=paths.first(){path_label(ui,path);}
+                    if primary(ui,"Подтвердить").clicked(){membership=Some((paths.clone(),*detach));}
+                }
                 Prompt::Attachments(dialog)=>action=dialog.ui(ui).map(Action::Attachments),
                 Prompt::Website(folder,name,address)=>{
                     caption(ui,"Ссылка на сайт");
@@ -437,7 +464,12 @@ impl FileView {
             }
             close|=ui.button("Отмена").clicked();
         });
-        if let Some(action) = action {
+        if let Some((paths, detach)) = membership {
+            if let Some(target) = self.drop_target.take() {
+                self.membership = Some((target, paths, detach));
+                ui.ctx().request_repaint_of(ViewportId::ROOT);
+            }
+        } else if let Some(action) = action {
             let (tx, rx) = mpsc::channel();
             self.job = Some(rx);
             let ctx = ui.ctx().clone();
@@ -450,6 +482,8 @@ impl FileView {
             self.prompt(ui, Prompt::Undo(index));
         } else if !close {
             self.prompt = Some((id, prompt));
+        } else {
+            self.drop_target = None;
         }
         true
     }
@@ -474,6 +508,123 @@ fn edit(ui: &mut Ui, value: &mut String, label: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parity_stack_drop_asks_first_and_assigns_the_actual_copy_name() {
+        use crate::{
+            files::{Step, Trail},
+            model::Tab,
+        };
+        #[derive(Debug)]
+        struct Synthetic(PathBuf);
+        impl DroppedFile for Synthetic {
+            fn path(&self) -> &Path {
+                &self.0
+            }
+            fn bytes(&self) -> Result<Vec<u8>, String> {
+                panic!("До подтверждения нельзя читать содержимое")
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let incoming = dir.path().join("a.txt");
+        let dest = dir.path().join("panel");
+        fs::create_dir(&dest).unwrap();
+        fs::write(&incoming, "новый").unwrap();
+        fs::write(dest.join("a.txt"), "прежний").unwrap();
+        let mut tab = Tab::new(dest.clone());
+        let key = tab.id.to_string();
+        let mut view = FileView::new(&serde_json::json!({
+            "stacks":{(key.clone()):{"manual":[{"name":"Мои","files":["a.txt","b.txt"]}]}}
+        }));
+        let mut trail = Trail {
+            options: view.stack_settings[&tab.id].clone(),
+            filter: Some((0, "Вручную")),
+            ..Default::default()
+        };
+        let ctx = Context::default();
+        let mut lib = Library::new(&ctx);
+        let input = RawInput {
+            dropped_files: vec![std::sync::Arc::new(Synthetic(incoming.clone()))],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            view.grid(ui, &mut lib, &mut tab, &mut trail, &mut Step::Stay, &[]);
+        })
+        .drop_without_applying_deltas();
+        assert!(view.job.is_none());
+        assert!(!dest.join("a (2).txt").exists());
+        let Some((_, Prompt::Transfer(paths, folder))) = view.prompt.take() else {
+            panic!("Окно стопки должно запросить подтверждение переноса");
+        };
+        assert_eq!(paths.as_slice(), std::slice::from_ref(&incoming));
+        assert_eq!(folder, dest);
+        view.trails.insert(tab.id, trail);
+        let (tx, rx) = mpsc::channel();
+        tx.send(Action::Transfer(paths, folder, true).run())
+            .ok()
+            .unwrap();
+        view.job = Some(rx);
+        view.complete(&mut lib);
+        assert_eq!(fs::read_to_string(incoming).unwrap(), "новый");
+        assert_eq!(fs::read_to_string(dest.join("a.txt")).unwrap(), "прежний");
+        assert_eq!(fs::read_to_string(dest.join("a (2).txt")).unwrap(), "новый");
+        let after = view.value();
+        assert_eq!(after["stacks"][&key]["manual"][0]["files"][2], "a (2).txt");
+    }
+    #[test]
+    fn parity_renaming_a_folder_and_undo_carry_settings_and_manual_membership() {
+        use crate::{
+            model::{Layout, Panel, Tab},
+            organize::Organizer,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("docs");
+        let new = dir.path().join("notes");
+        fs::create_dir(&old).unwrap();
+        let neighbor = dir.path().join("other");
+        fs::create_dir(&neighbor).unwrap();
+        let mut tab = Tab::new(dir.path().to_owned());
+        tab.order = vec![old.clone(), neighbor];
+        let key = tab.id.to_string();
+        let mut layout = Layout {
+            panels: vec![Panel::new(tab)],
+            ..Default::default()
+        };
+        let pref = serde_json::json!({"sort":"Size","descending":true,"list":true,"order":[],"group":"Type","options":{}});
+        let value = serde_json::json!({
+            "stacks":{(key.clone()):{"manual":[{"name":"Проекты","files":["docs","other"]}]}},
+            "folders":{(key.clone()):{"docs":pref,"docs\\nested":pref,"docs-old":pref}}
+        });
+        let mut view = FileView::new(&value);
+        let mut lib = Library::new(&Context::default());
+        let mut rules = Organizer::default();
+        let mut submit = |view: &mut FileView, action: Action, layout: &mut Layout| {
+            let (tx, rx) = mpsc::channel();
+            tx.send(action.run()).ok().unwrap();
+            view.job = Some(rx);
+            view.poll(layout, &mut lib, &mut rules);
+        };
+        submit(
+            &mut view,
+            Action::Rename(old.clone(), "notes".into()),
+            &mut layout,
+        );
+        assert!(new.is_dir());
+        assert_eq!(layout.panels[0].tabs[0].order[0], new);
+        let after = view.value();
+        assert_eq!(after["stacks"][&key]["manual"][0]["files"][0], "notes");
+        assert_eq!(after["folders"][&key]["notes"]["sort"], "Size");
+        assert_eq!(after["folders"][&key]["notes\\nested"]["list"], true);
+        assert!(after["folders"][&key]["docs-old"].is_object());
+        let undo = Action::Undo(0, view.history[0].clone());
+        submit(&mut view, undo, &mut layout);
+        assert!(old.is_dir());
+        assert_eq!(view.value()["folders"][&key]["docs"]["descending"], true);
+        assert_eq!(
+            view.value()["stacks"][&key]["manual"][0]["files"][0],
+            "docs"
+        );
+        assert_eq!(layout.panels[0].tabs[0].order[0], old);
+    }
     #[test]
     fn url_creation_does_not_execute_or_accept_configuration_injection() {
         let root = tempfile::tempdir().unwrap();

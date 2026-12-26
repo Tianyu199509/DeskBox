@@ -15,7 +15,17 @@ const DAYS: [&str; 7] = [
 ];
 
 // Every shape uses the same 44-point local coordinate system.
-fn icon(pack: u8, ui: &Ui, center: Pos2, size: f32, code: u8, day: bool) {
+fn icon(pack: u8, ui: &Ui, center: Pos2, size: f32, code: u16, day: bool) {
+    if !known(code) {
+        ui.painter().text(
+            center,
+            Align2::CENTER_CENTER,
+            "?",
+            bold(size * 0.55),
+            quiet(ui),
+        );
+        return;
+    }
     if let Some((name, pixels)) = artwork(pack, code, day) {
         let id = egui::Id::unique(("weather", pack, name));
         let tex = ui
@@ -123,7 +133,7 @@ fn icon(pack: u8, ui: &Ui, center: Pos2, size: f32, code: u8, day: bool) {
             71..=77 | 85 | 86 | 96 | 99 => {
                 p.circle_filled(at(x, 13.), 2.5 * k, white);
             }
-            95 if x == 0. => {
+            95 | 97 if x == 0. => {
                 let gold = Color32::from_rgb(255, 201, 32);
                 p.line_segment([at(2., 7.), at(-2., 12.)], (3. * k, gold));
                 p.line_segment([at(-2., 12.), at(2., 12.)], (3. * k, gold));
@@ -139,7 +149,14 @@ fn icon(pack: u8, ui: &Ui, center: Pos2, size: f32, code: u8, day: bool) {
     }
 }
 
-fn current(ui: &mut Ui, snapshot: &Snapshot, units: Units, wide: bool) {
+pub(super) fn current(
+    ui: &mut Ui,
+    snapshot: &Snapshot,
+    units: Units,
+    wide: bool,
+    metrics: bool,
+    utc: i64,
+) {
     let now = &snapshot.data.current;
     let d = &snapshot.data.daily;
     let width = ui.available_width();
@@ -168,12 +185,12 @@ fn current(ui: &mut Ui, snapshot: &Snapshot, units: Units, wide: bool) {
     );
     let remaining = (rect.right() - temp.right() - 12.).max(25.);
     let name = if wide {
-        &snapshot.city.name
+        snapshot.city.display()
     } else {
-        condition(now.weather_code)
+        description(now.weather_code, now.is_day == 1)
     };
     let lower = if wide {
-        condition(now.weather_code).to_owned()
+        description(now.weather_code, now.is_day == 1).to_owned()
     } else {
         format!("Ветер {}", units.speed(now.wind_speed_10m))
     };
@@ -194,13 +211,16 @@ fn current(ui: &mut Ui, snapshot: &Snapshot, units: Units, wide: bool) {
             tone,
         );
     }
-    if wide {
+    if wide && metrics {
+        let today = observations::city_clock(snapshot, utc).and_then(|t| d.index(t.date()));
+        let daily_temp =
+            |values: &[f32]| today.map_or_else(|| "—".to_owned(), |i| units.temp(values[i]));
         let left = now.apparent_temperature.map_or_else(
-            || ("Минимум", units.temp(d.temperature_2m_min[0])),
+            || ("Минимум", daily_temp(&d.temperature_2m_min)),
             |v| ("Ощущается", units.temp(v)),
         );
         let right = now.relative_humidity_2m.map_or_else(
-            || ("Максимум", units.temp(d.temperature_2m_max[0])),
+            || ("Максимум", daily_temp(&d.temperature_2m_max)),
             |v| ("Влажность", format!("{v}%")),
         );
         let (r, _) = ui.allocate_exact_size(vec2(width, 28.), Sense::hover());
@@ -228,7 +248,13 @@ fn current(ui: &mut Ui, snapshot: &Snapshot, units: Units, wide: bool) {
     }
 }
 
-fn hourly(ui: &mut Ui, data: &Forecast, units: Units, first: &mut Option<usize>, wide: bool) {
+pub(super) fn hourly(
+    ui: &mut Ui,
+    data: &Forecast,
+    units: Units,
+    first: &mut Option<usize>,
+    wide: bool,
+) {
     let Some(h) = &data.hourly else {
         if wide {
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 54.), Sense::hover());
@@ -332,13 +358,21 @@ fn hourly(ui: &mut Ui, data: &Forecast, units: Units, first: &mut Option<usize>,
                 FontId::proportional(12.),
                 if *rain > 0 { accent(ui) } else { quiet(ui) },
             );
+        } else {
+            p.text(
+                pos2(x, r.bottom() - 14.),
+                Align2::CENTER_CENTER,
+                "—",
+                FontId::proportional(12.),
+                quiet(ui),
+            );
         }
         let hit = Rect::from_center_size(pos2(x, r.center().y), vec2(interval, r.height()));
         ui.interact(hit, ui.scope_id().with(("hourly", i)), Sense::hover())
             .on_hover_text(format!(
                 "{}  ·  {}",
                 dt.format("%d.%m %H:%M"),
-                condition(code)
+                description(code, day)
             ));
     }
 }
@@ -376,7 +410,14 @@ fn bar(ui: &Ui, left: Pos2, right: Pos2, min: f32, max: f32) {
     }
 }
 
-fn daily(ui: &mut Ui, data: &Forecast, units: Units, first: &mut Option<usize>, wide: bool) {
+pub(super) fn daily(
+    ui: &mut Ui,
+    data: &Forecast,
+    units: Units,
+    first: &mut Option<usize>,
+    wide: bool,
+    overview: bool,
+) {
     let d = &data.daily;
     let min = d
         .temperature_2m_min
@@ -397,7 +438,22 @@ fn daily(ui: &mut Ui, data: &Forecast, units: Units, first: &mut Option<usize>, 
     };
     let width = ui.available_width();
     let height = if wide && d.time.len() <= 3 { 51. } else { 27. };
-    for (i, day) in d.time.iter().enumerate() {
+    let room = ui.clip_rect().bottom() - ui.cursor().top() - 26.;
+    let count = if overview {
+        (room / (height + ui.spacing().item_spacing.y))
+            .floor()
+            .max(0.) as usize
+    } else {
+        d.time.len()
+    };
+    let skip = usize::from(
+        count < d.time.len() && d.time.len() > 1 && data.current.time.starts_with(&d.time[0]),
+    );
+    if count == 0 {
+        return;
+    }
+    // Capacity sets the viewport. The enclosing scroll area keeps the remaining days reachable.
+    for (i, day) in d.time.iter().enumerate().skip(skip) {
         let Ok(date) = day.parse::<NaiveDate>() else {
             continue;
         };
@@ -423,7 +479,10 @@ fn daily(ui: &mut Ui, data: &Forecast, units: Units, first: &mut Option<usize>, 
         {
             *first = Some(start);
         }
-        let description = format!("{}  ·  {}", date.format("%d.%m"), condition(code));
+        let mut description = format!("{}  ·  {}", date.format("%d.%m"), condition(code));
+        if let Some(chance) = d.precip(i) {
+            description.push_str(&format!("  ·  Осадки до {chance}%"));
+        }
         if start.is_some() {
             response
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -520,7 +579,7 @@ fn daily(ui: &mut Ui, data: &Forecast, units: Units, first: &mut Option<usize>, 
     }
 }
 
-fn compact_days(ui: &mut Ui, data: &Forecast, units: Units) {
+pub(super) fn compact_days(ui: &mut Ui, data: &Forecast, units: Units) {
     let d = &data.daily;
     ui.separator();
     ui.columns(d.time.len().min(3), |cols| {
@@ -546,43 +605,8 @@ fn compact_days(ui: &mut Ui, data: &Forecast, units: Units) {
     });
 }
 
-pub(super) fn summary(
-    ui: &mut Ui,
-    s: &Snapshot,
-    units: Units,
-    first: &mut Option<usize>,
-    wide: bool,
-) {
-    current(ui, s, units, wide);
-    if wide {
-        hourly(ui, &s.data, units, first, true);
-        daily(ui, &s.data, units, first, true);
-    } else {
-        compact_days(ui, &s.data, units);
-        if s.data.hourly.is_some() || s.data.daily.time.len() > 3 {
-            ui.collapsing("По часам и дням", |ui| {
-                hourly(ui, &s.data, units, first, false);
-                daily(ui, &s.data, units, first, false);
-            });
-        }
-    }
-    ui.horizontal_wrapped(|ui| {
-        if let Some(dt) = stamp(&s.data.current.time) {
-            let age = Local::now().timestamp().saturating_sub(s.received);
-            let text = if age > 10800 {
-                "Сохранено"
-            } else {
-                "Прогноз"
-            };
-            ui.small(RichText::new(format!("{text} · {}", dt.format("%d.%m %H:%M"))).weak())
-                .on_hover_text("Местное время в выбранном городе");
-        }
-        credit(ui);
-    });
-}
-
 include!(concat!(env!("OUT_DIR"), "/weather.rs"));
-fn artwork(pack: u8, code: u8, day: bool) -> Option<(&'static str, &'static [u8])> {
+fn artwork(pack: u8, code: u16, day: bool) -> Option<(&'static str, &'static [u8])> {
     let name = match code {
         0 => {
             if day {
@@ -609,7 +633,7 @@ fn artwork(pack: u8, code: u8, day: bool) -> Option<(&'static str, &'static [u8]
             }
         }
         51..=55 => "drizzle",
-        56 | 57 | 66 | 67 => "sleet",
+        56 | 57 | 66 | 67 | RAIN_SNOW | RAIN_SNOW_SHOWERS => "sleet",
         65 if pack == 1 => "heavy-rain",
         80..=82 if pack == 3 => "rain-showers",
         80..=82 => {
@@ -628,7 +652,7 @@ fn artwork(pack: u8, code: u8, day: bool) -> Option<(&'static str, &'static [u8]
             }
         }
         71..=77 | 85 | 86 => "snow",
-        95 => "thunderstorms",
+        95 | 97 => "thunderstorms",
         96 | 99 => "thunderstorms-hail",
         _ => return None,
     };
@@ -639,8 +663,37 @@ fn four_complete_weather_packs() {
     for pack in 1..=4 {
         for day in [true, false] {
             for code in [
-                0, 1, 2, 3, 45, 48, 51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 71, 73, 75, 77, 80, 81,
-                82, 85, 86, 95, 96, 99,
+                0,
+                1,
+                2,
+                3,
+                45,
+                48,
+                51,
+                53,
+                55,
+                56,
+                57,
+                61,
+                63,
+                65,
+                66,
+                67,
+                71,
+                73,
+                75,
+                77,
+                80,
+                81,
+                82,
+                85,
+                86,
+                95,
+                96,
+                97,
+                99,
+                RAIN_SNOW,
+                RAIN_SNOW_SHOWERS,
             ] {
                 assert_eq!(artwork(pack, code, day).unwrap().1.len(), 112 * 112 * 4);
             }

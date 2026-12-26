@@ -1,12 +1,13 @@
 //! Native backdrops, wallpaper and opt-in local Windows integration.
+mod layer;
+#[cfg(test)]
+mod layer_tests;
+mod native;
+mod order;
+
 use crate::{style::*, workspace::Desk};
 use eframe::egui::*;
-use std::{
-    path::Path,
-    ptr,
-    sync::mpsc::{self, Receiver},
-    time::Instant,
-};
+use std::{path::Path, ptr, time::Instant};
 use windows_sys::Win32::{
     Foundation::HWND,
     Graphics::Dwm::*,
@@ -15,14 +16,13 @@ use windows_sys::Win32::{
 };
 #[derive(Default)]
 pub struct Desktop {
+    layer: layer::Layer,
     requested: Option<(u8, bool, usize)>,
     last: Option<Instant>,
     supported: bool,
     image: Option<TextureHandle>,
     loaded: bool,
-    update: Option<Receiver<Result<String, String>>>,
-    update_status: String,
-    release: Option<String>,
+    pub maintenance: crate::maintenance::Manager,
 }
 struct Paint {
     surface: u8,
@@ -111,6 +111,7 @@ fn crop(target: Rect, canvas: Rect, size: Vec2) -> Rect {
 }
 impl Desk {
     pub fn background(&mut self, ui: &Ui) {
+        self.observe_desktop_layer();
         let surface = self.options.surface;
         let target = ui.ctx().content_rect();
         let state = (
@@ -248,50 +249,7 @@ impl Desk {
         ui.add_space(12.);
     }
     pub fn check_updates(&mut self, ui: &mut Ui) {
-        let sys = &mut self.system;
-        if let Some(answer) = sys.update.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            sys.update = None;
-            match answer {
-                Ok(version) => {
-                    sys.update_status = format!("Доступна версия {version}");
-                    sys.release = Some(version);
-                }
-                Err(s) => sys.update_status = s,
-            }
-        }
-        if ui
-            .add_enabled(
-                !crate::testing() && sys.update.is_none(),
-                Button::new("Проверить обновления на GitHub"),
-            )
-            .clicked()
-        {
-            let (tx, rx) = mpsc::channel();
-            sys.update = Some(rx);
-            sys.update_status = "Идёт проверка…".into();
-            sys.release = None;
-            std::thread::spawn(move || {
-                let result = crate::http::request(
-                    windows::core::w!("api.github.com"),
-                    443,
-                    "/repos/Falmz/Glide/releases?per_page=50",
-                    "GET",
-                    "Accept: application/vnd.github+json\r\n",
-                    &[],
-                    2 * 1024 * 1024,
-                )
-                .map_err(str::to_owned)
-                .and_then(|bytes| latest(&bytes, env!("CARGO_PKG_VERSION")));
-                let _ = tx.send(result);
-            });
-        }
-        ui.weak(&sys.update_status);
-        if let Some(v) = &sys.release {
-            ui.hyperlink_to(
-                "Открыть страницу выпуска",
-                format!("https://github.com/Falmz/Glide/releases/tag/rust-v{v}"),
-            );
-        }
+        self.system.maintenance.ui(ui);
     }
     pub fn windows_settings(&mut self, ui: &mut Ui) {
         ui.add_space(10.);
@@ -311,7 +269,7 @@ impl Desk {
         ui.weak("Настройки Windows действуют для вашей учётной записи и текущего пути к EXE.");
     }
 }
-fn version(s: &str) -> Option<[u32; 3]> {
+pub(crate) fn version(s: &str) -> Option<[u32; 3]> {
     let mut a = s.split('.');
     let v = [
         a.next()?.parse().ok()?,
@@ -320,7 +278,7 @@ fn version(s: &str) -> Option<[u32; 3]> {
     ];
     a.next().is_none().then_some(v)
 }
-fn latest(b: &[u8], current: &str) -> Result<String, String> {
+pub(crate) fn latest(b: &[u8], current: &str) -> Result<String, String> {
     let releases: Vec<serde_json::Value> =
         serde_json::from_slice(b).map_err(|_| "Ошибка ответа GitHub")?;
     let v = releases
@@ -452,7 +410,7 @@ impl Action {
     }
 }
 fn command_line(action: Action) -> Result<String, String> {
-    let p = std::env::current_exe().map_err(|e| e.to_string())?;
+    let p = crate::maintenance::entry_path()?;
     let extra = if matches!(action, Action::Link) {
         r#" --open-link "%1""#
     } else {

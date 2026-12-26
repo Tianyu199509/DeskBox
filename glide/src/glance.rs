@@ -1,5 +1,14 @@
-//! Date and time card. Photos are loaded from explicit local selections only.
+//! Date and time card. Local albums and optional, explicitly selected photo feeds.
 use crate::style::*;
+mod agenda;
+mod album;
+mod calendar;
+#[cfg(test)]
+mod calendar_tests;
+mod faces;
+mod feeds;
+pub(crate) mod holiday;
+pub(crate) use agenda::{Agenda, AgendaItem, sorted};
 use chinese_lunisolar_calendar::LunisolarDate;
 use chrono::{Datelike, Local, NaiveDate, Timelike};
 use eframe::egui::*;
@@ -18,7 +27,13 @@ pub struct Glance {
     festivals: bool,
     solar_terms: bool,
     #[serde(skip)]
-    loaded: Option<(usize, Option<TextureHandle>)>,
+    pub(crate) agenda: Agenda,
+    album: album::Album,
+    prefs: faces::Display,
+    #[serde(skip)]
+    browse: agenda::Browser,
+    #[serde(skip)]
+    details: calendar::Details,
 }
 fn lunar_label(date: NaiveDate) -> Option<String> {
     let lunar = LunisolarDate::from_date(date).ok()?;
@@ -34,159 +49,11 @@ fn lunar_label(date: NaiveDate) -> Option<String> {
         m.to_u8()
     ))
 }
-fn photo(ctx: &Context, path: &Path) -> Option<TextureHandle> {
-    if !path.is_absolute()
-        || path.to_string_lossy().starts_with(['\\', '/'])
-        || path.metadata().ok()?.len() > 32 << 20
-    {
-        return None;
-    }
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(96 << 20);
-    limits.max_image_height = Some(7500);
-    limits.max_image_width = Some(7500);
-    let mut reader = image::ImageReader::open(path).ok()?;
-    reader.limits(limits);
-    let p = reader.decode().ok()?.thumbnail(1200, 850).into_rgba8();
-    Some(ctx.load_texture(
-        "glance",
-        ColorImage::from_rgba_unmultiplied([p.width() as usize, p.height() as usize], &p),
-        TextureOptions::LINEAR,
-    ))
-}
-impl Glance {
-    pub fn ui(&mut self, ui: &mut Ui) {
-        const MONTHS: [&str; 12] = [
-            "января",
-            "февраля",
-            "марта",
-            "апреля",
-            "мая",
-            "июня",
-            "июля",
-            "августа",
-            "сентября",
-            "октября",
-            "ноября",
-            "декабря",
-        ];
-        let now = Local::now();
-        let weekday = [
-            "Понедельник",
-            "Вторник",
-            "Среда",
-            "Четверг",
-            "Пятница",
-            "Суббота",
-            "Воскресенье",
-        ][now.weekday().num_days_from_monday() as usize];
-        let label = format!("{weekday}, {} {}", now.day(), MONTHS[now.month0() as usize]);
-        let clock = now
-            .format(if self.seconds { "%H:%M:%S" } else { "%H:%M" })
-            .to_string();
-        let hour = now.hour();
-        let greeting = match hour {
-            5..=11 => "Доброе утро",
-            12..=17 => "Добрый день",
-            18..=22 => "Добрый вечер",
-            _ => "Доброй ночи",
-        };
-        let h = (ui.available_height() - 44.).clamp(130., 420.);
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
-        let paint = ui.painter();
-        paint.rect_filled(r, 21, well(ui));
-        let idx = (now.timestamp().unsigned_abs() / 300) as usize % self.photos.len().max(1);
-        if !crate::testing() && self.loaded.as_ref().map(|x| x.0) != Some(idx) {
-            self.loaded = Some((idx, self.photos.get(idx).and_then(|p| photo(ui.ctx(), p))));
-        }
-        let mut fg = ui.visuals().text_color();
-        if let Some((_, Some(tex))) = &self.loaded {
-            let sz = tex.resolution_vec2();
-            let ratio = (r.width() / sz.x).max(r.height() / sz.y);
-            let uv = Rect::from_center_size(pos2(0.5, 0.5), r.size() / sz / ratio);
-            paint.image(tex.id(), r, uv, Color32::WHITE);
-            paint.rect_filled(r, 0, Color32::from_black_alpha(126));
-            fg = Color32::WHITE;
-        }
-        let t = r.center();
-        let scale = (h / 235.).clamp(0.58, 1.3).min(r.width() / 350.);
-        paint.text(
-            t - vec2(0., 72. * scale),
-            Align2::CENTER_CENTER,
-            greeting,
-            bold(20. * scale),
-            fg,
-        );
-        paint.text(
-            t - vec2(0., 18. * scale),
-            Align2::CENTER_CENTER,
-            clock,
-            bold(60. * scale),
-            fg,
-        );
-        paint.text(
-            t + vec2(0., 36. * scale),
-            Align2::CENTER_CENTER,
-            label,
-            bold(20. * scale),
-            fg,
-        );
-        if self.lunar && self.calendar == CalendarMode::Gregorian {
-            self.calendar = CalendarMode::Chinese;
-        }
-        let foot = self.calendar.label(now.date_naive()).unwrap_or_else(|| {
-            format!("Неделя {}   ·   {} год", now.iso_week().week(), now.year())
-        });
-        let event = self
-            .calendar
-            .event(now.date_naive(), self.festivals, self.solar_terms);
-        let font = FontId::proportional(14. * scale);
-        paint.text(
-            t + vec2(0., 70. * scale),
-            Align2::CENTER_CENTER,
-            ellipsis(ui, &foot, font.clone(), r.width() - 12.),
-            font.clone(),
-            fg,
-        );
-        if let Some(event) = event {
-            paint.text(
-                t + vec2(0., 93. * scale),
-                Align2::CENTER_CENTER,
-                ellipsis(ui, &event, font.clone(), r.width() - 12.),
-                font,
-                fg,
-            );
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut self.seconds, "Секунды");
-            self.calendar
-                .picker(ui, &mut self.festivals, &mut self.solar_terms);
-            self.lunar = self.calendar == CalendarMode::Chinese;
-            ui.menu_button("Фон", |ui| {
-                ui.weak("Выбранные фотографии сменяют друг друга каждые 5 минут.");
-                if ui.button("Выбрать фото…").clicked()
-                    && let Some(paths) = rfd::FileDialog::new()
-                        .add_filter("Фото", &["png", "jpg", "jpeg", "webp"])
-                        .pick_files()
-                {
-                    self.photos = paths.into_iter().take(64).collect();
-                    self.loaded = None;
-                    ui.close();
-                }
-                if ui.button("Однотонный фон").clicked() {
-                    self.photos.clear();
-                    self.loaded = None;
-                    ui.close();
-                }
-            });
-        });
-        ui.ctx().request_repaint_after(Duration::from_secs(1));
-    }
-}
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum CalendarMode {
     #[default]
     Gregorian,
+    Auto,
     Julian,
     Chinese,
     Indian,
@@ -203,6 +70,7 @@ impl CalendarMode {
     fn title(self) -> &'static str {
         match self {
             Self::Gregorian => "Календарь",
+            Self::Auto => "Авто · старый стиль",
             Self::Julian => "Старый стиль",
             Self::Chinese => "Китайский лунный",
             Self::Indian => "Индийский Шака",
@@ -219,6 +87,7 @@ impl CalendarMode {
         ui.menu_button(self.title(), |ui| {
             for value in [
                 Self::Gregorian,
+                Self::Auto,
                 Self::Julian,
                 Self::Chinese,
                 Self::Indian,
@@ -261,10 +130,20 @@ impl CalendarMode {
         }
     }
     pub fn label(self, date: NaiveDate) -> Option<String> {
+        let mode = self.resolve(calendar::LANGUAGE);
+        if mode == Self::Chinese {
+            return lunar_label(date);
+        }
+        let (day, month, year, era) = mode.parts(date)?;
+        Some(format!(
+            "{}   ·   {day:02}.{month:02}.{year}{era}",
+            mode.title()
+        ))
+    }
+    fn parts(self, date: NaiveDate) -> Option<(i32, i32, i32, String)> {
         use windows::Globalization::{Calendar, CalendarIdentifiers as Id};
-        let (day, month, year, era) = match self {
-            Self::Gregorian => return None,
-            Self::Chinese => return lunar_label(date),
+        Some(match self {
+            Self::Gregorian | Self::Auto | Self::Chinese => return None,
             Self::Julian => {
                 let (d, m, y) = crate::extras::julian(date)?;
                 (d, m, y, String::new())
@@ -300,11 +179,7 @@ impl CalendarMode {
                 };
                 (cal.Day().ok()?, cal.Month().ok()?, cal.Year().ok()?, era)
             }
-        };
-        Some(format!(
-            "{}   ·   {day:02}.{month:02}.{year}{era}",
-            self.title()
-        ))
+        })
     }
 }
 
@@ -335,6 +210,11 @@ fn regional(date: NaiveDate, bangla: bool) -> Option<(i32, i32, i32)> {
     None
 }
 
+fn lunar_key(date: NaiveDate) -> Option<(u8, u8)> {
+    let lunar = LunisolarDate::from_date(date).ok()?;
+    let m = lunar.to_lunar_month();
+    (!m.is_leap_month()).then_some((m.to_u8(), lunar.to_lunar_day().to_u8()))
+}
 fn festival(date: NaiveDate) -> Option<&'static str> {
     let short = date.year() % 100;
     let c = if date.year() < 2000 { 5.59 } else { 4.81 };
@@ -343,12 +223,7 @@ fn festival(date: NaiveDate) -> Option<&'static str> {
     {
         return Some("Цинмин");
     }
-    let key = |date| {
-        let lunar = LunisolarDate::from_date(date).ok()?;
-        let m = lunar.to_lunar_month();
-        (!m.is_leap_month()).then_some((m.to_u8(), lunar.to_lunar_day().to_u8()))
-    };
-    match key(date) {
+    match lunar_key(date) {
         Some((1, 1)) => Some("Китайский Новый год"),
         Some((1, 15)) => Some("Праздник фонарей"),
         Some((5, 5)) => Some("Праздник драконьих лодок"),
@@ -357,7 +232,7 @@ fn festival(date: NaiveDate) -> Option<&'static str> {
         Some((8, 15)) => Some("Праздник середины осени"),
         Some((9, 9)) => Some("Праздник двойной девятки"),
         Some((12, 8)) => Some("Лаба"),
-        _ if key(date.succ_opt()?) == Some((1, 1)) => Some("Канун китайского Нового года"),
+        _ if lunar_key(date.succ_opt()?) == Some((1, 1)) => Some("Канун китайского Нового года"),
         _ => None,
     }
 }

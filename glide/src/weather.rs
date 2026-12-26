@@ -1,7 +1,14 @@
-//! Manual forecasts. Opening the panel, loading saved data and editing the
-//! search field never trigger a network request.
+//! Forecasts are manual by default. A saved city can opt into timed updates.
+//! Editing the search field or loading a matching fresh snapshot is offline.
 mod msn;
+mod observations;
+mod pages;
+mod places;
+mod refresh;
 mod view;
+mod widget;
+#[cfg(test)]
+mod widget_tests;
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime};
 use eframe::egui::{self, Button, Color32, Label, RichText, ScrollArea, TextEdit, Ui, vec2};
 use serde::{Deserialize, Serialize};
@@ -15,10 +22,14 @@ const GEOCODING: PCWSTR = w!("geocoding-api.open-meteo.com");
 const FORECAST: PCWSTR = w!("api.open-meteo.com");
 const DISPLAY_DAYS: usize = 7;
 const MAX_CITIES: usize = 8;
+const RAIN_SNOW: u16 = 1001;
+const RAIN_SNOW_SHOWERS: u16 = 1002;
 type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct City {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    alias: String,
     name: String,
     #[serde(default)]
     admin1: String,
@@ -35,8 +46,19 @@ impl City {
             && (-180.0..=180.0).contains(&self.longitude)
     }
 
+    fn display(&self) -> &str {
+        if self.alias.trim().is_empty() {
+            &self.name
+        } else {
+            self.alias.trim()
+        }
+    }
     fn label(&self) -> String {
-        let mut parts = vec![self.name.as_str()];
+        let mut parts = Vec::new();
+        if !self.alias.is_empty() {
+            parts.push(self.alias.as_str());
+        }
+        parts.push(self.name.as_str());
         for value in [&self.admin1, &self.country] {
             if !value.is_empty() && !parts.contains(&value.as_str()) {
                 parts.push(value);
@@ -52,8 +74,8 @@ impl City {
     fn forecast_path(&self) -> String {
         format!(
             "/v1/forecast?latitude={:.4}&longitude={:.4}&timezone=auto&forecast_days={DISPLAY_DAYS}\
-             &wind_speed_unit=ms&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,is_day&hourly=temperature_2m,weather_code,precipitation_probability,is_day\
-             &daily=temperature_2m_min,temperature_2m_max,weather_code",
+             &wind_speed_unit=ms&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,is_day,pressure_msl,precipitation,cloud_cover,visibility&hourly=temperature_2m,weather_code,precipitation_probability,is_day\
+             &daily=temperature_2m_min,temperature_2m_max,weather_code,precipitation_probability_max,sunrise,sunset,uv_index_max",
             self.latitude, self.longitude
         )
     }
@@ -65,7 +87,7 @@ struct Locations {
     results: Vec<City>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Snapshot {
     city: City,
     received: i64,
@@ -74,19 +96,21 @@ struct Snapshot {
     from_msn: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Forecast {
+    #[serde(default, skip_serializing_if = "observations::Details::empty")]
+    details: observations::Details,
     current: Current,
     daily: Daily,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hourly: Option<Hourly>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Current {
     time: String,
     temperature_2m: f32,
-    weather_code: u8,
+    weather_code: u16,
     wind_speed_10m: f32,
     is_day: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,18 +121,20 @@ struct Current {
 
 // Legacy snapshots have three days and no hourly observations. Validate
 // parallel arrays before indexing, both for remote and restored data.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Daily {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    extra: Vec<observations::DayDetails>,
     time: Vec<String>,
     temperature_2m_min: Vec<f32>,
     temperature_2m_max: Vec<f32>,
-    weather_code: Vec<u8>,
+    weather_code: Vec<u16>,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Hourly {
     time: Vec<String>,
     temperature_2m: Vec<f32>,
-    weather_code: Vec<u8>,
+    weather_code: Vec<u16>,
     #[serde(default)]
     precipitation_probability: Vec<Option<u8>>,
     #[serde(default)]
@@ -148,6 +174,9 @@ impl Forecast {
             && d.temperature_2m_min.len() == n
             && d.temperature_2m_max.len() == n
             && d.weather_code.len() == n
+            && (d.extra.is_empty()
+                || (d.extra.len() == n && d.extra.iter().all(observations::DayDetails::valid)))
+            && self.details.valid()
             && stamp(&self.current.time).is_some()
             && valid_temp(self.current.temperature_2m)
             && self.current.apparent_temperature.is_none_or(valid_temp)
@@ -253,17 +282,7 @@ fn cities(query: &str) -> Result<Reply> {
 }
 
 fn forecast(city: City) -> Result<Reply> {
-    let bytes = get(FORECAST, &city.forecast_path())?;
-    let data: Forecast = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
-    if !data.valid() {
-        return Err(INVALID);
-    }
-    Ok(Reply::Weather(Box::new(Snapshot {
-        city,
-        received: Local::now().timestamp(),
-        data,
-        from_msn: false,
-    })))
+    refresh::finish(refresh::open(city), || Err(OFFLINE), false)
 }
 
 fn get(host: PCWSTR, path: &str) -> Result<Vec<u8>> {
@@ -275,6 +294,10 @@ pub struct Weather {
     msn: msn::Session,
     saved: Option<Box<Snapshot>>,
     others: Vec<Snapshot>,
+    alternates: Vec<Snapshot>,
+    prefs: pages::Prefs,
+    refresh: refresh::Refresh,
+
     units: Units,
     first_hour: Option<usize>,
     pending: Option<mpsc::Receiver<Result<Reply>>>,
@@ -290,6 +313,7 @@ impl Weather {
             saved: serde_json::from_value::<Box<Snapshot>>(value.clone())
                 .ok()
                 .filter(|s| s.valid()),
+            prefs: serde_json::from_value(value["options"].clone()).unwrap_or_default(),
             units: serde_json::from_value(value["units"].clone()).unwrap_or_default(),
             ..Self::default()
         };
@@ -309,6 +333,20 @@ impl Weather {
                 }
             }
         }
+        for item in value["alternates"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(MAX_CITIES)
+        {
+            if let Ok(s) = serde_json::from_value::<Snapshot>(item.clone())
+                && s.valid()
+                && !weather.alternates.iter().any(|a| s.city.same(&a.city))
+            {
+                weather.alternates.push(s);
+            }
+        }
+        weather.clean_sources();
         weather
     }
     fn contains(&self, c: &City) -> bool {
@@ -324,9 +362,26 @@ impl Weather {
         if self.units != Units::default() {
             result["units"] = serde_json::json!(self.units);
         }
+        if !self.alternates.is_empty() {
+            result["alternates"] = serde_json::json!(self.alternates);
+        }
+        if self.prefs != pages::Prefs::default() {
+            result["options"] = serde_json::json!(self.prefs);
+        }
         result
     }
-    fn activate(&mut self, s: Box<Snapshot>) {
+    fn activate(&mut self, mut s: Box<Snapshot>) {
+        if let Some(old) = self
+            .saved
+            .iter()
+            .map(|s| &**s)
+            .chain(self.others.iter())
+            .find(|a| a.city.same(&s.city))
+        {
+            s.city.alias.clone_from(&old.city.alias);
+        }
+        self.remember_provider(&s);
+        self.refresh.reset();
         self.others.retain(|old| !old.city.same(&s.city));
         if let Some(previous) = self.saved.take()
             && !previous.city.same(&s.city)
@@ -335,6 +390,7 @@ impl Weather {
             self.others.truncate(MAX_CITIES - 1);
         }
         self.saved = Some(s);
+        self.clean_sources();
         self.first_hour = None;
         self.close_picker();
     }
@@ -363,6 +419,7 @@ impl Weather {
     /// Called by the view and by the persistence loop when a panel is hidden.
     pub fn poll(&mut self) {
         let Some(rx) = &self.pending else {
+            self.schedule(Local::now().timestamp());
             return;
         };
         let result = match rx.try_recv() {
@@ -374,7 +431,7 @@ impl Weather {
         match result {
             Ok(Reply::Weather(entry)) => self.activate(entry),
             Ok(Reply::Cities(cities)) => self.matches = cities,
-            Err(error) => self.error = Some(error),
+            Err(error) => self.on_error(error),
         }
     }
 
@@ -410,8 +467,10 @@ impl Weather {
                     } else {
                         let width = (ui.available_width() - 253.).max(32.);
                         ui.allocate_ui(vec2(width, 25.), |ui| {
-                            ui.add(Label::new(RichText::new(&saved.city.name).strong()).truncate())
-                                .on_hover_text(saved.city.label());
+                            ui.add(
+                                Label::new(RichText::new(saved.city.display()).strong()).truncate(),
+                            )
+                            .on_hover_text(saved.city.label());
                         });
                         if ui.add_enabled(!busy, Button::new("Города")).clicked() {
                             self.choosing = true;
@@ -446,7 +505,20 @@ impl Weather {
                 if saved.from_msn {
                     ui.small("Сохранённый прогноз MSN Weather");
                 }
-                view::summary(ui, saved, self.units, &mut self.first_hour, wide);
+                let other = self.alternates.iter().any(|s| s.city.same(&saved.city));
+                let switch = pages::display(
+                    ui,
+                    saved,
+                    self.units,
+                    &mut self.prefs,
+                    &mut self.first_hour,
+                    other,
+                    busy,
+                );
+                if switch {
+                    self.switch_offline();
+                    return;
+                }
                 if update {
                     let city = saved.city.clone();
                     if self.msn.enabled {
@@ -527,6 +599,7 @@ impl Weather {
             }
             if let Some(i) = forget {
                 self.others.remove(i);
+                self.clean_sources();
             }
             ui.add_space(8.);
         }
@@ -559,31 +632,43 @@ impl Weather {
         });
         if submit {
             self.matches.clear();
-            if self.msn.safe_query(&self.query) {
-                let query = self.query.clone();
-                self.request(move || cities(&query));
-            } else {
-                self.error = Some("Введите только название города.");
-            }
+            self.local_query();
         }
         ui.horizontal_wrapped(|ui| {
-            if self.saved.is_some() && ui.add_enabled(!busy, Button::new("Назад")).clicked() {
-                self.close_picker();
+            if self.saved.is_some() && ui.add_enabled(!busy, Button::new("Назад")).clicked() {self.close_picker();}
+            if ui.add_enabled(!busy&&self.query.trim().chars().count()>=2,Button::new("Найти в сети"))
+                .on_hover_text("Отправить название в Open-Meteo для поиска города").clicked(){
+                if self.msn.safe_query(&self.query){
+                    let query=self.query.clone();
+                    self.request(move||cities(&query));
+                }else{self.error=Some("Введите только название города.");}
             }
-            credit(ui);
+            if ui.add_enabled(!busy&&!crate::testing(),Button::new("Где я?"))
+               .on_hover_text("Запросить местоположение в Windows. Перед отправкой округлённых координат выберите результат.").clicked(){
+                self.matches.clear();
+                self.locate();
+            }
         });
-        if !self.msn.enabled
-            && self.matches.is_empty()
-            && self.pending.is_none()
-            && self.error.is_none()
-        {
-            ui.weak("Нажмите «Найти», чтобы отправить название в Open-Meteo. Выберите город из списка для загрузки прогноза.");
+        if self.matches.is_empty() && self.pending.is_none() && self.error.is_none() {
+            ui.weak("«Найти» ищет на этом ПК. Нажмите на результат, чтобы загрузить прогноз по координатам города.");
         }
         if self.msn.enabled {
-            ui.weak(
-                "Поиск города через Open-Meteo. После выбора города подтвердите отправку в MSN.",
-            );
+            ui.weak("Перед запросом MSN потребуется подтверждение.");
         }
+        if let Some(s) = self.saved.as_mut() {
+            ui.collapsing("Название выбранного города", |ui| {
+                ui.add(
+                    TextEdit::singleline(&mut s.city.alias)
+                        .hint_text(&s.city.name)
+                        .char_limit(60)
+                        .desired_width(ui.available_width()),
+                );
+                ui.weak("Псевдоним сохраняется только в приложении.");
+            });
+        }
+        ui.horizontal_wrapped(|ui| {
+            credit(ui);
+        });
         for city in &self.matches {
             let label = city.label();
             let button = Button::new(label.as_str())
@@ -607,21 +692,40 @@ impl Weather {
     }
 }
 
-fn condition(code: u8) -> &'static str {
+fn condition(code: u16) -> &'static str {
     match code {
         0 => "Ясно",
         1 => "Малооблачно",
         2 => "Облачно",
         3 => "Пасмурно",
-        45 | 48 => "Туман",
-        51..=55 => "Морось",
-        56 | 57 | 66 | 67 => "Ледяной дождь",
-        61..=65 => "Дождь",
-        71..=77 | 85 | 86 => "Снег",
+        45 => "Туман",
+        48 => "Изморозь",
+        51 | 53 | 55 => "Морось",
+        56 | 57 => "Ледяная морось",
+        61 | 63 => "Дождь",
+        65 => "Сильный дождь",
+        66 | 67 => "Ледяной дождь",
+        71 | 73 => "Снег",
+        75 => "Снегопад",
+        77 => "Снежные зёрна",
         80..=82 => "Ливень",
+        85 | 86 => "Снежные заряды",
         95 => "Гроза",
-        96 | 99 => "Град",
+        96 | 99 => "Гроза с градом",
+        97 => "Сильная гроза",
+        RAIN_SNOW => "Дождь со снегом",
+        RAIN_SNOW_SHOWERS => "Ливень со снегом",
         _ => "Нет данных",
+    }
+}
+fn known(code: u16) -> bool {
+    matches!(code,0..=3|45|48|51|53|55..=57|61|63|65..=67|71|73|75|77|80..=82|85|86|95..=97|99|RAIN_SNOW|RAIN_SNOW_SHOWERS)
+}
+fn description(code: u16, day: bool) -> &'static str {
+    if code == 0 && !day {
+        "Ясная ночь"
+    } else {
+        condition(code)
     }
 }
 
@@ -652,7 +756,7 @@ mod tests {
         })
     }
 
-    fn week() -> Value {
+    pub(super) fn week() -> Value {
         let mut value = fixture();
         let data = &mut value["data"];
         data["current"]["relative_humidity_2m"] = 62.into();

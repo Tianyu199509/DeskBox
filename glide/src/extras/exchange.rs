@@ -1,6 +1,7 @@
 //! Manual JSON exchange. Match (source, external ID), reject duplicate keys,
 //! never import attachment paths, reminders already sent, or generated rounds.
 use super::*;
+mod sync;
 use std::{
     collections::BTreeSet,
     io::{Read, Write},
@@ -127,6 +128,7 @@ struct Change {
 #[derive(Default)]
 pub(super) struct Exchange {
     pending: Option<Vec<Change>>,
+    link: sync::Link,
 }
 const LIMIT: u64 = 4 * 1024 * 1024;
 fn parse(content: &[u8], tasks: &[Task]) -> Result<Vec<Change>, String> {
@@ -242,6 +244,12 @@ fn export(path: &Path, tasks: &mut [Task]) -> Result<(), String> {
     Ok(())
 }
 impl Exchange {
+    pub fn tick(&mut self, tasks: &mut Vec<Task>) -> bool {
+        if self.pending.is_some() {
+            return false;
+        }
+        self.link.tick(tasks)
+    }
     pub fn ui(&mut self, ui: &mut Ui, tasks: &mut Vec<Task>, status: &mut String) -> bool {
         ui.menu_button("Обмен задачами", |ui| {
             ui.set_width(240.);
@@ -270,7 +278,9 @@ impl Exchange {
                 };
                 ui.close();
             }
+            self.link.menu(ui, tasks);
         });
+        self.link.status(ui, tasks);
         let Some(rows) = self.pending.as_mut() else {
             return false;
         };

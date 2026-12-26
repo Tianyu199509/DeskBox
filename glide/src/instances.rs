@@ -12,6 +12,112 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 const MAX: usize = 24;
+
+fn descriptor(obj: &Value) -> Result<(u64, Pin), &'static str> {
+    let id = obj["id"]
+        .as_u64()
+        .filter(|id| *id != 0)
+        .ok_or("нужен положительный номер окна")?;
+    let pin = serde_json::from_value::<Pin>(obj["pin"].clone())
+        .map_err(|_| "неизвестный тип окна или неверное описание его положения")?;
+    if !supported(pin.tool) {
+        return Err("этот виджет не поддерживает отдельные окна");
+    }
+    if ![pin.x, pin.y, pin.w, pin.h].into_iter().all(f32::is_finite)
+        || pin.x.abs() > 100000.
+        || pin.y.abs() > 100000.
+        || !(100.0..8192.).contains(&pin.w)
+        || !(100.0..8192.).contains(&pin.h)
+    {
+        return Err("недопустимые координаты или размер окна");
+    }
+    if obj.get("shown").is_some_and(|v| !v.is_boolean()) {
+        return Err("неверный признак видимости");
+    }
+    if obj
+        .get("label")
+        .is_some_and(|v| v.as_str().is_none_or(|s| s.chars().count() > 52))
+    {
+        return Err("название окна должно содержать не более 52 символов");
+    }
+    if obj.as_object().is_some_and(|fields| {
+        fields
+            .keys()
+            .any(|k| !matches!(k.as_str(), "id" | "pin" | "label" | "shown" | "data"))
+    }) || obj["pin"].as_object().is_some_and(|fields| {
+        fields
+            .keys()
+            .any(|k| !matches!(k.as_str(), "tool" | "x" | "y" | "w" | "h" | "collapsed"))
+    }) {
+        return Err("описание окна содержит неподдерживаемые поля");
+    }
+    Ok((id, pin))
+}
+
+/// Validate the entire list before Desk constructs a single window. The
+/// loaders below accept defaults for old profiles, but a partially readable
+/// collection must never become the basis of an automatic save.
+pub fn validate(v: &Value) -> Result<(), String> {
+    let rows = v
+        .as_array()
+        .ok_or("Дополнительные окна должны быть списком")?;
+    if rows.len() > MAX {
+        return Err(format!(
+            "В раскладке {} дополнительных окон. Допустимо не более {MAX}.",
+            rows.len()
+        ));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for (index, obj) in rows.iter().enumerate() {
+        let problem = |reason: &str| format!("Дополнительное окно №{} — {reason}", index + 1);
+        let (id, pin) = descriptor(obj).map_err(problem)?;
+        if !seen.insert(id) {
+            return Err(problem(&format!("повторяется номер {id}")));
+        }
+        let data = obj
+            .get("data")
+            .ok_or_else(|| problem("нет данных виджета"))?;
+        // Weather serializes a new, empty instance as null until a city is chosen.
+        if pin.tool == Tool::Weather && data.is_null() {
+            continue;
+        }
+        if !data.is_object() {
+            return Err(problem("неверный формат данных виджета"));
+        }
+        match pin.tool {
+            Tool::Calendar | Tool::Tasks => {
+                crate::extras::validate_snapshot(data).map_err(|e| problem(&e))?;
+            }
+            Tool::Studio => {
+                if !data["library"].is_array()
+                    || data.get("active").is_some_and(|active| !active.is_u64())
+                {
+                    return Err(problem("повреждена библиотека виджетов"));
+                }
+            }
+            Tool::Glance => {
+                serde_json::from_value::<Glance>(data.clone())
+                    .map_err(|_| problem("повреждены параметры часов"))?;
+            }
+            Tool::Weather => {
+                let restored = Weather::new(data).value();
+                let count = |items: &Value| items.as_array().map_or(0, Vec::len);
+                let cities = |v: &Value| usize::from(v.get("city").is_some()) + count(&v["cities"]);
+                if ["cities", "alternates"]
+                    .iter()
+                    .any(|key| data.get(*key).is_some_and(|v| !v.is_array()))
+                    || cities(data) != cities(&restored)
+                    || count(&data["alternates"]) != count(&restored["alternates"])
+                {
+                    return Err(problem("не удалось прочитать все сохранённые города"));
+                }
+            }
+            _ => return Err(problem("неподдерживаемый виджет")),
+        }
+    }
+    Ok(())
+}
+
 enum Body {
     Journal(Box<Extras>),
     Weather(Box<Weather>),
@@ -50,28 +156,22 @@ impl Instance {
         }
     }
     pub fn read(v: &Value, path: &Path) -> Vec<Self> {
+        // The model validates imported lists before they reach the workspace.
+        // Keep the legacy in-memory reader tolerant of repeated pins.
         let mut seen = std::collections::HashSet::new();
         v.as_array()
             .into_iter()
             .flatten()
             .take(MAX)
             .filter_map(|obj| {
-                let id = obj["id"].as_u64()?;
-                let pin = serde_json::from_value::<Pin>(obj["pin"].clone()).ok()?;
-                if id == 0
-                    || !seen.insert(id)
-                    || !supported(pin.tool)
-                    || pin.x.abs() > 100000.
-                    || pin.y.abs() > 100000.
-                    || !(100.0..8192.).contains(&pin.w)
-                    || !(100.0..8192.).contains(&pin.h)
-                {
+                let (id, pin) = descriptor(obj).ok()?;
+                if !seen.insert(id) {
                     return None;
                 }
                 let mut r = Self::new(id, pin, &obj["data"], path);
                 r.shown = obj["shown"].as_bool().unwrap_or(false);
                 if let Some(name) = obj["label"].as_str() {
-                    r.label = name.chars().take(52).collect();
+                    r.label = name.to_owned();
                 }
                 Some(r)
             })
@@ -86,6 +186,26 @@ impl Instance {
         };
         json!({"id":self.id,"pin":self.pin,"label":self.label,"shown":self.shown,"data":data})
     }
+    pub fn task_data(&mut self) -> Option<&mut Extras> {
+        match &mut self.body {
+            Body::Journal(e) if self.pin.tool == Tool::Tasks => Some(e),
+            _ => None,
+        }
+    }
+
+    pub fn agenda(&self, out: &mut Vec<crate::glance::AgendaItem>) {
+        if self.shown
+            && self.pin.tool == Tool::Tasks
+            && let Body::Journal(e) = &self.body
+        {
+            e.agenda(out, &self.label)
+        }
+    }
+    pub fn apply_agenda(&mut self, agenda: &crate::glance::Agenda) {
+        if let Body::Glance(g) = &mut self.body {
+            g.agenda = agenda.clone();
+        }
+    }
     pub fn snooze_ui(&mut self, ui: &mut Ui) -> bool {
         if let Body::Journal(j) = &mut self.body {
             j.snooze_ui(ui)
@@ -93,9 +213,17 @@ impl Instance {
             false
         }
     }
+    pub(crate) fn studio_mut(&mut self) -> Option<&mut Studio> {
+        if let Body::Studio(s) = &mut self.body {
+            Some(s)
+        } else {
+            None
+        }
+    }
     pub fn tick(&mut self, alert: &mut Option<String>, owner: &mut Option<u64>) {
         match &mut self.body {
             Body::Weather(w) => w.poll(),
+            Body::Studio(s) => s.advance_timers(),
             Body::Journal(e) => {
                 e.tick();
                 if alert.is_none()
@@ -108,63 +236,30 @@ impl Instance {
             _ => {}
         }
     }
-    pub fn ui(&mut self, ui: &mut Ui) {
-        let ctx = ui.ctx().clone();
-        let p = &mut self.pin;
-        if ui.input(|i| i.viewport().close_requested()) {
-            self.shown = false;
+    pub fn body_ui(&mut self, ui: &mut Ui) {
+        if matches!(self.body, Body::Studio(_))
+            && ui
+                .small_button(if self.editor {
+                    "Виджет"
+                } else {
+                    "Править"
+                })
+                .clicked()
+        {
+            self.editor = !self.editor;
         }
-        crate::widgets::geometry(ui, &mut p.x, &mut p.y, &mut p.w, &mut p.h, p.collapsed);
-        CentralPanel::default()
-            .frame(Frame::new().inner_margin(9))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    crate::widgets::grip(ui, false, false);
-                    if ui
-                        .button(if p.collapsed {
-                            "Развернуть"
-                        } else {
-                            "Свернуть"
-                        })
-                        .clicked()
-                    {
-                        p.collapsed = !p.collapsed;
-                    }
-                    if matches!(self.body, Body::Studio(_))
-                        && ui
-                            .button(if self.editor {
-                                "Виджет"
-                            } else {
-                                "Править"
-                            })
-                            .clicked()
-                    {
-                        self.editor = !self.editor;
-                    }
-                    if ui.button("Скрыть").clicked() {
-                        self.shown = false;
-                    }
-                    ui.add(Label::new(&self.label).truncate());
-                });
-                if !p.collapsed {
-                    ui.separator();
-                    match &mut self.body {
-                        Body::Weather(w) => w.ui(ui),
-                        Body::Glance(g) => g.ui(ui),
-                        Body::Studio(t) => {
-                            if self.editor {
-                                t.ui(ui)
-                            } else {
-                                t.widget(ui)
-                            }
-                        }
-                        Body::Journal(e) => e.ui(ui, p.tool.kind().unwrap()),
-                    }
-                    crate::widgets::resize(ui);
+        match &mut self.body {
+            Body::Weather(w) => w.ui(ui),
+            Body::Glance(g) => g.ui(ui),
+            Body::Studio(t) => {
+                if self.editor {
+                    t.ui(ui)
+                } else {
+                    t.widget(ui)
                 }
-            });
-        ctx.request_repaint_of(ViewportId::ROOT);
-        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+            }
+            Body::Journal(e) => e.ui(ui, self.pin.tool.kind().unwrap()),
+        }
     }
 }
 fn supported(t: Tool) -> bool {
@@ -205,6 +300,17 @@ impl Desk {
                             );
                         }
                     }
+                });
+            }
+            let copies: Vec<_> = self
+                .instances
+                .iter()
+                .filter(|r| r.pin.tool == t)
+                .map(|r| (r.id, r.label.clone()))
+                .collect();
+            for (id, label) in copies {
+                ui.menu_button(format!("Вкладка · {label}"), |ui| {
+                    self.member_menu(ui, Key::Instance(id))
                 });
             }
             let current = matches!(t, Tool::Studio | Tool::Weather | Tool::Glance);

@@ -2,21 +2,38 @@
 //! Schema adapted from DeskBox 1.6.5 © 2026 Tianyu Zhu, GPL-3.0-only.
 mod api;
 mod author;
+mod bin_session;
+mod bin_ui;
+mod native_bin;
+mod recycle;
 pub(crate) use author::{exercise_options, specification, with_script};
 mod compose;
+mod countdown;
+mod drives;
+mod external;
+mod gallery;
 mod graph;
 mod handoff;
+mod host;
+pub(crate) use host::Frame as HostFrame;
+mod inference;
+mod inputs;
 mod inspection;
 pub(crate) use inspection::{capabilities, inspect, patch, schema};
 mod package;
+mod picker;
+mod preferences;
 mod preview;
 mod render;
+mod rhythm;
+pub(crate) use rhythm::TimerNotice;
 mod runtime;
 mod script;
 mod sources;
 mod table;
 mod templates;
 mod worker;
+mod zones;
 pub(crate) use worker::selftest as worker_selftest;
 pub(crate) use worker::worker_entry;
 #[cfg(test)]
@@ -43,6 +60,8 @@ pub(crate) const SCRIPT_EXAMPLE: &str = r#"{
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Draft {
+    #[serde(default = "external::instance_id")]
+    instance: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recipe: Option<Value>,
     manifest: Value,
@@ -53,18 +72,25 @@ struct Draft {
 impl Draft {
     fn parse(json: &str) -> Result<Self> {
         let source = graph::parse(json)?;
-        let (manifest, recipe) =
+        let (mut manifest, mut recipe) =
             if source.get("components").is_some() || source.get("events").is_some() {
                 (compose::expand(&source)?, Some(source))
             } else {
                 (source, None)
             };
+        if manifest.get("settings").is_some() {
+            if recipe.is_none() {
+                recipe = Some(manifest.clone());
+            }
+            preferences::normalize(&mut manifest)?;
+        }
         graph::check(&manifest)?;
         let run = Runtime::new(&manifest);
         if !run.within_quota() {
             return Err("Слишком большой объём начальных данных".into());
         }
         Ok(Self {
+            instance: external::instance_id(),
             manifest,
             run,
             recipe,
@@ -108,7 +134,8 @@ impl Studio {
         if let Some(items) = value["library"].as_array() {
             for item in items {
                 if state.library.len() < LIMIT
-                    && let Ok(draft) = serde_json::from_value::<Draft>(item.clone())
+                    && let Ok(mut draft) = serde_json::from_value::<Draft>(item.clone())
+                    && preferences::normalize(&mut draft.manifest).is_ok()
                     && graph::check(&draft.manifest).is_ok()
                     && draft.run.within_quota()
                 {
@@ -142,7 +169,9 @@ impl Studio {
         Ok(())
     }
 
-    fn stage(&mut self, draft: Draft, replacing: Option<usize>) {
+    fn stage(&mut self, mut draft: Draft, replacing: Option<usize>) {
+        // Never let a preview inherit worker channels or private source grants.
+        draft.run = draft.run.merged(&draft.manifest);
         self.source = serde_json::to_string_pretty(draft.source()).unwrap_or_default();
         self.staged = Some(draft);
         self.replacing = replacing;
@@ -175,6 +204,7 @@ impl Studio {
                 return Err("Новые данные не помещаются в виджет".into());
             }
             *old = Draft {
+                instance: old.instance.clone(),
                 recipe: draft.recipe.clone(),
                 manifest: draft.manifest.clone(),
                 run,
@@ -185,6 +215,7 @@ impl Studio {
                 return Err(format!("В библиотеке уже {LIMIT} виджета"));
             }
             self.library.push(Draft {
+                instance: external::instance_id(),
                 recipe: draft.recipe.clone(),
                 manifest: draft.manifest.clone(),
                 run: Runtime::new(&draft.manifest),
@@ -317,7 +348,10 @@ impl Studio {
             }
             if !self.library.is_empty() {
                 if ui
-                    .selectable_label(self.gallery, format!("Шаблоны · {}", templates::ALL.len()))
+                    .selectable_label(
+                        self.gallery,
+                        format!("Шаблоны · {}", (templates::ALL.len() + gallery::ALL.len())),
+                    )
                     .clicked()
                 {
                     self.gallery = !self.gallery;
@@ -343,7 +377,10 @@ impl Studio {
             ui.horizontal_wrapped(|ui| {
                 caption(
                     ui,
-                    &format!("Локальные шаблоны   ·   {}", templates::ALL.len()),
+                    &format!(
+                        "Локальные шаблоны   ·   {}",
+                        (templates::ALL.len() + gallery::ALL.len())
+                    ),
                 );
                 ui.add(
                     TextEdit::singleline(&mut self.filter)
@@ -374,7 +411,7 @@ impl Studio {
                         .floor()
                         .max(1.);
                     ui.horizontal_wrapped(|ui| {
-                        for &(name, glyph, source) in templates::ALL {
+                        for &(name, glyph, source) in templates::ALL.iter().chain(gallery::ALL) {
                             if !name.to_lowercase().replace('ё', "е").contains(&search) {
                                 continue;
                             }
@@ -605,5 +642,88 @@ impl Studio {
                     self.home(ui);
                 }
             });
+    }
+}
+
+// Native renderer regression scenes. This entry point is only called from
+// --check-ui and never loads external files, a user's tools or a live player.
+impl Studio {
+    pub(crate) fn fixture(&mut self, screen: &str) {
+        if !crate::testing() || !screen.starts_with("studio-") {
+            return;
+        }
+        let name = screen
+            .strip_prefix("studio-")
+            .unwrap_or("")
+            .trim_end_matches("-light");
+        let ident = match name {
+            "world" => "glide.clock.world",
+            "countdown" => "glide.countdown",
+            "focus" => "glide.pomodoro",
+            "system" => "glide.pulse",
+            "agenda" => "glide.agenda",
+            "feed" => "glide.news",
+            "bin" => "glide.bin",
+            "forecast" => "glide.forecast",
+            _ => return,
+        };
+        let Some(mut draft) = templates::ALL
+            .iter()
+            .filter_map(|(_, _, s)| Draft::parse(s).ok())
+            .find(|d| field(&d.manifest, "id") == ident)
+        else {
+            return;
+        };
+        match name {
+            "system" => {
+                draft.run.sources.values["sys"] = json!({
+                    "cpu":{"percent":24,"history":"17,32,20,31,24,23,42,61,27,32,36,44,24"},
+                    "memory":{"percent":48,"usedGb":7.7,"totalGb":16,"history":"45,45,46,47,47,46,46,46,48,48,48,48"},
+                    "uptime":{"text":"5 ч 48 мин"}
+                });
+            }
+            "agenda" => {
+                draft.run.rows.insert("events".into(),vec![
+                    json!({"id":"planning","time":"09:30","event":"План на неделю","day":"Пн"}),
+                    json!({"id":"meeting","time":"11:00","event":"Встреча с командой","day":"Пн"}),
+                    json!({"id":"walk","time":"18:30","event":"Прогулка в парке","day":"Пн"}),
+                ]);
+            }
+            "feed" => {
+                draft.run.rows.insert("articles".into(),vec![
+                    json!({"id":"1","title":"В парке снова открыли летнюю читальню","author":"Городские события"}),
+                    json!({"id":"2","title":"Фестиваль науки пройдёт в выходные","author":"Афиша города"}),
+                    json!({"id":"3","title":"Обновили расписание электричек","author":"Транспорт"}),
+                ]);
+            }
+            "forecast" => {
+                draft.run.rows.insert("forecast".into(),vec![
+                    json!({"id":"1","weekday":"Сегодня","condition":"Небольшой снег","range":"−6…−4°"}),
+                    json!({"id":"2","weekday":"Завтра","condition":"Ясно","range":"−8…−5°"}),
+                    json!({"id":"3","weekday":"Пятница","condition":"Облачно","range":"−7…−3°"}),
+                ]);
+            }
+            "countdown" => {
+                let now = chrono::Local::now().date_naive();
+                let rows = vec![
+                    json!({"id":"day","title":"Поездка к морю","date":(now+chrono::Days::new(12)).to_string(),"createdDate":(now-chrono::Days::new(15)).to_string(),"pinned":true}),
+                    json!({"id":"friend","title":"Встреча с друзьями","date":(now+chrono::Days::new(3)).to_string()}),
+                    json!({"id":"start","title":"Первый день проекта","date":(now-chrono::Days::new(72)).to_string()}),
+                ];
+                draft.run.rows.insert("events".into(), rows);
+            }
+            "focus" => {
+                draft
+                    .run
+                    .state
+                    .insert("currentTask".into(), Value::from("Подготовить проект"));
+                draft.run.timer("pomodoro.toggle", &Value::Null).ok();
+            }
+            _ => (),
+        }
+        *self = Self {
+            library: vec![draft],
+            ..Default::default()
+        };
     }
 }

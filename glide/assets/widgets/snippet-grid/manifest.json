@@ -1,0 +1,601 @@
+{
+  "script": {
+    "entry": "logic.js",
+    "tickIntervalMs": 0
+  },
+  "schemaVersion": 1,
+  "id": "glide.gallery.snippet-grid",
+  "name": "Быстрые действия · Glide",
+  "version": "1.0.1",
+  "author": "Glide Rust",
+  "origin": "local",
+  "description": "Плитки с частыми действиями, фразами и командами для копирования.",
+  "icon": "⚡",
+  "minSize": {
+    "width": 304,
+    "height": 296
+  },
+  "defaultSize": {
+    "width": 352,
+    "height": 378
+  },
+  "state": {
+    "group": "daily",
+    "lastFeedback": "",
+    "lastActionTag": "",
+    "editingId": "",
+    "draftGroup": "daily",
+    "draftKind": "copy",
+    "draftTitle": "",
+    "draftSubtitle": "",
+    "draftBody": "",
+    "seeded": false
+  },
+  "collections": {
+    "snippets": {
+      "maxItems": 100,
+      "fields": [
+        "group",
+        "kind",
+        "icon",
+        "title",
+        "subtitle",
+        "tag",
+        "tone",
+        "body"
+      ]
+    }
+  },
+  "settings": [
+    {
+      "key": "showHint",
+      "type": "toggle",
+      "label": "Показывать строку статуса внизу",
+      "default": true
+    }
+  ],
+  "capsule": {
+    "title": "Быстрые действия · Glide",
+    "summary": "${state.lastFeedback != '' ? state.lastFeedback : $i18n.capsuleIdleSummary}",
+    "glyph": "⚡",
+    "badge": "${$computed.capsuleBadge}",
+    "primaryAction": {
+      "icon": "expand",
+      "tooltip": "Сделать снимок области экрана",
+      "onClick": [
+        {
+          "type": "launcher.open",
+          "targetId": "ms-screenclip:"
+        }
+      ]
+    }
+  },
+  "root": "main",
+  "popovers": {
+    "addSnippetPop": {
+      "title": "${state.editingId != '' ? $i18n.editPopTitle : $i18n.popTitle}",
+      "width": 316,
+      "placement": "bottom",
+      "root": "pop_snippet_editor_body"
+    }
+  },
+  "elements": {
+    "main": {
+      "type": "Stack",
+      "spacing": 7,
+      "padding": "11,11,11,8",
+      "children": [
+        "header_toolbar_grid",
+        "grid_snippet_tiles",
+        "feedback_footer_card"
+      ]
+    },
+    "header_toolbar_grid": {
+      "type": "Grid",
+      "columns": "*,Auto",
+      "columnSpacing": 6,
+      "children": [
+        "group_tabs_card",
+        "btn_add_snippet"
+      ]
+    },
+    "group_tabs_card": {
+      "type": "Card",
+      "column": 0,
+      "tone": "subtle",
+      "padding": "3",
+      "children": [
+        "group_tabs_grid"
+      ]
+    },
+    "group_tabs_grid": {
+      "type": "Grid",
+      "columns": "*,*,*",
+      "columnSpacing": 3,
+      "children": [
+        "btn_group_daily",
+        "btn_group_phrases",
+        "btn_group_dev"
+      ]
+    },
+    "btn_group_daily": {
+      "type": "Button",
+      "column": 0,
+      "text": "Действия",
+      "variant": "${state.group == 'daily' ? 'standard' : 'subtle'}",
+      "horizontalAlignment": "stretch",
+      "padding": "6,3,6,3",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "setGroup",
+          "args": {
+            "group": "daily"
+          }
+        }
+      ]
+    },
+    "btn_group_phrases": {
+      "type": "Button",
+      "column": 1,
+      "text": "Шаблоны",
+      "variant": "${state.group == 'phrases' ? 'standard' : 'subtle'}",
+      "horizontalAlignment": "stretch",
+      "padding": "6,3,6,3",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "setGroup",
+          "args": {
+            "group": "phrases"
+          }
+        }
+      ]
+    },
+    "btn_group_dev": {
+      "type": "Button",
+      "column": 2,
+      "text": "Команды",
+      "variant": "${state.group == 'dev' ? 'standard' : 'subtle'}",
+      "horizontalAlignment": "stretch",
+      "padding": "6,3,6,3",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "setGroup",
+          "args": {
+            "group": "dev"
+          }
+        }
+      ]
+    },
+    "btn_add_snippet": {
+      "type": "IconButton",
+      "column": 1,
+      "icon": "add",
+      "size": 28,
+      "variant": "subtle",
+      "verticalAlignment": "center",
+      "tooltip": "Добавить плитку или шаблон",
+      "onClick": [
+        {
+          "type": "state.set",
+          "key": "editingId",
+          "value": ""
+        },
+        {
+          "type": "state.set",
+          "key": "draftGroup",
+          "value": "${state.group}"
+        },
+        {
+          "type": "state.set",
+          "key": "draftKind",
+          "value": "copy"
+        },
+        {
+          "type": "state.set",
+          "key": "draftTitle",
+          "value": ""
+        },
+        {
+          "type": "state.set",
+          "key": "draftSubtitle",
+          "value": ""
+        },
+        {
+          "type": "state.set",
+          "key": "draftBody",
+          "value": ""
+        }
+      ],
+      "popover": "addSnippetPop"
+    },
+    "grid_snippet_tiles": {
+      "type": "ItemsGrid",
+      "collection": "snippets",
+      "filter": "${$item.group == state.group}",
+      "columns": "2",
+      "minItemWidth": 132,
+      "spacing": 7,
+      "emptyState": {
+        "icon": "⚡",
+        "title": "В этой вкладке пусто · Нажмите +"
+      },
+      "itemTemplate": "card_snippet_tile"
+    },
+    "card_snippet_tile": {
+      "type": "Card",
+      "tone": "subtle",
+      "padding": "10,7,10,7",
+      "spacing": 4,
+      "onClick": [
+        {
+          "type": "launcher.open",
+          "guard": "${$item.kind == 'open'}",
+          "targetId": "${$item.body}"
+        },
+        {
+          "type": "clipboard.copy",
+          "guard": "${$item.kind != 'open'}",
+          "text": "${$item.body}"
+        },
+        {
+          "type": "state.set",
+          "key": "lastActionTag",
+          "value": "${$item.kind == 'open' ? $i18n.doneOpenedPrefix : $i18n.doneCopiedPrefix}"
+        },
+        {
+          "type": "state.set",
+          "key": "lastFeedback",
+          "value": "${$item.title}"
+        }
+      ],
+      "contextMenu": [
+        {
+          "label": "${$item.kind == 'open' ? $i18n.ctxRunOpen : $i18n.ctxRunCopy}",
+          "onClick": [
+            {
+              "type": "launcher.open",
+              "guard": "${$item.kind == 'open'}",
+              "targetId": "${$item.body}"
+            },
+            {
+              "type": "clipboard.copy",
+              "guard": "${$item.kind != 'open'}",
+              "text": "${$item.body}"
+            }
+          ]
+        },
+        {
+          "label": "Изменить плитку",
+          "onClick": [
+            {
+              "type": "state.set",
+              "key": "editingId",
+              "value": "${$item.id}"
+            },
+            {
+              "type": "state.set",
+              "key": "draftGroup",
+              "value": "${$item.group}"
+            },
+            {
+              "type": "state.set",
+              "key": "draftKind",
+              "value": "${$item.kind}"
+            },
+            {
+              "type": "state.set",
+              "key": "draftTitle",
+              "value": "${$item.title}"
+            },
+            {
+              "type": "state.set",
+              "key": "draftSubtitle",
+              "value": "${$item.subtitle}"
+            },
+            {
+              "type": "state.set",
+              "key": "draftBody",
+              "value": "${$item.body}"
+            },
+            {
+              "type": "popover.open",
+              "popoverId": "addSnippetPop"
+            }
+          ]
+        },
+        {
+          "label": "Удалить плитку",
+          "onClick": {
+            "type": "script.run",
+            "fn": "removeSnippet",
+            "args": {
+              "id": "${$item.id != '' ? $item.id : $item.body}"
+            }
+          }
+        }
+      ],
+      "children": [
+        "snippet_tile_header_grid",
+        "snippet_tile_text_stack"
+      ]
+    },
+    "snippet_tile_header_grid": {
+      "type": "Grid",
+      "columns": "Auto,*,Auto",
+      "columnSpacing": 6,
+      "children": [
+        "txt_snippet_icon",
+        "snippet_header_spacer",
+        "badge_snippet_tag"
+      ]
+    },
+    "txt_snippet_icon": {
+      "type": "Text",
+      "column": 0,
+      "text": "${$item.icon}",
+      "fontSize": 16,
+      "verticalAlignment": "center"
+    },
+    "snippet_header_spacer": {
+      "type": "Spacer",
+      "column": 1
+    },
+    "badge_snippet_tag": {
+      "type": "Badge",
+      "column": 2,
+      "text": "${$item.tag}",
+      "tone": "${$item.tone}",
+      "verticalAlignment": "center"
+    },
+    "snippet_tile_text_stack": {
+      "type": "Stack",
+      "spacing": 1,
+      "children": [
+        "txt_snippet_title",
+        "txt_snippet_subtitle"
+      ]
+    },
+    "txt_snippet_title": {
+      "type": "Text",
+      "text": "${$item.title}",
+      "style": "bodyStrong",
+      "maxLines": 1
+    },
+    "txt_snippet_subtitle": {
+      "type": "Text",
+      "text": "${$item.subtitle}",
+      "style": "caption",
+      "color": "muted",
+      "maxLines": 1
+    },
+    "feedback_footer_card": {
+      "type": "Card",
+      "when": "${$settings.showHint == 'true'}",
+      "tone": "subtle",
+      "padding": "10,6,10,6",
+      "children": [
+        "feedback_status_grid",
+        "txt_grid_hint"
+      ]
+    },
+    "feedback_status_grid": {
+      "type": "Grid",
+      "when": "${state.lastFeedback != ''}",
+      "columns": "Auto,*",
+      "columnSpacing": 6,
+      "children": [
+        "badge_last_action",
+        "txt_last_feedback"
+      ]
+    },
+    "badge_last_action": {
+      "type": "Badge",
+      "column": 0,
+      "tone": "emerald",
+      "text": "${state.lastActionTag}"
+    },
+    "txt_last_feedback": {
+      "type": "Text",
+      "column": 1,
+      "text": "${state.lastFeedback}",
+      "style": "caption",
+      "color": "secondary",
+      "verticalAlignment": "center",
+      "maxLines": 1
+    },
+    "txt_grid_hint": {
+      "type": "Text",
+      "when": "${state.lastFeedback == ''}",
+      "text": "Нажмите для запуска или копирования · ПКМ для правки",
+      "style": "caption",
+      "color": "muted",
+      "maxLines": 1
+    },
+    "pop_snippet_editor_body": {
+      "type": "Stack",
+      "spacing": 8,
+      "padding": "12",
+      "children": [
+        "seg_draft_group",
+        "seg_draft_kind",
+        "inp_draft_title",
+        "inp_draft_subtitle",
+        "inp_draft_body",
+        "btn_save_snippet",
+        "btn_reset_snippets"
+      ]
+    },
+    "seg_draft_group": {
+      "type": "Segmented",
+      "horizontalAlignment": "stretch",
+      "bind": "state.draftGroup",
+      "options": [
+        {
+          "value": "daily",
+          "label": "Действия"
+        },
+        {
+          "value": "phrases",
+          "label": "Шаблоны"
+        },
+        {
+          "value": "dev",
+          "label": "Команды"
+        }
+      ]
+    },
+    "seg_draft_kind": {
+      "type": "Segmented",
+      "horizontalAlignment": "stretch",
+      "bind": "state.draftKind",
+      "options": [
+        {
+          "value": "copy",
+          "label": "Копировать текст"
+        },
+        {
+          "value": "open",
+          "label": "Открыть утилиту / папку"
+        }
+      ]
+    },
+    "inp_draft_title": {
+      "type": "Input",
+      "bind": "state.draftTitle",
+      "placeholder": "Название (напр., ИНН / Почта / Загрузки)"
+    },
+    "inp_draft_subtitle": {
+      "type": "Input",
+      "bind": "state.draftSubtitle",
+      "placeholder": "Краткое описание (необяз.)"
+    },
+    "inp_draft_body": {
+      "type": "Input",
+      "bind": "state.draftBody",
+      "placeholder": "${state.draftKind == 'open' ? $i18n.bodyOpenPlaceholder : $i18n.bodyPhrasePlaceholder}",
+      "onSubmit": [
+        {
+          "type": "script.run",
+          "guard": "${state.draftBody != ''}",
+          "fn": "addSnippet"
+        },
+        {
+          "type": "popover.close",
+          "guard": "${state.draftBody != ''}",
+          "popoverId": "addSnippetPop"
+        }
+      ]
+    },
+    "btn_save_snippet": {
+      "type": "Button",
+      "icon": "check",
+      "text": "Сохранить",
+      "variant": "standard",
+      "horizontalAlignment": "stretch",
+      "onClick": [
+        {
+          "type": "script.run",
+          "guard": "${state.draftBody != ''}",
+          "fn": "addSnippet"
+        },
+        {
+          "type": "popover.close",
+          "guard": "${state.draftBody != ''}",
+          "popoverId": "addSnippetPop"
+        }
+      ]
+    },
+    "btn_reset_snippets": {
+      "type": "Button",
+      "icon": "refresh",
+      "text": "Сбросить",
+      "variant": "subtle",
+      "horizontalAlignment": "stretch",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "resetSnippets"
+        },
+        {
+          "type": "popover.close",
+          "popoverId": "addSnippetPop"
+        }
+      ]
+    }
+  },
+  "license": "GPL-3.0-only",
+  "copyright": "© 2026 Tianyu Zhu (朱天雨). Русская адаптация Glide Rust от 26.12.2026.",
+  "i18n": {
+    "addBtnTooltip": "Добавить плитку или шаблон",
+    "bodyOpenPlaceholder": "Папка или URI (downloads / ms-screenclip:)",
+    "bodyPhrasePlaceholder": "Текст или команда для копирования",
+    "capsuleActionTip": "Сделать снимок области экрана",
+    "capsuleBadgeFmt": "{0} шт.",
+    "capsuleIdleSummary": "Скриншот · Загрузки · Фразы",
+    "ctxDelete": "Удалить плитку",
+    "ctxEdit": "Изменить плитку",
+    "ctxRunCopy": "Скопировать текст",
+    "ctxRunOpen": "Открыть сейчас",
+    "dCalcSub": "Запустить Калькулятор",
+    "dCalcTitle": "Калькулятор",
+    "dDlSub": "Открыть папку Downloads",
+    "dDlTitle": "Загрузки",
+    "dDocsSub": "Открыть папку Documents",
+    "dDocsTitle": "Документы",
+    "dMailSub": "contact@example.com",
+    "dMailTitle": "Рабочая почта",
+    "dSnipSub": "Ножницы Windows",
+    "dSnipTitle": "Снимок экрана",
+    "dTaxBody": "ООО «Пример Технологии»\nИНН: 7701234567",
+    "dTaxSub": "ИНН 7701234567",
+    "dTaxTitle": "Реквизиты / ИНН",
+    "dev1Title": "Краткий статус Git",
+    "dev2Title": "Pull с Rebase",
+    "dev3Title": "Последние коммиты",
+    "dev4Title": "Контейнеры Docker",
+    "dev5Title": "Запуск dev-сервера",
+    "dev6Title": "Быстрая сборка .NET",
+    "doneCopiedPrefix": "Скопировано",
+    "doneOpenedPrefix": "Открыто",
+    "editPopTitle": "Изменить плитку",
+    "emptySnippets": "В этой вкладке пусто · Нажмите +",
+    "gridHint": "Нажмите для запуска или копирования · ПКМ для правки",
+    "kindCopy": "Копировать текст",
+    "kindOpen": "Открыть утилиту / папку",
+    "p1Body": "ООО «Пример Технологии»\nИНН: 7701234567",
+    "p1Sub": "Компания, ИНН и банк",
+    "p1Title": "Полные реквизиты",
+    "p2Body": "г. Москва, ул. Тверская, д. 10, ресепшен",
+    "p2Sub": "ул. Тверская, д. 10, оф. 5…",
+    "p2Title": "Адрес доставки",
+    "p3Body": "Здравствуйте! Материалы получены, проверю и скоро вернусь с ответом.",
+    "p3Sub": "Получено, скоро отвечу",
+    "p3Title": "Быстрый ответ",
+    "p4Body": "Meeting Room ID: 888-123-4567",
+    "p4Sub": "Постоянный номер комнаты",
+    "p4Title": "Онлайн-встреча",
+    "p5Body": "+15550138000",
+    "p5Sub": "+1 (555) 013-8000",
+    "p5Title": "Рабочий телефон",
+    "p6Body": "С уважением,\nКоманда продукта",
+    "p6Sub": "С уважением · Команда",
+    "p6Title": "Подпись письма",
+    "popTitle": "Новая плитка",
+    "resetBtn": "Сбросить",
+    "saveBtn": "Сохранить",
+    "setShowHint": "Показывать строку статуса внизу",
+    "subPlaceholder": "Краткое описание (необяз.)",
+    "tabDaily": "Действия",
+    "tabDev": "Команды",
+    "tabPhrases": "Шаблоны",
+    "tagCopy": "Копия",
+    "tagLaunch": "Запуск",
+    "tagOpen": "Открыть",
+    "titlePlaceholder": "Название (напр., ИНН / Почта / Загрузки)",
+    "widgetDescription": "Плитки с частыми действиями, фразами и командами для копирования.",
+    "widgetName": "Быстрые действия · Glide"
+  }
+}

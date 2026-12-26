@@ -1,0 +1,1186 @@
+{
+  "script": {
+    "entry": "logic.js",
+    "tickIntervalMs": 5000
+  },
+  "schemaVersion": 1,
+  "id": "glide.gallery.dev-toolbox",
+  "name": "Инструменты · Glide",
+  "version": "1.0.1",
+  "author": "Glide Rust",
+  "origin": "local",
+  "description": "Форматирование JSON, работа с текстом, преобразование дат и генерация тестовых строк и UUID.",
+  "icon": "🛠️",
+  "minSize": {
+    "width": 288,
+    "height": 280
+  },
+  "defaultSize": {
+    "width": 344,
+    "height": 356
+  },
+  "settings": [
+    {
+      "key": "autoCopyResult",
+      "type": "toggle",
+      "label": "Автокопирование после конвертации",
+      "default": false
+    },
+    {
+      "key": "enableClipboardSniffer",
+      "type": "toggle",
+      "label": "Распознавание типа в буфере обмена",
+      "default": false
+    },
+    {
+      "key": "jsonIndent",
+      "type": "select",
+      "label": "Отступ JSON",
+      "default": "2",
+      "options": [
+        {
+          "value": "2",
+          "label": "2 пробела"
+        },
+        {
+          "value": "4",
+          "label": "4 пробела"
+        }
+      ]
+    },
+    {
+      "key": "uuidCase",
+      "type": "select",
+      "label": "Регистр UUID",
+      "default": "lower",
+      "options": [
+        {
+          "value": "lower",
+          "label": "Нижний регистр"
+        },
+        {
+          "value": "upper",
+          "label": "Верхний регистр"
+        }
+      ]
+    }
+  ],
+  "state": {
+    "draft": "",
+    "activeTab": "daily",
+    "editing": "false",
+    "focusSeq": "0",
+    "stepLabel": "",
+    "historyJson": "[]",
+    "jwtMode": "false",
+    "jwtView": "payload",
+    "jwtToken": "",
+    "jwtHeaderJson": "",
+    "jwtPayloadJson": "",
+    "structKind": "",
+    "kvUnit": "s",
+    "lastSelfCopied": "",
+    "dismissedClip": "",
+    "copySeq": "0",
+    "errorMsg": "",
+    "errorOffset": "-1",
+    "errorSeq": "0",
+    "autoCopyOverride": ""
+  },
+  "sources": [
+    {
+      "type": "clipboard",
+      "intervalMs": 2000
+    }
+  ],
+  "capsule": {
+    "title": "Инструменты · Glide",
+    "summary": "${$computed.capsuleSummary}",
+    "glyph": "🛠️",
+    "badge": "${$computed.capsuleBadge}",
+    "badgeIsWarning": "${$computed.capsuleBadgeWarning}",
+    "enableBounceOnUpdate": false,
+    "primaryAction": {
+      "icon": "copy",
+      "tooltip": "${$computed.capsuleActionTooltip}",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runCapsuleAction"
+        }
+      ]
+    }
+  },
+  "root": "main",
+  "popovers": {
+    "expandPop": {
+      "title": "Подробный вид",
+      "width": 440,
+      "placement": "bottom",
+      "root": "pop_expand_body"
+    }
+  },
+  "elements": {
+    "main": {
+      "type": "Stack",
+      "padding": "10",
+      "spacing": 6,
+      "children": [
+        "clip_accordion",
+        "workspace_card",
+        "neutral_tab_tray",
+        "daily_actions_grid",
+        "encode_actions_grid",
+        "json_actions_grid",
+        "gen_actions_grid",
+        "result_status_card"
+      ]
+    },
+    "clip_accordion": {
+      "id": "clip-accordion",
+      "type": "Card",
+      "when": "${$computed.showClipBanner == 'true'}",
+      "tone": "subtle",
+      "padding": "8,4,6,4",
+      "children": [
+        "clip_banner_grid"
+      ]
+    },
+    "clip_banner_grid": {
+      "type": "Grid",
+      "columns": "Auto,*,Auto,Auto",
+      "spacing": 6,
+      "children": [
+        "clip_kind_badge",
+        "clip_preview_text",
+        "btn_load_clipboard",
+        "btn_dismiss_clipboard"
+      ]
+    },
+    "clip_kind_badge": {
+      "type": "Badge",
+      "column": 0,
+      "text": "${$computed.clipKindLabel}",
+      "tone": "cyan",
+      "style": "compact",
+      "verticalAlignment": "center"
+    },
+    "clip_preview_text": {
+      "type": "Text",
+      "column": 1,
+      "text": "${$computed.clipPreview}",
+      "style": "caption",
+      "fontFamily": "mono",
+      "color": "secondary",
+      "maxLines": 1,
+      "textTrimming": "characterEllipsis",
+      "verticalAlignment": "center"
+    },
+    "btn_load_clipboard": {
+      "type": "Button",
+      "column": 2,
+      "text": "${$computed.clipLoadLabel}",
+      "variant": "standard",
+      "padding": "8,2,8,2",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "loadClipboard"
+        }
+      ]
+    },
+    "btn_dismiss_clipboard": {
+      "type": "IconButton",
+      "column": 3,
+      "icon": "close",
+      "style": "sm",
+      "size": 22,
+      "tooltip": "Скрыть уведомление буфера",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "dismissClipboard"
+        }
+      ]
+    },
+    "workspace_card": {
+      "id": "workspace-card",
+      "type": "Card",
+      "tone": "subtle",
+      "padding": "10,7,10,8",
+      "spacing": 5,
+      "children": [
+        "workspace_header_grid",
+        "jwt_view_tabs_row",
+        "workspace_draft_input",
+        "error_banner_card"
+      ]
+    },
+    "workspace_header_grid": {
+      "type": "Grid",
+      "columns": "*,Auto",
+      "spacing": 6,
+      "children": [
+        "workspace_status_row",
+        "workspace_toolbar_row"
+      ]
+    },
+    "workspace_status_row": {
+      "type": "Stack",
+      "column": 0,
+      "orientation": "horizontal",
+      "spacing": 4,
+      "verticalAlignment": "center",
+      "children": [
+        "breadcrumb_trail_row",
+        "jwt_status_row"
+      ]
+    },
+    "breadcrumb_trail_row": {
+      "type": "Stack",
+      "when": "${$computed.isJwtMode != 'true'}",
+      "orientation": "horizontal",
+      "spacing": 2,
+      "verticalAlignment": "center",
+      "children": [
+        "btn_trail_prev_older",
+        "trail_sep_older",
+        "btn_trail_prev_latest",
+        "trail_sep_latest",
+        "current_step_label"
+      ]
+    },
+    "btn_trail_prev_older": {
+      "type": "Button",
+      "when": "${$computed.hasTrail0 == 'true'}",
+      "text": "${$computed.trailLabel0}",
+      "variant": "subtle",
+      "padding": "4,1,4,1",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "jumpHistory",
+          "args": {
+            "index": "0"
+          }
+        }
+      ]
+    },
+    "trail_sep_older": {
+      "type": "Text",
+      "when": "${$computed.hasTrail0 == 'true'}",
+      "text": "›",
+      "style": "caption",
+      "color": "muted",
+      "verticalAlignment": "center"
+    },
+    "btn_trail_prev_latest": {
+      "type": "Button",
+      "when": "${$computed.hasTrail1 == 'true'}",
+      "text": "${$computed.trailLabel1}",
+      "variant": "subtle",
+      "padding": "4,1,4,1",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "jumpHistory",
+          "args": {
+            "index": "1"
+          }
+        }
+      ]
+    },
+    "trail_sep_latest": {
+      "type": "Text",
+      "when": "${$computed.hasTrail1 == 'true'}",
+      "text": "›",
+      "style": "caption",
+      "color": "muted",
+      "verticalAlignment": "center"
+    },
+    "current_step_label": {
+      "type": "Text",
+      "text": "${$computed.currentStepLabel}",
+      "style": "bodyStrong",
+      "verticalAlignment": "center",
+      "maxLines": 1
+    },
+    "jwt_status_row": {
+      "type": "Stack",
+      "when": "${$computed.isJwtMode == 'true'}",
+      "orientation": "horizontal",
+      "spacing": 4,
+      "verticalAlignment": "center",
+      "children": [
+        "jwt_status_dot",
+        "jwt_status_text"
+      ]
+    },
+    "jwt_status_dot": {
+      "type": "Text",
+      "text": "●",
+      "color": "${$computed.jwtStatusColor}",
+      "fontSize": 10,
+      "verticalAlignment": "center"
+    },
+    "jwt_status_text": {
+      "type": "Text",
+      "text": "${$computed.jwtStatusText}",
+      "style": "caption",
+      "color": "${$computed.jwtStatusColor}",
+      "verticalAlignment": "center",
+      "maxLines": 1
+    },
+    "workspace_toolbar_row": {
+      "type": "Stack",
+      "column": 1,
+      "orientation": "horizontal",
+      "spacing": 2,
+      "verticalAlignment": "center",
+      "children": [
+        "btn_paste_clipboard",
+        "btn_undo_step",
+        "btn_clear_workspace",
+        "btn_expand_workspace"
+      ]
+    },
+    "btn_paste_clipboard": {
+      "type": "Button",
+      "icon": "paste",
+      "text": "Вставить",
+      "variant": "subtle",
+      "padding": "6,2,6,2",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "pasteClipboard"
+        }
+      ]
+    },
+    "btn_undo_step": {
+      "type": "IconButton",
+      "when": "${$computed.canUndo == 'true'}",
+      "icon": "undo",
+      "size": 24,
+      "variant": "subtle",
+      "tooltip": "Отменить шаг",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "undoStep"
+        }
+      ]
+    },
+    "btn_clear_workspace": {
+      "type": "IconButton",
+      "when": "${$computed.canClear == 'true'}",
+      "icon": "delete",
+      "size": 24,
+      "variant": "subtle",
+      "tooltip": "Очистить",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "clearWorkspace"
+        }
+      ]
+    },
+    "btn_expand_workspace": {
+      "type": "IconButton",
+      "when": "${$computed.hasDraft == 'true'}",
+      "icon": "expand",
+      "size": 24,
+      "variant": "subtle",
+      "popover": "expandPop",
+      "tooltip": "Развернуть"
+    },
+    "jwt_view_tabs_row": {
+      "type": "Stack",
+      "when": "${$computed.isJwtMode == 'true'}",
+      "orientation": "horizontal",
+      "spacing": 4,
+      "children": [
+        "btn_jwt_payload",
+        "btn_jwt_header",
+        "btn_jwt_raw"
+      ]
+    },
+    "btn_jwt_payload": {
+      "type": "Button",
+      "text": "Payload",
+      "variant": "${$computed.jwtView == 'payload' ? 'standard' : 'subtle'}",
+      "padding": "8,2,8,2",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "setJwtView",
+          "args": {
+            "view": "payload"
+          }
+        }
+      ]
+    },
+    "btn_jwt_header": {
+      "type": "Button",
+      "text": "Header",
+      "variant": "${$computed.jwtView == 'header' ? 'standard' : 'subtle'}",
+      "padding": "8,2,8,2",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "setJwtView",
+          "args": {
+            "view": "header"
+          }
+        }
+      ]
+    },
+    "btn_jwt_raw": {
+      "type": "Button",
+      "text": "Исходный",
+      "variant": "${$computed.jwtView == 'raw' ? 'standard' : 'subtle'}",
+      "padding": "8,2,8,2",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "setJwtView",
+          "args": {
+            "view": "raw"
+          }
+        }
+      ]
+    },
+    "workspace_draft_input": {
+      "type": "TextArea",
+      "bind": "state.draft",
+      "placeholder": "Введите или вставьте текст…",
+      "minHeight": 72,
+      "maxHeight": 82,
+      "onChange": [
+        {
+          "type": "script.run",
+          "fn": "onDraftChange"
+        }
+      ],
+      "onSubmit": [
+        {
+          "type": "script.run",
+          "fn": "runPrimary"
+        }
+      ]
+    },
+    "error_banner_card": {
+      "type": "Card",
+      "when": "${$computed.hasError == 'true'}",
+      "tone": "danger",
+      "padding": "8,3,8,3",
+      "children": [
+        "error_banner_grid"
+      ]
+    },
+    "error_banner_grid": {
+      "type": "Grid",
+      "columns": "*,Auto",
+      "spacing": 6,
+      "children": [
+        "error_message_text",
+        "btn_locate_error"
+      ]
+    },
+    "error_message_text": {
+      "type": "Text",
+      "column": 0,
+      "text": "${$computed.errorMsg}",
+      "style": "caption",
+      "color": "danger",
+      "maxLines": 2,
+      "verticalAlignment": "center"
+    },
+    "btn_locate_error": {
+      "type": "Button",
+      "column": 1,
+      "when": "${$computed.hasErrorOffset == 'true'}",
+      "text": "К ошибке",
+      "variant": "subtle",
+      "padding": "6,2,6,2",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "focusError"
+        }
+      ]
+    },
+    "neutral_tab_tray": {
+      "id": "neutral-tab-tray",
+      "type": "Card",
+      "tone": "subtle",
+      "padding": "3",
+      "children": [
+        "tool_tabs_grid"
+      ]
+    },
+    "tool_tabs_grid": {
+      "type": "Grid",
+      "columns": "*,*,*,*",
+      "columnSpacing": 3,
+      "children": [
+        "btn_tab_daily",
+        "btn_tab_encode",
+        "btn_tab_json",
+        "btn_tab_gen"
+      ]
+    },
+    "btn_tab_daily": {
+      "type": "Button",
+      "column": 0,
+      "text": "Текст",
+      "variant": "${state.activeTab == 'daily' ? 'standard' : 'subtle'}",
+      "horizontalAlignment": "stretch",
+      "padding": "4,3,4,3",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "switchTab",
+          "args": {
+            "tab": "daily"
+          }
+        }
+      ]
+    },
+    "btn_tab_encode": {
+      "type": "Button",
+      "column": 1,
+      "text": "Кодировка",
+      "variant": "${state.activeTab == 'encode' ? 'standard' : 'subtle'}",
+      "horizontalAlignment": "stretch",
+      "padding": "4,3,4,3",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "switchTab",
+          "args": {
+            "tab": "encode"
+          }
+        }
+      ]
+    },
+    "btn_tab_json": {
+      "type": "Button",
+      "column": 2,
+      "text": "JSON",
+      "variant": "${state.activeTab == 'json' ? 'standard' : 'subtle'}",
+      "horizontalAlignment": "stretch",
+      "padding": "4,3,4,3",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "switchTab",
+          "args": {
+            "tab": "json"
+          }
+        }
+      ]
+    },
+    "btn_tab_gen": {
+      "type": "Button",
+      "column": 3,
+      "text": "Время и ID",
+      "variant": "${state.activeTab == 'gen' ? 'standard' : 'subtle'}",
+      "horizontalAlignment": "stretch",
+      "padding": "4,3,4,3",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "switchTab",
+          "args": {
+            "tab": "gen"
+          }
+        }
+      ]
+    },
+    "daily_actions_grid": {
+      "type": "Grid",
+      "when": "${state.activeTab == 'daily'}",
+      "columns": "*,*",
+      "spacing": 5,
+      "children": [
+        "btn_op_word_stats",
+        "btn_op_clean_whitespace",
+        "btn_op_toggle_case",
+        "btn_op_dedupe_lines"
+      ]
+    },
+    "btn_op_word_stats": {
+      "type": "Button",
+      "row": 0,
+      "column": 0,
+      "icon": "file",
+      "text": "Знаки и строки",
+      "variant": "standard",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4,8,4",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "wordStats"
+          }
+        }
+      ]
+    },
+    "btn_op_clean_whitespace": {
+      "type": "Button",
+      "row": 0,
+      "column": 1,
+      "icon": "align-left",
+      "text": "Очистить пробелы",
+      "variant": "standard",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4,8,4",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "cleanWhitespace"
+          }
+        }
+      ]
+    },
+    "btn_op_toggle_case": {
+      "type": "Button",
+      "row": 1,
+      "column": 0,
+      "icon": "font-size",
+      "text": "Регистр букв",
+      "variant": "standard",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4,8,4",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "toggleCase"
+          }
+        }
+      ]
+    },
+    "btn_op_dedupe_lines": {
+      "type": "Button",
+      "row": 1,
+      "column": 1,
+      "icon": "library",
+      "text": "Удалить дубли",
+      "variant": "standard",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4,8,4",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "dedupeLines"
+          }
+        }
+      ]
+    },
+    "encode_actions_grid": {
+      "type": "Grid",
+      "when": "${state.activeTab == 'encode'}",
+      "columns": "*,*",
+      "spacing": 5,
+      "children": [
+        "btn_op_url_decode",
+        "btn_op_url_encode",
+        "btn_op_b64_decode",
+        "btn_op_b64_encode"
+      ]
+    },
+    "btn_op_url_decode": {
+      "type": "Button",
+      "row": 0,
+      "column": 0,
+      "icon": "globe",
+      "text": "URL Декод.",
+      "variant": "standard",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4,8,4",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "urlDecode"
+          }
+        }
+      ]
+    },
+    "btn_op_url_encode": {
+      "type": "Button",
+      "row": 0,
+      "column": 1,
+      "icon": "link",
+      "text": "URL Код.",
+      "variant": "standard",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4,8,4",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "urlEncode"
+          }
+        }
+      ]
+    },
+    "btn_op_b64_decode": {
+      "type": "Button",
+      "row": 1,
+      "column": 0,
+      "icon": "paste",
+      "text": "Base64 Дек.",
+      "variant": "standard",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4,8,4",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "base64Decode"
+          }
+        }
+      ]
+    },
+    "btn_op_b64_encode": {
+      "type": "Button",
+      "row": 1,
+      "column": 1,
+      "icon": "code",
+      "text": "Base64 Код.",
+      "variant": "standard",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4,8,4",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "base64Encode"
+          }
+        }
+      ]
+    },
+    "json_actions_grid": {
+      "type": "Grid",
+      "when": "${state.activeTab == 'json'}",
+      "columns": "*,*",
+      "spacing": 5,
+      "children": [
+        "btn_op_json_pretty",
+        "btn_op_json_minify",
+        "btn_op_unicode_decode",
+        "btn_op_jwt_decode"
+      ]
+    },
+    "btn_op_json_pretty": {
+      "type": "Button",
+      "row": 0,
+      "column": 0,
+      "icon": "library",
+      "text": "Формат JSON",
+      "variant": "standard",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4,8,4",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "jsonPretty"
+          }
+        }
+      ]
+    },
+    "btn_op_json_minify": {
+      "type": "Button",
+      "row": 0,
+      "column": 1,
+      "icon": "dictionary",
+      "text": "Сжать JSON",
+      "variant": "standard",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4,8,4",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "jsonMinify"
+          }
+        }
+      ]
+    },
+    "btn_op_unicode_decode": {
+      "type": "Button",
+      "row": 1,
+      "column": 0,
+      "icon": "font-size",
+      "text": "\\u → Текст",
+      "variant": "standard",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4,8,4",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "unicodeUnescape"
+          }
+        }
+      ]
+    },
+    "btn_op_jwt_decode": {
+      "type": "Button",
+      "row": 1,
+      "column": 1,
+      "icon": "key",
+      "text": "Разбор JWT",
+      "variant": "standard",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4,8,4",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "jwtDecode"
+          }
+        }
+      ]
+    },
+    "gen_actions_grid": {
+      "type": "Grid",
+      "when": "${state.activeTab == 'gen'}",
+      "columns": "*,*",
+      "spacing": 5,
+      "children": [
+        "btn_op_smart_time",
+        "btn_op_sample_text",
+        "btn_op_uuid_v7",
+        "btn_op_sha256"
+      ]
+    },
+    "btn_op_smart_time": {
+      "type": "Button",
+      "row": 0,
+      "column": 0,
+      "icon": "clock",
+      "text": "Метка ↔ Дата",
+      "variant": "standard",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4,8,4",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "smartTime"
+          }
+        }
+      ]
+    },
+    "btn_op_sample_text": {
+      "type": "Button",
+      "row": 0,
+      "column": 1,
+      "icon": "lock",
+      "text": "Тестовая строка",
+      "variant": "standard",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4,8,4",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "sampleText"
+          }
+        }
+      ]
+    },
+    "btn_op_uuid_v7": {
+      "type": "Button",
+      "row": 1,
+      "column": 0,
+      "icon": "key",
+      "text": "UUID v7",
+      "variant": "standard",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4,8,4",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "uuidv7"
+          }
+        }
+      ]
+    },
+    "btn_op_sha256": {
+      "type": "Button",
+      "row": 1,
+      "column": 1,
+      "icon": "lock",
+      "text": "SHA-256",
+      "variant": "standard",
+      "horizontalAlignment": "stretch",
+      "padding": "8,4,8,4",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "runTransform",
+          "args": {
+            "op": "sha256"
+          }
+        }
+      ]
+    },
+    "result_status_card": {
+      "id": "result-status-card",
+      "type": "Card",
+      "tone": "subtle",
+      "padding": "10,6,10,6",
+      "children": [
+        "result_status_grid"
+      ]
+    },
+    "result_status_grid": {
+      "type": "Grid",
+      "columns": "Auto,*,Auto,Auto",
+      "columnSpacing": 6,
+      "children": [
+        "copied_status_badge",
+        "result_summary_text",
+        "btn_toggle_auto_copy",
+        "btn_copy_current"
+      ]
+    },
+    "copied_status_badge": {
+      "type": "Badge",
+      "column": 0,
+      "when": "${$computed.showCopiedBadge == 'true'}",
+      "text": "Скопировано",
+      "tone": "emerald",
+      "verticalAlignment": "center"
+    },
+    "result_summary_text": {
+      "type": "Text",
+      "column": 1,
+      "text": "${$computed.resultSummaryText}",
+      "style": "caption",
+      "color": "${$computed.hasError == 'true' ? 'danger' : 'secondary'}",
+      "maxLines": 1,
+      "verticalAlignment": "center"
+    },
+    "btn_toggle_auto_copy": {
+      "type": "Button",
+      "column": 2,
+      "text": "${$computed.autoCopyLabel}",
+      "variant": "subtle",
+      "padding": "5,1,5,1",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "toggleAutoCopy"
+        }
+      ]
+    },
+    "btn_copy_current": {
+      "type": "Button",
+      "column": 3,
+      "when": "${$computed.canCopy == 'true'}",
+      "icon": "copy",
+      "text": "Копия",
+      "variant": "standard",
+      "padding": "7,2,7,2",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "copyCurrent"
+        }
+      ]
+    },
+    "pop_expand_body": {
+      "type": "Stack",
+      "padding": "12",
+      "spacing": 8,
+      "children": [
+        "expand_header_grid",
+        "expand_code_block",
+        "expand_metrics_text"
+      ]
+    },
+    "expand_header_grid": {
+      "type": "Grid",
+      "columns": "*,Auto",
+      "spacing": 8,
+      "children": [
+        "expand_step_title",
+        "btn_expand_copy"
+      ]
+    },
+    "expand_step_title": {
+      "type": "Text",
+      "column": 0,
+      "text": "${$computed.currentStepLabel}",
+      "style": "subtitle",
+      "verticalAlignment": "center"
+    },
+    "btn_expand_copy": {
+      "type": "Button",
+      "column": 1,
+      "icon": "copy",
+      "text": "Копия",
+      "variant": "standard",
+      "padding": "10,4,10,4",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "copyCurrent"
+        }
+      ]
+    },
+    "expand_code_block": {
+      "type": "CodeBlock",
+      "variant": "lined",
+      "language": "${$computed.displayLanguage}",
+      "text": "${$computed.displayCode}",
+      "color": "${$computed.displayCodeColor}",
+      "wrapText": true,
+      "showCopyButton": true,
+      "maxHeight": 320
+    },
+    "expand_metrics_text": {
+      "type": "Text",
+      "text": "${$computed.statusMetrics}",
+      "style": "caption",
+      "color": "muted",
+      "fontFamily": "mono"
+    }
+  },
+  "license": "GPL-3.0-only",
+  "copyright": "© 2026 Tianyu Zhu (朱天雨). Русская адаптация Glide Rust от 26.12.2026.",
+  "i18n": {
+    "actB64Decode": "Base64 Дек.",
+    "actB64Encode": "Base64 Код.",
+    "actCaseToggle": "Регистр букв",
+    "actCleanSpace": "Очистить пробелы",
+    "actDedupeLines": "Удалить дубли",
+    "actSampleText": "Тестовая строка",
+    "actHexInspect": "Разбор HEX",
+    "actJsonMinify": "Сжать JSON",
+    "actJsonPretty": "Формат JSON",
+    "actJwtDecode": "Разбор JWT",
+    "actJwtHeader": "JWT Header",
+    "actJwtPayload": "JWT Payload",
+    "actSha256": "SHA-256",
+    "actSmartTime": "Метка ↔ Дата",
+    "actStats": "Статистика",
+    "actTsToDate": "Метка → Дата",
+    "actUnicodeDecode": "\\u → Текст",
+    "actUrlDecode": "URL Декод.",
+    "actUrlEncode": "URL Код.",
+    "actUuidV7": "UUID v7",
+    "actWordStats": "Знаки и строки",
+    "autoCopyOff": "Автокопия: Выкл",
+    "autoCopyOn": "Автокопия: Вкл",
+    "btnPaste": "Вставить",
+    "capsuleGenUuidTip": "Создать и скопировать UUID v7",
+    "capsuleIdleUuid": "Готов · Создать и скопировать UUID v7",
+    "capsuleParseCopyTip": "Разобрать и скопировать",
+    "clearTip": "Очистить",
+    "clipIgnoreTip": "Скрыть уведомление буфера",
+    "clipLoadAndParse": "Разобрать",
+    "clipPasteOnly": "Вставить",
+    "copiedBtn": "Скопировано",
+    "copyBtn": "Копия",
+    "durDaysHours": "{d}д {h}ч",
+    "durHoursMins": "{h}ч {m}м",
+    "durMins": "{m}м",
+    "editorPlaceholder": "Введите или вставьте текст…",
+    "errEmptyInput": "Сначала введите или вставьте текст",
+    "errInvalidBase64": "Неверный Base64 / Base64Url",
+    "errInvalidDate": "Не удалось распознать дату",
+    "errInvalidHex": "Введите корректный HEX (#38BDF8)",
+    "errInvalidJwt": "Неверный формат JWT",
+    "errInvalidTimestamp": "Введите 10- или 13-значную Unix-метку",
+    "errInvalidUrlEnc": "Неверное URL-кодирование",
+    "errJsonBadEscape": "Неверная escape-последовательность",
+    "errJsonComment": "Комментарии в JSON запрещены",
+    "errJsonExpectedComma": "Ожидается ',' или скобка",
+    "errJsonExpectedKey": "Ожидается ключ",
+    "errJsonLocFmt": "Стр. {line}, Кол. {col} · {reason}",
+    "errJsonMissingColon": "Пропущено ':'",
+    "errJsonSingleQuote": "Нужны двойные кавычки",
+    "errJsonSyntax": "Ошибка синтаксиса JSON",
+    "errJsonTrailingComma": "Лишняя запятая",
+    "errJsonTrailingToken": "Лишние данные после значения",
+    "errJsonUnescape": "Неверная экранированная строка",
+    "errJsonUnexpectedEof": "Неожиданный конец",
+    "errJsonUnterminatedStr": "Незакрытая строка",
+    "expandPopTitle": "Подробный вид",
+    "expandTip": "Развернуть",
+    "jwtSegHeader": "Header",
+    "jwtSegPayload": "Payload",
+    "jwtSegRaw": "Исходный",
+    "jwtStatusExpired": "Истёк · {time} назад",
+    "jwtStatusNoExp": "Валиден · без exp",
+    "jwtStatusNotBefore": "Не активен · через {time}",
+    "jwtStatusValidRem": "Активен · осталось {time}",
+    "kindBase64": "Base64",
+    "kindHexColor": "HEX-цвет",
+    "kindJson": "JSON",
+    "kindJwt": "JWT",
+    "kindNumber": "Число",
+    "kindPlainText": "Текст",
+    "kindTimestamp": "Unix-метка",
+    "kindUnicode": "Unicode",
+    "kindUrl": "URL",
+    "kindUrlEncoded": "URL-код",
+    "kvLocalTime": "Местное время",
+    "locateBtn": "К ошибке",
+    "metricsEmpty": "0 симв.",
+    "metricsFmt": "{chars} симв. · {bytes} Б · {lines} стр.",
+    "resultIdleHint": "Выберите инструмент для обработки и копирования",
+    "settingAutoCopy": "Автокопирование после конвертации",
+    "settingJsonIndent": "Отступ JSON",
+    "settingJsonIndent2": "2 пробела",
+    "settingJsonIndent4": "4 пробела",
+    "settingSniffer": "Распознавание типа в буфере обмена",
+    "settingUuidCase": "Регистр UUID",
+    "settingUuidLower": "Нижний регистр",
+    "settingUuidUpper": "Верхний регистр",
+    "statBytes": "Байты UTF-8",
+    "statChars": "Символы",
+    "statLines": "Строки",
+    "statWords": "Слова",
+    "stepClipboard": "Буфер",
+    "stepEdited": "Изменено",
+    "stepInput": "Ввод",
+    "stepPasted": "Вставлено",
+    "stepTransformed": "Результат",
+    "tabDaily": "Текст",
+    "tabEncode": "Кодировка",
+    "tabGen": "Время и ID",
+    "tabJson": "JSON",
+    "undoTip": "Отменить шаг",
+    "widgetDescription": "Форматирование JSON, работа с текстом, преобразование дат и генерация тестовых строк и UUID.",
+    "widgetName": "Инструменты · Glide",
+    "workspacePlaceholder": "Нажмите для ввода или вставки текста\nJSON · JWT · Base64 · Unix-время · HEX"
+  }
+}

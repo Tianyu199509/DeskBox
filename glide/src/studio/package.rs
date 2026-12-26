@@ -98,7 +98,15 @@ fn unpack(bytes: Vec<u8>) -> Result<Vec<u8>> {
     if let Some(locale) = ru.or(en) {
         let dict = parse(&locale)?;
         let mut remaining = MAX;
+        let translations = dict.as_object().ok_or("В пакете нужен словарь переводов")?;
+        if translations.len() > 1024 || translations.values().any(|v| !v.is_string()) {
+            return Err("Проверьте плоский словарь переводов (до 1024 строк)".into());
+        }
+        if !root.is_object() {
+            return Err("Нужен объект manifest.json".into());
+        }
         localize(&mut root, &dict, &mut remaining)?;
+        root["i18n"] = dict;
     }
     if let Some(code) = logic {
         if code.len() > 128 * 1024

@@ -20,7 +20,7 @@ pub(crate) fn schema() -> Value {
                 "children":{"type":"array","items":{"type":"string"}},"bind":{"type":"string"},"text":{"type":"string"}}}},
             "script":{"type":"object","required":["entry"],"properties":{"entry":{"const":"logic.js"},"inline":{"type":"string","maxLength":131072},"tickIntervalMs":{"type":"integer","minimum":1000}}},
             "state":{"type":"object"},"computed":{"type":"object"},"components":{"type":"object"},"collections":{"type":"object"},"events":{"type":"object"},
-            "settings":{"type":"array"},"sources":{"type":"array","items":{"type":"object","properties":{"type":{"enum":["clock","calendar","deviceState","systemMetrics"]}}}}
+            "settings":{"type":"array"},"sources":{"type":"array","items":{"type":"object","properties":{"type":{"enum":super::inputs::KNOWN}}}}
         }
     })
 }
@@ -52,10 +52,11 @@ pub(crate) fn capabilities(args: &Value) -> Value {
         ("element", NODES),
         ("element", &["Component"]),
         ("action", &actions),
-        (
-            "source",
-            &["clock", "calendar", "deviceState", "systemMetrics"],
-        ),
+        ("action", super::rhythm::ACTIONS),
+        ("action", super::host::TODO),
+        ("action", &["clipboard.copy"]),
+        ("formula", super::zones::NAMES),
+        ("source", super::inputs::KNOWN),
         (
             "formula",
             &["round", "sum", "avg", "min", "max", "count", "countIf"],
@@ -66,6 +67,45 @@ pub(crate) fn capabilities(args: &Value) -> Value {
                 continue;
             }
             let contract = match name {
+                "fileText" => {
+                    "Manual file grant only. UTF-8/16, tailLines, stateKey or stateMap, itemsPath, fieldMap, targetCollection, maxItems."
+                }
+                "localFolder" => {
+                    "Manual folder grant only. extensions, recursive, sort, targetCollection, maxItems."
+                }
+                "httpJson" => {
+                    "Reviewed static public HTTPS GET, no headers. stateMap, itemsPath, fieldMap, targetCollection, maxItems, intervalMs."
+                }
+                "rss" => {
+                    "RSS or Atom at a reviewed public HTTPS url. targetCollection (items), maxItems, intervalMs."
+                }
+                "tz" => {
+                    "tz(zone, .NET format, optional time shift in hours). IANA, UTC offsets and Windows aliases."
+                }
+                "tzWorkState" => {
+                    "tzWorkState(zone, '09:00-18:00', optional time shift in hours) -> work, edge, sleep."
+                }
+                "countdown" => {
+                    "events, workHours, urgentDays, sortMode. $countdown.hero.title, .days, .progress, $countdown.work.percent, $countdown.year.percent."
+                }
+                "pomodoro" => {
+                    "Two clocks: rhythmMode pomodoro or sedentary. $pomodoro.timeText, .progressPercent, .todayCompleted, .sedentaryIsDue."
+                }
+                "todo" => {
+                    "Explicit grant. Main tasks projected as todos. Counts at $todo.*. Each todo action requires separate confirmation."
+                }
+                "weather" => {
+                    "Saved city forecast only. city or active city. $weather.city, .tempText, .condition."
+                }
+                "storageDrives" => {
+                    "Per-session permission. drives rows, $drives.count, .primaryPercent, .primaryFreeGb, .summary."
+                }
+                "music" => {
+                    "Per-session permission. Media session metadata and timeline only. $music.title, .artist, .positionText."
+                }
+                "clipboard" => {
+                    "One user-selected, filtered text snapshot. $clipboard.text, .preview, .length."
+                }
                 "Table" => {
                     "collection, columns[{key,header,type,editable,aggregate}], searchable, sortable, pageSize, allowAdd, allowImport"
                 }
@@ -89,7 +129,7 @@ pub(crate) fn capabilities(args: &Value) -> Value {
                     "$sys.cpu.percent, $sys.memory.percent, $sys.memory.summaryText, $sys.battery.statusText, $sys.uptime.text"
                 }
                 "deviceState" => {
-                    "$device.battery.statusText, $device.battery.onAC, $device.battery.charging"
+                    "$device.battery.statusText, $device.battery.onAC, $device.battery.charging, $device.recycleBinCount, $device.recycleBinItems, $device.recycleBinStatus (session grant)"
                 }
                 "clock" => "$clock.fullTime, $clock.unixSeconds, $clock.date, $clock.utcTime",
                 "calendar" => "$calendar.today, $calendar.monthTitle, $calendar.weekday",
@@ -101,7 +141,7 @@ pub(crate) fn capabilities(args: &Value) -> Value {
             entries.push(json!({"kind":kind,"name":name,"contract":contract}));
         }
     }
-    json!({"matches":entries,"network":false,"shell":false,"autoCommit":false})
+    json!({"matches":entries,"network":false,"optionalPublicGet":"explicit per-source session grant only","shell":false,"autoCommit":false})
 }
 
 pub(crate) fn patch(raw: &str, args: &Value) -> Result<String> {

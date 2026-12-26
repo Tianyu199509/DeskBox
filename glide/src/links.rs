@@ -6,11 +6,12 @@ use windows_sys::Win32::{
     Foundation::{CloseHandle, WAIT_OBJECT_0},
     System::Threading::*,
 };
-const ROUTES: [(&str, Command); 4] = [
+const ROUTES: [(&str, Command); 5] = [
     ("home", Command::Home),
     ("studio", Command::Studio),
     ("tasks", Command::Tasks),
     ("notes", Command::Notes),
+    ("settings", Command::Preferences),
 ];
 fn parse(url: &str) -> Option<usize> {
     let host = url.strip_prefix("glide-rust://")?;
@@ -23,7 +24,11 @@ pub fn request() -> Option<usize> {
         return None;
     }
     let mut args = std::env::args_os().skip(1);
-    if args.next()? != "--open-link" {
+    let name = args.next()?;
+    if name == "--settings" && args.next().is_none() {
+        return parse("glide-rust://settings");
+    }
+    if name != "--open-link" {
         return None;
     }
     let route = parse(args.next()?.to_str()?)?;
@@ -50,7 +55,7 @@ pub fn listen(ctx: Context, tx: Sender<Command>) {
     }
     std::thread::spawn(move || unsafe {
         let events =
-            std::array::from_fn::<_, 4, _>(|i| CreateEventW(ptr::null(), 0, 0, name(i).as_ptr()));
+            std::array::from_fn::<_, 5, _>(|i| CreateEventW(ptr::null(), 0, 0, name(i).as_ptr()));
         if events.iter().all(|h| !h.is_null()) {
             loop {
                 let index =

@@ -39,6 +39,67 @@ pub fn request(
     body: &[u8],
     limit: usize,
 ) -> Result<Vec<u8>> {
+    exchange(
+        host,
+        port,
+        path,
+        method,
+        headers,
+        body,
+        Transfer {
+            limit,
+            github: false,
+        },
+    )
+}
+
+struct Transfer {
+    limit: usize,
+    github: bool,
+}
+/// Only the fixed public release route may follow its single CDN handoff.
+/// Never forward a token, caller headers or payload to the download host.
+pub(crate) fn github_release(path: &str, size: usize) -> Result<Vec<u8>> {
+    if !crate::maintenance::release_path(path) || !(512..=160 * 1024 * 1024).contains(&size) {
+        return Err("Неверная ссылка выпуска");
+    }
+    exchange(
+        w!("github.com"),
+        443,
+        path,
+        "GET",
+        "",
+        &[],
+        Transfer {
+            limit: size,
+            github: true,
+        },
+    )
+}
+fn asset_path(raw: &str) -> Result<String> {
+    let url = url::Url::parse(raw).map_err(|_| OFFLINE)?;
+    if url.scheme() != "https"
+        || url.host_str() != Some("release-assets.githubusercontent.com")
+        || !url.path().starts_with("/github-production-release-asset/")
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return Err("Неизвестный сервер загрузки");
+    }
+    Ok(url[url::Position::BeforePath..].to_string())
+}
+fn exchange(
+    host: PCWSTR,
+    port: u16,
+    path: &str,
+    method: &str,
+    headers: &str,
+    body: &[u8],
+    transfer: Transfer,
+) -> Result<Vec<u8>> {
+    let Transfer { limit, github } = transfer;
     if crate::testing() {
         return Err("Сеть отключена в тестовом режиме");
     }
@@ -51,7 +112,7 @@ pub fn request(
     // calls. The request is closed before its connection and parent session.
     unsafe {
         let session = Internet::checked(WinHttpOpen(
-            w!("GlideRust/0.3"),
+            w!("GlideRust/0.4"),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             PCWSTR::null(),
             PCWSTR::null(),
@@ -98,6 +159,33 @@ pub fn request(
         match status {
             200..=204 => {}
             206 if range => {}
+            301 | 302 | 303 | 307 | 308 if github => {
+                let mut url = vec![0u16; 8192];
+                let mut len = (url.len() * size_of::<u16>()) as u32;
+                WinHttpQueryHeaders(
+                    request.0,
+                    WINHTTP_QUERY_LOCATION,
+                    PCWSTR::null(),
+                    Some(url.as_mut_ptr().cast()),
+                    &mut len,
+                    ptr::null_mut(),
+                )
+                .map_err(|_| OFFLINE)?;
+                if len as usize > url.len() * 2 || !len.is_multiple_of(2) {
+                    return Err(OFFLINE);
+                }
+                let s = String::from_utf16(&url[..len as usize / 2]).map_err(|_| OFFLINE)?;
+                let path = asset_path(s.trim_end_matches('\0'))?;
+                return self::request(
+                    w!("release-assets.githubusercontent.com"),
+                    443,
+                    &path,
+                    "GET",
+                    "",
+                    &[],
+                    limit,
+                );
+            }
             401 | 403 => return Err("Сервер отклонил доступ"),
             404 => return Err("Файл или каталог на сервере не найден"),
             412 => return Err("На сервере уже есть такой файл. Выберите другое имя"),
@@ -127,5 +215,39 @@ pub fn request(
             }
             bytes.extend_from_slice(&buffer[..read as usize]);
         }
+    }
+}
+
+#[cfg(test)]
+mod release_tests {
+    use super::*;
+    #[test]
+    fn only_one_https_release_cdn_handoff() {
+        let path = "/github-production-release-asset/12/aa?e=1";
+        let url = format!("https://release-assets.githubusercontent.com{path}");
+        assert_eq!(asset_path(&url).unwrap(), path);
+        for bad in [
+            "http://release-assets.githubusercontent.com",
+            "https://release-assets.githubusercontent.com:91",
+            "https://release-assets.githubusercontent.com.example.org",
+            "https://user@release-assets.githubusercontent.com",
+            "file://",
+        ] {
+            assert!(asset_path(&format!("{bad}{path}")).is_err());
+        }
+        assert!(
+            github_release(
+                "/Falmz/Glide/releases/download/rust-v1.0.0/../other.exe",
+                1024
+            )
+            .is_err()
+        );
+        assert!(
+            github_release(
+                "/Falmz/Glide/releases/download/rust-v1.0.0/sample.exe",
+                1024
+            )
+            .is_err()
+        );
     }
 }

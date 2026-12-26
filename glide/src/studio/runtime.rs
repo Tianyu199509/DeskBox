@@ -14,6 +14,8 @@ pub(super) struct Runtime {
     pub settings: Map<String, Value>,
     pub rows: BTreeMap<String, Vec<Value>>,
     pub serial: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rhythm: Option<Box<super::rhythm::Rhythm>>,
     #[serde(skip)]
     pub popover: String,
     #[serde(skip)]
@@ -23,7 +25,23 @@ pub(super) struct Runtime {
     #[serde(skip)]
     pub js: super::script::Session,
     #[serde(skip)]
+    pub pick: Option<super::picker::Pick>,
+    #[serde(skip)]
+    pub inference: super::inference::Service,
+    #[serde(skip)]
     pub sources: super::sources::Sources,
+    #[serde(skip)]
+    pub bin: super::bin_ui::Card,
+    #[serde(skip)]
+    pub inputs: super::inputs::Inputs,
+    #[serde(skip)]
+    pub host: super::host::Access,
+    #[serde(skip)]
+    pub host_live: bool,
+    #[serde(skip)]
+    pub calendar: super::countdown::Calendar,
+    #[serde(skip)]
+    pub edited_setting: Option<String>,
 }
 
 pub(super) fn text(v: &Value) -> String {
@@ -58,7 +76,11 @@ pub(super) fn state_key(name: &str) -> &str {
     name.strip_prefix("state.").unwrap_or(name)
 }
 fn scalar(v: &Value) -> Result<()> {
-    if v.is_object() || v.is_array() || v.as_str().is_some_and(|s| s.len() > 16384) {
+    if v.is_object()
+        || v.is_array()
+        || v.as_str()
+            .is_some_and(|s| !super::graph::fits_text(s, 16384))
+    {
         Err("Слишком длинное или составное значение поля".into())
     } else {
         Ok(())
@@ -71,6 +93,25 @@ pub(super) struct Env<'a> {
 }
 
 impl Runtime {
+    pub fn visible_state(&self, key: &str) -> Option<&Value> {
+        self.inputs.state(key).or_else(|| self.state.get(key))
+    }
+    pub fn records(&self, key: &str) -> &[Value] {
+        if let Some(k) = key.strip_prefix("$ai.")
+            && matches!(k, "providers" | "daily28")
+        {
+            return self
+                .inputs
+                .state(&key[1..])
+                .and_then(Value::as_array)
+                .map_or(&[], Vec::as_slice);
+        }
+        self.host
+            .rows(key)
+            .or_else(|| self.calendar.rows(key))
+            .or_else(|| self.inputs.rows(key))
+            .unwrap_or_else(|| self.rows.get(key).map_or(&[][..], Vec::as_slice))
+    }
     pub fn new(doc: &Value) -> Self {
         let mut run = Self::default();
         if let Some(values) = doc["state"].as_object() {
@@ -96,6 +137,9 @@ impl Runtime {
         }
         run.rows = self.rows.clone();
         run.serial = self.serial;
+        if super::rhythm::enabled(doc) {
+            run.rhythm = self.rhythm.clone();
+        }
         run
     }
     // Only simple expressions in interpolation slots. The parser has no host functions.
@@ -121,13 +165,13 @@ impl Runtime {
             };
             out.push_str(prefix);
             out.push_str(&text(&self.eval(env, expr.trim(), 0, &mut budget)));
-            if out.len() > 16384 || budget == 0 {
+            if out.len() > 3 * 16384 || budget == 0 {
                 return Value::Null;
             }
             rest = next;
         }
         out.push_str(rest);
-        if out.len() > 16384 {
+        if !super::graph::fits_text(&out, 16384) {
             Value::Null
         } else {
             Value::String(out)
@@ -139,9 +183,7 @@ impl Runtime {
         }
         *budget -= 1;
         let mut ev = |s: &str| self.eval(env, s.trim(), depth + 1, budget);
-        if let Some((test, rest)) = split(expr, "?")
-            && let Some((a, b)) = split(rest, ":")
-        {
+        if let Some((test, a, b)) = condition(expr) {
             return if truth(&ev(test)) { ev(a) } else { ev(b) };
         }
         for op in [
@@ -181,6 +223,20 @@ impl Runtime {
             return Value::Bool(!truth(&ev(s)));
         }
         if let Some((function, params)) = expr.strip_suffix(')').and_then(|s| s.split_once('(')) {
+            if super::zones::NAMES
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case(function))
+            {
+                let args = arguments(params)
+                    .into_iter()
+                    .take(4)
+                    .map(ev)
+                    .collect::<Vec<_>>();
+                return super::zones::call(function, &args, Utc::now(), "ru-RU");
+            }
+            if function.is_empty() && split(params, ")").is_none() {
+                return ev(params);
+            }
             if function == "round" {
                 let (input, places) = params.rsplit_once(',').unwrap_or((params, "0"));
                 let factor = 10f64.powi(
@@ -201,7 +257,7 @@ impl Runtime {
                     .split(',')
                     .map(|s| s.trim().trim_matches(['\'', '"']));
                 let collection = args.next().unwrap_or_default();
-                let rows = self.rows.get(collection).map_or(&[][..], Vec::as_slice);
+                let rows = self.records(collection);
                 let key = args.next().unwrap_or_default();
                 let value = args.next();
                 if function == "count" {
@@ -252,8 +308,27 @@ impl Runtime {
         if let Ok(n) = expr.parse::<f64>() {
             return numeric(n);
         }
-        let v = if let Some(key) = expr.strip_prefix("state.") {
-            self.state.get(key)
+        if let Some(name) = expr
+            .strip_prefix("collections.")
+            .and_then(|s| s.strip_suffix(".count"))
+        {
+            return Value::from(self.records(name).len());
+        }
+        if expr == "$time.date" {
+            return Value::from(Local::now().date_naive().to_string());
+        }
+        if let Some(k) = expr.strip_prefix("$i18n.") {
+            return env.doc["i18n"]
+                .get(k)
+                .filter(|v| v.is_string())
+                .cloned()
+                .unwrap_or_default();
+        }
+        let v = if let Some(key) = expr
+            .strip_prefix("state.")
+            .or_else(|| expr.strip_prefix("$state."))
+        {
+            self.visible_state(key)
         } else if let Some(key) = expr.strip_prefix("$settings.") {
             self.settings.get(key)
         } else if let Some(key) = expr.strip_prefix("$item.") {
@@ -262,8 +337,8 @@ impl Runtime {
             .strip_prefix("$computed.")
             .or_else(|| expr.strip_prefix("computed."))
         {
-            if let Some(v) = self.js.computed.get(key) {
-                return v.clone();
+            if let Some(v) = self.js.lookup(key) {
+                return v;
             }
             let formula = &env.doc["computed"][key];
             let raw = formula
@@ -286,6 +361,7 @@ impl Runtime {
                 "$clock.utcTime" => return Value::from(Utc::now().format("%H:%M:%S").to_string()),
                 "$clock.unixSeconds" => return Value::from(Utc::now().timestamp()),
                 "$clock.iso" => return Value::from(Local::now().to_rfc3339()),
+                _ if expr.starts_with("$ai.") => self.inputs.state(&expr[1..]),
                 _ => self.sources.get(expr),
             }
         };
@@ -306,7 +382,23 @@ impl Runtime {
         // Commit an event as a single transaction. A failed save must not clear the input.
         let mut next = self.clone();
         for (index, action) in items.iter().take(32).enumerate() {
-            if field(action, "type") == "script.run" && index + 1 != items.len() {
+            if field(action, "type") == "script.run" {
+                let follow = index + 2 == items.len() && items[index + 1]["type"] == "ai.run";
+                if index + 1 == items.len() || follow {
+                    if !next.allows(env, &action["guard"]) {
+                        break;
+                    }
+                    let mut safe = action.clone();
+                    if let Some(map) = safe.as_object_mut() {
+                        map.remove("jobResult");
+                        map.remove("afterScript");
+                        if follow {
+                            map.insert("afterScript".into(), items[index + 1].clone());
+                        }
+                    }
+                    next.begin_js(env, &safe)?;
+                    break;
+                }
                 return Err("Сценарий должен завершать список действий".into());
             }
             if !next.allows(env, &action["guard"]) {
@@ -317,6 +409,7 @@ impl Runtime {
                 return Err("Превышен лимит данных виджета в 512 КБ".into());
             }
         }
+        next.invalidate_dates();
         *self = next;
         Ok(())
     }
@@ -327,8 +420,59 @@ impl Runtime {
         let kind = field(action, "type");
         let key = state_key(field(action, "key"));
         let val = self.resolve(env, &action["value"]);
+        if (kind.starts_with("state.") || kind == "text.transform")
+            && self.inputs.state(key).is_some()
+        {
+            return Err("Поле источника доступно только для чтения".into());
+        }
+        if kind.starts_with("collection.")
+            && (self.inputs.rows(field(action, "collection")).is_some()
+                || self.host.rows(field(action, "collection")).is_some())
+        {
+            return Err("Записи источника доступны только для чтения".into());
+        }
         let current = self.state.get(key).unwrap_or(&Value::Null);
         let next = match kind {
+            k if super::host::supports(env.doc, k) => return self.request_action(env, action),
+            k if super::rhythm::ACTIONS.contains(&k) && super::rhythm::enabled(env.doc) => {
+                let value = if val.is_null() {
+                    self.resolve(env, &action["arg"])
+                } else {
+                    val
+                };
+                return self.timer(k, &value);
+            }
+            "file.pick" => return self.request_pick(action),
+            "ai.run" | "job.cancel" => return self.inference_action(env, action),
+            "ai.refresh" => {
+                let spec = list(env.doc, "sources")
+                    .iter()
+                    .find(|x| x["type"] == "aiMonitor")
+                    .ok_or("Подключите журнал статистики")?;
+                return self.inputs.request_refresh(super::inputs::id(spec));
+            }
+            "countdown.upsert" | "countdown.delete" | "countdown.pin" => {
+                return self.edit_countdown(env, action);
+            }
+            "source.refresh" => {
+                let name = field(action, "targetId");
+                let spec = super::graph::list(env.doc, "sources")
+                    .iter()
+                    .find(|s| super::inputs::id(s) == name)
+                    .ok_or("Источник с таким именем не объявлен")?;
+                match field(spec, "type") {
+                    "deviceState" | "systemMetrics" | "clock" | "calendar" => {
+                        self.sources.invalidate()
+                    }
+                    "weather" | "todo" | "music" | "storageDrives"
+                        if self.host.granted(field(spec, "type")) =>
+                    {
+                        self.sources.invalidate()
+                    }
+                    _ => self.inputs.request_refresh(name)?,
+                }
+                return Ok(());
+            }
             "script.run" => return self.begin_js(env, action),
             "state.set" => val,
             "state.toggle" => Value::Bool(!truth(current)),
@@ -351,8 +495,7 @@ impl Runtime {
             }
             "settings.set" => {
                 scalar(&val)?;
-                self.settings.insert(key.into(), val);
-                return Ok(());
+                return self.set_preference(key, val);
             }
             "text.transform" => {
                 let raw = text(&self.resolve(env, &action["text"]));
@@ -454,6 +597,62 @@ impl Runtime {
         self.state.insert(key.to_owned(), next);
         Ok(())
     }
+}
+
+// Quoted clock formats can contain colons, question marks and commas. Split
+// nested conditionals at their matching colon rather than the last colon.
+fn condition(s: &str) -> Option<(&str, &str, &str)> {
+    let mut paren = 0u32;
+    let mut nested = 0u32;
+    let mut first = None;
+    let mut quote = None;
+    let mut escaped = false;
+    for (i, c) in s.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false
+            } else if c == '\\' {
+                escaped = true
+            } else if c == q {
+                quote = None
+            }
+            continue;
+        }
+        match c {
+            '\'' | '"' => quote = Some(c),
+            '(' => paren += 1,
+            ')' => paren = paren.saturating_sub(1),
+            '?' if paren == 0 => {
+                first.get_or_insert(i);
+                nested += 1;
+            }
+            ':' if paren == 0 && nested > 0 => {
+                nested -= 1;
+                if nested == 0 {
+                    let start = first?;
+                    return Some((&s[..start], &s[start + 1..i], &s[i + 1..]));
+                }
+            }
+            _ => (),
+        }
+    }
+    None
+}
+fn arguments(mut s: &str) -> Vec<&str> {
+    if s.trim().is_empty() {
+        return vec![];
+    }
+    let mut args = Vec::new();
+    while let Some((l, r)) = split(s, ",") {
+        if args.len() >= 32 {
+            return vec![];
+        }
+        args.push(r.trim());
+        s = l;
+    }
+    args.push(s.trim());
+    args.reverse();
+    args
 }
 
 // Find an operator outside string literals and parentheses.

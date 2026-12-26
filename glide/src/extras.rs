@@ -1,10 +1,18 @@
 //! Journal, opt-in clipboard and local media. Unofficial GPL-3.0-only port.
 mod clips;
 mod exchange;
+mod export;
+pub(crate) mod host;
 mod music;
+mod natural;
 mod notes;
+mod paste;
+mod reorder;
+pub(crate) use paste::smart_paste;
 mod spectrum;
 use music::Media;
+#[path = "extras/tasks/reminders.rs"]
+mod reminders;
 mod schedule;
 mod tasks;
 use crate::style::{accent, bold, on_accent, quiet, ring, symbols, well};
@@ -24,6 +32,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tasks::TaskUi;
+pub(crate) use tasks::marker as task_marker;
 use windows::{
     Media::Control::{
         GlobalSystemMediaTransportControlsSessionManager as Sessions,
@@ -56,6 +65,7 @@ impl Kind {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Journal {
+    #[serde(default, deserialize_with = "schedule::read_tasks")]
     tasks: Vec<Task>,
     #[serde(
         deserialize_with = "notes::read_notes",
@@ -64,6 +74,8 @@ struct Journal {
     notes: Vec<Note>,
     selected: usize,
     old_style: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    manual_task_order: bool,
     calendar: crate::glance::CalendarMode,
     festivals: bool,
     solar_terms: bool,
@@ -85,47 +97,228 @@ pub struct Extras {
     note_ui: NoteUi,
     profile: std::path::PathBuf,
     active_reminder: u64,
+    widget_undo: Option<host::Undo>,
 }
 
+/// Apply the same reminder, recurrence and undo rules as a checkbox in the task view.
+pub(crate) fn journal_completion(
+    value: &mut Value,
+    index: usize,
+    done: bool,
+) -> Result<(), String> {
+    let mut journal: Journal =
+        serde_json::from_value(value.clone()).map_err(|_| "Повреждённый журнал")?;
+    if journal.tasks.get(index).is_some_and(|t| t.done != done) {
+        journal.toggle(index, Local::now().naive_local());
+    }
+    value["tasks"] =
+        serde_json::to_value(journal.tasks).map_err(|_| "Не удалось применить повтор")?;
+    Ok(())
+}
+pub(crate) fn task_as_markdown(value: &Value) -> Result<String, String> {
+    serde_json::from_value::<Task>(value.clone())
+        .map(|t| t.markdown())
+        .map_err(|_| "Проверьте задачу".into())
+}
+pub(crate) fn validate_snapshot(value: &Value) -> Result<(), String> {
+    serde_json::from_value::<Journal>(value.clone())
+        .map(|_| ())
+        .map_err(|_| "Проверьте формат записей".into())
+}
 impl Extras {
+    pub(crate) fn agenda(&self, out: &mut Vec<crate::glance::AgendaItem>, source: &str) {
+        out.extend(
+            self.journal
+                .tasks
+                .iter()
+                .filter(|t| !t.done)
+                .filter_map(|t| {
+                    Some(crate::glance::AgendaItem {
+                        date: t.due()?,
+                        time: t.clock(),
+                        important: t.important,
+                        marker: t.marker,
+                        text: t.text.chars().take(300).collect(),
+                        source: source.to_string(),
+                    })
+                }),
+        );
+    }
+
+    pub(crate) fn journal_snapshot(&self) -> Result<Value, String> {
+        if self.unreadable.is_some() {
+            return Err("Сначала восстановите повреждённый журнал".into());
+        }
+        serde_json::to_value(&self.journal).map_err(|_| "Не удалось прочитать журнал".into())
+    }
+
+    pub(crate) fn apply_journal(&mut self, data: &Value) -> Result<(), String> {
+        if self.unreadable.is_some() || !data["tasks"].is_array() || !data["notes"].is_array() {
+            return Err("Нужен полный, исправный журнал".into());
+        }
+        let mut next: Journal =
+            serde_json::from_value(data.clone()).map_err(|_| "Проверьте формат записей")?;
+        next.selected = next.selected.min(next.notes.len().saturating_sub(1));
+        self.note_ui.remap(&self.journal.notes, &mut next.notes);
+        self.restore_reminder_target(&mut next.tasks);
+        self.journal = next;
+        self.task_ui.editing = None;
+        self.task_epoch += 1;
+        self.note_epoch += 1;
+        Ok(())
+    }
+
+    pub fn quick_add(&mut self, kind: Kind, text: &str) -> Result<(), String> {
+        if self.unreadable.is_some() {
+            return Err("Сначала восстановите повреждённый журнал".into());
+        }
+        let text = if kind == Kind::Notes {
+            text.trim_start()
+        } else {
+            text.trim()
+        };
+        if text.is_empty() || text.contains('\0') {
+            return Err("Введите текст записи".into());
+        }
+        match kind {
+            Kind::Tasks if text.len() <= 65536 => {
+                let parsed = natural::parse(text, None, Local::now().naive_local());
+                if let Some(issue) = parsed.issue {
+                    return Err(format!("{issue} Откройте «Задачи», чтобы выбрать срок."));
+                }
+                let task = parsed.task;
+                if self.journal.tasks.iter().any(|t| {
+                    !t.done
+                        && t.text.trim().to_lowercase() == task.text.to_lowercase()
+                        && t.date == task.date
+                        && t.time == task.time
+                        && t.repeat == task.repeat
+                        && t.weekday_mask == task.weekday_mask
+                }) {
+                    return Err("Такая задача уже есть в списке".into());
+                }
+                self.journal.tasks.insert(0, task);
+                self.task_ui.reset_list();
+                self.task_epoch += 1;
+            }
+            Kind::Notes if text.len() <= 512 * 1024 => {
+                if let Some(i) = self
+                    .journal
+                    .notes
+                    .iter()
+                    .position(|n| !n.archived && n.body.trim() == text.trim())
+                {
+                    self.journal.selected = i;
+                } else {
+                    self.journal.selected = self.journal.notes.len();
+                    self.journal.notes.push(text.into());
+                }
+                self.note_ui.reset();
+            }
+            Kind::Tasks | Kind::Notes => return Err("Текст слишком длинный".into()),
+            _ => return Err("Выберите задачи или заметки".into()),
+        }
+        Ok(())
+    }
+
     pub fn set_profile(&mut self, layout: &std::path::Path) {
         self.profile = layout.to_path_buf();
         self.clipboard.volume = Some(layout.with_file_name("clipboard.dpapi"));
     }
 
+    pub(crate) fn open_reminder(&mut self) -> bool {
+        let Some(index) = self.reminder_index(self.active_reminder) else {
+            return false;
+        };
+        self.task_ui.reset_list();
+        self.hide_completed = false;
+        self.task_ui.select(index, &self.journal.tasks[index]);
+        true
+    }
+
     pub fn snooze_ui(&mut self, ui: &mut Ui) -> bool {
+        let token = self.active_reminder;
+        if self.reminder_index(token).is_none() {
+            ui.weak("Задача уже изменена или удалена.");
+            return false;
+        }
         let mut dismissed = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Отложить");
-            for (caption, minutes) in [("5 мин", 5), ("15 мин", 15), ("1 ч", 60), ("Сутки", 1440)]
-            {
-                if ui.small_button(caption).clicked() {
-                    dismissed = self.snooze_at(Local::now().naive_local(), minutes);
+        ui.push_id(("task-reminder", token), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let complete = ui.button("Завершить");
+                if complete.clicked() && !complete.double_clicked() && !complete.triple_clicked() {
+                    dismissed = self.complete_reminder(token, Local::now().naive_local());
                 }
-            }
+                if ui
+                    .button("Завтра в 09:00")
+                    .on_hover_text("Отложить до 09:00 следующего дня по местному времени")
+                    .clicked()
+                {
+                    dismissed = self.snooze_tomorrow(token, Local::now().naive_local());
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Отложить");
+                for (caption, minutes) in reminders::CHOICES {
+                    if ui.small_button(caption).clicked() {
+                        dismissed = self.snooze_at(Local::now().naive_local(), minutes);
+                    }
+                }
+            });
         });
         dismissed
     }
 
     fn snooze_at(&mut self, now: chrono::NaiveDateTime, minutes: i64) -> bool {
-        if self.active_reminder == 0 {
+        if !reminders::CHOICES.iter().any(|(_, m)| *m == minutes) {
             return false;
         }
-        let Some(task) = self
-            .journal
-            .tasks
-            .iter_mut()
-            .find(|t| t.reminder_id == self.active_reminder && t.notified && !t.done)
-        else {
-            return false;
-        };
         let Some(at) = now.checked_add_signed(chrono::TimeDelta::minutes(minutes)) else {
             return false;
         };
-        task.snooze = Some(at.format("%Y-%m-%dT%H:%M:%S").to_string());
-        task.notified = false;
-        self.active_reminder = 0;
-        true
+        self.snooze_until(self.active_reminder, at)
+    }
+
+    /// The backup planner has already merged the selected records. Preserve
+    /// all unrelated sessions, including clipboard protection and media.
+    pub(crate) fn restore_selected(
+        &mut self,
+        data: &Value,
+        tasks: bool,
+        notes: bool,
+    ) -> Result<(), String> {
+        if !tasks && !notes {
+            return Ok(());
+        }
+        if self.unreadable.is_some() {
+            return Err(
+                "Нельзя частично заменить повреждённый журнал. Проверьте полную копию.".into(),
+            );
+        }
+        if (tasks && !data["tasks"].is_array()) || (notes && !data["notes"].is_array()) {
+            return Err("В копии нет выбранного раздела журнала.".into());
+        }
+        let restored: Journal = serde_json::from_value(data.clone())
+            .map_err(|_| "Проверьте формат записей в копии.")?;
+        if tasks {
+            self.journal.tasks = restored.tasks;
+            self.journal.manual_task_order = restored.manual_task_order;
+            self.task_ui = TaskUi::default();
+            self.active_reminder = 0;
+            self.widget_undo = None;
+            self.hide_completed = false;
+            self.draft.clear();
+            self.task_epoch = self.task_epoch.wrapping_add(1);
+        }
+        if notes {
+            self.journal.notes = restored.notes;
+            self.journal.selected = restored
+                .selected
+                .min(self.journal.notes.len().saturating_sub(1));
+            self.note_ui = NoteUi::default();
+            self.note_epoch = self.note_epoch.wrapping_add(1);
+        }
+        Ok(())
     }
 
     pub fn restore(&mut self, data: &Value) {
@@ -166,6 +359,7 @@ impl Extras {
                 "tasks",
                 "selected",
                 "old_style",
+                "manual_task_order",
                 "calendar",
                 "festivals",
                 "solar_terms",
@@ -199,6 +393,13 @@ impl Extras {
         if !isolated() {
             self.clipboard.poll();
             self.note_ui.refresh(&mut self.journal);
+            self.note_ui
+                .export
+                .tick(&mut self.journal.notes, &self.profile);
+            if self.task_ui.exchange.tick(&mut self.journal.tasks) {
+                self.task_epoch += 1;
+                self.task_ui.editing = None;
+            }
         }
     }
 
@@ -206,16 +407,25 @@ impl Extras {
         self.reminder_at(Local::now().naive_local())
     }
     fn reminder_at(&mut self, now: chrono::NaiveDateTime) -> Option<String> {
-        let task = self
+        let index = self
             .journal
             .tasks
-            .iter_mut()
-            .find(|t| t.due_reminder(now))?;
+            .iter()
+            .position(|t| reminders::ready(t, now))?;
+        if let Some(old) = self.reminder_index(self.active_reminder) {
+            self.journal.tasks[old].reminder_id = 0;
+        }
+        let task = &mut self.journal.tasks[index];
         task.notified = true;
         task.snooze = None;
         self.active_reminder = next_transient_id();
         task.reminder_id = self.active_reminder;
-        Some(format!("{}  ·  {}", task.due()?.format("%d.%m"), task.text))
+        let date = task.due()?.format("%d.%m").to_string();
+        let clock = task
+            .clock()
+            .map(|t| t.format(" %H:%M").to_string())
+            .unwrap_or_default();
+        Some(format!("{date}{clock}  ·  {}", task.text))
     }
 
     pub fn search(&self, query: &str) -> Vec<(Kind, String)> {
@@ -227,8 +437,8 @@ impl Extras {
             }
         }
         for n in &self.journal.notes {
-            if !n.body.trim().is_empty() && n.body.to_lowercase().contains(&query) {
-                rows.push((Kind::Notes, n.body.clone()));
+            if (!n.body.trim().is_empty() || n.heading().is_some()) && n.matches_query(&query) {
+                rows.push((Kind::Notes, n.search_text()));
             }
         }
         if self.clipboard.enabled && !query.is_empty() {
@@ -260,7 +470,12 @@ impl Extras {
                 }
             }
             Kind::Notes => {
-                if let Some(i) = self.journal.notes.iter().position(|n| n.body == text) {
+                if let Some(i) = self
+                    .journal
+                    .notes
+                    .iter()
+                    .position(|n| n.search_text() == text)
+                {
                     self.journal.selected = i;
                     self.note_ui.reset();
                 }
@@ -580,8 +795,214 @@ fn symbol_button(ui: &Ui, glyph: &'static str) -> Button<'static> {
 }
 
 #[cfg(test)]
+fn rendered_labels(mut draw: impl FnMut(&mut Ui)) -> String {
+    fn collect(shape: &egui::Shape, labels: &mut String) {
+        match shape {
+            egui::Shape::Text(text) => {
+                labels.push_str(text.galley.text());
+                labels.push('\n');
+            }
+            egui::Shape::Vec(items) => {
+                for child in items {
+                    collect(child, labels);
+                }
+            }
+            _ => {}
+        }
+    }
+    let ctx = egui::Context::default();
+    crate::style::fonts(&ctx);
+    let output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(780., 820.),
+            )),
+            ..Default::default()
+        },
+        |ui| draw(ui),
+    );
+    let mut labels = String::new();
+    for shape in &output.shapes {
+        collect(&shape.shape, &mut labels);
+    }
+    output.drop_without_applying_deltas();
+    labels
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scoped_restore_changes_only_selected_sections_and_their_editor_state() {
+        for (tasks, notes) in [(true, false), (false, true), (true, true), (false, false)] {
+            let mut e = Extras::default();
+            e.journal.tasks.push(Task {
+                text: "Местная задача".into(),
+                ..Default::default()
+            });
+            e.journal.notes.push("Местная запись".into());
+            e.journal.festivals = true;
+            e.journal.old_style = true;
+            e.task_ui.editing = Some(0);
+            e.task_ui.filter = "Метка".into();
+            e.draft = "Черновик".into();
+            e.active_reminder = 77;
+            e.task_epoch = 101;
+            e.note_epoch = 202;
+            e.profile = "тест".into();
+            e.clipboard.enabled = false;
+            let incoming = serde_json::json!({
+                "tasks":[{"text":"Из копии"}],"manual_task_order":true,
+                "notes":["Первая",{"body":"Вторая","pinned":true}],"selected":100,
+                "old_style":false,"festivals":false,"clipboard_pins":["пример"]
+            });
+            e.restore_selected(&incoming, tasks, notes).unwrap();
+            assert_eq!(
+                e.journal.tasks[0].text,
+                if tasks {
+                    "Из копии"
+                } else {
+                    "Местная задача"
+                }
+            );
+            assert_eq!(e.journal.manual_task_order, tasks);
+            assert_eq!(e.journal.selected, usize::from(notes));
+            assert_eq!(
+                e.journal.notes[e.journal.selected].body,
+                if notes {
+                    "Вторая"
+                } else {
+                    "Местная запись"
+                }
+            );
+            assert_eq!(e.journal.notes[e.journal.selected].pinned, notes);
+            assert_eq!(e.task_epoch, 101 + u64::from(tasks));
+            assert_eq!(e.note_epoch, 202 + u64::from(notes));
+            assert_eq!(e.active_reminder, if tasks { 0 } else { 77 });
+            assert_eq!(e.task_ui.editing, (!tasks).then_some(0));
+            assert_eq!(e.draft.is_empty(), tasks);
+            assert_eq!(e.task_ui.filter.is_empty(), tasks);
+            assert!(e.journal.festivals && e.journal.old_style);
+            assert!(!e.clipboard.enabled);
+            assert_eq!(e.profile, std::path::PathBuf::from("тест"));
+        }
+    }
+
+    #[test]
+    fn scoped_restore_rejects_missing_or_broken_sections_before_mutating() {
+        let mut e = Extras::default();
+        e.journal.tasks.push(Task {
+            text: "Нужная задача".into(),
+            ..Default::default()
+        });
+        e.journal.notes.push("Нужная запись".into());
+        let before = serde_json::to_value(&e.journal).unwrap();
+        for bad in [
+            serde_json::json!({"tasks":[]}),
+            serde_json::json!({"notes":[]}),
+            serde_json::json!({"tasks":[{"repeat":"unknown"}],"notes":[]}),
+            serde_json::json!({"tasks":[],"notes":[123]}),
+        ] {
+            assert!(e.restore_selected(&bad, true, true).is_err());
+            assert_eq!(serde_json::to_value(&e.journal).unwrap(), before);
+            assert_eq!((e.task_epoch, e.note_epoch), (0, 0));
+        }
+        e.restore_selected(&serde_json::json!({"notes":[]}), false, true)
+            .unwrap();
+        assert!(e.journal.notes.is_empty());
+        assert_eq!(e.journal.selected, 0);
+        assert_eq!(e.journal.tasks[0].text, "Нужная задача");
+    }
+
+    #[test]
+    fn parity09_visible_reminder_offers_actions_and_stale_target_has_no_controls() {
+        let mut app = Extras::default();
+        app.journal.tasks.push(Task {
+            text: "Тестовый обзор".into(),
+            date: Some("2028-02-28".into()),
+            time: Some("23:50".into()),
+            reminder: Some(0),
+            ..Default::default()
+        });
+        let now = NaiveDate::from_ymd_opt(2028, 2, 28)
+            .unwrap()
+            .and_hms_opt(23, 50, 30)
+            .unwrap();
+        assert!(app.reminder_at(now).is_some());
+        let labels = rendered_labels(|ui| {
+            assert!(!app.snooze_ui(ui));
+        });
+        for expected in ["Завершить", "10 мин", "30 мин", "1 ч", "Завтра в 09:00"]
+        {
+            assert!(labels.contains(expected), "{expected} · {labels}");
+        }
+        app.journal.tasks[0].done = true;
+        let stale = rendered_labels(|ui| {
+            assert!(!app.snooze_ui(ui));
+        });
+        assert!(stale.contains("Задача уже изменена"));
+        assert!(!stale.contains("Завершить"));
+        assert!(!stale.contains("Отложить"));
+    }
+    #[test]
+    fn parity09_open_reminder_selects_exact_task_instead_of_first_text_match() {
+        let mut app = Extras::default();
+        app.journal.tasks.push(Task {
+            text: "Тестовый обзор".into(),
+            date: Some("2028-02-28".into()),
+            time: Some("23:50".into()),
+            reminder: Some(0),
+            ..Default::default()
+        });
+        let now = NaiveDate::from_ymd_opt(2028, 2, 28)
+            .unwrap()
+            .and_hms_opt(23, 50, 30)
+            .unwrap();
+        assert!(app.reminder_at(now).is_some());
+        app.journal.tasks.insert(
+            0,
+            Task {
+                text: "Тестовый обзор".into(),
+                ..Default::default()
+            },
+        );
+        app.task_ui.filter = "чужая отметка".into();
+        assert!(app.open_reminder());
+        assert!(app.task_ui.filter.is_empty());
+        assert_eq!(app.task_ui.editing, Some(1));
+        assert!(!app.journal.tasks[1].done);
+        app.journal.tasks.remove(1);
+        assert!(!app.open_reminder());
+    }
+
+    #[test]
+    fn quick_entry_and_scoped_journal_are_atomic() {
+        let mut e = Extras::new(&serde_json::json!({"clipboard_pins":["fixture"]}));
+        e.quick_add(Kind::Tasks, "Созвон 18.10.2031 в 09:30")
+            .unwrap();
+        assert_eq!(e.journal.tasks[0].date.as_deref(), Some("2031-10-18"));
+        assert!(
+            e.quick_add(Kind::Tasks, "созвон 18.10.2031 в 09:30")
+                .is_err()
+        );
+        for _ in 0..2 {
+            e.quick_add(Kind::Notes, "Пример").unwrap();
+        }
+        assert_eq!(e.journal.notes.len(), 1);
+        e.open_journal_note(0, true).unwrap();
+        let mut data = e.journal_snapshot().unwrap();
+        assert!(data.get("clipboard_pins").is_none());
+        data["notes"][0] = serde_json::json!({"body":"Пример","mcp":{"id":"x"}});
+        e.apply_journal(&data).unwrap();
+        assert_eq!(e.note_windows().len(), 1);
+        data["notes"][0]["body"] = "Изменено".into();
+        e.apply_journal(&data).unwrap();
+        assert_eq!(e.note_windows().len(), 1);
+        assert_eq!(e.value()["clipboard_pins"][0], "fixture");
+        assert!(e.apply_journal(&serde_json::json!({"tasks":[]})).is_err());
+        assert_eq!(e.journal.notes[0].body, "Изменено");
+    }
 
     #[test]
     fn compact_widgets_fit_without_a_desktop_session() {

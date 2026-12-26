@@ -1,8 +1,5 @@
-use crate::{
-    model, shell,
-    style::*,
-    workspace::{Desk, Dialog},
-};
+pub(crate) mod remote;
+use crate::{shell, style::*, workspace::Desk};
 use eframe::egui::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -14,6 +11,8 @@ use std::{
 #[serde(default)]
 pub struct Options {
     pub keys: [u8; 4],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chords: Option<crate::hotkeys::Set>,
     pub surface: u8,
     pub dim: u8,
     pub vertical: bool,
@@ -38,6 +37,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             keys: [9, 10, 11, 6],
+            chords: None,
             surface: 0,
             dim: 65,
             vertical: false,
@@ -68,7 +68,7 @@ impl Options {
         opt.color = opt.color.min(7);
         opt.animation = opt.animation.min(2);
         opt.tone = opt.tone.clamp(0., 1.);
-        opt.keys = opt.keys.map(|n| if n <= 12 { n } else { 0 });
+        crate::hotkeys::clean(&mut opt);
         opt.apply(ctx, dark);
         opt
     }
@@ -106,7 +106,7 @@ fn swatch(index: usize, dark: bool) -> Color32 {
         )
     }
 }
-fn card(ui: &mut Ui, name: &str, action: impl FnOnce(&mut Ui)) {
+pub(crate) fn card(ui: &mut Ui, name: &str, action: impl FnOnce(&mut Ui)) {
     Frame::new()
         .inner_margin(Margin::symmetric(14, 7))
         .fill(layer(ui))
@@ -151,7 +151,14 @@ fn storage(base: &Path) -> Result<PathBuf, String> {
 }
 impl Desk {
     pub fn settings(&mut self, ui: &mut Ui) {
-        title(ui, "Настройки");
+        ui.horizontal(|ui| {
+            title(ui, "Настройки");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Отдельное окно").clicked() {
+                    self.open_preferences = true;
+                }
+            });
+        });
         ui.add_space(8.);
         ui.horizontal_wrapped(|ui| {
             for (index, name) in [
@@ -227,47 +234,19 @@ impl Desk {
                             Ok(p)=>self.add(p,None),Err(e)=>self.files.notice.set(e)
                         }}
                         if ui.button("Подключить папку…").clicked(){self.pick(None);}
-                        if ui.button("Задачи и заметки…").clicked()
-                            && let Some(dir)=rfd::FileDialog::new().set_title("Выберите папку данных DeskBox или отдельного виджета").pick_folder(){
-                            self.persist_extras();
-                            let mut staged=self.layout.clone();
-                            match crate::migration::merge(&dir,&mut staged){
-                                Ok((0,0))=>self.files.notice.set("Подходящих новых записей нет"),
-                                Ok((tasks,notes))=>self.dialog=Some(Dialog::Migrate(staged.extras,tasks,notes)),
-                                Err(e)=>self.files.notice.set(e)
-                            }
-                        }
-                        if ui.button("Панели DeskBox…").clicked(){
-                            let mut dialog=rfd::FileDialog::new().set_title("Раскладка DeskBox").add_filter("JSON",&["json"]);
-                            if !crate::testing() && let Some(p)=model::upstream_path(){dialog=dialog.set_directory(p.parent().unwrap()).set_file_name("widget-layout.json");}
-                            if let Some(path)=dialog.pick_file(){match model::import(&path){
-                                Ok(mut v)=>{v.dark=self.layout.dark;v.single_click=self.layout.single_click;v.icon_size=self.layout.icon_size;
-                                    self.persist_extras();v.extras=self.layout.extras.clone();v.extras["screens"]=Value::Null;
-                                    self.dialog=Some(Dialog::Restore(v));}
-                                Err(e)=>self.files.notice.set(e)
-                            }}
-                        }
+                        self.import_controls(ui);
                     });
                     self.files.storage_ui(ui,&mut self.layout,&mut self.lib,&self.path);
-                    ui.weak("Для импорта панелей выберите widget-layout.json, а для записей — папку данных DeskBox или отдельного виджета. Исходники останутся на месте.");
+                    ui.weak("Выберите widget-layout.json для переноса раскладки вместе с журналами. Панели или записи можно перенести отдельно. Исходные файлы DeskBox сохранятся.");
                 }
                 2=>{
                     caption(ui,"ГЛОБАЛЬНЫЕ СОЧЕТАНИЯ");
-                    for (i,label) in ["Поверх окон","Открыть поиск","Буфер обмена","Быстрая запись"].into_iter().enumerate(){
-                        card(ui,label,|ui|{
-                            let name=|n:u8| if n==0{"Выкл.".into()}else{format!("Ctrl + Alt + F{n}")};
-                            ComboBox::from_id_salt(i).width(152.).selected_text(name(self.options.keys[i])).show_ui(ui,|ui|{
-                                for n in 0..=12{
-                                    if n==0||!self.options.keys.contains(&n)||self.options.keys[i]==n{ui.selectable_value(&mut self.options.keys[i],n,name(n));}
-                                }
-                            });
-                        });
-                    }
-                    ui.weak("Новые сочетания заработают после перезапуска Glide Rust.");
-                    if self.hotkey_error{ui.colored_label(accent(ui),"Одно из сочетаний уже занято.");}
+                    self.key_editor.ui(ui,&mut self.options);
                     toggle(ui,"Двойное нажатие Ctrl открывает поиск",&mut self.options.double_ctrl);
                     toggle(ui,"Двойной щелчок по пустому рабочему столу скрывает или показывает панели",&mut self.options.desktop_click);
                     self.windows_settings(ui);
+                    caption(ui,"НАПОМИНАНИЯ");
+                    ui.add_enabled_ui(!crate::testing(),|ui|self.notifications.settings(ui));
                     toggle(ui,"Искать файлы в локальном Everything",&mut self.options.everything);
                     ui.weak("Ctrl + Tab   Следующая вкладка     F5   Обновить     Пробел   Просмотр");
                     ui.weak("Backspace   Назад     Ctrl + щелчок   Выбрать несколько     F2   Переименовать");
@@ -279,6 +258,10 @@ impl Desk {
                     ui.label(RichText::new(format!("Glide Rust   {}",env!("CARGO_PKG_VERSION"))).font(bold(19.)));
                     ui.label("Неофициальный форк DeskBox 1.6.5 для Windows. Оригинал © 2026 Tianyu Zhu. Проект независим от автора оригинала и не имеет его одобрения.");
                     ui.weak("GPL-3.0-only   ·   Rust   ·   Визуальное оформление по Smooth 0.6.0");
+                    ui.label("Программа распространяется без гарантий. Её можно изменять и распространять на условиях GNU GPL версии 3.");
+                    ui.collapsing("Текст лицензии GNU GPL v3", |ui| {
+                        ui.label(include_str!("../../LICENSE"));
+                    });
                     if ui.button("Открыть папку данных").clicked() && let Some(dir)=self.path.parent(){self.files.notice.check(shell::open(dir));}
                     self.check_updates(ui);
                     ui.hyperlink_to("Исходный код этой ветки","https://github.com/Falmz/Glide/tree/rust-only/glide");

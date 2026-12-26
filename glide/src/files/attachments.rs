@@ -10,16 +10,22 @@ use eframe::egui::{Context, Label, Ui};
 use std::{
     collections::HashSet,
     fs::File,
-    io::Write,
+    io::{Read, Seek, Write},
     mem::{offset_of, size_of},
     path::PathBuf,
-    sync::mpsc::{self, Receiver},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver},
+    },
 };
 use windows::Win32::{
     Foundation::HGLOBAL,
     Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT},
     System::{
-        Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, TYMED_HGLOBAL, TYMED_ISTREAM},
+        Com::{
+            DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, TYMED_HGLOBAL, TYMED_ISTORAGE,
+            TYMED_ISTREAM,
+        },
         DataExchange::{GetClipboardSequenceNumber, RegisterClipboardFormatW},
         Memory::{GlobalLock, GlobalSize, GlobalUnlock},
         Ole::{OleGetClipboard, OleInitialize, OleUninitialize, ReleaseStgMedium},
@@ -134,7 +140,17 @@ impl Drop for Locked {
 
 const GLOBAL: u32 = TYMED_HGLOBAL.0 as u32;
 const STREAM: u32 = TYMED_ISTREAM.0 as u32;
+const STORAGE: u32 = TYMED_ISTORAGE.0 as u32;
 impl Medium {
+    fn contents(data: &IDataObject, index: i32) -> Result<Self> {
+        // Older mail providers accept only one exact medium at a time.
+        for kind in [STREAM | GLOBAL | STORAGE, STREAM, GLOBAL, STORAGE] {
+            if let Ok(medium) = Self::get(data, CFSTR_FILECONTENTS, index, kind) {
+                return Ok(medium);
+            }
+        }
+        Err(UNAVAILABLE.into())
+    }
     fn get(data: &IDataObject, format: PCWSTR, index: i32, kind: u32) -> Result<Self> {
         // SAFETY: the registered format name is a static NUL-terminated literal.
         let clipboard_id = unsafe { RegisterClipboardFormatW(format) };
@@ -225,6 +241,12 @@ impl Medium {
                 }
                 bytes
             }
+            STORAGE => {
+                // IStorage is a tree, not a byte stream. Rebuilding the compound
+                // container can change sector padding and therefore its length.
+                let storage = unsafe { &self.0.u.pstg }.as_ref().ok_or(UNAVAILABLE)?;
+                return super::compound::write(storage, limit, writer);
+            }
             _ => return Err("Неподдерживаемый формат содержимого вложения".into()),
         };
         if expected.is_some_and(|size| size != n) {
@@ -260,6 +282,7 @@ fn clipboard<T>(run: impl FnOnce(&IDataObject, Snapshot) -> Result<T>) -> Result
 
 #[derive(Clone)]
 pub(super) struct Request {
+    dropped: Option<Arc<Vec<File>>>,
     dir: PathBuf,
     snapshot: Snapshot,
     selected: Vec<bool>,
@@ -275,23 +298,41 @@ impl Request {
             .sum()
     }
     pub fn save(self, record: impl FnMut(Result<Receipt>)) -> Result<()> {
-        clipboard(|data, snapshot| {
-            self.save_from(
-                &snapshot,
-                |index| {
-                    // Some providers require a single requested TYMED, others accept both.
-                    Medium::get(data, CFSTR_FILECONTENTS, index, STREAM | GLOBAL)
-                        .or_else(|_| Medium::get(data, CFSTR_FILECONTENTS, index, STREAM))
-                        .or_else(|_| Medium::get(data, CFSTR_FILECONTENTS, index, GLOBAL))
+        if let Some(files) = &self.dropped {
+            return self.write_files(
+                &self.snapshot,
+                |index, size, limit, out| {
+                    let mut input = &files[index as usize];
+                    input.rewind().map_err(err)?;
+                    let copied = std::io::copy(&mut input.take(limit + 1), out).map_err(err)?;
+                    if copied > limit || size != Some(copied) {
+                        return Err(TRUNCATED.into());
+                    }
+                    Ok(copied)
                 },
                 record,
-            )
+            );
+        }
+        clipboard(|data, snapshot| {
+            self.save_from(&snapshot, |index| Medium::contents(data, index), record)
         })
     }
     fn save_from(
         &self,
         current: &Snapshot,
         mut get: impl FnMut(i32) -> Result<Medium>,
+        record: impl FnMut(Result<Receipt>),
+    ) -> Result<()> {
+        self.write_files(
+            current,
+            |index, size, limit, out| get(index)?.transfer(size, limit, out),
+            record,
+        )
+    }
+    fn write_files(
+        &self,
+        current: &Snapshot,
+        mut read: impl FnMut(i32, Option<u64>, u64, &mut File) -> Result<u64>,
         mut record: impl FnMut(Result<Receipt>),
     ) -> Result<()> {
         if &self.snapshot != current || current.items.len() != self.selected.len() {
@@ -323,8 +364,8 @@ impl Request {
         for (index, item, target) in jobs {
             let path = stage.path().join(index.to_string());
             let mut out = File::create_new(&path).map_err(err)?;
-            let medium = get(index as i32).map_err(|e| format!("{} — {e}", item.name))?;
-            remaining -= medium.transfer(item.size, MAX_FILE.min(remaining), &mut out)?;
+            remaining -= read(index as i32, item.size, MAX_FILE.min(remaining), &mut out)
+                .map_err(|e| format!("{} — {e}", item.name))?;
             out.sync_all().map_err(err)?;
             drop(out);
             // Treat external content as internet-originated even if the source
@@ -350,6 +391,37 @@ pub(super) struct Dialog {
     value: Option<Result<Request>>,
 }
 impl Dialog {
+    pub(super) fn from_drop(data: &IDataObject, dir: PathBuf) -> Result<Self> {
+        let mut items =
+            Medium::get(data, CFSTR_FILEDESCRIPTORW, -1, GLOBAL)?.global(GROUP_LIMIT, parse)?;
+        if items.iter().filter_map(|item| item.size).sum::<u64>() > MAX_ALL {
+            return Err(LIMIT.into());
+        }
+        let mut files = Vec::with_capacity(items.len());
+        let mut remaining = MAX_ALL;
+        for (index, item) in items.iter_mut().enumerate() {
+            // An OLE source can release all data as soon as Drop returns. Keep
+            // anonymous, delete-on-close files until the user chooses Save.
+            let mut out = tempfile::tempfile().map_err(err)?;
+            let copied = Medium::contents(data, index as i32)?.transfer(
+                item.size,
+                remaining.min(MAX_FILE),
+                &mut out,
+            )?;
+            item.size = Some(copied);
+            remaining -= copied;
+            files.push(out);
+        }
+        Ok(Self {
+            loading: mpsc::channel().1,
+            value: Some(Ok(Request {
+                dir,
+                selected: vec![true; items.len()],
+                snapshot: Snapshot { sequence: 0, items },
+                dropped: Some(Arc::new(files)),
+            })),
+        })
+    }
     pub fn new(ctx: &Context, dir: PathBuf) -> Self {
         let (tx, loading) = mpsc::channel();
         let id = ctx.viewport_id();
@@ -358,6 +430,7 @@ impl Dialog {
             let result = clipboard(|_, snapshot| {
                 Ok(Request {
                     selected: vec![true; snapshot.items.len()],
+                    dropped: None,
                     snapshot,
                     dir,
                 })
@@ -482,6 +555,7 @@ mod tests {
         let items = global(&bytes).global(GROUP_LIMIT, parse).unwrap();
         Request {
             dir: dir.to_owned(),
+            dropped: None,
             snapshot: Snapshot {
                 sequence: 13,
                 items,

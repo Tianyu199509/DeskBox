@@ -11,7 +11,7 @@ pub(super) fn list<'a>(node: &'a Value, key: &str) -> &'a [Value] {
         .and_then(Value::as_array)
         .map_or(&[], Vec::as_slice)
 }
-fn key(id: &str) -> bool {
+pub(super) fn key(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && id.chars().all(|c| c.is_alphanumeric() || "_-.".contains(c))
@@ -30,9 +30,14 @@ pub(super) fn check_size(v: &Value, depth: u8) -> bool {
                                     && v.as_str().is_some_and(|s| s.len() <= 128 * 1024)))
                     })
             }
-            Value::String(s) => s.len() <= 16384,
+            Value::String(s) => fits_text(s, 16384),
             _ => true,
         }
+}
+// DeskBox and the embedded JS engine measure text in UTF-16 code units.
+// Serialized manifest, state, input and output quotas remain byte limits.
+pub(super) fn fits_text(s: &str, limit: usize) -> bool {
+    s.len() <= limit || (s.len() <= limit.saturating_mul(3) && s.encode_utf16().count() <= limit)
 }
 fn version(version: &str) -> bool {
     let mut parts = [0u32; 4];
@@ -56,6 +61,28 @@ fn version(version: &str) -> bool {
 fn check_action(action: &Value, doc: &Value) -> Result<()> {
     let ty = field(action, "type");
     match ty {
+        _ if super::host::supports(doc, ty) => {}
+        _ if super::rhythm::ACTIONS.contains(&ty) && super::rhythm::enabled(doc) => {}
+        "file.pick" => {
+            super::picker::Pick::parse(action)?;
+        }
+        "ai.refresh"
+            if list(doc, "sources")
+                .iter()
+                .any(|x| x["type"] == "aiMonitor") => {}
+        "ai.run"
+            if doc["script"].is_object()
+                && key(field(action, "jobKey"))
+                && super::worker::function_name(field(action, "onComplete")) => {}
+        "job.cancel" if doc["script"].is_object() && key(field(action, "jobKey")) => {}
+        "countdown.upsert" | "countdown.delete" | "countdown.pin"
+            if list(doc, "sources")
+                .iter()
+                .any(|x| x["type"] == "countdown") => {}
+        "source.refresh"
+            if list(doc, "sources")
+                .iter()
+                .any(|spec| super::inputs::id(spec) == field(action, "targetId")) => {}
         "script.run"
             if doc["script"].is_object() && super::worker::function_name(field(action, "fn")) => {}
         "state.set" | "state.toggle" | "state.increment" | "settings.set" | "text.transform" => {
@@ -83,6 +110,19 @@ fn check_action(action: &Value, doc: &Value) -> Result<()> {
 pub(super) const NODES: &[&str] = &[
     "Stack",
     "Grid",
+    "Chart",
+    "HeatmapGrid",
+    "Canvas",
+    "RichText",
+    "InfoBar",
+    "InfoBadge",
+    "CalendarGrid",
+    "DatePicker",
+    "DropDownButton",
+    "RecycleBin",
+    "Tabs",
+    "ModuleStack",
+    "ZStack",
     "Scroll",
     "Wrap",
     "AdaptiveRow",
@@ -132,12 +172,43 @@ fn validate_node(doc: &Value, id: &str, node: &Value) -> Result<()> {
     if node.get("children").is_some() && !node["children"].is_array() {
         return Err(format!("У элемента {id} поле children должно быть списком"));
     }
+    if ty == "DropDownButton" {
+        let opts = node["menuItems"]
+            .as_array()
+            .ok_or("У меню нет списка пунктов")?;
+        if opts.len() > 128 {
+            return Err("В меню больше 128 пунктов".into());
+        }
+        for v in opts {
+            if v["separator"] == true {
+                continue;
+            }
+            if !v.is_object() || !v["label"].is_string() {
+                return Err("У пункта меню нет названия".into());
+            }
+            let a = &v["onClick"];
+            let actions = a.as_array().map_or(std::slice::from_ref(a), Vec::as_slice);
+            if actions.len() > 32 {
+                return Err("Слишком много команд меню".into());
+            }
+            for action in actions {
+                check_action(action, doc)?;
+            }
+        }
+    }
     for (k, v) in node.as_object().ok_or("Ожидался объект элемента")? {
         if k.starts_with("on") {
-            if !matches!(
-                k.as_str(),
-                "onClick" | "onChange" | "onSubmit" | "onRowClick"
-            ) {
+            let pointer = ty == "Canvas"
+                && matches!(
+                    k.as_str(),
+                    "onPointerDown" | "onPointerMove" | "onPointerUp"
+                );
+            if !pointer
+                && !matches!(
+                    k.as_str(),
+                    "onClick" | "onChange" | "onSubmit" | "onRowClick"
+                )
+            {
                 return Err(format!("Событие {k} недоступно"));
             }
             let actions = v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice);
@@ -174,7 +245,9 @@ fn validate_node(doc: &Value, id: &str, node: &Value) -> Result<()> {
             }
         }
     }
-    if list(node, "options").len() > 64 || list(node, "columns").len() > 16 {
+    if list(node, "options").len() > (if ty == "Select" { 512 } else { 64 })
+        || list(node, "columns").len() > 16
+    {
         return Err(format!("Слишком много вариантов или столбцов в {id}"));
     }
     Ok(())
@@ -256,7 +329,6 @@ pub(super) fn check(doc: &Value) -> Result<()> {
         "scripts",
         "view",
         "permissions",
-        "capabilities",
         "components",
         "logic",
         "onInit",
@@ -270,17 +342,36 @@ pub(super) fn check(doc: &Value) -> Result<()> {
     }) {
         return Err("Виджет содержит неподдерживаемое поле или внешнее разрешение".into());
     }
-    if let Some(sources) = doc.get("sources")
-        && (!sources.is_array()
-            || list(doc, "sources").iter().any(|s| {
-                !matches!(
-                    field(s, "type"),
-                    "clock" | "calendar" | "systemMetrics" | "deviceState"
-                )
-            }))
+    // Capability labels describe features. They never enable the host APIs.
+    if let Some(c) = doc.get("capabilities")
+        && !c.is_null()
+        && !c.as_array().is_some_and(|xs| {
+            xs.len() <= 32
+                && xs.iter().all(|v| {
+                    matches!(
+                        v.as_str(),
+                        Some(
+                            "world-clock"
+                                | "vector-canvas"
+                                | "popover-and-markdown"
+                                | "script-sandbox"
+                                | "advanced-inputs-and-styling"
+                                | "calendar"
+                                | "calendar-grid"
+                                | "todo-progress-summary"
+                                | "pomodoro"
+                                | "clipboard-workspace"
+                                | "ai-run"
+                                | "rich-controls-and-shells"
+                                | "native-media-and-audio"
+                        )
+                    )
+                })
+        })
     {
-        return Err("Разрешены источники clock, calendar, systemMetrics и deviceState".into());
+        return Err("В пакете есть неизвестная возможность.".into());
     }
+    super::inputs::validate(doc)?;
     for k in ["state", "collections", "popovers", "computed"] {
         if doc.get(k).is_some_and(|v| !v.is_object()) {
             return Err(format!("Поле {k} должно быть объектом"));

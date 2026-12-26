@@ -19,9 +19,10 @@ pub enum Tool {
     Clipboard,
     Studio,
     Glance,
+    Search,
 }
 impl Tool {
-    pub const ALL: [Tool; 8] = [
+    pub const ALL: [Tool; 9] = [
         Tool::Tasks,
         Tool::Notes,
         Tool::Calendar,
@@ -30,6 +31,7 @@ impl Tool {
         Tool::Music,
         Tool::Clipboard,
         Tool::Studio,
+        Tool::Search,
     ];
     pub(crate) fn kind(self) -> Option<Kind> {
         Some(match self {
@@ -38,11 +40,13 @@ impl Tool {
             Self::Calendar => Kind::Calendar,
             Self::Music => Kind::Music,
             Self::Clipboard => Kind::Clipboard,
-            Self::Glance | Self::Weather | Self::Studio => return None,
+            Self::Glance | Self::Weather | Self::Studio | Self::Search => return None,
         })
     }
     pub fn name(self) -> &'static str {
-        if self == Self::Glance {
+        if self == Self::Search {
+            "Поиск"
+        } else if self == Self::Glance {
             "Сегодня"
         } else if self == Self::Studio {
             "Студия"
@@ -54,6 +58,7 @@ impl Tool {
         match self {
             Self::Glance => "\u{e823}",
             Self::Studio => "\u{e943}",
+            Self::Search => "\u{e721}",
             Self::Tasks => "\u{e73a}",
             Self::Notes => "\u{e70f}",
             Self::Calendar => "\u{e787}",
@@ -87,6 +92,7 @@ impl Pin {
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Key {
     Instance(u64),
+    Folder(u64),
     Note(u64),
     Panel(u64),
     Tool(Tool),
@@ -173,7 +179,9 @@ impl Desk {
         if let Some(k) = t.kind() {
             self.tools.ui(ui, k);
         } else {
-            if t == Tool::Glance {
+            if t == Tool::Search {
+                self.pinned_search(ui)
+            } else if t == Tool::Glance {
                 self.glance.ui(ui)
             } else if t == Tool::Studio {
                 self.studio.widget(ui)
@@ -250,7 +258,11 @@ impl Desk {
                 if fold { BAR } else { rect.height().max(min[1]) },
             ];
             let builder = ViewportBuilder::default()
-                .with_title(format!("Glide Rust · {title}"))
+                .with_title(if let Key::Panel(id) = key {
+                    crate::files::panel_title(id, title)
+                } else {
+                    format!("Glide Rust · {title}")
+                })
                 .with_min_inner_size([min[0], if fold { BAR } else { min[1] }])
                 .with_position(rect.min)
                 .with_inner_size(size)
@@ -258,7 +270,7 @@ impl Desk {
                 .with_transparent(true)
                 .with_decorations(false)
                 .with_resizable(!lock && !fold)
-                .with_drag_and_drop(true)
+                .with_drag_and_drop(crate::testing() || !matches!(key, Key::Panel(_)))
                 .with_active(false)
                 .with_window_level(if self.raised {
                     WindowLevel::AlwaysOnTop
@@ -295,7 +307,11 @@ impl Desk {
                 false,
             );
         }
-        for r in self.instances.iter().filter(|r| r.shown) {
+        for r in self.instances.iter().filter(|r| {
+            r.shown
+                && !self.groups.contains(Key::Instance(r.id))
+                && !(self.options.unified && r.pin.collapsed)
+        }) {
             let p = &r.pin;
             add(
                 Key::Instance(r.id),
@@ -315,6 +331,13 @@ impl Desk {
                 .pins
                 .iter()
                 .filter(|p| p.collapsed && !self.groups.nested(p.tool))
+                .count()
+            + self
+                .instances
+                .iter()
+                .filter(|r| {
+                    r.shown && r.pin.collapsed && !self.groups.contains(Key::Instance(r.id))
+                })
                 .count();
         if self.options.unified && n > 0 {
             let builder = ViewportBuilder::default()
@@ -336,6 +359,7 @@ impl Desk {
         out
     }
     pub fn widget(&mut self, ui: &mut Ui, key: Key) {
+        crate::files::reset_drop(ui.ctx());
         if let Key::Note(id) = key {
             return self.tools.note_popup(ui, id);
         }
@@ -343,12 +367,6 @@ impl Desk {
             return self.launcher(ui, clips);
         }
         self.background(ui);
-        if let Key::Instance(id) = key {
-            if let Some(r) = self.instances.iter_mut().find(|r| r.id == id) {
-                r.ui(ui);
-            }
-            return;
-        }
         let ctx = ui.ctx().clone();
         if self.raised && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.reveal(&ctx);
@@ -368,42 +386,146 @@ impl Desk {
         CentralPanel::default().frame(frame).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(3., 5.);
             match key {
-                Key::Instance(_) | Key::Quick(_) | Key::Note(_) => {}
+                Key::Folder(_) | Key::Quick(_) | Key::Note(_) => {}
+                Key::Instance(id) => {
+                    let Some(r) = self.instances.iter_mut().find(|r| r.id == id) else {
+                        return;
+                    };
+                    let p = &mut r.pin;
+                    geometry(ui, &mut p.x, &mut p.y, &mut p.w, &mut p.h, p.collapsed);
+                    ui.horizontal(|ui| {
+                        if grip(ui, false, !p.collapsed) {
+                            self.drop_group.source = Some(key);
+                        }
+                        ui.add_sized(
+                            [(ui.available_width() - 68.).max(36.), 26.],
+                            Label::new(RichText::new(&r.label).font(bold(16.))).truncate(),
+                        );
+                        if glyph(
+                            ui,
+                            if p.collapsed { "\u{e70d}" } else { "\u{e70e}" },
+                            "Свернуть или развернуть",
+                        )
+                        .clicked()
+                        {
+                            p.collapsed = !p.collapsed;
+                            changed = true;
+                        }
+                        if glyph(ui, CLOSED, "Скрыть окно").clicked() {
+                            closed = true;
+                        }
+                    });
+                    if closed {
+                        r.shown = false;
+                    }
+                    if p.collapsed && self.options.hover && hover(ui, key) {
+                        p.collapsed = false;
+                        changed = true;
+                    }
+                    if !p.collapsed {
+                        ui.separator();
+                        let active = self
+                            .groups
+                            .tabs(ui, key, &self.instances, None)
+                            .unwrap_or(key);
+                        self.member_ui(ui, active);
+                        resize(ui);
+                    }
+                    ctx.request_repaint_after(Duration::from_secs(1));
+                }
                 Key::Alert => {
-                    if let Some(text) = &self.alert {
-                        ui.heading("Пора выполнить задачу");
-                        ui.add(Label::new(text).truncate());
-                        if ui.button("К задачам").clicked() {
-                            if let Some(id) = self.alert_owner
-                                && let Some(r) = self.instances.iter_mut().find(|r| r.id == id)
+                    if let Some(notice) = self.timer_notice.clone() {
+                        ui.heading(if notice.movement {
+                            "Пора размяться"
+                        } else {
+                            "Таймер"
+                        });
+                        ui.add(Label::new(&notice.message).wrap());
+                        let mut action = None;
+                        ui.horizontal_wrapped(|ui| {
+                            if notice.movement {
+                                if ui.button("Я встал").clicked() {
+                                    action = Some("pomodoro.sedentaryConfirm")
+                                }
+                                if ui.button("Через 15 минут").clicked() {
+                                    action = Some("pomodoro.sedentarySnooze")
+                                }
+                            }
+                            if ui.button("К таймеру").clicked() {
+                                action = Some("open")
+                            }
+                            if ui.button("Закрыть").clicked() {
+                                closed = true;
+                            }
+                        });
+                        if let Some(action) = action {
+                            if let Some(id) = self.alert_owner {
+                                if let Some(r) = self.instances.iter_mut().find(|r| r.id == id)
+                                    && r.studio_mut()
+                                        .is_some_and(|s| s.timer_action(&notice.id, action))
+                                    && action == "open"
+                                {
+                                    r.shown = true;
+                                    r.pin.collapsed = false;
+                                    self.visible = true;
+                                    self.raised = true;
+                                    let window = self.groups.focus(Key::Instance(id));
+                                    self.expose(window);
+                                    ctx.send_viewport_cmd_to(window.id(), V::Focus);
+                                }
+                            } else if self.studio.timer_action(&notice.id, action)
+                                && action == "open"
                             {
-                                r.shown = true;
-                                r.pin.collapsed = false;
-                                self.visible = true;
-                                self.raised = true;
-                                ctx.send_viewport_cmd_to(Key::Instance(id).id(), V::Focus);
-                            } else {
-                                manager = Some(Page::Tool(Tool::Tasks));
+                                manager = Some(Page::Tool(Tool::Studio));
                             }
                             closed = true;
                         }
-                        let defer = if let Some(id) = self.alert_owner {
-                            self.instances
-                                .iter_mut()
-                                .find(|r| r.id == id)
-                                .is_some_and(|r| r.snooze_ui(ui))
+                    } else if let Some(text) = &self.alert {
+                        ui.heading("Пора выполнить задачу");
+                        ui.add(Label::new(text).truncate()).on_hover_text(text);
+                        let owner = self.alert_owner;
+                        let acted = if let Some(id) = owner {
+                            if let Some(r) = self.instances.iter_mut().find(|r| r.id == id) {
+                                r.snooze_ui(ui)
+                            } else {
+                                ui.weak("Виджет больше недоступен.");
+                                false
+                            }
                         } else {
                             self.tools.snooze_ui(ui)
                         };
-                        if defer {
+                        if acted {
                             closed = true;
                         }
-                        if ui.button("Понятно").clicked() {
-                            closed = true;
-                        }
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("К задаче").clicked() {
+                                if let Some(id) = owner {
+                                    if let Some(r) = self.instances.iter_mut().find(|r| r.id == id)
+                                        && r.task_data().is_some_and(|j| j.open_reminder())
+                                    {
+                                        r.shown = true;
+                                        r.pin.collapsed = false;
+                                        self.visible = true;
+                                        self.raised = true;
+                                        let window = self.groups.focus(Key::Instance(id));
+                                        self.expose(window);
+                                        ctx.send_viewport_cmd_to(window.id(), V::Focus);
+                                        closed = true;
+                                    }
+                                } else if self.tools.open_reminder() {
+                                    manager = Some(Page::Tool(Tool::Tasks));
+                                    closed = true;
+                                }
+                            }
+                            if ui.button("Закрыть").clicked() {
+                                closed = true;
+                            }
+                        });
                     }
                     if closed {
                         self.alert = None;
+                        self.timer_notice = None;
+                        self.alert_owner = None;
                     }
                 }
                 Key::Bar => {
@@ -437,6 +559,23 @@ impl Desk {
                                         Key::Tool(p.tool),
                                         p.tool.name().to_owned(),
                                         p.tool.icon(),
+                                        false,
+                                    )
+                                }),
+                        )
+                        .chain(
+                            self.instances
+                                .iter()
+                                .filter(|r| {
+                                    r.shown
+                                        && r.pin.collapsed
+                                        && !self.groups.contains(Key::Instance(r.id))
+                                })
+                                .map(|r| {
+                                    (
+                                        Key::Instance(r.id),
+                                        r.label.clone(),
+                                        r.pin.tool.icon(),
                                         false,
                                     )
                                 }),
@@ -482,6 +621,13 @@ impl Desk {
                                                     p.collapsed = false
                                                 }
                                             }
+                                            Key::Instance(id) => {
+                                                if let Some(r) =
+                                                    self.instances.iter_mut().find(|r| r.id == id)
+                                                {
+                                                    r.pin.collapsed = false;
+                                                }
+                                            }
                                             _ => {}
                                         }
                                         changed = true;
@@ -505,6 +651,7 @@ impl Desk {
                         p.visible,
                         p.tabs[p.active].list,
                     );
+                    let mut feature = None;
                     ui.horizontal(|ui| {
                         if grip(ui, p.locked, !p.collapsed) {
                             self.drop_group.source = Some(key);
@@ -512,7 +659,18 @@ impl Desk {
                         if p.collapsed && self.options.mask {
                             ui.label("••••••");
                         } else {
-                            files::switch_tabs(ui, p, ui.available_width() - 72.);
+                            if !p.collapsed && self.groups.hosts(key) {
+                                ui.allocate_ui_with_layout(
+                                    vec2((ui.available_width() - 76.).max(1.), 32.),
+                                    egui::Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        feature =
+                                            self.groups.tabs(ui, key, &self.instances, Some(p));
+                                    },
+                                );
+                            } else {
+                                files::switch_tabs(ui, p, ui.available_width() - 72.);
+                            }
                         }
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             ui.menu_button(RichText::new(MORE).font(symbols(14.)), |ui| {
@@ -553,10 +711,8 @@ impl Desk {
                         p.collapsed = false;
                         changed = true;
                     }
-                    let mut feature = None;
                     if !p.collapsed {
                         ui.separator();
-                        feature = self.groups.tabs(ui, key);
                         if feature.is_none() {
                             ui.scope(|ui| {
                                 self.files.display(ui, &mut self.lib, &mut p.tabs[p.active])
@@ -578,7 +734,7 @@ impl Desk {
                             p.tabs[p.active].list,
                         );
                     if let Some(tool) = feature {
-                        self.tool_ui(ui, tool);
+                        self.member_ui(ui, tool);
                         ctx.request_repaint_after(Duration::from_secs(1));
                     }
                 }
@@ -625,8 +781,11 @@ impl Desk {
                     }
                     if !p.collapsed {
                         ui.separator();
-                        let tool = self.groups.tabs(ui, key).unwrap_or(t);
-                        self.tool_ui(ui, tool);
+                        let tool = self
+                            .groups
+                            .tabs(ui, key, &self.instances, None)
+                            .unwrap_or(key);
+                        self.member_ui(ui, tool);
                         resize(ui);
                     }
                     if closed {
@@ -710,4 +869,17 @@ fn capsule(ui: &mut Ui, name: &str, icon: &str, mask: bool, expand: bool, compac
     }
     res.clicked()
         || (expand && res.hovered() && ui.input(|i| i.pointer.time_since_last_movement() > 0.5))
+}
+
+#[test]
+fn search_has_a_persistent_pin_independent_of_the_quick_palette() {
+    let tool: Tool = serde_json::from_str(r#""Search""#).unwrap();
+    assert_eq!(tool.name(), "Поиск");
+    assert!(Tool::ALL.contains(&tool));
+    let pin = Pin::new(tool, 0);
+    let encoded = serde_json::to_string(&pin).unwrap();
+    let saved: Pin = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(saved.tool, tool);
+    assert_ne!(Key::Quick(false).id(), Key::Tool(tool).id());
+    assert_ne!(Key::Quick(true).id(), Key::Tool(tool).id());
 }

@@ -1,6 +1,7 @@
 //! WebDAV scheduler. Session-only consent applies to one frozen destination.
+pub(crate) mod verify;
 use crate::{
-    backup::{checked_url, portable, webdav},
+    backup::{Scope, checked_url, webdav},
     model,
 };
 use eframe::egui::*;
@@ -24,6 +25,7 @@ struct Destination {
     login: String,
     pass: String,
     next: Instant,
+    scope: Scope,
 }
 fn dated(url: &Url, stamp: &str) -> Result<Url, String> {
     let mut result = url.clone();
@@ -72,18 +74,19 @@ impl Schedule {
             return;
         };
         let (login, pass) = (dst.login.clone(), dst.pass.clone());
+        let scope = dst.scope;
         let file = path.to_owned();
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         self.status = "Отправка автокопии…".into();
         std::thread::spawn(move || {
             let result = model::load(&file)
-                .and_then(|l| serde_json::to_vec(&portable(&l)).map_err(|e| e.to_string()))
+                .and_then(|l| scope.encode(&l))
                 .and_then(|bytes| webdav(url, login, pass, Some(bytes)).map(|_| ()));
             let _ = tx.send(result);
         });
     }
-    pub fn ui(&mut self, ui: &mut Ui, url: &str, login: &str, pass: &mut String) {
+    pub fn ui(&mut self, ui: &mut Ui, url: &str, login: &str, pass: &mut String, scope: Scope) {
         if let Some(dst) = &self.target {
             ui.label(format!(
                 "Копия по расписанию через {} мин.  ·  {}",
@@ -93,6 +96,7 @@ impl Schedule {
                     .div_ceil(60),
                 dst.url
             ));
+            ui.weak(format!("Разделы расписания — {}", dst.scope.label()));
             if ui.button("Выключить расписание").clicked() {
                 self.target = None;
                 self.status.clear();
@@ -106,18 +110,22 @@ impl Schedule {
                     ui.selectable_value(&mut self.interval, i, n);
                 }
                 if ui
-                    .add_enabled(!crate::testing(), Button::new("Настроить…"))
+                    .add_enabled(
+                        !crate::testing() && scope != Scope::default(),
+                        Button::new("Настроить…"),
+                    )
                     .clicked()
                 {
                     self.ask = true;
                 }
             });
-            if self.ask {
-                ui.label(format!("До выхода из Glide Rust отправлять копии на {url}? К имени добавится время. Сервер получит пути и содержимое заметок. Пароль сохранится только в памяти."));
+            if self.ask && scope != Scope::default() {
+                ui.label(format!("До выхода из Glide Rust отправлять копии на {url}? К имени добавится время. Сервер сможет прочитать разделы «{}». Пароль сохранится только в памяти.",scope.label()));
                 if ui.button("Включить расписание").clicked() {
                     match checked_url(url).and_then(|u| dated(&u, "test").map(|_| u)) {
                         Ok(url) => {
                             self.target = Some(Destination {
+                                scope,
                                 url,
                                 login: login.to_owned(),
                                 pass: std::mem::take(pass),

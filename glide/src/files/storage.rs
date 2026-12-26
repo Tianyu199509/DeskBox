@@ -100,6 +100,10 @@ fn rebase(layout: &mut Layout, from: &Path, to: &Path) -> Vec<u64> {
 impl FileView {
     pub fn poll(&mut self, layout: &mut Layout, lib: &mut Library, rules: &mut Organizer) {
         self.complete(lib);
+        self.finish_membership();
+        for (from, to) in std::mem::take(&mut self.renamed) {
+            self.apply_rename(layout, lib, &from, &to);
+        }
         self.storage.locked = !rules.can_rebase();
         let Some(task) = self.storage.transfer.as_ref() else {
             return;

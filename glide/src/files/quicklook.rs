@@ -1,6 +1,13 @@
 //! Passive QuickLook integration matching DeskBox QuickLookPreviewService.
 //! Never start QuickLook or probe with an empty connection.
-use eframe::egui::Context;
+//! PowerToys Peek is separately opt-in and only responds to explicit clicks.
+mod peek;
+mod peek_windows;
+
+use crate::local_pipe::sid;
+use eframe::egui::{Context, PointerButton, Ui};
+use peek::{Click, Outcome};
+use peek_windows::WindowsPeek;
 use std::{
     fs::OpenOptions,
     io::Write,
@@ -8,48 +15,7 @@ use std::{
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, SyncSender},
 };
-use windows_sys::Win32::{
-    Foundation::{CloseHandle, LocalFree},
-    Security::{
-        Authorization::ConvertSidToStringSidW, GetTokenInformation, TOKEN_QUERY, TOKEN_USER,
-        TokenUser,
-    },
-    Storage::FileSystem::SECURITY_IDENTIFICATION,
-    System::Threading::{GetCurrentProcess, OpenProcessToken},
-};
-
-fn sid() -> Option<String> {
-    // SAFETY: TOKEN_USER storage is pointer-aligned, the token is closed
-    // after reading, and ConvertSidToStringSidW returns a LocalAlloc string.
-    unsafe {
-        let mut token = std::ptr::null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-            return None;
-        }
-        let mut size = 0;
-        let mut buffer = [0usize; 128];
-        let ok = GetTokenInformation(
-            token,
-            TokenUser,
-            buffer.as_mut_ptr().cast(),
-            std::mem::size_of_val(&buffer) as u32,
-            &mut size,
-        );
-        CloseHandle(token);
-        if ok == 0 {
-            return None;
-        }
-        let sid = (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid;
-        let mut output = std::ptr::null_mut();
-        if ConvertSidToStringSidW(sid, &mut output) == 0 || output.is_null() {
-            return None;
-        }
-        let id = windows::core::PCWSTR(output).to_string().ok();
-        LocalFree(output.cast());
-        id
-    }
-}
-
+use windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
 #[derive(Clone, Copy)]
 enum Message<'a> {
     Toggle(&'a Path),
@@ -118,6 +84,7 @@ impl Pipe {
 
 #[derive(Default)]
 pub(super) struct Client {
+    peek: peek::Session,
     pipe: Option<Pipe>,
     active: Option<PathBuf>,
     invalid: bool,
@@ -134,6 +101,7 @@ impl Client {
         }
     }
     pub fn toggle(&mut self, ctx: &Context, path: &Path) {
+        self.peek.forget();
         self.request(ctx, Message::Toggle(path));
         self.active = (self.active.as_deref() != Some(path)).then(|| path.to_owned());
     }
@@ -141,6 +109,15 @@ impl Client {
         if self.active.as_deref().is_some_and(|old| old != path) {
             self.request(ctx, Message::Switch(path));
             self.active = Some(path.to_owned());
+        }
+    }
+    /// A plain selection click only. Keyboard navigation still uses switch().
+    pub fn switch_clicked(&mut self, ctx: &Context, path: &Path) {
+        if self.active.is_some() {
+            self.switch(ctx, path);
+        } else {
+            self.peek
+                .click(Click::Switch(path), &mut WindowsPeek::default());
         }
     }
     pub fn close(&mut self, ctx: &Context) {
@@ -160,6 +137,43 @@ impl Client {
             self.invalid = false;
             notice.set("QuickLook недоступен. Запустите его или используйте встроенный просмотр по пробелу.");
         }
+    }
+}
+
+impl super::FileView {
+    /// Rendering and changing the setting never probe or start any application.
+    pub(super) fn peek_menu(&mut self, ui: &mut Ui, path: &Path) {
+        ui.menu_button("PowerToys Peek", |ui| {
+            let session = &mut self.quicklook.peek;
+            let mut enabled = session.enabled();
+            if ui.checkbox(&mut enabled, "Разрешить Peek в этом сеансе")
+                .on_hover_text("Требуется работающий PowerToys Peek версии 0.96 или новее. Пока просмотр открыт, щелчок по другому файлу передаёт его путь в Peek.")
+                .changed()
+            {
+                session.set_enabled(enabled);
+            }
+            if !enabled {
+                return;
+            }
+            let click = if !session.is_current(path)
+                && ui.button("Показать в Peek").clicked_by(PointerButton::Primary) {
+                Click::Toggle(path)
+            } else if session.current_path().is_some()
+                && ui.button("Закрыть просмотр Peek").clicked_by(PointerButton::Primary) {
+                Click::Close
+            } else {
+                return;
+            };
+            match session.click(click, &mut WindowsPeek::default()) {
+                Outcome::Sent => self.quicklook.active = None,
+                Outcome::Builtin => {
+                    self.notice.set("Peek недоступен. Открыт встроенный просмотр.");
+                    self.show_preview(ui.ctx(), path.to_owned());
+                }
+                Outcome::Ignored => {}
+            }
+            ui.close();
+        });
     }
 }
 

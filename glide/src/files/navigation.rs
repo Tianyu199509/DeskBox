@@ -1,6 +1,158 @@
 //! Session-only folder trails and persistent stack choices. A trail never
 //! changes the configured panel root, the organizer destination or search.
-use crate::model::{Entry, Sort, Tab};
+use crate::{
+    library::Library,
+    model::{Entry, Layout, Sort, Tab},
+};
+use std::path::Path;
+
+fn replace_prefix(path: &mut PathBuf, old: &Path, new: &Path) {
+    if let Ok(relative) = path.strip_prefix(old) {
+        *path = if relative.as_os_str().is_empty() {
+            new.to_owned()
+        } else {
+            new.join(relative)
+        };
+    }
+}
+
+impl super::FileView {
+    /// Only confirmed, same-folder operations can retarget presentation data.
+    /// Saved folder names can never drive a filesystem operation.
+    pub(super) fn apply_rename(
+        &mut self,
+        layout: &mut Layout,
+        lib: &mut Library,
+        from: &Path,
+        to: &Path,
+    ) {
+        if from.parent() != to.parent() {
+            return;
+        }
+        let (Some(old), Some(new)) = (
+            from.file_name().and_then(|n| n.to_str()),
+            to.file_name().and_then(|n| n.to_str()),
+        ) else {
+            return;
+        };
+        for root in layout.panels.iter_mut().flat_map(|panel| &mut panel.tabs) {
+            let Ok(relative) = from.strip_prefix(&root.folder) else {
+                continue;
+            };
+            let Some(parent) = relative.parent() else {
+                continue;
+            };
+            let in_root = parent.as_os_str().is_empty();
+            if in_root {
+                for path in &mut root.order {
+                    replace_prefix(path, from, to);
+                }
+                if let Some(settings) = self.stack_settings.get_mut(&root.id) {
+                    settings.rename(old, new);
+                }
+            }
+            if let Some(trail) = self.trails.get_mut(&root.id) {
+                if in_root {
+                    trail.options.rename(old, new);
+                }
+                for tab in &mut trail.stack {
+                    replace_prefix(&mut tab.folder, from, to);
+                    for path in &mut tab.order {
+                        replace_prefix(path, from, to);
+                    }
+                }
+                trail.viewed = Default::default();
+                lib.nested(root.id, None);
+            }
+            let Some(folders) = self.folders.get_mut(&root.id) else {
+                continue;
+            };
+            let parent = parent.to_string_lossy().to_lowercase();
+            if let Some(settings) = folders.get_mut(&parent) {
+                for item in &mut settings.order {
+                    if item.to_lowercase() == old.to_lowercase() {
+                        *item = new.to_owned();
+                    }
+                }
+                settings.options.rename(old, new);
+            }
+            let old_key = relative.to_string_lossy().to_lowercase();
+            let new_key = Path::new(&parent).join(new.to_lowercase());
+            let changed: Vec<_> = folders
+                .keys()
+                .filter(|key| Path::new(key).starts_with(&old_key))
+                .cloned()
+                .collect();
+            for key in changed {
+                if let Some(value) = folders.remove(&key) {
+                    let mut path = PathBuf::from(&key);
+                    replace_prefix(&mut path, Path::new(&old_key), &new_key);
+                    folders.insert(path.to_string_lossy().into_owned(), value);
+                }
+            }
+        }
+    }
+}
+
+/// Store relative names rather than another absolute path. A restored layout
+/// can change presentation but cannot redirect navigation outside the root.
+#[derive(Serialize, Deserialize)]
+pub(super) struct FolderView {
+    sort: Sort,
+    descending: bool,
+    list: bool,
+    order: Vec<String>,
+    group: Groups,
+    pub(super) options: super::stacks::Options,
+}
+impl FolderView {
+    pub fn read(tab: &mut Tab, trail: &mut Trail, prior: Option<Self>, entering: bool) -> Self {
+        let mut settings = prior.unwrap_or_else(|| Self {
+            sort: tab.sort,
+            descending: tab.descending,
+            list: tab.list,
+            order: Vec::new(),
+            group: Groups::None,
+            options: Default::default(),
+        });
+        if entering {
+            tab.sort = settings.sort;
+            tab.descending = settings.descending;
+            tab.list = settings.list;
+            tab.order = settings
+                .order
+                .iter()
+                .filter(|s| super::operations::valid_name(s))
+                .map(|s| tab.folder.join(s))
+                .collect();
+        }
+        std::mem::swap(&mut trail.options, &mut settings.options);
+        std::mem::swap(&mut trail.group, &mut settings.group);
+        settings
+    }
+    pub fn capture(mut self, tab: &Tab, trail: &mut Trail) -> Self {
+        self.sort = tab.sort;
+        self.list = tab.list;
+        self.descending = tab.descending;
+        if self.order.len() != tab.order.len()
+            || !self
+                .order
+                .iter()
+                .zip(&tab.order)
+                .all(|(name, path)| path.file_name() == Some(name.as_ref()))
+        {
+            self.order = tab
+                .order
+                .iter()
+                .filter_map(|path| Some(path.file_name()?.to_str()?.to_owned()))
+                .collect();
+        }
+        std::mem::swap(&mut trail.options, &mut self.options);
+        std::mem::swap(&mut trail.group, &mut self.group);
+        trail.options_changed = false;
+        self
+    }
+}
 use chrono::{DateTime, Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -79,8 +231,12 @@ impl Groups {
 
 #[derive(Default)]
 pub(super) struct Trail {
+    pub hover: super::popover::Hover,
+    pub drop_stack: Option<Category>,
+    pub route: Option<(u64, String)>,
     pub options: super::stacks::Options,
     pub options_changed: bool,
+    pub stack_name: String,
     pub loose: Arc<Vec<Entry>>,
     pub stack: Vec<Tab>,
     pub filter: Option<Category>,
@@ -95,8 +251,8 @@ pub(super) struct Trail {
 }
 impl Trail {
     /// Recompute derived groups only when the folder, grouping or local date changes.
-    pub fn sync(&mut self, rows: &Arc<Vec<Entry>>, root: bool) {
-        let group = if root { self.group } else { Groups::None };
+    pub fn sync(&mut self, rows: &Arc<Vec<Entry>>, _root: bool) {
+        let group = self.group;
         let day =
             matches!(group, Groups::Date | Groups::Created).then(|| Local::now().date_naive());
         if self.stack_kind == group
@@ -111,7 +267,7 @@ impl Trail {
         self.viewed = Arc::downgrade(rows);
         self.stack_kind = group;
         self.stack_day = day;
-        (self.stacks, self.loose) = if group == Groups::None {
+        (self.stacks, self.loose) = if group == Groups::None && !self.options.manual() {
             Default::default()
         } else {
             self.options.build(group, rows)
@@ -148,17 +304,17 @@ impl Trail {
         }
     }
     pub fn update(&mut self, root: &Tab) {
-        if let Some(tab) = self.stack.last_mut() {
+        if let Some(tab) = self.stack.last_mut()
+            && self.last_sort.is_none()
+        {
             tab.list = root.list;
-            if self.last_sort != Some((root.sort, root.descending)) {
-                tab.sort = if root.sort == Sort::Manual {
-                    Sort::Name
-                } else {
-                    root.sort
-                };
-                tab.descending = root.descending;
-                self.last_sort = Some((root.sort, root.descending));
-            }
+            tab.sort = if root.sort == Sort::Manual {
+                Sort::Name
+            } else {
+                root.sort
+            };
+            tab.descending = root.descending;
+            self.last_sort = Some((root.sort, root.descending));
         }
     }
 }

@@ -27,9 +27,16 @@ impl Repeat {
 
 #[derive(Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
+#[cfg_attr(test, derive(Debug))]
 pub(super) struct Task {
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub mcp: Value,
     pub text: String,
     pub done: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<String>,
     pub important: bool,
     pub date: Option<String>,
     pub time: Option<String>,
@@ -51,6 +58,28 @@ pub(super) struct Task {
     pub files: Vec<PathBuf>,
     pub series: u64,
     pub generated_date: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub generated: bool,
+}
+
+pub(super) fn read_tasks<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Task>, D::Error> {
+    let mut tasks = Vec::<Task>::deserialize(d)?;
+    // Profiles predating the flag still point to their next occurrence
+    // by the series plus date. Never infer this from a similar title.
+    let linked = tasks
+        .iter()
+        .filter(|t| t.done && t.series != 0)
+        .filter_map(|t| Some((t.series, t.generated_date.clone()?)))
+        .collect::<std::collections::BTreeSet<_>>();
+    for t in &mut tasks {
+        if t.series != 0
+            && let Some(day) = &t.date
+            && linked.contains(&(t.series, day.clone()))
+        {
+            t.generated = true;
+        }
+    }
+    Ok(tasks)
 }
 
 // Explicit, unambiguous forms only. Unknown words and malformed dates stay in
@@ -95,7 +124,10 @@ pub(super) fn time(s: &str) -> Option<NaiveTime> {
 impl Task {
     pub fn parse(text: &str, day: Option<NaiveDate>, now: NaiveDateTime) -> Self {
         let today = now.date();
-        let mut task = Self::default();
+        let mut task = Self {
+            created_at: Some(now.to_string()),
+            ..Self::default()
+        };
         let mut date = None;
         let source: Vec<_> = text.split_whitespace().collect();
         let words: Vec<_> = source.iter().map(|s| s.to_lowercase()).collect();
@@ -210,6 +242,7 @@ impl Task {
             return Self {
                 text: text.trim().to_owned(),
                 date: day.map(|d| d.to_string()),
+                created_at: Some(now.to_string()),
                 ..Default::default()
             };
         }
@@ -266,7 +299,7 @@ impl Task {
         due.checked_sub_signed(TimeDelta::minutes(minutes.into()))
             .is_some_and(|at| now >= at)
     }
-    fn schedule_date(&self, now: NaiveDateTime) -> NaiveDate {
+    pub(super) fn schedule_date(&self, now: NaiveDateTime) -> NaiveDate {
         let day = now.date();
         if self.repeat != Repeat::Daily {
             return day;
@@ -282,27 +315,37 @@ impl Task {
     }
     pub fn next_date(&self, now: NaiveDateTime) -> Option<NaiveDate> {
         let due = self.due()?;
-        let mut start = self.schedule_date(now);
-        if self.clock().is_none_or(|t| t <= now.time()) {
-            start = start.succ_opt()?;
-        }
-        start = start.max(due.succ_opt()?);
+        // DeskBox AdvanceDaily keeps an all-day slot through its effective
+        // day. The other modes skip the entire calendar date of completion.
+        let start = if self.repeat == Repeat::Daily {
+            self.schedule_date(now).max(due.succ_opt()?)
+        } else {
+            now.date().max(due).succ_opt()?
+        };
         match self.repeat {
             Repeat::None => None,
             Repeat::Weekly if self.weekday_mask & 127 != 0 => masked(start, self.weekday_mask),
             Repeat::Daily | Repeat::Weekly => {
-                let interval = if self.repeat == Repeat::Daily {
-                    u64::from(self.every.clamp(1, 365))
-                } else {
-                    7
+                let interval = match self.repeat {
+                    Repeat::Weekly => 7,
+                    _ if (2..=365).contains(&self.every) => u64::from(self.every),
+                    _ => 1,
                 };
                 let days = start.signed_duration_since(due).num_days() as u64;
-                due.checked_add_days(Days::new(days.div_ceil(interval) * interval))
+                let next = due.checked_add_days(Days::new(days.div_ceil(interval) * interval))?;
+                if self.repeat == Repeat::Daily
+                    && self.clock().is_some_and(|t| next.and_time(t) <= now)
+                {
+                    next.checked_add_days(Days::new(interval))
+                } else {
+                    Some(next)
+                }
             }
             Repeat::Weekdays => business_day(start),
             Repeat::Monthly => {
                 let wanted = self.anchor_day()?;
-                let day = start.with_day(1)?;
+                let first_month = due.with_day(1)?.checked_add_months(Months::new(1))?;
+                let day = start.with_day(1)?.max(first_month);
                 let date = |month: NaiveDate| {
                     let last = month.checked_add_months(Months::new(1))?.pred_opt()?;
                     month.with_day(wanted.min(last.day()))
@@ -328,12 +371,16 @@ impl Task {
         copy.anchor = self.anchor_day().unwrap_or_default();
         copy.date = Some(date);
         copy.done = false;
+        copy.created_at = self.completed_at.clone();
+        copy.completed_at = None;
         copy.notified = false;
         copy.snooze = None;
         copy.reminder_id = 0;
         copy.external_id.clear();
         copy.external_source.clear();
+        copy.mcp = Value::Null;
         copy.generated_date = None;
+        copy.generated = true;
         for step in &mut copy.steps {
             step.0 = false;
         }
@@ -381,14 +428,16 @@ impl Journal {
         };
         task.done = !task.done;
         if !task.done {
-            if let Some(date) = task.generated_date.take() {
-                let expected = task.next(date);
-                if let Some(other) = self.tasks.iter().position(|t| t == &expected) {
-                    self.tasks.remove(other);
-                }
+            let expected = task.generated_date.take().map(|date| task.next(date));
+            task.completed_at = None;
+            if let Some(expected) = expected
+                && let Some(other) = self.tasks.iter().position(|t| t == &expected)
+            {
+                self.tasks.remove(other);
             }
             return;
         }
+        task.completed_at = Some(now.to_string());
         let Some(date) = task.next_date(now).map(|d| d.to_string()) else {
             return;
         };
@@ -505,10 +554,61 @@ mod tests {
     }
 
     #[test]
+    fn overdue_daily_keeps_the_effective_day_unless_the_time_has_passed() {
+        let today = at("2026-11-09").date();
+        let morning = today.and_hms_opt(10, 0, 0).unwrap();
+        let mut task = Task::parse("Спорт 08.11.2026 ежедневно", None, morning);
+        assert_eq!(task.next_date(morning), Some(today));
+        task.time = Some("18:00".into());
+        assert_eq!(task.next_date(morning), Some(today));
+        task.time = Some("10:00".into());
+        assert_eq!(task.next_date(morning), today.succ_opt());
+        task.time = Some("09:30".into());
+        assert_eq!(task.next_date(morning), today.succ_opt());
+    }
+
+    #[test]
+    fn overdue_daily_interval_respects_anchor_and_custom_rollover() {
+        let today = at("2026-11-09").date();
+        let early = today.and_hms_opt(3, 0, 0).unwrap();
+        let mut task = Task::parse("Спорт 05.11.2026 каждые 3 дня", None, early);
+        task.day_start_hour = 4;
+        assert_eq!(task.next_date(early), today.pred_opt());
+        task.time = Some("18:00".into());
+        assert_eq!(task.next_date(early), Some(at("2026-11-11").date()));
+        task.time = None;
+        assert_eq!(
+            task.next_date(today.and_hms_opt(4, 0, 0).unwrap()),
+            Some(at("2026-11-11").date())
+        );
+        task.every = 366;
+        assert_eq!(task.next_date(at("2026-11-09")), Some(today));
+    }
+
+    #[test]
+    fn monthly_and_weekday_slots_exclude_the_whole_completion_date() {
+        let now = at("2026-11-09");
+        for (text, next) in [
+            ("Платёж 09.10.2026 в 18:00 ежемесячно", "2026-12-09"),
+            ("Зал 06.11.2026 в 18:00 по будням", "2026-11-10"),
+            ("Зал 06.11.2026 в 18:00 по пн и ср", "2026-11-11"),
+        ] {
+            assert_eq!(
+                Task::parse(text, None, now).next_date(now),
+                Some(at(next).date()),
+                "{text}"
+            );
+        }
+        let mut task = Task::parse("Платёж 12.11.2026 ежемесячно", None, now);
+        task.anchor = 25;
+        assert_eq!(task.next_date(now), Some(at("2026-12-25").date()));
+    }
+
+    #[test]
     fn late_completion_skips_past_rounds() {
         let now = at("2028-01-31");
         let t = Task::parse("Зал 10.01.2028 в 18:00 каждую неделю", None, now);
-        assert_eq!(t.next_date(now), Some(now.date()));
+        assert_eq!(t.next_date(now), Some(at("2028-02-07").date()));
         assert_eq!(
             Task::parse("Зал 10.01.2028 каждую неделю", None, now).next_date(now),
             Some(at("2028-02-07").date())

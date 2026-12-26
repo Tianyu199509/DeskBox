@@ -13,7 +13,7 @@ use tray_icon::{
 use windows_sys::Win32::{
     Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE},
     System::Threading::CreateMutexW,
-    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    UI::WindowsAndMessaging::*,
 };
 
 pub const TITLE: &str = "Glide Rust — рабочий стол";
@@ -62,6 +62,7 @@ impl Drop for Instance {
 #[derive(Clone, Copy)]
 pub enum Command {
     Home,
+    Preferences,
     Tasks,
     Notes,
     Studio,
@@ -71,12 +72,13 @@ pub enum Command {
     Capture,
     Quit,
     Toggle,
-    HotkeyError,
+    Registered(crate::hotkeys::Report),
 }
 pub struct Controls {
     gestures: Arc<std::sync::atomic::AtomicU8>,
     pub rx: Receiver<Command>,
     pub tray: Option<TrayIcon>,
+    pub keyboard: Option<crate::hotkeys::Manager>,
 }
 fn post(ctx: &Context, tx: &Sender<Command>, cmd: Command) {
     if tx.send(cmd).is_ok() {
@@ -90,7 +92,7 @@ impl Controls {
             std::sync::atomic::Ordering::Relaxed,
         );
     }
-    pub fn new(ctx: &Context, testing: bool, keys: [u8; 4]) -> Self {
+    pub fn new(ctx: &Context, testing: bool, keys: crate::hotkeys::Set) -> Self {
         let (tx, rx) = mpsc::channel();
         let gestures = Arc::new(std::sync::atomic::AtomicU8::new(0));
         if testing {
@@ -98,6 +100,7 @@ impl Controls {
                 gestures,
                 rx,
                 tray: None,
+                keyboard: None,
             };
         }
         crate::gestures::observe(ctx.clone(), tx.clone(), gestures.clone());
@@ -107,6 +110,7 @@ impl Controls {
         MenuEvent::set_event_handler(Some(Arc::new(move |e| {
             let cmd = match e.id().as_ref() {
                 "home" => Command::Home,
+                "settings" => Command::Preferences,
                 "search" => Command::Search,
                 "clips" => Command::Clipboard,
                 "capture" => Command::Capture,
@@ -130,59 +134,52 @@ impl Controls {
                 post(&c, &t, Command::Home);
             }
         }));
-        let c = ctx.clone();
-        // Register on this worker's own message queue to avoid subclassing Explorer or winit.
-        std::thread::spawn(move || unsafe {
-            let actions = [
-                Command::Reveal,
-                Command::Search,
-                Command::Clipboard,
-                Command::Capture,
-            ];
-            for (ix, number) in keys.into_iter().enumerate() {
-                if number != 0
-                    && (!(1..=12).contains(&number)
-                        || RegisterHotKey(
-                            ptr::null_mut(),
-                            ix as i32 + 1,
-                            MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-                            u32::from(VK_F1) + u32::from(number) - 1,
-                        ) == 0)
-                {
-                    post(&c, &tx, Command::HotkeyError);
-                }
-            }
-            let mut msg = MSG::default();
-            while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
-                if msg.message == WM_HOTKEY
-                    && let Some(action) = actions.get(msg.wParam.wrapping_sub(1))
-                {
-                    post(&c, &tx, *action);
-                }
-            }
-        });
-        Self { gestures, rx, tray }
+        let keyboard = Some(crate::hotkeys::Manager::new(ctx.clone(), tx, keys));
+        Self {
+            gestures,
+            rx,
+            tray,
+            keyboard,
+        }
+    }
+    pub fn registered(
+        &mut self,
+        desk: &mut crate::workspace::Desk,
+        result: crate::hotkeys::Report,
+    ) {
+        if let Some(m) = &mut self.keyboard
+            && m.report(&mut desk.options, &mut desk.key_editor, result)
+            && let Some(tray) = &self.tray
+            && let Ok(menu) = tray_menu(result.active)
+        {
+            tray.set_menu(Some(Box::new(menu)));
+        }
     }
 }
-fn build_tray(keys: [u8; 4]) -> Result<TrayIcon, Box<dyn std::error::Error>> {
+fn tray_menu(keys: crate::hotkeys::Set) -> Result<Menu, Box<dyn std::error::Error>> {
     let menu = Menu::new();
     for (id, title, n) in [
-        ("home", "Открыть Glide Rust", 0),
+        ("home", "Открыть Glide Rust", Default::default()),
+        ("settings", "Настройки…", Default::default()),
         ("search", "Найти", keys[1]),
         ("clips", "Буфер обмена", keys[2]),
         ("capture", "Быстрая запись", keys[3]),
         ("reveal", "Поверх окон", keys[0]),
-        ("toggle", "Показать или скрыть панели", 0),
+        ("toggle", "Показать или скрыть панели", Default::default()),
     ] {
-        let title = if n == 0 {
+        let title = if n == Default::default() {
             title.into()
         } else {
-            format!("{title}    Ctrl+Alt+F{n}")
+            format!("{title}    {}", n.label())
         };
         menu.append(&MenuItem::with_id(id, title, true, None))?;
     }
     menu.append(&PredefinedMenuItem::separator())?;
     menu.append(&MenuItem::with_id("quit", "Выйти", true, None))?;
+    Ok(menu)
+}
+fn build_tray(keys: crate::hotkeys::Set) -> Result<TrayIcon, Box<dyn std::error::Error>> {
+    let menu = tray_menu(keys)?;
     let icon = tray_icon::Icon::from_rgba(logo().rgba, 128, 128)?;
     Ok(TrayIconBuilder::new()
         .with_tooltip("Glide Rust")
@@ -250,6 +247,16 @@ impl PasteTarget {
             let n = GetClassNameW(self.field as _, class.as_mut_ptr(), class.len() as i32);
             let name = String::from_utf16_lossy(&class[..n.max(0) as usize]).to_ascii_lowercase();
             if name != "edit" && !name.starts_with("richedit") {
+                return crate::extras::smart_paste(
+                    self.window,
+                    self.field,
+                    self.process,
+                    self.thread,
+                    sequence,
+                );
+            }
+            // ES_PASSWORD and ES_READONLY must never receive clipboard data.
+            if GetWindowLongW(self.field as _, GWL_STYLE) & (0x20 | 0x800) != 0 {
                 return false;
             }
             let mut result = 0;

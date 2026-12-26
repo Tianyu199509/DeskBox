@@ -1,4 +1,4 @@
-//! Read-only, opt-in conversion of DeskBox 1.6.5 TodoWidgetStore and
+//! Read-only, opt-in conversion of DeskBox 1.6.5 WidgetLayoutStore, TodoWidgetStore and
 //! QuickCaptureStore v1–4 (Tianyu Zhu, GPL-3.0-only). Keep the source profile,
 //! item IDs, account settings and live Glide journal entirely separate.
 use crate::model::Layout;
@@ -23,6 +23,8 @@ use windows::Win32::{
         FILE_SHARE_READ, GetFinalPathNameByHandleW,
     },
 };
+
+pub(crate) mod mixed;
 
 const PER_STORE: u64 = 16 << 20;
 const PER_IMPORT: u64 = 64 << 20;
@@ -104,7 +106,10 @@ fn resolved(file: &File) -> Result<PathBuf, String> {
     Ok(std::ffi::OsString::from_wide(&name[..len]).into())
 }
 
-fn load(path: &Path, remaining: &mut u64) -> Result<Store, String> {
+fn read_json<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    remaining: &mut u64,
+) -> Result<T, String> {
     // root was canonicalized before fixed components were appended. Recheck
     // the final opened handle, not a second lookup of the path.
     let file = OpenOptions::new()
@@ -129,19 +134,20 @@ fn load(path: &Path, remaining: &mut u64) -> Result<Store, String> {
         return Err("Файл вырос во время импорта".into());
     }
     *remaining -= bytes.len() as u64;
-    let parsed: Store = serde_json::from_slice(
-        bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes),
-    )
-    .map_err(|e| {
+    serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes)).map_err(|e| {
         format!(
             "Неверный JSON в {}. Строка {}, столбец {}",
             path.file_name().unwrap_or_default().to_string_lossy(),
             e.line(),
             e.column()
         )
-    })?;
+    })
+}
+
+fn load(path: &Path, remaining: &mut u64) -> Result<Store, String> {
+    let parsed: Store = read_json(path, remaining)?;
     if parsed.version.is_some_and(|v| v > 4) {
-        return Err("Выбрана более новая версия хранилища. Импорт остановлен".into());
+        return Err("Версия хранилища новее поддерживаемой".into());
     }
     Ok(parsed)
 }
@@ -202,6 +208,20 @@ fn task(v: &Value, version: u32) -> Result<Option<Value>, String> {
         .as_u64()
         .filter(|n| mode == "Daily" && (2..=365).contains(n))
         .unwrap_or_default();
+    let weekday_mask = if mode == "Weekly" {
+        recur["weekdayMask"].as_i64().unwrap_or(0) & 127
+    } else {
+        0
+    };
+    let day_start = recur["dayStartHour"]
+        .as_u64()
+        .filter(|n| mode == "Daily" && *n < 24)
+        .unwrap_or(0);
+    let timestamp = |field: &str| {
+        v[field]
+            .as_str()
+            .filter(|s| DateTime::parse_from_rfc3339(s).is_ok())
+    };
     let steps: Vec<_> = v["steps"]
         .as_array()
         .into_iter()
@@ -220,6 +240,8 @@ fn task(v: &Value, version: u32) -> Result<Option<Value>, String> {
     Ok(Some(json!({
         "text":name,"done":v["isCompleted"]==true,"important":v["isImportant"]==true,
         "date":day,"time":time,"repeat":mode,"every":every,"anchor":anchor,
+        "weekday_mask":weekday_mask,"day_start_hour":day_start,
+        "created_at":timestamp("createdAt"),"completed_at":timestamp("completedAt"),
         "reminder":reminder,"notified":notified,"marker":marker,"notes":text(v,"notes"),
         "steps":steps,"files":[]
     })))
@@ -262,8 +284,22 @@ fn note(v: &Value) -> Option<Value> {
     if body.trim().is_empty() {
         return None;
     }
+    let appearance = ["", "paper", "stickyYellow", "rose", "mistBlue", "mint"]
+        .into_iter()
+        .enumerate()
+        .find(|(index, name)| {
+            v["appearancePreset"].as_u64() == Some(*index as u64)
+                || v["appearancePreset"]
+                    .as_str()
+                    .is_some_and(|s| name.eq_ignore_ascii_case(s))
+        })
+        .map_or("", |(_, name)| name);
+    let pin_order = v["pinnedSortOrder"]
+        .as_u64()
+        .filter(|n| v["isPinned"] == true && *n <= i32::MAX as u64);
     Some(
-        json!({"body":body,"pinned":v["isPinned"]==true,"archived":!v["archivedAt"].is_null(),"files":[]}),
+        json!({"body":body,"pinned":v["isPinned"]==true,"archived":!v["archivedAt"].is_null(),
+                "pin_order":pin_order,"appearance":appearance,"files":[]}),
     )
 }
 
@@ -361,6 +397,9 @@ pub fn merge(dir: &Path, layout: &mut Layout) -> Result<(usize, usize), String> 
     }
     Ok(added)
 }
+
+#[cfg(test)]
+mod mixed_tests;
 
 #[cfg(test)]
 mod tests {

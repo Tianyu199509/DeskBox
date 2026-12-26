@@ -13,6 +13,10 @@ enum Stored {
 }
 #[derive(Serialize, Deserialize)]
 struct Item {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    note: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recognized: Option<String>,
     content: Stored,
     pinned: bool,
     rtf: Option<String>,
@@ -25,6 +29,8 @@ struct Store {
     auto_ocr: bool,
 }
 struct CopyItem {
+    note: String,
+    recognized: Option<String>,
     value: Content,
     pinned: bool,
     rtf: Option<Vec<u8>>,
@@ -34,6 +40,8 @@ fn write(path: &Path, items: Vec<CopyItem>, exceptions: String, auto_ocr: bool) 
     let entries = items
         .into_iter()
         .map(|item| Item {
+            note: item.note,
+            recognized: item.recognized,
             content: match item.value {
                 Content::Secret(bytes) => Stored::Secret(STANDARD.encode(bytes)),
                 Content::Files(paths) => Stored::Files(paths),
@@ -130,6 +138,15 @@ fn read(path: &Path) -> Option<(Vec<Entry>, String, bool)> {
             None
         };
         entries.push(Entry {
+            uid: next_transient_id(),
+            recognized: item.recognized.filter(|s| {
+                matches!(value, Content::Image(_)) && s.len() <= MAX_TEXT && !sensitive(s)
+            }),
+            note: if sensitive(&item.note) {
+                String::new()
+            } else {
+                item.note.trim().chars().take(120).collect()
+            },
             value,
             pinned: item.pinned,
             rtf,
@@ -208,6 +225,8 @@ impl Clips {
             .history
             .iter()
             .map(|entry| CopyItem {
+                note: entry.note.clone(),
+                recognized: entry.recognized.clone(),
                 value: entry.value.clone(),
                 pinned: entry.pinned,
                 rtf: entry.rtf.clone(),
@@ -313,6 +332,27 @@ mod tests {
         drop(state);
         assert!(!local.exists());
     }
+    #[test]
+    fn parity05_searchable_notes_survive_protected_history() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("synthetic-clipboard.dpapi");
+        let value = serde_json::json!({"version":1,"auto_ocr":false,"exceptions":"test.exe","items":[{"content":{"Text":["Короткий текст",null]},"pinned":false,"rtf":null,"note":"Памятка встречи"}]});
+        let ciphertext = dpapi(&serde_json::to_vec(&value).unwrap(), true).unwrap();
+        std::fs::write(&path, ciphertext).unwrap();
+        let mut c = with_volume(&path);
+        c.open_vault().unwrap();
+        c.query = "памятка".into();
+        assert_eq!(c.ids(), vec![0]);
+        c.flush(true);
+        drop(c);
+        let encrypted = std::fs::read(&path).unwrap();
+        assert!(!String::from_utf8_lossy(&encrypted).contains("Памятка"));
+        let mut c = with_volume(&path);
+        c.open_vault().unwrap();
+        c.query = "встречи".into();
+        assert_eq!(c.ids(), vec![0]);
+    }
+
     #[test]
     fn vault_roundtrip_is_opt_in_and_rejects_damage() {
         let dir = tempfile::tempdir().unwrap();

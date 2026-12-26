@@ -21,7 +21,14 @@ pub enum Page {
 pub(crate) enum Dialog {
     Rename(u64, String),
     Detach(u64),
-    Restore(Layout),
+    Restore(Box<crate::backup::Restore>),
+    Panels(Vec<Panel>),
+    PanelReview {
+        rows: Vec<Panel>,
+        previous: Vec<u8>,
+        replace: bool,
+    },
+    Mixed(Box<crate::migration::mixed::Preview>),
     Migrate(serde_json::Value, usize, usize),
     Remove(u64),
 }
@@ -40,7 +47,7 @@ pub struct Desk {
     pub restored: bool,
     pub start_search: bool,
     pub has_tray: bool,
-    pub hotkey_error: bool,
+    pub key_editor: crate::hotkeys::Editor,
     pub error: String,
     pub tools: Extras,
     pub weather: Weather,
@@ -59,14 +66,39 @@ pub struct Desk {
     pub display: crate::displays::Displays,
     pub system: crate::desktop::Desktop,
     pub backup: crate::backup::Backup,
+    pub(crate) import_job: crate::import_job::Job,
+    pub(crate) notifications: crate::activation::Notifications,
+    pub health: crate::diagnostics::Diagnostics,
     pub alert: Option<String>,
     pub alert_owner: Option<u64>,
+    pub timer_notice: Option<crate::studio::TimerNotice>,
     pub settings_page: usize,
+    pub open_preferences: bool,
     pub stage: crate::bridge::Inbox,
     pub bar: [f32; 2],
 
     pub(crate) dialog: Option<Dialog>,
 }
+fn journal_unchanged(
+    current: &serde_json::Value,
+    staged: &serde_json::Value,
+    tasks: usize,
+    notes: usize,
+) -> bool {
+    [("tasks", tasks), ("notes", notes)]
+        .into_iter()
+        .all(|(key, count)| {
+            if count == 0 {
+                return true;
+            }
+            let (Some(before), Some(after)) = (current[key].as_array(), staged[key].as_array())
+            else {
+                return false;
+            };
+            after.len().checked_sub(count) == Some(before.len()) && after.starts_with(before)
+        })
+}
+
 fn read_pins(data: &serde_json::Value) -> Vec<Pin> {
     let mut seen = std::collections::HashSet::new();
     data["pins"]
@@ -101,6 +133,7 @@ impl Desk {
         files.set_profile(&path);
         let mut rules = Organizer::new(&data["organizer"]);
         rules.set_profile(&path);
+        let backup = crate::backup::Backup::from_extras(data, &path);
         let mut tools = Extras::new(data);
         tools.set_profile(&path);
         Self {
@@ -118,11 +151,16 @@ impl Desk {
             studio: crate::studio::Studio::new(&data["studio"]),
             options: crate::settings::Options::read(data, ctx, layout.dark),
             display: crate::displays::Displays::new(&data["screens"]),
-            backup: Default::default(),
+            backup,
+            import_job: Default::default(),
+            notifications: Default::default(),
+            health: Default::default(),
             system: Default::default(),
             alert: None,
             alert_owner: None,
+            timer_notice: None,
             settings_page: 0,
+            open_preferences: false,
             stage: Default::default(),
             bar: serde_json::from_value(data["bar"].clone()).unwrap_or([120., 72.]),
             tools,
@@ -131,13 +169,13 @@ impl Desk {
             rules,
             pins: read_pins(data),
             drop_group: Default::default(),
-            groups: serde_json::from_value(data["groups"].clone()).unwrap_or_default(),
+            groups: crate::groups::Groups::read(&data["groups"]),
             visible: data["visible"].as_bool().unwrap_or(false),
             raised: false,
             restored: false,
             start_search: false,
             has_tray: false,
-            hotkey_error: false,
+            key_editor: Default::default(),
             query: String::new(),
             error: String::new(),
             dialog: None,
@@ -162,7 +200,10 @@ impl Desk {
         v["files"] = self.files.value();
         v["studio"] = self.studio.value();
         v["options"] = serde_json::json!(self.options);
-        v["screens"] = self.display.value(&self.layout, &self.pins);
+        v["screens"] = self
+            .display
+            .value(&self.layout, &self.pins, &self.instances, self.bar);
+        self.backup.persist_retention(&mut v);
         self.layout.extras = v;
     }
     pub fn show_manager(&mut self, ctx: &Context) {
@@ -176,18 +217,51 @@ impl Desk {
         self.files.selected = None;
     }
     pub fn tick(&mut self, ctx: &Context, tick: bool) {
-        self.groups.normalize(&self.layout, &self.pins);
+        self.poll_import(ctx);
+        self.groups
+            .normalize(&self.layout, &self.pins, &self.instances);
         if tick {
+            self.system.maintenance.tick();
+            self.observe_desktop_layer();
             self.tools.tick();
+            self.studio.advance_timers();
             for r in &mut self.instances {
                 r.tick(&mut self.alert, &mut self.alert_owner);
+            }
+            let mut agenda = Vec::new();
+            self.tools.agenda(&mut agenda, "Задачи");
+            for instance in &self.instances {
+                instance.agenda(&mut agenda);
+            }
+            self.glance.agenda = crate::glance::sorted(agenda);
+            for instance in &mut self.instances {
+                instance.apply_agenda(&self.glance.agenda);
             }
             if self.alert.is_none() {
                 self.alert_owner = None;
                 self.alert = self.tools.take_reminder();
             }
+            if self.alert.is_none() {
+                let notice = self.studio.timer_notice().map(|n| (None, n)).or_else(|| {
+                    self.instances.iter_mut().find_map(|r| {
+                        let id = r.id;
+                        r.studio_mut()?.timer_notice().map(|n| (Some(id), n))
+                    })
+                });
+                if let Some((owner, notice)) = notice {
+                    notice.play();
+                    self.alert = Some(notice.message.clone());
+                    self.alert_owner = owner;
+                    self.timer_notice = Some(notice);
+                }
+            }
             if self.options.screen_memory && !crate::testing() {
-                self.display.poll(&mut self.layout, &mut self.pins);
+                self.display.poll(
+                    &mut self.layout,
+                    &mut self.pins,
+                    &mut self.instances,
+                    &mut self.bar,
+                );
             }
             self.stage.poll(self.path.parent().unwrap());
             if self.options.auto_backup {
@@ -195,6 +269,18 @@ impl Desk {
             }
             self.backup.clock.tick(&self.path);
             self.weather.poll();
+            let mut frame = crate::studio::HostFrame::new(&mut self.tools, &self.weather, ctx);
+            frame.update(&mut self.studio);
+            for r in &mut self.instances {
+                if let Some(studio) = r.studio_mut() {
+                    frame.update(studio);
+                }
+            }
+            if frame.open_search {
+                self.quick = Some(false);
+                self.quick_query.clear();
+                self.quick_focus = true;
+            }
             self.rules.tick();
         }
         self.lib.previews(self.options.previews);
@@ -435,7 +521,7 @@ impl Desk {
                 self.toolbar(ui);
                 if self.page != Page::Tool(Tool::Studio)
                     && self.stage.pending()
-                    && ui.button("Открыть предложение виджета в студии").clicked()
+                    && ui.button("Проверить запрос в студии").clicked()
                 {
                     self.go(Page::Tool(Tool::Studio));
                 }
@@ -490,6 +576,12 @@ impl Desk {
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 if t == Tool::Studio {
+                    self.stage.requests_ui(
+                        ui,
+                        &mut self.tools,
+                        &mut self.studio,
+                        &mut self.instances,
+                    );
                     if let Some(draft) = self.stage.ui(ui) {
                         match self.studio.preview(&draft) {
                             Ok(()) => self.files.notice.set("Проверьте виджет перед применением"),
@@ -583,11 +675,11 @@ impl Desk {
         ui.horizontal(|ui| {
             let width = ui.available_width() - 49.;
             files::switch_tabs(ui, p, width);
-            let tab = &p.tabs[p.active];
+            let tab_id = p.tabs[p.active].id;
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.menu_button(RichText::new(MORE).font(symbols(16.)), |ui| {
                     if ui.button("Переименовать вкладку").clicked() {
-                        self.dialog = Some(Dialog::Rename(tab.id, tab.name.clone()));
+                        self.dialog = Some(Dialog::Rename(tab_id, p.tabs[p.active].name.clone()));
                         ui.close();
                     }
                     if p.tabs.len() > 1 && ui.button("В отдельную панель").clicked()
@@ -600,6 +692,18 @@ impl Desk {
                             for (group, title) in &groups {
                                 if ui.button(title).clicked() {
                                     destination = Some(*group);
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
+                    if self.options.screen_memory {
+                        ui.menu_button("Дисплей панели", |ui| {
+                            for (binding, label, selected) in self.display.panel_choices(p.id) {
+                                if ui.selectable_label(selected, label).clicked() {
+                                    if self.display.bind_panel(p, binding) {
+                                        ui.ctx().request_repaint_of(WindowKey::Panel(p.id).id());
+                                    }
                                     ui.close();
                                 }
                             }
@@ -618,7 +722,7 @@ impl Desk {
                     }
                     ui.separator();
                     if ui.button("Отключить вкладку…").clicked() {
-                        self.dialog = Some(Dialog::Remove(tab.id));
+                        self.dialog = Some(Dialog::Remove(tab_id));
                         ui.close();
                     }
                 })
@@ -691,25 +795,174 @@ impl Desk {
         }
     }
 
+    // The parser stages an additive delta. Existing instances keep their live
+    // timers, drafts, workers and grants. Only newly imported windows start cold.
+    fn apply_mixed(&mut self, preview: crate::migration::mixed::Preview) -> Result<(), String> {
+        if !self.error.is_empty() || self.tools.journal_snapshot().is_err() {
+            return Err("Сначала восстановите текущий профиль Glide Rust.".into());
+        }
+        if self.files.busy(&mut self.lib) || self.rules.busy() {
+            return Err(
+                "Завершите файловые операции и отключите автосортировку перед импортом.".into(),
+            );
+        }
+        self.persist_extras();
+        let previous = &self.layout;
+        let merged = preview.confirm(previous)?;
+        let count = |data: &Layout, k: &str| data.extras[k].as_array().map_or(0, Vec::len);
+        let added_notes = count(&merged, "notes").saturating_sub(count(previous, "notes"));
+        let rows = merged.extras["instances"]
+            .as_array()
+            .ok_or("Нет списка окон")?;
+        let new = rows
+            .get(self.instances.len()..)
+            .ok_or("Список окон изменился")?;
+        let extra =
+            crate::instances::Instance::read(&serde_json::Value::Array(new.to_vec()), &self.path);
+        let pins = read_pins(&merged.extras);
+        if extra.len() != new.len() || pins.len() != count(&merged, "pins") {
+            return Err("Не удалось перенести все выбранные окна.".into());
+        }
+        let groups = crate::groups::Groups::read(&merged.extras["groups"]);
+        let first_added = merged.panels.get(previous.panels.len()).map(|p| p.id);
+        crate::backup::save_previous(&self.path, previous)?;
+        crate::model::save(&self.path, &merged)?;
+        if added_notes > 0 {
+            // Preview::confirm validated the journal and the append count above.
+            self.tools.merge_journal(&merged.extras, 0, added_notes)?;
+        }
+        self.instances.extend(extra);
+        self.groups = groups;
+        self.pins = pins;
+        self.layout = merged;
+        if let Some(id) = first_added {
+            self.go(Page::Group(id));
+        }
+        self.files
+            .notice
+            .set("Импорт завершён. Предыдущая раскладка сохранена в снимках.");
+        Ok(())
+    }
+
+    fn apply_panels(&mut self, panels: Vec<Panel>, replace: Option<&[u8]>) -> Result<(), String> {
+        if panels.is_empty() || !self.error.is_empty() {
+            return Err("Для импорта нужны доступные панели и исправный профиль.".into());
+        }
+        if self.files.busy(&mut self.lib) || self.rules.busy() {
+            return Err("Сначала завершите операции с файлами и отключите автосортировку.".into());
+        }
+        if let Some(initial) = replace
+            && serde_json::to_vec(&self.layout.panels).as_deref().ok() != Some(initial)
+        {
+            return Err("Панели изменились во время просмотра. Повторите импорт.".into());
+        }
+        // A directory may have changed or become a junction after review.
+        for tab in panels.iter().flat_map(|panel| &panel.tabs) {
+            crate::migration::mixed::verify_panel_folder(&tab.folder)?;
+        }
+        self.persist_extras();
+        let mut updated = self.layout.clone();
+        if replace.is_some() {
+            updated.panels.clear();
+        }
+        let target = panels[0].id;
+        updated.panels.extend(panels);
+        let mut groups = crate::groups::Groups::read(&updated.extras["groups"]);
+        groups.normalize(&updated, &self.pins, &self.instances);
+        updated.extras["groups"] = serde_json::json!(groups);
+        crate::backup::save_previous(&self.path, &self.layout)?;
+        crate::model::save(&self.path, &updated)?;
+        self.layout = updated;
+        self.groups = groups;
+        self.go(Page::Group(target));
+        self.files
+            .notice
+            .set("Панели импортированы. Предыдущая раскладка сохранена в снимках.");
+        Ok(())
+    }
+
+    fn restore_allowed(&self, plan: &crate::backup::Restore) -> Result<(), &'static str> {
+        if let Some(scope) = plan.selective() {
+            if !self.error.is_empty() {
+                return Err(
+                    "Текущий профиль не удалось прочитать или сохранить. Выберите полную локальную копию.",
+                );
+            }
+            if (scope.tasks || scope.notes) && self.tools.journal_snapshot().is_err() {
+                return Err(
+                    "Нельзя частично заменить повреждённый журнал. Проверьте полную копию.",
+                );
+            }
+        }
+        Ok(())
+    }
+
     fn modal(&mut self, ctx: &Context) {
         let Some(mut dialog) = self.dialog.take() else {
             return;
         };
+        if let Dialog::Panels(rows) = dialog {
+            let Ok(previous) = serde_json::to_vec(&self.layout.panels) else {
+                self.files
+                    .notice
+                    .set("Не удалось проверить состояние панелей");
+                return;
+            };
+            dialog = Dialog::PanelReview {
+                rows,
+                previous,
+                replace: false,
+            };
+        }
+        if matches!(dialog, Dialog::Restore(_)) {
+            self.persist_extras();
+        }
+        let mut can_apply = true;
         let (mut confirm, mut cancel) = (false, false);
         let response=Modal::new(Id::unique("confirm")).show(ctx,|ui|{
-            ui.set_width(370.);
+            ui.set_width((ctx.content_rect().width()-54.).clamp(200.,410.));
             match &mut dialog{
                 Dialog::Rename(_,s)=>{ui.heading("Название вкладки");ui.add(TextEdit::singleline(s).desired_width(360.)).request_focus();ui.weak("Имя самой папки сохранится.");}
+                Dialog::Panels(_)=>unreachable!(),
+                Dialog::PanelReview{rows,replace,..}=>{
+                    ui.heading("Файловые панели DeskBox");
+                    ui.label(format!("Текущих панелей — {}. Из файла — {}.",self.layout.panels.len(),rows.len()));
+                    ScrollArea::vertical().max_height(ctx.content_rect().height()*0.42).show(ui,|ui|{
+                        for row in rows{
+                            for t in &row.tabs{ui.add(Label::new(t.folder.display().to_string()).wrap());}
+                            ui.separator();
+                        }
+                    });
+                    ui.checkbox(replace,"Заменить текущие файловые панели");
+                    ui.weak(if *replace{"Исчезнут прежние связи с файловыми панелями. Исходные файлы сохранятся."}else{"Новые панели будут добавлены к текущим."});
+                    ui.weak("Перед импортом сохранится снимок. Записи, настройки и виджеты останутся на месте.");
+                }
+                Dialog::Mixed(plan)=>{
+                    ui.heading("Импорт из DeskBox");
+                    ScrollArea::vertical().max_height((ctx.content_rect().height()*0.52).max(100.)).show(ui,|ui|{
+                        for line in plan.report.lines(){ui.add(Label::new(line).wrap());}
+                    });
+                    ui.weak("На ПК останутся текущие данные и снимок перед импортом. Права доступа приложений не переносятся.");
+                    can_apply=plan.can_apply;
+                }
                 Dialog::Migrate(_,tasks,notes)=>{
                     ui.heading("Добавить записи?");
                     ui.label(format!("Новых задач — {tasks}. Новых заметок — {notes}. Текущие записи сохранятся. Вложения и буфер обмена не переносятся."));
                 }
-                Dialog::Restore(l)=>{ui.heading("Загрузить раскладку?");ui.label(format!("Панелей в файле — {}. Glide Rust заменит раскладку, задачи, заметки и настройки. Предыдущая исправная версия останется в папке snapshots. Продолжайте только с доверенным файлом.",l.panels.len()));}
+                Dialog::Restore(plan)=>{
+                    ScrollArea::vertical().max_height((ctx.content_rect().height()-145.).max(95.)).show(ui,|ui|{
+                        can_apply=plan.ui(ui,&self.layout);
+                        if let Err(why)=self.restore_allowed(plan){
+                            can_apply=false;
+                            ui.colored_label(ui.visuals().error_fg_color,why);
+                        }
+                    });
+                }
                 Dialog::Remove(_)=>{ui.heading("Отключить вкладку?");ui.label("Папка и её файлы останутся на диске.");}
                 Dialog::Detach(_)=>{ui.heading("Создать отдельную панель?");ui.label("Вкладка отделится от текущей группы.");}
             }
             ui.horizontal(|ui|{
-                confirm=primary(ui,"Применить").clicked();
+                confirm=ui.add_enabled_ui(can_apply,|ui|primary(ui,"Применить").clicked()).inner;
                 cancel=ui.button("Отмена").clicked();
             });
         });
@@ -742,7 +995,32 @@ impl Desk {
                 }
                 self.layout.panels.retain(|p| !p.tabs.is_empty());
             }
+            Dialog::Panels(_) => unreachable!(),
+            Dialog::PanelReview {
+                rows,
+                previous,
+                replace,
+            } => {
+                if let Err(e) = self.apply_panels(rows, replace.then_some(previous.as_slice())) {
+                    self.files.notice.set(e);
+                }
+            }
+            Dialog::Mixed(plan) => {
+                if let Err(e) = self.apply_mixed(*plan) {
+                    self.files.notice.set(e);
+                }
+            }
             Dialog::Migrate(value, tasks, notes) => {
+                if !self
+                    .tools
+                    .journal_snapshot()
+                    .is_ok_and(|now| journal_unchanged(&now, &value, tasks, notes))
+                {
+                    self.files
+                        .notice
+                        .set("Записи изменились за время просмотра. Проверьте импорт заново.");
+                    return;
+                }
                 match self.tools.merge_journal(&value, tasks, notes) {
                     Ok(()) => {
                         self.files
@@ -757,28 +1035,86 @@ impl Desk {
                     Err(e) => self.files.notice.set(e),
                 }
             }
-            Dialog::Restore(mut l) => {
+            Dialog::Restore(plan) => {
                 if self.files.busy(&mut self.lib) || self.rules.busy() {
                     self.files.notice.set("Дождитесь завершения операций с файлами и отключите автосортировку перед восстановлением.");
                     return;
                 }
                 self.persist_extras();
-                if self.error.is_empty()
-                    && let Err(e) = crate::backup::save_previous(&self.path, &self.layout)
-                {
+                self.import_job.cancel();
+                let selective = plan.selective();
+                if let Err(why) = self.restore_allowed(&plan) {
+                    self.files.notice.set(why);
+                    return;
+                }
+                let (l, files) = match plan.prepare(&self.layout) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        self.files.notice.set(e);
+                        return;
+                    }
+                };
+                if let Err(e) = crate::backup::save_previous(&self.path, &self.layout) {
                     self.files.notice.set(format!(
                         "Восстановление остановлено. Не удалось сохранить текущую версию. {e}"
                     ));
                     return;
                 }
+                let Some(root) = self.path.parent() else {
+                    self.files.notice.set("Нет папки профиля");
+                    return;
+                };
+                let pending = crate::archive::Preview { layout: l, files };
+                let (mut l, guard) = match pending.stage(root) {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        self.files.notice.set(e);
+                        return;
+                    }
+                };
+                crate::backup::preserve_search(&mut l, &self.layout.extras);
                 // Only the current account's clipboard history belongs here.
                 l.extras["clipboard_pins"] = self.tools.value()["clipboard_pins"].clone();
-                l.extras["visible"] = false.into();
+                if selective.is_none() {
+                    l.extras["visible"] = false.into();
+                }
                 if let Err(e) = crate::model::save(&self.path, &l) {
                     self.error = e;
                     return;
                 }
-                self.backup.clock = Default::default();
+                if let Some(dir) = guard {
+                    let _ = dir.keep();
+                }
+                if let Some(choice) = selective {
+                    if (choice.tasks || choice.notes)
+                        && let Err(e) =
+                            self.tools
+                                .restore_selected(&l.extras, choice.tasks, choice.notes)
+                    {
+                        self.error = e;
+                        return;
+                    }
+                    if choice.widgets {
+                        self.studio = crate::studio::Studio::new(&l.extras["studio"]);
+                    }
+                    if self.alert_owner.is_none()
+                        && ((choice.tasks && self.timer_notice.is_none())
+                            || (choice.widgets && self.timer_notice.is_some()))
+                    {
+                        self.alert = None;
+                        self.timer_notice = None;
+                    }
+                    if choice.style {
+                        crate::style::theme(ctx, l.dark);
+                    }
+                    self.layout = l;
+                    self.error.clear();
+                    self.restored = true;
+                    self.files.notice.set("Выбранные разделы восстановлены");
+                    return;
+                }
+                self.backup.cancel_pending();
+                self.notifications = Default::default();
                 self.restored = true;
                 self.error.clear();
                 self.files = FileView::new(&l.extras["files"]);
@@ -788,6 +1124,7 @@ impl Desk {
                 self.display = crate::displays::Displays::new(&l.extras["screens"]);
                 self.bar = serde_json::from_value(l.extras["bar"].clone()).unwrap_or([120., 72.]);
                 self.alert = None;
+                self.timer_notice = None;
                 self.alert_owner = None;
                 self.tools.restore(&l.extras);
                 self.glance =
@@ -798,8 +1135,7 @@ impl Desk {
                 self.instances =
                     crate::instances::Instance::read(&l.extras["instances"], &self.path);
                 self.pins = read_pins(&l.extras);
-                self.groups =
-                    serde_json::from_value(l.extras["groups"].clone()).unwrap_or_default();
+                self.groups = crate::groups::Groups::read(&l.extras["groups"]);
                 self.visible = false;
                 self.raised = false;
 
@@ -854,6 +1190,144 @@ mod tests {
         }
         run(ctx, desk, vec![]);
     }
+
+    #[test]
+    fn late_journal_changes_abort_only_the_affected_import() {
+        let current = serde_json::json!({"tasks":[{"text":"Первое"}],"notes":[{"body":"Моя"}]});
+        let staged = serde_json::json!({"tasks":[{"text":"Первое"},{"text":"Второе"}],"notes":[{"body":"Моя"}]});
+        assert!(journal_unchanged(&current, &staged, 1, 0));
+        let mut changed = current.clone();
+        changed["notes"][0]["body"] = "Изменено".into();
+        assert!(journal_unchanged(&changed, &staged, 1, 0));
+        changed["tasks"][0]["text"] = "Новая задача".into();
+        assert!(!journal_unchanged(&changed, &staged, 1, 0));
+        assert!(!journal_unchanged(&current, &staged, 3, 0));
+    }
+    #[test]
+    fn partial_copy_cannot_replace_an_unreadable_profile_with_a_placeholder() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("layout.json");
+        std::fs::write(&path, b"damaged journal").unwrap();
+        std::fs::write(path.with_added_extension("bak"), b"damaged copy").unwrap();
+        let (layout, msg, writable) = crate::initial(&path, true);
+        assert!(!writable);
+        let mut desk = Desk::new(&Context::default(), layout, path.clone());
+        desk.error = msg;
+        let snapshot = Layout {
+            extras: serde_json::json!({"tasks":[{"text":"тест"}]}),
+            ..Default::default()
+        };
+        let partial = crate::backup::Restore::remote(snapshot.clone()).unwrap();
+        assert!(desk.restore_allowed(&partial).is_err());
+        let full = crate::backup::Restore::local(snapshot);
+        assert!(desk.restore_allowed(&full).is_ok());
+        assert_eq!(std::fs::read(&path).unwrap(), b"damaged journal");
+        assert!(!dir.path().join("snapshots").exists());
+        desk.error.clear();
+        assert!(desk.restore_allowed(&partial).is_ok());
+    }
+
+    #[test]
+    fn folder_vanished_after_preview_is_never_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desk = Desk::new(
+            &Context::default(),
+            Layout::default(),
+            dir.path().join("layout.json"),
+        );
+        let absent = Panel::new(Tab::new(dir.path().join("Исчезнувшая")));
+        let valid = Panel::new(Tab::new(dir.path().to_owned()));
+        assert!(desk.apply_panels(vec![valid, absent], None).is_err());
+        assert!(desk.layout.panels.is_empty());
+        assert!(!desk.path.exists() && !dir.path().join("snapshots").exists());
+    }
+
+    #[test]
+    fn file_only_import_appends_and_refuses_replacing_a_changed_panel() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut desk = Desk::new(&ctx, Layout::default(), tmp.path().join("layout.json"));
+        let old = Panel::new(Tab::new(tmp.path().to_owned()));
+        let old_id = old.id;
+        desk.layout.panels.push(old);
+        let baseline = serde_json::to_vec(&desk.layout.panels).unwrap();
+        let new = Panel::new(Tab::new(tmp.path().to_owned()));
+        desk.layout.panels[0].w += 20.;
+        assert!(
+            desk.apply_panels(vec![new.clone()], Some(&baseline))
+                .is_err()
+        );
+        assert_eq!(desk.layout.panels.len(), 1);
+        assert!(!desk.path.exists());
+        desk.quick_query = "Не менять".into();
+        desk.apply_panels(vec![new], None).unwrap();
+        assert_eq!(desk.layout.panels.len(), 2);
+        assert_eq!(desk.layout.panels[0].id, old_id);
+        assert_eq!(desk.quick_query, "Не менять");
+        let latest = serde_json::to_vec(&desk.layout.panels).unwrap();
+        let one = Panel::new(Tab::new(tmp.path().to_owned()));
+        desk.apply_panels(vec![one.clone()], Some(&latest)).unwrap();
+        assert_eq!(desk.layout.panels.len(), 1);
+        assert_eq!(model::load(&desk.path).unwrap().panels[0].id, one.id);
+    }
+    #[test]
+    fn mixed_confirmation_preserves_current_work_and_writes_a_safety_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("widget-layout.json");
+        let dest = dir.path().join("layout.json");
+        let folder = dir.path().join("Чтение");
+        std::fs::create_dir(&folder).unwrap();
+        let data = serde_json::json!({"schemaVersion":3,"layout":{"widgets":[
+            {"widgetKind":"File","id":"F","name":"Чтение","mappedFolderPath":folder},
+            {"widgetKind":"Todo","id":"A","name":"Сегодня"}
+        ],"widgetGroups":[{"memberIds":["F","A"],"activeMemberId":"F"}]}});
+        let root = dir.path().join("widgets/A");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("todo.json"),
+            serde_json::json!({"version":4,"items":[{"text":"Позвонить"}]}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(&source, data.to_string()).unwrap();
+        let ctx = Context::default();
+        let mut desk = Desk::new(&ctx, Layout::default(), dest.clone());
+        desk.persist_extras();
+        let plan = crate::migration::mixed::preview(&source, &desk.layout).unwrap();
+        assert!(plan.can_apply);
+        drop(plan);
+        assert!(desk.instances.is_empty() && desk.layout.panels.is_empty() && !dest.exists());
+        let plan = crate::migration::mixed::preview(&source, &desk.layout).unwrap();
+        desk.quick_query = "мой черновик".into();
+        desk.layout.dark = false;
+        desk.apply_mixed(plan).unwrap();
+        desk.persist_extras();
+        assert_eq!(desk.quick_query, "мой черновик");
+        assert!(!desk.layout.dark);
+        assert_eq!(desk.layout.panels[0].tabs[0].folder, folder);
+        assert_eq!(desk.instances.len(), 1);
+        let stored = model::load(&dest).unwrap();
+        assert_eq!(
+            stored.extras["instances"][0]["data"]["tasks"][0]["text"],
+            "Позвонить"
+        );
+        assert_eq!(
+            desk.layout.extras["instances"][0]["data"]["tasks"][0]["text"],
+            "Позвонить"
+        );
+        assert_eq!(desk.layout.extras["groups"].as_array().unwrap().len(), 1);
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), data.to_string());
+        let backup = dir
+            .path()
+            .join("snapshots")
+            .read_dir()
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert!(model::load(&backup).unwrap().panels.is_empty());
+    }
+
     #[test]
     fn manager_controls_and_widgets() {
         let dir = tempfile::tempdir().unwrap();

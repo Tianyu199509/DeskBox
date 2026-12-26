@@ -1,6 +1,8 @@
 //! History is off at startup. No unencrypted clipboard data in the layout.
 //! Persisting selected text is a separate, explicit action.
 use super::*;
+mod edit;
+mod queue;
 mod rich;
 mod titles;
 mod vault;
@@ -17,6 +19,21 @@ use windows::Win32::{
     },
 };
 use windows::core::w;
+
+fn privacy_marker() -> bool {
+    unsafe {
+        [
+            w!("ExcludeClipboardContentFromMonitorProcessing"),
+            w!("CanIncludeInClipboardHistory"),
+            w!("Clipboard Viewer Ignore"),
+        ]
+        .iter()
+        .any(|&name| {
+            let format = RegisterClipboardFormatW(name);
+            format == 0 || IsClipboardFormatAvailable(format).is_ok()
+        })
+    }
+}
 
 const MAX_TEXT: usize = 64 * 1024;
 const MAX_PIXELS: usize = 3 * 1024 * 1024;
@@ -157,6 +174,63 @@ fn sensitive(text: &str) -> bool {
             && (s.len() >= 24 || s.chars().any(|c| !c.is_alphanumeric())))
 }
 fn swatch(text: &str) -> Option<egui::Color32> {
+    if text.len() > 80 {
+        return None;
+    }
+    let value = text.trim().to_ascii_lowercase();
+    if let Some((name, args)) = value.split_once('(') {
+        let mut parts = args.strip_suffix(')')?.split(',').map(str::trim);
+        let (a, b, c) = (parts.next()?, parts.next()?, parts.next()?);
+        let alpha = if matches!(name, "rgba" | "hsla") {
+            let n = parts.next()?.parse::<f32>().ok()?;
+            if !(0.0..=1.0).contains(&n) {
+                return None;
+            }
+            (n * 255.).round() as u8
+        } else {
+            255
+        };
+        if parts.next().is_some() {
+            return None;
+        }
+        let [r, g, b] = match name {
+            "rgb" | "rgba" => [a.parse().ok()?, b.parse().ok()?, c.parse().ok()?],
+            "hsl" | "hsla" => {
+                let hue = a
+                    .trim_end_matches("deg")
+                    .parse::<f32>()
+                    .ok()?
+                    .rem_euclid(360.)
+                    / 60.;
+                let percent = |s: &str| {
+                    s.strip_suffix('%')?
+                        .trim()
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|v| (0.0..=100.).contains(v))
+                        .map(|v| v / 100.)
+                };
+                let (sat, light) = (percent(b)?, percent(c)?);
+                if !hue.is_finite() {
+                    return None;
+                }
+                let chroma = (1. - (2. * light - 1.).abs()) * sat;
+                let offset = light - chroma * 0.5;
+                let x = chroma * (1. - (hue % 2. - 1.).abs());
+                match hue as i32 {
+                    0 => [chroma, x, 0.],
+                    1 => [x, chroma, 0.],
+                    2 => [0., chroma, x],
+                    3 => [0., x, chroma],
+                    4 => [x, 0., chroma],
+                    _ => [chroma, 0., x],
+                }
+                .map(|v| ((v + offset) * 255.).round() as u8)
+            }
+            _ => return None,
+        };
+        return Some(egui::Color32::from_rgba_unmultiplied(r, g, b, alpha));
+    }
     let code = text.trim().strip_prefix('#')?;
     if !code.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -164,6 +238,10 @@ fn swatch(text: &str) -> Option<egui::Color32> {
     let value = u32::from_str_radix(code, 16).ok()?;
     let [_, r, g, b] = value.to_be_bytes();
     match code.len() {
+        8 => {
+            let [r, g, b, a] = value.to_be_bytes();
+            Some(egui::Color32::from_rgba_unmultiplied(r, g, b, a))
+        }
         6 => Some(egui::Color32::from_rgb(r, g, b)),
         3 => Some(egui::Color32::from_rgb(
             (g & 15) * 17,
@@ -175,24 +253,94 @@ fn swatch(text: &str) -> Option<egui::Color32> {
 }
 
 fn clean_url(s: &str) -> Option<String> {
+    if s.trim().contains(char::is_whitespace) {
+        return None;
+    }
     let mut url = url::Url::parse(s.trim()).ok()?;
     if !matches!(url.scheme(), "https" | "http") {
         return None;
     }
+    let host = url.host_str()?;
+    let domain = |d: &str| {
+        host == d
+            || host
+                .strip_suffix(d)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    };
+    let wechat = domain("weixin.qq.com");
+    let media = domain("youtube.com")
+        || host == "youtu.be"
+        || domain("spotify.com")
+        || domain("music.163.com");
     let original = url.query()?;
     let value = original
         .split('&')
         .filter(|pair| {
-            let key = pair
-                .split('=')
+            let key = url::form_urlencoded::parse(pair.as_bytes())
                 .next()
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            !key.starts_with("utm_")
-                && !matches!(
-                    key.as_str(),
-                    "fbclid" | "gclid" | "yclid" | "msclkid" | "igshid" | "mc_cid" | "mc_eid"
-                )
+                .map(|(k, _)| k.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            let key = key.as_str();
+            let universal = key.starts_with("utm_")
+                || matches!(
+                    key,
+                    "fbclid"
+                        | "gclid"
+                        | "dclid"
+                        | "msclkid"
+                        | "twclid"
+                        | "igshid"
+                        | "yclid"
+                        | "mc_cid"
+                        | "mc_eid"
+                        | "_hsenc"
+                        | "_hsmi"
+                        | "mkt_tok"
+                        | "vero_id"
+                        | "oly_anon_id"
+                        | "oly_enc_id"
+                        | "rb_clickid"
+                        | "s_kwcid"
+                        | "wickedid"
+                        | "spm"
+                        | "spm_id_from"
+                        | "from_spmid"
+                        | "vd_source"
+                        | "unique_k"
+                        | "buvid"
+                        | "is_story_h5"
+                        | "share_source"
+                        | "share_medium"
+                        | "share_plat"
+                        | "share_session_id"
+                        | "share_tag"
+                        | "share_from"
+                        | "xsec_source"
+                        | "xsec_token"
+                        | "xhsshare"
+                        | "appuid"
+                        | "apptime"
+                        | "tt_from"
+                );
+            let channel = wechat
+                && matches!(
+                    key,
+                    "chksm"
+                        | "mpshare"
+                        | "scene"
+                        | "srcid"
+                        | "sharer_shareinfo"
+                        | "sharer_shareinfo_first"
+                        | "ascene"
+                        | "devicetype"
+                        | "version"
+                        | "nettype"
+                        | "abtest_cookie"
+                        | "wx_header"
+                        | "poc_token"
+                );
+            let player = media && matches!(key, "si" | "pp" | "feature");
+            !(universal || channel || player)
         })
         .collect::<Vec<_>>()
         .join("&");
@@ -205,7 +353,9 @@ fn clean_url(s: &str) -> Option<String> {
 fn join_lines(s: &str) -> String {
     let mut output = String::new();
     let mut paragraph = false;
-    for line in s.lines().map(str::trim) {
+    let cjk = |c: char| matches!(c as u32,0x3000..=0x30ff|0x3400..=0x9fff|0xac00..=0xd7af|0xff00..=0xffef|0x20000..=0x2fa1f);
+    let normalized = s.replace("\r\n", "\n").replace('\r', "\n");
+    for line in normalized.lines().map(str::trim) {
         if line.is_empty() {
             paragraph = true;
             continue;
@@ -213,11 +363,20 @@ fn join_lines(s: &str) -> String {
         if !output.is_empty() {
             if paragraph {
                 output.push_str("\n\n");
-            } else if ["- ", "• ", "* "].iter().any(|p| line.starts_with(p)) {
+            } else if ["- ", "• ", "* ", "– ", "— ", "▪ "]
+                .iter()
+                .any(|p| line.starts_with(p))
+                || line.split_once(['.', ')']).is_some_and(|(n, tail)| {
+                    !n.is_empty()
+                        && n.len() <= 5
+                        && n.bytes().all(|b| b.is_ascii_digit())
+                        && tail.starts_with(char::is_whitespace)
+                })
+            {
                 output.push('\n');
             } else if output.ends_with('-') && line.starts_with(char::is_lowercase) {
                 output.pop();
-            } else {
+            } else if !(output.ends_with(cjk) && line.starts_with(cjk)) {
                 output.push(' ');
             }
         }
@@ -235,6 +394,9 @@ enum Content {
     Image(arboard::ImageData<'static>),
 }
 pub(super) struct Entry {
+    uid: u64,
+    note: String,
+    recognized: Option<String>,
     value: Content,
     rtf: Option<Vec<u8>>,
     pinned: bool,
@@ -271,7 +433,16 @@ impl Entry {
                     .unwrap_or_default()
                     .to_string_lossy()
             ),
-            Content::Image(img) => format!("Изображение · {} × {}", img.width, img.height),
+            Content::Image(img) => format!(
+                "Изображение · {} × {}{}",
+                img.width,
+                img.height,
+                if self.recognized.is_some() {
+                    " · OCR"
+                } else {
+                    ""
+                }
+            ),
         }
     }
     fn copy(&self, clipboard: &mut Clipboard) -> Result<(), arboard::Error> {
@@ -322,6 +493,8 @@ fn recognize(img: arboard::ImageData<'static>) -> windows::core::Result<String> 
 
 #[derive(Default)]
 pub(super) struct Clips {
+    queue: queue::Queue,
+    edit: Option<edit::Draft>,
     pub volume: Option<PathBuf>,
     vault: vault::Vault,
     titles: titles::Titles,
@@ -335,7 +508,7 @@ pub(super) struct Clips {
     pub focus: bool,
     cursor: usize,
     saved: Vec<String>,
-    ocr: Option<Receiver<Option<String>>>,
+    ocr: Option<(u64, Receiver<Option<String>>)>,
     focus_quick: bool,
     paste_requested: bool,
     pasted_sequence: u32,
@@ -345,6 +518,7 @@ pub(super) struct Clips {
 
 impl Extras {
     pub fn focus_clipboard(&mut self) {
+        super::paste::remember();
         self.clipboard.query.clear();
         self.clipboard.focus_quick = true;
         self.clipboard.quick_generation = None;
@@ -373,12 +547,30 @@ fn verified_copy(text: &str) -> Option<u32> {
         .then_some(seq)
 }
 impl Clips {
-    fn start_ocr(&mut self, img: arboard::ImageData<'static>) {
+    fn finish_ocr(&mut self, id: u64, text: String) {
+        let Some(item) = self
+            .history
+            .iter_mut()
+            .find(|item| item.uid == id && matches!(item.value, Content::Image(_)))
+        else {
+            return;
+        };
+        if text.trim().is_empty() || text.len() > MAX_TEXT {
+            return;
+        }
+        // Keep the recognized text available for search on the original row.
+        // Private OCR outcomes use only the existing protected representation.
+        item.recognized = (!sensitive(&text)).then(|| text.trim().to_owned());
+        self.generation = self.generation.wrapping_add(1);
+        self.remember(text);
+        self.message = Some("Распознанный текст добавлен в историю.");
+    }
+    fn start_ocr(&mut self, id: u64, img: arboard::ImageData<'static>) {
         if isolated() || self.ocr.is_some() {
             return;
         }
         let (tx, rx) = mpsc::channel();
-        self.ocr = Some(rx);
+        self.ocr = Some((id, rx));
         self.message = Some("Распознавание текста…");
         let _ = std::thread::Builder::new()
             .name("clipboard-ocr".into())
@@ -492,11 +684,19 @@ impl Clips {
             }
             _ => false,
         });
-        let pinned = existing.is_some_and(|i| self.history.remove(i).pinned);
+        let (pinned, uid, note, recognized) = if let Some(i) = existing {
+            let old = self.history.remove(i);
+            (old.pinned, old.uid, old.note, old.recognized)
+        } else {
+            (false, next_transient_id(), String::new(), None)
+        };
         self.generation = self.generation.wrapping_add(1);
         self.history.insert(
             0,
             Entry {
+                uid,
+                note,
+                recognized,
                 value,
                 rtf: None,
                 pinned,
@@ -519,6 +719,7 @@ impl Clips {
                 .unwrap_or(LIMIT);
             self.history.remove(i);
         }
+        self.queue.inserted(&self.history);
         self.cursor = 0;
     }
     pub fn poll(&mut self) {
@@ -526,12 +727,12 @@ impl Clips {
             return;
         }
         self.flush(false);
-        if let Some(rx) = &self.ocr {
+        if let Some((id, rx)) = &self.ocr {
+            let id = *id;
             match rx.try_recv() {
                 Ok(Some(s)) if !s.trim().is_empty() && s.len() <= MAX_TEXT => {
                     self.ocr = None;
-                    self.remember(s);
-                    self.message = Some("Распознанный текст добавлен в историю.");
+                    self.finish_ocr(id, s);
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
                 _ => {
@@ -546,18 +747,7 @@ impl Clips {
         if seq == 0 || seq == self.sequence {
             return;
         }
-        let private = unsafe {
-            [
-                w!("ExcludeClipboardContentFromMonitorProcessing"),
-                w!("CanIncludeInClipboardHistory"),
-                w!("Clipboard Viewer Ignore"),
-            ]
-            .iter()
-            .any(|&name| {
-                let format = RegisterClipboardFormatW(name);
-                format == 0 || IsClipboardFormatAvailable(format).is_ok()
-            })
-        };
+        let private = privacy_marker();
         if private || excluded(&self.exceptions, owner_name().as_deref()) {
             self.sequence = seq;
             return;
@@ -590,18 +780,20 @@ impl Clips {
         self.sequence = seq;
         self.message = None;
         if let Some(item) = item {
-            if self.auto_ocr
-                && let Content::Image(img) = &item
-                && img.bytes.len() <= MAX_PIXELS * 4
-            {
-                self.start_ocr(img.clone());
-            }
             let previous = self.generation;
             self.insert(item);
             if self.generation != previous
                 && let Some(first) = self.history.first_mut()
             {
                 first.rtf = rtf;
+                if self.auto_ocr
+                    && self.ocr.is_none()
+                    && first.recognized.is_none()
+                    && let Content::Image(img) = &first.value
+                {
+                    let (id, copy) = (first.uid, img.clone());
+                    self.start_ocr(id, copy);
+                }
             }
             self.flush(false);
         }
@@ -612,14 +804,7 @@ impl Clips {
             .history
             .iter()
             .enumerate()
-            .filter(|(_, e)| {
-                query.is_empty()
-                    || e.text()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| e.label())
-                        .to_lowercase()
-                        .contains(&query)
-            })
+            .filter(|(_, e)| queue::matches(e, &query))
             .map(|(i, _)| i)
             .collect();
         ids.sort_by_key(|&i| !self.history[i].pinned);
@@ -627,6 +812,9 @@ impl Clips {
     }
     fn options(&mut self, ui: &mut Ui) {
         self.storage_options(ui);
+        if self.enabled {
+            self.queue.options(ui);
+        }
         if ui
             .checkbox(&mut self.auto_ocr, "Распознавать картинки на ПК")
             .changed()
@@ -679,6 +867,8 @@ impl Clips {
             .clicked()
         {
             self.history.clear();
+            self.queue = queue::Queue::default();
+            self.edit = None;
             self.generation = self.generation.wrapping_add(1);
             self.message = None;
             self.flush(true);
@@ -711,6 +901,8 @@ impl Clips {
                     self.vault.active = false;
                 }
                 self.history.clear();
+                self.queue = queue::Queue::default();
+                self.edit = None;
                 self.ocr = None;
                 self.query.clear();
                 if self.enabled {
@@ -738,6 +930,10 @@ impl Clips {
             }
             return;
         }
+        if self.edit.is_some() {
+            self.edit_ui(ui);
+            return;
+        }
         let edit = ui.add(
             TextEdit::singleline(&mut self.query)
                 .desired_width(f32::INFINITY)
@@ -753,6 +949,11 @@ impl Clips {
         }
         if edit.changed() {
             self.cursor = 0;
+        }
+        let stable = quick && self.quick_generation == Some(self.generation);
+        let queued = self.toolbar(ui, quick, stable);
+        if queued.copy.is_some() || queued.paste.is_some() {
+            self.query.clear();
         }
         let ids = self.ids();
         if ids.is_empty() {
@@ -776,13 +977,16 @@ impl Clips {
         }
         let enter = hit(egui::Key::Enter);
         let ctrl = ui.input(|i| i.modifiers.ctrl);
-        let mut copy = (enter && !ctrl).then_some(ids[self.cursor]);
-        let mut paste = (quick && enter && ctrl).then_some(ids[self.cursor]);
-        let stable = quick && self.quick_generation == Some(self.generation);
+        let mut copy = queued
+            .copy
+            .or_else(|| (enter && !ctrl).then_some(ids[self.cursor]));
+        let mut paste = queued
+            .paste
+            .or_else(|| (quick && enter && ctrl).then_some(ids[self.cursor]));
         if quick {
             self.quick_generation = Some(self.generation);
         }
-        let mut transform = None;
+        let mut transform = queued.text;
         let mut image = None;
         let mut remove = None;
         ui.weak(self.message.unwrap_or(if quick {
@@ -794,7 +998,7 @@ impl Clips {
         ScrollArea::vertical().show(ui, |ui| {
             for (pos, &i) in ids.iter().enumerate() {
                 let item = &mut self.history[i];
-                ui.push_id(i, |ui| {
+                ui.push_id(item.uid, |ui| {
                     ui.horizontal(|ui| {
                         let (rect, row) = ui.allocate_exact_size(
                             vec2((ui.available_width() - if quick{144.}else{52.}).max(64.),36.),
@@ -852,7 +1056,7 @@ impl Clips {
                         let font = FontId::proportional(13.);
                         let line = crate::style::ellipsis(
                             ui,
-                            &if let Some(title)=self.titles.label(item.text()){format!("{title}  ·  {}",item.label())}else if item.rtf.is_some(){format!("RTF  ·  {}",item.label())}else{item.label()},
+                            &if !item.note.is_empty(){format!("{}  ·  {}",item.note,item.label())}else if let Some(title)=self.titles.label(item.text()){format!("{title}  ·  {}",item.label())}else if item.rtf.is_some(){format!("RTF  ·  {}",item.label())}else{item.label()},
                             font.clone(),
                             rect.width() - 48.,
                         );
@@ -863,21 +1067,32 @@ impl Clips {
                             font,
                             ui.visuals().text_color(),
                         );
+                        if let Some(label)=self.queue.badge(item.uid){
+                            let rect=egui::Rect::from_center_size(icon.center(),vec2(27.,24.));
+                            ui.painter().rect_filled(rect,8,accent(ui));
+                            ui.painter().text(rect.center(),Align2::CENTER_CENTER,label,bold(12.),on_accent(ui));
+                        }
                         if row
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .clicked()
                         {
                             self.cursor = pos;
-                            copy = Some(i);
+                            if ctrl||self.queue.selecting(){self.queue.toggle(item.uid);}else{copy=Some(i);}
                         }
                         if quick && ui.add_enabled(stable && item.paste_text().is_some(), Button::new("Вставить"))
-                            .on_hover_text("Вставить одну строку в предыдущее окно")
+                            .on_hover_text("Вставить строку в прежнее поле. Для полей UI Automation используется Ctrl + V. Если фокус изменился, останется только копия.")
                             .on_disabled_hover_text("Можно вставить только обычную строку до 4 КБ без скрытых данных.")
                             .clicked(){
                             paste=Some(i);
                         }
                         ui.menu_button("···", |ui| {
+                            if ui.button(if item.text().is_some(){"Править текст и примечание"}else{"Изменить примечание"}).clicked(){
+                                self.edit=Some(edit::Draft::from_entry(item));self.message=None;ui.close();
+                            }
                             if let Some(s)=item.text(){self.titles.button(ui,s);}
+                            if let Some(s)=&item.recognized && ui.button("Копировать распознанный текст").clicked(){
+                                transform=Some(s.clone());ui.close();
+                            }
                             if let Content::Image(img) = &item.value
                                 && ui
                                     .add_enabled(
@@ -886,7 +1101,7 @@ impl Clips {
                                     )
                                     .clicked()
                             {
-                                image = Some(img.clone());
+                                image = Some((item.uid,img.clone()));
                                 ui.close();
                             }
                             if !matches!(item.value, Content::Image(_))
@@ -944,8 +1159,8 @@ impl Clips {
                 });
             }
         });
-        if let Some(img) = image {
-            self.start_ocr(img);
+        if let Some((id, img)) = image {
+            self.start_ocr(id, img);
         }
         if let Some(index) = paste {
             self.paste_requested = false;
@@ -956,6 +1171,9 @@ impl Clips {
                 if let Some(seq) = verified_copy(text) {
                     self.paste_requested = true;
                     self.pasted_sequence = seq;
+                    if queued.paste == Some(index) {
+                        self.queue_delivered(index);
+                    }
                     self.message = None;
                 } else {
                     self.message = Some("Не удалось проверить запись. Вставка отменена.");
@@ -968,6 +1186,11 @@ impl Clips {
                 Some(text) => c.set().exclude_from_monitoring().text(text),
                 None => self.history[copy.unwrap()].copy(&mut c),
             });
+            if result.is_ok()
+                && let Some(index) = queued.copy
+            {
+                self.queue_delivered(index);
+            }
             self.message = Some(if result.is_ok() {
                 "Скопировано. Для вставки нажмите Ctrl + V."
             } else {
@@ -978,14 +1201,121 @@ impl Clips {
         if let Some(index) = remove {
             self.generation = self.generation.wrapping_add(1);
             self.history.remove(index);
+            self.queue.trim(&self.history);
         }
         self.flush(false);
+    }
+}
+
+// Only an explicit, single request from the native host controls can read
+// text. Follow the same privacy hints as the history panel and reject changes
+// of owner between the permission check and the end of the read.
+impl Extras {
+    pub(crate) fn widget_clip(&self, expected: u32) -> Result<Value, String> {
+        if isolated() {
+            return Err("Буфер недоступен в тестовом режиме".into());
+        }
+        let seq = unsafe { GetClipboardSequenceNumber() };
+        if seq != expected
+            || seq == 0
+            || privacy_marker()
+            || excluded(&self.clipboard.exceptions, owner_name().as_deref())
+        {
+            return Err("Программа запретила чтение буфера".into());
+        }
+        let t = Clipboard::new()
+            .and_then(|mut c| c.get_text())
+            .map_err(|_| "В буфере нет текста")?;
+        if t.trim().is_empty()
+            || t.len() > 16384
+            || sensitive(&t)
+            || unsafe { GetClipboardSequenceNumber() } != seq
+        {
+            return Err(
+                "Буфер изменился, не содержит подходящего текста или содержит личные данные".into(),
+            );
+        }
+        let (kind, label) = if url::Url::parse(t.trim())
+            .is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+        {
+            ("url", "Ссылка")
+        } else if serde_json::from_str::<Value>(t.trim())
+            .is_ok_and(|v| v.is_object() || v.is_array())
+        {
+            ("json", "JSON")
+        } else {
+            ("text", "Текст")
+        };
+        Ok(
+            serde_json::json!({"hasText":true,"hasImage":false,"text":t,"content":t,"kind":kind,"type":kind,"kindLabel":label,
+            "length":t.chars().count(),"chars":t.chars().count(),"lineCount":t.lines().count(),"lines":t.lines().count(),"preview":t.chars().take(160).collect::<String>()}),
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parity04_color_formats() {
+        assert_eq!(
+            swatch("#11223380"),
+            Some(egui::Color32::from_rgba_unmultiplied(17, 34, 51, 128))
+        );
+        assert_eq!(swatch("rgb(16, 185, 129)"), swatch("#10b981"));
+        assert_eq!(swatch("hsl(0, 100%, 50%)"), swatch("#f00"));
+        assert_eq!(swatch("HSL(120, 100%, 50%)"), swatch("#0f0"));
+        assert!(swatch("rgb(310, 2, 4)").is_none());
+        assert!(swatch("hsl(120, nan%, 10%)").is_none());
+    }
+    #[test]
+    fn parity04_tracking_params_are_host_scoped() {
+        assert_eq!(
+            clean_url("https://mp.weixin.qq.com/s?keep=%2F&poc_token=xx&scene=4&spm=test#part")
+                .as_deref(),
+            Some("https://mp.weixin.qq.com/s?keep=%2F#part")
+        );
+        assert_eq!(
+            clean_url("https://youtu.be/sample?si=xx&t=2").as_deref(),
+            Some("https://youtu.be/sample?t=2")
+        );
+        assert!(clean_url("https://notyoutube.com/test?si=useful").is_none());
+        assert!(clean_url("https://example.invalid/test?scene=4&si=useful").is_none());
+    }
+    #[test]
+    fn parity04_pdf_lists_and_cjk() {
+        assert_eq!(
+            join_lines("示例\n文本\n\n1. Первая\n2. Вторая"),
+            "示例文本\n\n1. Первая\n2. Вторая"
+        );
+    }
+    #[test]
+    fn parity04_clipboard_queue_is_explicit_in_options() {
+        let mut c = Clips::new(&Value::Null);
+        c.enabled = true;
+        c.remember("Первая".into());
+        c.remember("Вторая".into());
+        let labels = rendered_labels(|ui| c.options(ui));
+        assert!(labels.contains("Очередь вставки"), "{labels}");
+    }
+    #[test]
+    fn parity04_clipboard_semantic_filters() {
+        let mut c = Clips::new(&Value::Null);
+        for s in [
+            "https://example.invalid/page",
+            "Конверт",
+            "#abc",
+            "[\n1,2\n]",
+            "mail@example.invalid",
+        ] {
+            c.remember(s.into());
+        }
+        for (filter, index) in [("ссылки", 4), ("цвета", 2), ("код", 1), ("почта", 0)]
+        {
+            c.query = format!("тип:{filter}");
+            assert_eq!(c.ids(), vec![index]);
+        }
+    }
     #[test]
     fn quick_paste_is_single_line_and_never_runs_in_test_profile() {
         let mut c = Clips::new(&Value::Null);

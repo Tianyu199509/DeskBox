@@ -325,4 +325,198 @@ pub(super) const ALL: &[(&str, &str, &str)] = &[
       }
     }"#,
     ),
+    (
+        "Мировые часы",
+        "\u{e774}",
+        r#"{
+        "schemaVersion":1,"id":"glide.clock.world","name":"Мировые часы","root":"body",
+        "description":"Сравните время в трёх городах. Сдвиньте шкалу и найдите общие рабочие часы.",
+        "sources":[{"type":"clock","intervalMs":1000}],
+        "settings":{
+          "city1":{"title":"Первый город","default":"Europe/Moscow"},
+          "city2":{"title":"Второй город","default":"Asia/Tokyo"},
+          "city3":{"title":"Третий город","default":"America/New_York"},
+          "hours":{"title":"Рабочее время","default":"09:00-18:00"},
+          "format":{"type":"choice","label":"Формат часов","default":"HH:mm","options":{"HH:mm":"24 часа","hh:mm tt":"12 часов"}}
+        },
+        "state":{"offset":0},"elements":{
+          "body":{"type":"Stack","children":["a","b","c","offset","reset"]},
+          "a":{"type":"Card","children":["clock1","label1"]},
+          "b":{"type":"Card","children":["clock2","label2"]},
+          "c":{"type":"Card","children":["clock3","label3"]},
+          "clock1":{"type":"KeyValueRow","title":"${tzCity($settings.city1)}","value":"${tz($settings.city1,$settings.format,state.offset)}"},
+          "clock2":{"type":"KeyValueRow","title":"${tzCity($settings.city2)}","value":"${tz($settings.city2,$settings.format,state.offset)}"},
+          "clock3":{"type":"KeyValueRow","title":"${tzCity($settings.city3)}","value":"${tz($settings.city3,$settings.format,state.offset)}"},
+          "label1":{"type":"Caption","text":"${tzShortDiff($settings.city1,state.offset)}  ·  ${tzWorkState($settings.city1,$settings.hours,state.offset) == 'work' ? 'рабочие часы' : 'нерабочее время'}"},
+          "label2":{"type":"Caption","text":"${tzShortDiff($settings.city2,state.offset)}  ·  ${tzWorkState($settings.city2,$settings.hours,state.offset) == 'work' ? 'рабочие часы' : 'нерабочее время'}"},
+          "label3":{"type":"Caption","text":"${tzShortDiff($settings.city3,state.offset)}  ·  ${tzWorkState($settings.city3,$settings.hours,state.offset) == 'work' ? 'рабочие часы' : 'нерабочее время'}"},
+          "offset":{"type":"Slider","text":"Сдвиг, ч","min":-24,"max":24,"step":0.5,"bind":"state.offset"},
+          "reset":{"type":"Button","text":"Сейчас","onClick":{"type":"state.set","key":"offset","value":0}}
+        }}"#,
+    ),
+    (
+        "Список файлов",
+        "\u{e8b7}",
+        r#"{
+        "schemaVersion":1,"id":"glide.files.recent","name":"Список файлов","root":"body",
+        "description":"Последние изменения в выбранной папке. Доступ только на чтение до выхода.",
+        "sources":[{"type":"localFolder","id":"folder","targetCollection":"files","sort":"recent","maxItems":12,"intervalMs":15000}],
+        "collections":{"files":{"maxItems":12}},
+        "elements":{
+          "body":{"type":"Stack","children":["title","records"]},
+          "title":{"type":"Text","style":"subtitle","text":"Последние изменения"},
+          "records":{"type":"List","collection":"files","itemTemplate":"line","emptyText":"Выберите папку в разделе источников"},
+          "line":{"type":"KeyValueRow","title":"${$item.name}","value":"${$item.sizeText}"}
+        }}"#,
+    ),
+    (
+        "Журнал из файла",
+        "\u{e8a5}",
+        r#"{
+        "schemaVersion":1,"id":"glide.log","name":"Журнал из файла","root":"lines",
+        "description":"Последние строки текстового файла. Обновляется пока виджет открыт.",
+        "sources":[{"type":"fileText","id":"lines","stateKey":"raw","tailLines":15,"intervalMs":5000}],
+        "elements":{"lines":{"type":"CodeBlock","text":"${state.raw || 'Выберите текстовый файл'}"}}
+        }"#,
+    ),
+    (
+        "События и даты",
+        "\u{e787}",
+        r#"{
+        "schemaVersion":1,"id":"glide.countdown","name":"События и даты","root":"body",
+        "description":"Дни до события, годовщины, перенос дат с выходных и ход рабочего дня.",
+        "sources":[{"type":"countdown"}],"collections":{"events":{"maxItems":200}},
+        "settings":[
+            {"key":"urgentDays","label":"Предупреждать за столько дней","type":"number","minimum":1,"maximum":60,"default":7},
+            {"key":"workHours","label":"Рабочие часы","default":"09:00-18:00"},
+            {"key":"expiredMode","label":"Прошедшие даты","default":"countup","options":{"countup":"Считать дни","archive":"В архив"}},
+            {"key":"sortMode","label":"Порядок","default":"smart","options":{"smart":"По близости даты","custom":"Как в списке"}},
+            {"key":"chinaHolidays","label":"Учитывать китайские праздники и переносы","type":"toggle","default":false}
+        ],
+        "elements":{
+            "body":{"type":"Stack","children":["empty","hero","events","work","year","holiday"]},
+            "empty":{"type":"EmptyState","title":"Добавьте важную дату","when":"${!$countdown.hasEvents}"},
+            "hero":{"type":"Card","tone":"accent","when":"${$countdown.hasEvents}","children":["name","badge","date","progress"]},
+            "name":{"type":"Text","style":"subtitle","text":"${$countdown.hero.title}"},
+            "badge":{"type":"Text","style":"hero","text":"${$countdown.hero.badge}"},
+            "date":{"type":"Caption","text":"${$countdown.hero.subtitle}"},
+            "progress":{"type":"ProgressBar","value":"${$countdown.hero.progress}"},
+            "events":{"type":"List","collection":"countdown.secondary","itemTemplate":"row","maxItems":8},
+            "row":{"type":"KeyValueRow","title":"${$item.title}","value":"${$item.badge}"},
+            "work":{"type":"ProgressRow","title":"Рабочий день  ·  ${$countdown.work.range}","value":"${$countdown.work.percent}","subtitle":"${$countdown.work.summary}"},
+            "year":{"type":"ProgressRow","title":"${$countdown.year.title} год","value":"${$countdown.year.percent}","subtitle":"${$countdown.year.summary}"},
+            "holiday":{"type":"Caption","text":"${$countdown.holiday.title}  ·  ${$countdown.holiday.subtitle}","when":"${$countdown.hasHoliday}"}
+        }}"#,
+    ),
+    (
+        "Работа и разминка",
+        "\u{e823}",
+        r#"{
+        "schemaVersion":1,"id":"glide.pomodoro","name":"Работа и разминка","root":"body",
+        "description":"Интервалы работы, короткие и длинные перерывы, отдельные напоминания встать из-за стола.",
+        "state":{"currentTask":""},"sources":[{"type":"pomodoro"}],"collections":{"sessions":{"maxItems":100}},
+        "settings":[
+            {"key":"focusMinutes","type":"number","minimum":1,"maximum":180,"default":25,"label":"Рабочий интервал, мин."},
+            {"key":"breakPreset","default":"5,15","label":"Перерывы, мин.","options":{"5,15":"5 и 15","5,25":"5 и 25","10,30":"10 и 30","1,3":"1 и 3"}},
+            {"key":"flowMode","label":"Автоматический переход","default":"semi","options":{"manual":"Вручную","semi":"Начинать перерывы","auto":"Все этапы"}},
+            {"key":"dailyGoal","label":"Цель на день","type":"number","minimum":1,"maximum":30,"default":8},
+            {"key":"sedentaryIntervalMin","label":"Интервал разминки, мин.","type":"number","minimum":20,"maximum":180,"default":50},
+            {"key":"idleAutoResetMin","label":"Ожидание ввода до паузы, мин.","type":"number","minimum":0,"maximum":60,"default":5,"description":"0 отключает определение отсутствия за компьютером."},
+            {"key":"backgroundSedentary","label":"Включать разминку вместе с работой","type":"toggle","default":false},
+            {"key":"notifyMode","label":"Уведомления","default":"toast","options":{"toast":"Только окно","toast_sound":"Окно и системный звук","none":"Без уведомлений"}},
+            {"key":"rhythmMode","label":"Открытый таймер","default":"pomodoro","options":{"pomodoro":"Работа","sedentary":"Разминка"}}
+        ],
+        "elements":{
+            "body":{"type":"Stack","children":["mode","display","control","next","due","task","goal","stats","sessions"]},
+            "mode":{"type":"Segmented","bind":"$settings.rhythmMode","options":[{"label":"Работа","value":"pomodoro"},{"label":"Разминка","value":"sedentary"}]},
+            "display":{"type":"Card","tone":"accent","children":["phase","clock","bar","hint"]},
+            "phase":{"type":"Caption","text":"${$pomodoro.phaseLabel}"},
+            "clock":{"type":"Text","style":"hero","text":"${$pomodoro.timeText}"},
+            "bar":{"type":"ProgressBar","value":"${$pomodoro.progressPercent}"},
+            "hint":{"type":"Caption","text":"${$pomodoro.phaseHint}"},
+            "control":{"type":"Wrap","children":["toggle","add","reset"]},
+            "toggle":{"type":"Button","variant":"accent","text":"${$pomodoro.primaryActionText}","onClick":{"type":"pomodoro.toggle"}},
+            "add":{"type":"Button","text":"+5 мин.","enabled":"${!$pomodoro.isDue}","onClick":{"type":"pomodoro.extend","value":300}},
+            "reset":{"type":"Button","text":"Сбросить","onClick":{"type":"pomodoro.reset"}},
+            "next":{"type":"Button","text":"Следующий этап","when":"${$pomodoro.mode == 'pomodoro'}","onClick":{"type":"pomodoro.skip"}},
+            "due":{"type":"Wrap","when":"${$pomodoro.sedentaryIsDue}","children":["stood","snooze"]},
+            "stood":{"type":"Button","text":"Я встал","onClick":{"type":"pomodoro.sedentaryConfirm"}},
+            "snooze":{"type":"Button","text":"Через 15 минут","onClick":{"type":"pomodoro.sedentarySnooze","value":900}},
+            "task":{"type":"Input","bind":"currentTask","when":"${$pomodoro.mode == 'pomodoro'}","placeholder":"Над чем работаем?"},
+            "goal":{"type":"ProgressRow","title":"${$pomodoro.goalSummary}","value":"${$pomodoro.goalPercent}","when":"${$pomodoro.mode == 'pomodoro'}"},
+            "stats":{"type":"Caption","text":"${$pomodoro.healthSummary}","when":"${$pomodoro.sedentaryIsRunning || $pomodoro.mode == 'sedentary'}"},
+            "sessions":{"type":"List","when":"${$pomodoro.mode == 'pomodoro'}","maxItems":5,"collection":"sessions","itemTemplate":"record"},
+            "record":{"type":"KeyValueRow","title":"${$item.task}","value":"${$item.duration}"}
+        }}"#,
+    ),
+    (
+        "Нагрузка ПК",
+        "\u{e9d9}",
+        r#"{
+            "schemaVersion":1,"id":"glide.pulse","name":"Нагрузка ПК","root":"body",
+            "description":"Графики загрузки процессора и оперативной памяти.",
+            "sources":[{"type":"systemMetrics","id":"system","intervalMs":1500}],
+            "elements":{
+                "body":{"type":"Stack","children":["cpu","cpuTrend","memory","ramTrend","usage","uptime"]},
+                "cpu":{"type":"ProgressRow","title":"Процессор","value":"${$sys.cpu.percent}"},
+                "cpuTrend":{"type":"Sparkline","sparkline":"$sys.cpu.history","height":42},
+                "memory":{"type":"ProgressRow","title":"Оперативная память","value":"${$sys.memory.percent}"},
+                "ramTrend":{"type":"Sparkline","sparkline":"$sys.memory.history","height":42},
+                "usage":{"type":"Caption","text":"Занято ${$sys.memory.usedGb} из ${$sys.memory.totalGb} ГБ"},
+                "uptime":{"type":"KeyValueRow","title":"Время работы","value":"${$sys.uptime.text}"}
+            }
+        }"#,
+    ),
+    (
+        "Лента RSS",
+        "\u{e728}",
+        r#"{
+            "schemaVersion":1,"id":"glide.news","name":"Лента RSS","root":"body",
+            "description":"Лента RSS или Atom с подтверждением адреса перед загрузкой.",
+            "settings":[{"key":"url","default":"","label":"Ссылка на ленту (HTTPS)"}],
+            "sources":[{"type":"rss","id":"feed","targetCollection":"articles","maxItems":20,"intervalMs":900000,"url":"${$settings.url}"}],
+            "collections":{"articles":{"maxItems":20}},
+            "elements":{
+                "body":{"type":"Stack","children":["hint","refresh","feed"]},
+                "hint":{"type":"Caption","when":"${$settings.url == ''}","text":"Укажите адрес в настройках виджета и разрешите загрузку в разделе «Источники»."},
+                "refresh":{"type":"Button","when":"${$settings.url != ''}","text":"Обновить","onClick":{"type":"source.refresh","targetId":"feed"}},
+                "feed":{"type":"List","collection":"articles","maxItems":20,"itemTemplate":"article"},
+                "article":{"type":"Card","children":["title","author","open"]},
+                "title":{"type":"Text","text":"${$item.title}"},
+                "author":{"type":"Caption","text":"${$item.author}"},
+                "open":{"type":"Button","variant":"subtle","text":"Читать","when":"${$item.link != ''}","onClick":{"type":"url.open","url":"${$item.link}"}}
+            }
+        }"#,
+    ),
+    (
+        "Погода на неделю",
+        "\u{e706}",
+        r#"{
+            "schemaVersion":1,"id":"glide.forecast","name":"Погода на неделю","root":"body",
+            "description":"Данные из раздела «Погода» после разрешения доступа.",
+            "settings":[{"key":"place","default":"","label":"Город из избранного или пустое поле для текущего"}],
+            "sources":[{"type":"weather","id":"week","city":"${$settings.place}","targetCollection":"forecast"}],
+            "collections":{"forecast":{"maxItems":7}},
+            "elements":{
+                "body":{"type":"Stack","children":["city","days","blank"]},
+                "city":{"type":"Text","text":"${$weather.city}","when":"${$weather.city != ''}"},
+                "days":{"type":"List","collection":"forecast","maxItems":7,"itemTemplate":"day"},
+                "day":{"type":"KeyValueRow","title":"${$item.weekday}   ${$item.condition}","value":"${$item.range}"},
+                "blank":{"type":"Caption","text":"Сохраните прогноз в разделе «Погода» и разрешите к нему доступ.","when":"${collections.forecast.count == 0}"}
+            }
+        }"#,
+    ),
+    (
+        "Корзина",
+        "\u{e74d}",
+        r#"{
+        "schemaVersion":1,"id":"glide.bin","name":"Корзина",
+        "sources":[{"type":"deviceState"}],"root":"body",
+        "elements":{
+            "body":{"type":"Card","tone":"accent","children":["title","counter"]},
+            "title":{"type":"Text","style":"title","text":"Корзина Windows"},
+            "counter":{"type":"RecycleBin"}
+        }
+        }"#,
+    ),
 ];

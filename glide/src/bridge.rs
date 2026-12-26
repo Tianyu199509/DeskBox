@@ -1,6 +1,10 @@
-//! Bounded, newline-delimited MCP stdio. External clients can only stage drafts.
-//! No local API listener, shell execution, clipboard, ambient credential or profile access.
+//! Bounded MCP stdio with offline drafts and per-request approval for live data.
+//! Live requests pass through a same-user, same-executable local pipe.
 use crate::studio;
+#[path = "studio/consent.rs"]
+mod consent;
+#[path = "studio/personal.rs"]
+mod personal;
 use eframe::egui::Ui;
 use serde_json::{Value, json};
 use std::{
@@ -108,6 +112,38 @@ fn catalog() -> Value {
         for field in fields.split_whitespace(){properties.insert(field.to_owned(),common[field].clone());}
         json!({"name":name,"description":description,"inputSchema":{"type":"object","additionalProperties":false,"properties":properties}})
     });
+    let mut tools = tools.to_vec();
+    let live = json!({"widgetId":{"type":"string"},"live":{"type":"boolean"},"includeManifest":{"type":"boolean"},"confirmDataLoss":{"type":"boolean"},"commit":{"type":"boolean"},"collection":{"type":"string"},"mode":{"enum":["append","prepend","replace","upsert","clear"]},"items":{"type":"array","items":{"type":"object"},"maxItems":500}});
+    let mut upsert = tools
+        .iter()
+        .find(|t| t["name"] == "glide_stage_widget")
+        .unwrap()
+        .clone();
+    upsert["name"] = "glide_upsert_widget".into();
+    upsert["description"] =
+        "Stage a new widget or commit a stageId with interactive consent. Never starts scripts."
+            .into();
+    tools.push(upsert);
+    for tool in &mut tools {
+        let additions = match tool["name"].as_str().unwrap_or_default() {
+            "glide_upsert_widget" => "widgetId commit confirmDataLoss stageId",
+            "glide_list_widgets" | "glide_get_studio_context" => "live widgetId includeManifest",
+            "glide_capture_widget_preview" | "glide_test_widget" => "widgetId",
+            "glide_push_widget_data" => "widgetId collection mode items",
+            _ => continue,
+        };
+        if tool["name"] != "glide_upsert_widget" {
+            tool["description"] = format!(
+                "{} Specify widgetId or live=true (where supported) to request interactive access.",
+                tool["description"].as_str().unwrap_or_default()
+            )
+            .into();
+        }
+        for k in additions.split_whitespace() {
+            tool["inputSchema"]["properties"][k] = live.get(k).unwrap_or(&common[k]).clone();
+        }
+    }
+    tools.extend(personal::tools());
     json!({"tools":tools})
 }
 
@@ -198,18 +234,13 @@ fn call(profile: &Path, p: &Value) -> Result<String, String> {
         .strip_prefix("glide_")
         .or_else(|| name.strip_prefix("deskbox_"))
         .ok_or("Неизвестный инструмент")?;
-    let args = &p["arguments"];
-    if args["commit"] == true || args.get("widgetId").is_some() {
-        return Err("Доступны только черновики. Подтвердите изменения в окне студии.".into());
+    let empty = json!({});
+    let args = p.get("arguments").unwrap_or(&empty);
+    if let Some(op) = personal::kind(kind) {
+        personal::validate(op, args)?;
+        return consent::send(profile, op, args);
     }
-    let tool_name = format!(
-        "glide_{}",
-        if kind == "upsert_widget" {
-            "stage_widget"
-        } else {
-            kind
-        }
-    );
+    let tool_name = format!("glide_{kind}");
     let tools = catalog();
     let allowed = tools["tools"]
         .as_array()
@@ -228,10 +259,12 @@ fn call(profile: &Path, p: &Value) -> Result<String, String> {
                     .as_str()
                     .is_some_and(|v| v.len() as u64 <= rule["maxLength"].as_u64().unwrap_or(1024)),
                 Some("object") => value.is_object(),
+                Some("boolean") => value.is_boolean(),
                 Some("integer") => value.as_u64().is_some_and(|v| (180..=1024).contains(&v)),
-                Some("array") => value
-                    .as_array()
-                    .is_some_and(|list| list.len() <= 80 && list.iter().all(Value::is_object)),
+                Some("array") => value.as_array().is_some_and(|list| {
+                    list.len() <= rule["maxItems"].as_u64().unwrap_or(80) as usize
+                        && list.iter().all(Value::is_object)
+                }),
                 _ => rule["enum"]
                     .as_array()
                     .is_some_and(|list| list.contains(value)),
@@ -240,6 +273,31 @@ fn call(profile: &Path, p: &Value) -> Result<String, String> {
                 return Err(format!("Проверьте поле {key}"));
             }
         }
+    }
+    if kind == "upsert_widget" && args["commit"] == true {
+        if !args["stageId"].is_string()
+            || args.as_object().is_none_or(|m| {
+                m.keys().any(|k| {
+                    !matches!(
+                        k.as_str(),
+                        "commit" | "confirmDataLoss" | "stageId" | "widgetId"
+                    )
+                })
+            })
+        {
+            return Err("Для применения укажите только stageId, commit и при необходимости widgetId и confirmDataLoss".into());
+        }
+        let mut approved = args.clone();
+        approved["manifestJson"] = source(profile, args)?.into();
+        return consent::send(profile, kind, &approved);
+    }
+    if args["live"] == true || args.get("widgetId").is_some() {
+        if kind == "upsert_widget" {
+            return Err(
+                "Для создания черновика укажите манифест. Выберите widgetId при применении".into(),
+            );
+        }
+        return consent::send(profile, kind, args);
     }
     match kind{
         "get_widget_spec"=>return studio::specification(args["templateId"].as_str()),
@@ -372,15 +430,26 @@ pub fn serve(profile: &Path) {
 }
 #[derive(Default)]
 pub struct Inbox {
+    requests: consent::Desk,
     next: Option<Instant>,
     draft: Option<(PathBuf, String)>,
     status: String,
 }
 impl Inbox {
+    pub fn requests_ui(
+        &mut self,
+        ui: &mut Ui,
+        tools: &mut crate::extras::Extras,
+        studio: &mut studio::Studio,
+        copies: &mut [crate::instances::Instance],
+    ) {
+        self.requests.ui(ui, tools, studio, copies);
+    }
     pub fn pending(&self) -> bool {
-        self.draft.is_some()
+        self.draft.is_some() || self.requests.pending()
     }
     pub fn poll(&mut self, profile: &Path) {
+        self.requests.poll(profile);
         if self.pending() || self.next.is_some_and(|next| next > Instant::now()) {
             return;
         }
@@ -439,7 +508,7 @@ mod tests {
     fn mcp_limits_and_contract() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
-        assert_eq!(catalog()["tools"].as_array().unwrap().len(), 13);
+        assert_eq!(catalog()["tools"].as_array().unwrap().len(), 32);
         for name in [
             "glide_stage_widget",
             "glide_file_read",

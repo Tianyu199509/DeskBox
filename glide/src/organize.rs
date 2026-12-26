@@ -1,6 +1,8 @@
 //! Desktop organization based on DeskBox 1.6.5 DesktopOrganizationRuleResolver,
 //! DesktopOrganizationTransaction and the workbench. A fresh session starts
 //! with shortcuts, no watcher and no permission to undo imported receipts.
+mod positions;
+
 use crate::{
     files::{
         journal::Journal,
@@ -15,8 +17,11 @@ use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, Sender},
-    time::{Duration, UNIX_EPOCH},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, Sender},
+    },
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -62,24 +67,35 @@ impl Rule {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 enum Mode {
     #[default]
     Link,
     Copy,
+    Archive,
     Move,
 }
 impl Mode {
+    fn operation(self) -> &'static str {
+        match self {
+            Self::Link => "Ярлык",
+            Self::Copy => "Копия",
+            Self::Archive => "Архив",
+            Self::Move => "Перемещение",
+        }
+    }
     fn title(self) -> &'static str {
         match self {
             Self::Link => "Создать ярлыки",
             Self::Copy => "Копировать",
+            Self::Archive => "Архивы ZIP",
             Self::Move => "Переместить",
         }
     }
     fn description(self) -> &'static str {
         match self {
             Self::Link => "Ярлыки в выбранных папках. Оригиналы останутся на месте.",
+            Self::Archive => "Отдельный архив ZIP для каждого файла. Исходники сохраняются.",
             Self::Copy => "Копии сверяются с оригиналами. Исходные файлы останутся на месте.",
             Self::Move => {
                 "Исходные файлы переедут в выбранные папки на том же диске. Нужны предпросмотр и подтверждение."
@@ -89,13 +105,20 @@ impl Mode {
     fn output(self, path: &Path, folder: &Path) -> Option<PathBuf> {
         if self == Self::Link {
             target(path, folder)
+        } else if self == Self::Archive {
+            let mut name = path.file_name()?.to_owned();
+            name.push(".zip");
+            Some(folder.join(name))
         } else {
             Some(folder.join(path.file_name()?))
         }
     }
 }
 
+#[derive(Clone)]
 struct Candidate {
+    choices: Arc<Vec<PathBuf>>,
+    review: Option<&'static str>,
     file: Entry,
     folder: PathBuf,
     selected: bool,
@@ -141,6 +164,7 @@ fn snapshot(source: &Path, rules: &[Rule]) -> Result<Vec<Entry>, String> {
     let mut files = Tab::new(source.to_owned()).entries()?;
     files.retain(|f| {
         !f.is_dir
+            && operations::local_meta(&f.path).is_ok_and(|meta| eligible_attributes(&meta))
             && !f.name.starts_with("~$")
             && !matches!(
                 f.path
@@ -149,15 +173,48 @@ fn snapshot(source: &Path, rules: &[Rule]) -> Result<Vec<Entry>, String> {
                     .to_string_lossy()
                     .to_lowercase()
                     .as_str(),
-                "tmp" | "part" | "partial" | "crdownload" | "download"
+                "tmp"
+                    | "temp"
+                    | "part"
+                    | "partial"
+                    | "crdownload"
+                    | "download"
+                    | "opdownload"
+                    | "aria2"
+                    | "!ut"
+                    | "bc!"
             )
     });
     Ok(files)
 }
 
+fn eligible_attributes(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, FILE_ATTRIBUTE_TEMPORARY,
+    };
+    // Do not hydrate placeholders just to gather a preview.
+    const RECALL: u32 = 0x40000 | 0x400000;
+    meta.file_attributes()
+        & (FILE_ATTRIBUTE_TEMPORARY | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_HIDDEN | RECALL)
+        == 0
+}
+const QUICK_BYTES: u64 = 100 << 20;
+const QUICK_COUNT: usize = 200;
 fn preview_for(files: Vec<Entry>, rules: &[Rule], mode: Mode) -> Vec<Candidate> {
     let mut claimed = HashSet::new();
-    files
+    let mut distinct = HashSet::new();
+    let choices = Arc::new(
+        rules
+            .iter()
+            .map(|rule| &rule.folder)
+            .filter(|folder| {
+                folder.is_absolute() && distinct.insert(crate::model::path_key(folder))
+            })
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    let mut rows: Vec<_> = files
         .into_iter()
         .filter_map(|file| {
             // Exact extensions outrank the wildcard. Keep the earlier row for ties.
@@ -175,6 +232,8 @@ fn preview_for(files: Vec<Entry>, rules: &[Rule], mode: Mode) -> Vec<Candidate> 
                 || !claimed.insert(out.to_string_lossy().to_lowercase())
                 || before.is_none();
             Some(Candidate {
+                choices: choices.clone(),
+                review: None,
                 file,
                 folder: rule.folder.clone(),
                 selected: !taken,
@@ -183,14 +242,93 @@ fn preview_for(files: Vec<Entry>, rules: &[Rule], mode: Mode) -> Vec<Candidate> 
                 before,
             })
         })
-        .collect()
+        .collect();
+    // Determine eligibility by size, then name, without changing the display order.
+    let mut indices: Vec<_> = (0..rows.len()).filter(|i| !rows[*i].taken).collect();
+    indices.sort_by_cached_key(|&i| (rows[i].file.size, rows[i].file.name.to_lowercase()));
+    let mut left = QUICK_BYTES;
+    for (rank, index) in indices.into_iter().enumerate() {
+        let row = &mut rows[index];
+        if rank >= QUICK_COUNT || row.file.size > left {
+            row.selected = false;
+            row.review = Some(if row.file.size > QUICK_BYTES {
+                "больше 100 МиБ"
+            } else {
+                "вне лимита"
+            });
+        } else {
+            left -= row.file.size;
+        }
+    }
+    rows
+}
+
+fn reconcile(previous: Vec<Candidate>, rows: &mut [Candidate]) -> String {
+    let mut old: HashMap<_, _> = previous
+        .into_iter()
+        .map(|r| (r.file.path.clone(), r))
+        .collect();
+    let mut added = 0;
+    let mut changed = 0;
+    let mut reserved = HashSet::new();
+    for row in rows {
+        if let Some(prior) = old.remove(&row.file.path) {
+            let stable = row.before.is_some()
+                && row.before == prior.before
+                && row.mode == prior.mode
+                && !prior.taken
+                && !row.taken;
+            // An override is valid only for the same verified input and one
+            // of the active destinations. Refresh runs on the worker thread.
+            if stable && row.folder != prior.folder && row.choices.contains(&prior.folder) {
+                row.folder = prior.folder.clone();
+                row.taken = row
+                    .mode
+                    .output(&row.file.path, &row.folder)
+                    .is_none_or(|path| path.try_exists().unwrap_or(true));
+            }
+            if !stable || row.folder != prior.folder || row.taken {
+                row.selected = false;
+                row.review = Some("изменён");
+                changed += 1;
+            } else {
+                // A formerly automatic choice cannot silently become an opt-in.
+                row.selected = prior.selected && (row.review.is_none() || prior.review.is_some());
+                if !row.selected && row.review.is_none() {
+                    row.review = prior.review;
+                }
+            }
+        } else {
+            added += 1;
+            row.selected = false;
+            row.review = Some("новый");
+        }
+        if !row.taken
+            && let Some(path) = row.mode.output(&row.file.path, &row.folder)
+            && !reserved.insert(crate::model::path_key(&path))
+        {
+            row.taken = true;
+            row.selected = false;
+        }
+    }
+    format!(
+        "Новых — {added}, изменённых — {changed}, исчезло — {}. Проверьте выбор.",
+        old.len()
+    )
 }
 #[cfg(test)]
 fn preview(files: Vec<Entry>, rules: &[Rule]) -> Vec<Candidate> {
     preview_for(files, rules, Mode::Link)
 }
 
+#[cfg(test)]
 fn create(row: &Candidate) -> Result<Receipt, String> {
+    create_recorded(row, |_| Ok(()))
+}
+fn create_recorded(
+    row: &Candidate,
+    checkpoint: impl FnOnce(Stamp) -> Result<(), String>,
+) -> Result<Receipt, String> {
     let path = &row.file.path;
     let info = operations::local_meta(path)?;
     let modified = info
@@ -200,6 +338,7 @@ fn create(row: &Candidate) -> Result<Receipt, String> {
         .map_or(0, |t| t.as_secs());
     let before = row.before.ok_or("Не удалось подтвердить источник")?;
     if !info.is_file()
+        || !eligible_attributes(&info)
         || info.len() != row.file.size
         || modified != row.file.modified
         || operations::stamp(path)? != before
@@ -213,33 +352,72 @@ fn create(row: &Candidate) -> Result<Receipt, String> {
     if out.try_exists().map_err(|e| e.to_string())? {
         return Err("Это имя уже занято".into());
     }
-    match row.mode {
-        Mode::Link => Ok(Receipt::created("Ярлык", shell::link(path, &row.folder)?)),
-        Mode::Copy => {
-            operations::copy_verified(path, &out)?;
-            Ok(Receipt::created("Копия", out))
-        }
-        Mode::Move => {
-            operations::move_checked(path, &out, before)?;
-            Ok(Receipt::moved("Перемещение", path.clone(), out, before))
-        }
+    if row.mode == Mode::Move {
+        operations::move_checked(path, &out, before)?;
+        return Ok(Receipt::moved(
+            row.mode.operation(),
+            path.clone(),
+            out,
+            before,
+        ));
     }
+    let temp = operations::stage(&row.folder)?;
+    let mut staged = temp.path().join("payload");
+    match row.mode {
+        Mode::Copy => operations::copy_verified(path, &staged)?,
+        Mode::Archive => operations::archive_file(path, &staged, before)?,
+        Mode::Link => staged = shell::link(path, temp.path())?,
+        Mode::Move => unreachable!(),
+    }
+    if operations::stamp(path)? != before {
+        return Err("Изменился исходный файл".into());
+    }
+    let id = operations::stamp(&staged)?;
+    // Record the identity before publishing the result, never infer ownership by content.
+    checkpoint(id)?;
+    operations::move_checked(&staged, &out, id)?;
+    Ok(Receipt::verified(row.mode.operation(), out, id))
 }
 
 struct Batch {
     message: String,
     receipts: Vec<Receipt>,
+    // Keep the checked file plan if only the final icon write needs replay.
+    retry_icons: bool,
 }
 impl From<String> for Batch {
     fn from(message: String) -> Self {
         Self {
             message,
             receipts: Vec::new(),
+            retry_icons: false,
         }
     }
 }
 
+#[cfg(test)]
 fn apply(rows: Vec<Candidate>, cancelled: impl Fn() -> bool) -> Batch {
+    apply_recorded(rows, cancelled, None, None)
+}
+fn apply_recorded(
+    rows: Vec<Candidate>,
+    cancelled: impl Fn() -> bool,
+    icons: Option<Journal>,
+    mut journal: Option<(Journal, Vec<Planned>)>,
+) -> Batch {
+    // The local worker sees only selected items already recorded in the
+    // pending plan. No coordinates belong in the plan or exported layout.
+    let captured = icons
+        .as_ref()
+        .zip(journal.as_ref())
+        .filter(|(_, (_, plan))| plan.iter().any(|item| item.mode == Mode::Move))
+        .map(|(file, (_, plan))| {
+            let saved = positions::capture(plan);
+            // Persist hints before any rename. If the icon journal alone is
+            // unavailable, retain the in-memory copy for the normal commit.
+            let staged = !saved.is_empty() && positions::stage(file, &saved).is_ok();
+            (file, saved, staged)
+        });
     let mut receipts = Vec::new();
     let mut errors = 0;
     let mut reason = String::new();
@@ -248,7 +426,19 @@ fn apply(rows: Vec<Candidate>, cancelled: impl Fn() -> bool) -> Batch {
         if cancelled() {
             break;
         }
-        match create(&row) {
+        match create_recorded(&row, |stamp| {
+            if let Some((file, plan)) = &mut journal {
+                let item = plan
+                    .iter_mut()
+                    .find(|p| {
+                        p.source == row.file.path && p.folder == row.folder && p.mode == row.mode
+                    })
+                    .ok_or("Элемент отсутствует в плане")?;
+                item.output = Some(stamp);
+                file.save(plan)?;
+            }
+            Ok(())
+        }) {
             Ok(receipt) => receipts.push(receipt),
             Err(e) => {
                 errors += 1;
@@ -259,25 +449,49 @@ fn apply(rows: Vec<Candidate>, cancelled: impl Fn() -> bool) -> Batch {
         }
     }
     let count = receipts.len();
-    let message = if errors == 0 {
+    let mut message = if errors == 0 {
         let what = match mode {
             Mode::Link => "Создано ярлыков",
             Mode::Copy => "Создано копий",
+            Mode::Archive => "Создано архивов",
             Mode::Move => "Перемещено файлов",
         };
         format!("{what} — {count}")
     } else {
         format!("Готово — {count}, ошибок — {errors}. {reason}")
     };
-    Batch { message, receipts }
+    let mut retry_icons = false;
+    if let Some((file, saved, staged)) = captured
+        && (staged || !receipts.is_empty())
+        && positions::commit(file, saved, &receipts).is_err()
+    {
+        retry_icons = staged && !receipts.is_empty();
+        if retry_icons {
+            message.push_str(". Координаты сохранены предварительно. Повторите проверку истории.");
+        } else {
+            message.push_str(". Не удалось сохранить расположение значков.");
+        }
+    }
+    Batch {
+        message,
+        receipts,
+        retry_icons,
+    }
 }
 
 // Ignore everything present at activation. Require two matching observations
 // of a new file before linking so we usually avoid half-written downloads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Observation {
+    size: u64,
+    modified: u64,
+    created: u64,
+    identity: Option<Stamp>,
+}
 #[derive(Default)]
 struct Settling {
     known: HashSet<PathBuf>,
-    pending: HashMap<PathBuf, (u64, u64)>,
+    pending: HashMap<PathBuf, (Observation, Instant)>,
 }
 
 impl Settling {
@@ -287,7 +501,11 @@ impl Settling {
             ..Self::default()
         }
     }
+    #[cfg(test)]
     fn changes(&mut self, files: Vec<Entry>) -> Vec<Entry> {
+        self.changes_at(files, Instant::now(), Duration::ZERO)
+    }
+    fn changes_at(&mut self, files: Vec<Entry>, now: Instant, delay: Duration) -> Vec<Entry> {
         let live: HashSet<_> = files.iter().map(|f| &f.path).collect();
         self.known.retain(|path| live.contains(path));
         self.pending.retain(|path, _| live.contains(path));
@@ -297,8 +515,32 @@ impl Settling {
                 if self.known.contains(&f.path) {
                     return false;
                 }
-                let stamp = (f.size, f.modified);
-                if self.pending.insert(f.path.clone(), stamp) != Some(stamp) {
+                // Entry timestamps are displayed in seconds. Use the underlying
+                // volume, file ID and 100 ns write time to catch a fast rewrite.
+                let identity = if f.path.is_absolute() {
+                    let Ok(identity) = operations::stamp(&f.path) else {
+                        self.pending.remove(&f.path);
+                        return false;
+                    };
+                    Some(identity)
+                } else {
+                    None
+                };
+                let stamp = Observation {
+                    size: f.size,
+                    modified: f.modified,
+                    created: f.created,
+                    identity,
+                };
+                let Some((old, since)) = self.pending.get(&f.path).copied() else {
+                    self.pending.insert(f.path.clone(), (stamp, now));
+                    return false;
+                };
+                if stamp != old {
+                    self.pending.insert(f.path.clone(), (stamp, now));
+                    return false;
+                }
+                if now.saturating_duration_since(since) < delay {
                     return false;
                 }
                 self.pending.remove(&f.path);
@@ -308,6 +550,20 @@ impl Settling {
     }
 }
 
+const DELAYS: [(u64, &str); 6] = [
+    (10, "10 секунд"),
+    (60, "1 минута"),
+    (300, "5 минут"),
+    (1800, "30 минут"),
+    (3600, "1 час"),
+    (43200, "12 часов"),
+];
+fn delay_index(seconds: u64) -> usize {
+    DELAYS
+        .iter()
+        .position(|entry| entry.0 == seconds)
+        .unwrap_or(0)
+}
 struct Watch {
     // Dropping the sender ends the worker, even when the page is closed.
     _stop: Sender<()>,
@@ -315,7 +571,7 @@ struct Watch {
 }
 
 impl Watch {
-    fn start(rules: Vec<Rule>, mode: Mode, source: Option<PathBuf>) -> Self {
+    fn start(rules: Vec<Rule>, mode: Mode, source: Option<PathBuf>, delay: u64) -> Self {
         // Monitoring is read-only. Only the owner of the active watch may
         // commit its next batch, after persisting an undo plan for moves.
         let (tx, progress) = mpsc::sync_channel(2);
@@ -340,7 +596,11 @@ impl Watch {
                         break;
                     }
                 };
-                let rows = preview_for(tracker.changes(files), &rules, mode);
+                let rows = preview_for(
+                    tracker.changes_at(files, Instant::now(), Duration::from_secs(delay)),
+                    &rules,
+                    mode,
+                );
                 if rows.iter().any(|r| r.selected) && tx.send(Ok(rows)).is_err() {
                     break;
                 }
@@ -353,8 +613,15 @@ impl Watch {
     }
 }
 
+fn legacy_mode() -> Mode {
+    Mode::Move
+}
 #[derive(Serialize, Deserialize, Clone)]
 struct Planned {
+    #[serde(default = "legacy_mode")]
+    mode: Mode,
+    #[serde(default)]
+    output: Option<Stamp>,
     source: PathBuf,
     folder: PathBuf,
     before: Stamp,
@@ -366,59 +633,94 @@ struct Recovery {
     ready: Vec<Candidate>,
     done: Vec<Receipt>,
     skipped: usize,
+    icon_error: bool,
 }
 
-fn recover(plan: Vec<Planned>) -> Recovery {
+fn recover(plan: &[Planned], icons: Option<&Journal>) -> Recovery {
     let mut out = Recovery {
         ready: vec![],
         done: vec![],
         skipped: 0,
+        icon_error: false,
     };
     for row in plan {
-        let Some(to) = Mode::Move.output(&row.source, &row.folder) else {
+        let Some(to) = row.mode.output(&row.source, &row.folder) else {
             out.skipped += 1;
             continue;
         };
-        if matches!(row.source.try_exists(), Ok(false))
-            && operations::stamp(&to).ok() == Some(row.before)
+        if row.mode != Mode::Move
+            && let Some(id) = row.output
+            && operations::stamp(&to).ok() == Some(id)
         {
             out.done
-                .push(Receipt::moved("Перемещение", row.source, to, row.before));
+                .push(Receipt::verified(row.mode.operation(), to, id));
+        } else if row.mode == Mode::Move
+            && matches!(row.source.try_exists(), Ok(false))
+            && operations::stamp(&to).ok() == Some(row.before)
+        {
+            out.done.push(Receipt::moved(
+                "Перемещение",
+                row.source.clone(),
+                to,
+                row.before,
+            ));
         } else if matches!(to.try_exists(), Ok(false))
             && operations::stamp(&row.source).ok() == Some(row.before)
         {
             out.ready.push(Candidate {
+                choices: Default::default(),
+                review: None,
                 file: Entry {
                     created: 0,
                     name: short(&row.source),
-                    path: row.source,
+                    path: row.source.clone(),
                     is_dir: false,
                     size: row.size,
                     modified: row.modified,
                 },
-                folder: row.folder,
+                folder: row.folder.clone(),
                 selected: true,
                 taken: false,
-                mode: Mode::Move,
+                mode: row.mode,
                 before: Some(row.before),
             });
         } else {
             out.skipped += 1;
         }
     }
+    // Never touch live icons during recovery. Only verified receipts may
+    // promote pending coordinates for a later, explicitly confirmed undo.
+    out.icon_error =
+        icons.is_some_and(|file| positions::recover_checked(file, plan, &out.done).is_err());
     out
 }
 
 enum Output {
     Recovered(Recovery),
     Preview(Vec<Candidate>),
+    Reconciled(Vec<Candidate>, String),
     Message(String),
     Applied(Batch),
     Undone(usize, Receipt),
 }
 
+fn undo_confirmed(i: usize, mut receipt: Receipt, icons: Option<Journal>) -> Output {
+    match receipt.undo() {
+        Ok(_) => {
+            if let Some(file) = &icons {
+                // Icon placement is best-effort. The file is already back.
+                positions::restore_after_undo(file, &receipt);
+            }
+            Output::Undone(i, receipt)
+        }
+        Err(e) => Output::Message(e),
+    }
+}
+
 pub struct Organizer {
+    delay: u64,
     journal: Option<Journal>,
+    icons: Option<Journal>,
     pending: Option<Journal>,
     plan: Vec<Planned>,
     reviewing: bool,
@@ -451,7 +753,9 @@ impl Default for Organizer {
         .collect();
         Self {
             rules,
+            delay: DELAYS[0].0,
             journal: None,
+            icons: None,
             pending: None,
             plan: Vec::new(),
             reviewing: false,
@@ -501,6 +805,7 @@ impl Organizer {
             return;
         }
         self.journal = Some(history);
+        self.icons = Some(Journal::new(path, "organizer-icons.dat"));
         match pending.read::<Vec<Planned>>() {
             Ok(value) => {
                 self.plan = value.unwrap_or_default();
@@ -521,7 +826,7 @@ impl Organizer {
     fn start_plan(&mut self) -> Result<(), String> {
         self.pending
             .as_ref()
-            .ok_or("Журнал недоступен. Перемещение остановлено")?;
+            .ok_or("Журнал недоступен. Сортировка остановлена")?;
         let plan: Vec<_> = self
             .rows
             .iter()
@@ -529,6 +834,8 @@ impl Organizer {
             .filter(|r| r.selected && !r.taken)
             .map(|r| {
                 Ok::<_, String>(Planned {
+                    mode: r.mode,
+                    output: None,
                     source: r.file.path.clone(),
                     folder: r.folder.clone(),
                     before: r.before.ok_or("Не удалось подтвердить источник")?,
@@ -563,6 +870,9 @@ impl Organizer {
             recovery.ready.len(),
             recovery.skipped
         );
+        if recovery.icon_error {
+            self.message.push_str(". Не удалось восстановить журнал значков. Можно повторить проверку при следующем запуске до завершения сортировки.");
+        }
         for receipt in recovery.done {
             if !self.history.iter().any(|old| old.same_move(&receipt)) {
                 self.history.push_front(receipt);
@@ -572,8 +882,11 @@ impl Organizer {
         if !self.persist() {
             return;
         }
+        self.mode = recovery.ready.first().map_or_else(
+            || self.plan.first().map_or(Mode::Move, |p| p.mode),
+            |p| p.mode,
+        );
         self.rows = Some(recovery.ready);
-        self.mode = Mode::Move;
         self.reviewing = true;
     }
 
@@ -581,7 +894,10 @@ impl Organizer {
         self.job.is_some() || self.watch.is_some()
     }
     pub fn new(v: &Value) -> Self {
-        let mut organizer = Self::default();
+        let mut organizer = Self {
+            delay: DELAYS[delay_index(v["delay"].as_u64().unwrap_or(0))].0,
+            ..Self::default()
+        };
         if let Ok(rules) = serde_json::from_value(v.get("rules").unwrap_or(v).clone()) {
             organizer.rules = rules;
         }
@@ -591,9 +907,9 @@ impl Organizer {
     }
     pub fn value(&self) -> Value {
         if self.journal.is_some() {
-            serde_json::json!({"rules":&self.rules})
+            serde_json::json!({"rules":&self.rules,"delay":self.delay})
         } else {
-            serde_json::json!({"rules":&self.rules,"history":&self.history})
+            serde_json::json!({"rules":&self.rules,"history":&self.history,"delay":self.delay})
         }
     }
     fn applied(&mut self, batch: Batch) {
@@ -615,19 +931,24 @@ impl Organizer {
                 }
                 Ok(Ok(rows)) => {
                     self.rows = Some(rows);
-                    if self.mode == Mode::Move
-                        && let Err(e) = self.start_plan()
-                    {
+                    if let Err(e) = self.start_plan() {
                         self.message = e;
                         self.rows = None;
                         self.watch = None;
                         return;
                     }
+                    let icons = self.icons.clone();
+                    let journal = self.pending.clone().map(|p| (p, self.plan.clone()));
                     let rows = self.rows.take().unwrap();
                     let (tx, rx) = mpsc::channel();
                     self.job = Some(rx);
                     std::thread::spawn(move || {
-                        let _ = tx.send(Output::Applied(apply(rows, || false)));
+                        let _ = tx.send(Output::Applied(apply_recorded(
+                            rows,
+                            || false,
+                            icons,
+                            journal,
+                        )));
                     });
                 }
                 Ok(Err(e)) => {
@@ -642,11 +963,21 @@ impl Organizer {
             match job.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => return,
                 Err(_) => self.message = "Не удалось завершить сортировку".into(),
-                Ok(Output::Preview(items)) => self.rows = Some(items),
+                Ok(Output::Preview(mut items)) => {
+                    if let Some(previous) = self.rows.take() {
+                        self.message = reconcile(previous, &mut items);
+                    }
+                    self.rows = Some(items);
+                }
+                Ok(Output::Reconciled(items, message)) => {
+                    self.rows = Some(items);
+                    self.message = message;
+                }
                 Ok(Output::Message(text)) => self.message = text,
                 Ok(Output::Applied(batch)) => {
+                    let retry_icons = batch.retry_icons;
                     self.applied(batch);
-                    if !self.plan.is_empty() {
+                    if !retry_icons && !self.plan.is_empty() {
                         self.finish_plan();
                     }
                 }
@@ -716,7 +1047,12 @@ impl Organizer {
                             self.message.clear();
                         } else {
                             self.watch = enabled.then(|| {
-                                Watch::start(self.rules.clone(), self.mode, self.source.clone())
+                                Watch::start(
+                                    self.rules.clone(),
+                                    self.mode,
+                                    self.source.clone(),
+                                    self.delay,
+                                )
                             });
                             self.message = if enabled {
                                 "Подключаю папку…".into()
@@ -746,11 +1082,16 @@ impl Organizer {
         if let Some(source) = self.auto_confirm.clone() {
             ui.label("Автоматически перемещать новые файлы до выхода?");
             ui.label(format!("Из папки «{}»", source.display()));
-            ui.weak("Новые файлы исчезнут из исходной папки после двух одинаковых проверок. Уже существующие файлы останутся на месте. Перенос только в пределах диска. Отмена доступна в истории.");
+            ui.weak(format!("Новые файлы исчезнут из исходной папки после проверки и ожидания ({}). Уже существующие файлы останутся на месте. Перенос только в пределах диска. Отмена доступна в истории.",DELAYS[delay_index(self.delay)].1));
             ui.horizontal_wrapped(|ui| {
                 if style::primary(ui, "Разрешить автоперенос").clicked() {
                     self.auto_confirm = None;
-                    self.watch = Some(Watch::start(self.rules.clone(), Mode::Move, Some(source)));
+                    self.watch = Some(Watch::start(
+                        self.rules.clone(),
+                        Mode::Move,
+                        Some(source),
+                        self.delay,
+                    ));
                     self.message = "Подключаю папку…".into();
                 }
                 if ui.button("Отмена").clicked() {
@@ -769,12 +1110,15 @@ impl Organizer {
             return;
         }
         if !self.plan.is_empty() && !self.reviewing {
-            ui.label(format!("Прервано перемещение · {} файлов", self.plan.len()));
+            ui.label(format!("Прервана сортировка · {} файлов", self.plan.len()));
             ui.weak("Сверьте файлы с локальным журналом. Продолжение потребует отдельного подтверждения.");
             if style::primary(ui, "Проверить и восстановить историю").clicked()
             {
                 let plan = self.plan.clone();
-                self.run(ui.ctx().clone(), move || Output::Recovered(recover(plan)));
+                let icons = self.icons.clone();
+                self.run(ui.ctx().clone(), move || {
+                    Output::Recovered(recover(&plan, icons.as_ref()))
+                });
             }
             return;
         }
@@ -784,7 +1128,7 @@ impl Organizer {
                     .width(155.)
                     .selected_text(self.mode.title())
                     .show_ui(ui, |ui| {
-                        for m in [Mode::Link, Mode::Copy, Mode::Move] {
+                        for m in [Mode::Link, Mode::Copy, Mode::Archive, Mode::Move] {
                             ui.selectable_value(&mut self.mode, m, m.title());
                         }
                     });
@@ -833,17 +1177,18 @@ impl Organizer {
             ui.label(item.output.display().to_string());
             if let Some(path) = &item.source {
                 ui.label(format!("Вернуть в «{}» без замены.", path.display()));
+                if self.icons.is_some() {
+                    ui.weak("Если файл был на рабочем столе, попробуем вернуть значок на прежнее место. Автоупорядочение Windows останется без изменений.");
+                }
             } else {
                 ui.label("Перенести в соседнюю папку «Glide Rust — отменённые». Файл останется на диске.");
             }
-            let mut receipt = item.clone();
+            let receipt = item.clone();
             ui.horizontal(|ui| {
                 if style::primary(ui, "Подтвердить").clicked() {
                     self.undo = None;
-                    self.run(ui.ctx().clone(), move || match receipt.undo() {
-                        Ok(_) => Output::Undone(i, receipt),
-                        Err(e) => Output::Message(e),
-                    });
+                    let icons = self.icons.clone();
+                    self.run(ui.ctx().clone(), move || undo_confirmed(i, receipt, icons));
                 }
                 if ui.button("Назад").clicked() {
                     self.undo = None;
@@ -897,6 +1242,18 @@ impl Organizer {
     fn show_rules(&mut self, ui: &mut Ui, layout: &Layout) {
         let tabs: Vec<_> = layout.panels.iter().flat_map(|p| &p.tabs).collect();
         let locked = self.watch.is_some();
+        ui.add_enabled_ui(!locked, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.weak("После последнего изменения");
+                ComboBox::from_id_salt("organization-delay")
+                    .selected_text(DELAYS[delay_index(self.delay)].1)
+                    .show_ui(ui, |ui| {
+                        for (seconds, label) in DELAYS {
+                            ui.selectable_value(&mut self.delay, seconds, label);
+                        }
+                    });
+            })
+        });
         ui.add_enabled_ui(!locked, |ui| {
             ui.horizontal(|ui| {
                 if ui.button("+ Правило").clicked() {
@@ -1001,11 +1358,31 @@ impl Organizer {
         });
     }
 
+    fn refresh_preview(&mut self, ui: &Ui) {
+        let Some(prior) = self.rows.clone() else {
+            return;
+        };
+        let rules = self.rules.clone();
+        let source = self.source.clone();
+        let mode = self.mode;
+        self.run(ui.ctx().clone(), move || {
+            match snapshot(&source.unwrap_or_else(shell::desktop), &rules) {
+                Ok(files) => {
+                    let mut rows = preview_for(files, &rules, mode);
+                    let message = reconcile(prior, &mut rows);
+                    Output::Reconciled(rows, message)
+                }
+                Err(e) => Output::Message(e),
+            }
+        });
+    }
+
     fn show_preview(&mut self, ui: &mut Ui) {
         let rows = self.rows.as_mut().unwrap();
         let count = rows.iter().filter(|r| r.selected).count();
         let mut back = false;
         let mut submit = false;
+        let mut rescan = false;
         if self.confirm_move {
             ui.label(format!("Переместить выбранные файлы ({count})? Они исчезнут из исходной папки. Вернуть неизменённые файлы можно через историю."));
             ui.horizontal(|ui| {
@@ -1020,9 +1397,11 @@ impl Organizer {
                     self.message = e;
                     return;
                 }
+                let icons = self.icons.clone();
+                let journal = self.pending.clone().map(|p| (p, self.plan.clone()));
                 let rows = self.rows.take().unwrap();
                 self.run(ui.ctx().clone(), move || {
-                    Output::Applied(apply(rows, || false))
+                    Output::Applied(apply_recorded(rows, || false, icons, journal))
                 });
             }
             return;
@@ -1035,6 +1414,12 @@ impl Organizer {
                     "К правилам"
                 })
                 .clicked();
+            if !self.reviewing {
+                rescan = ui
+                    .button("Обновить")
+                    .on_hover_text("Сохранить выбор. Новые и изменённые файлы потребуют проверки.")
+                    .clicked();
+            }
             if !rows.is_empty() {
                 if ui
                     .button(if count == 0 {
@@ -1059,6 +1444,9 @@ impl Organizer {
         if rows.is_empty() {
             ui.weak("Нет файлов, подходящих под правила.");
         }
+        if rows.iter().any(|r| r.review.is_some()) {
+            ui.weak("Быстрый выбор — до 200 файлов и 100 МиБ. Остальные можно отметить вручную.");
+        }
         if rows.iter().any(|r| r.taken) {
             ui.weak("Пропускаем занятые имена, ссылки и недоступные файлы.");
         }
@@ -1073,13 +1461,43 @@ impl Organizer {
                     let mut note = format!("→  {}", short(&row.folder));
                     if row.taken {
                         note.push_str(" · занято");
+                    } else if let Some(reason) = row.review {
+                        note = format!("{} · {note}", reason);
                     }
-                    ui.add(Label::new(RichText::new(note).weak()).truncate())
-                        .on_hover_text(row.folder.display().to_string());
+                    if row.choices.len() > 1 && !self.reviewing && !row.taken {
+                        egui::ComboBox::from_id_salt(("destination", &row.file.path))
+                            .width(ui.available_width().max(56.))
+                            .selected_text(note)
+                            .show_ui(ui, |ui| {
+                                for folder in row.choices.iter() {
+                                    if ui
+                                        .selectable_value(
+                                            &mut row.folder,
+                                            folder.clone(),
+                                            short(folder),
+                                        )
+                                        .on_hover_text(folder.display().to_string())
+                                        .changed()
+                                    {
+                                        rescan = true;
+                                    }
+                                }
+                            })
+                            .response
+                            .on_hover_text(format!(
+                                "Сменить папку назначения для этого файла\n{}",
+                                row.folder.display()
+                            ));
+                    } else {
+                        ui.add(Label::new(RichText::new(note).weak()).truncate())
+                            .on_hover_text(row.folder.display().to_string());
+                    }
                 });
             }
         });
-        if back {
+        if rescan {
+            self.refresh_preview(ui);
+        } else if back {
             self.rows = None;
             if self.reviewing {
                 self.finish_plan();
@@ -1087,9 +1505,15 @@ impl Organizer {
         } else if submit && self.mode == Mode::Move {
             self.confirm_move = true;
         } else if submit {
+            if let Err(e) = self.start_plan() {
+                self.message = e;
+                return;
+            }
+            let icons = self.icons.clone();
+            let journal = self.pending.clone().map(|p| (p, self.plan.clone()));
             let rows = self.rows.take().unwrap();
             self.run(ui.ctx().clone(), move || {
-                Output::Applied(apply(rows, || false))
+                Output::Applied(apply_recorded(rows, || false, icons, journal))
             });
         }
     }
@@ -1107,6 +1531,20 @@ mod tests {
     use super::*;
     use std::fs;
 
+    #[test]
+    fn parity08_icon_journal_is_private_and_never_accepted_from_import() {
+        let mut organizer = Organizer::new(&serde_json::json!({"icons": [{"point": [10, 20]}]}));
+        assert!(organizer.icons.is_none());
+        let before = organizer.value();
+        organizer.icons = Some(Journal::new(
+            Path::new("fixture.json"),
+            "organizer-icons.dat",
+        ));
+        assert_eq!(organizer.value(), before);
+        assert!(before.get("icons").is_none());
+        assert!(!before.to_string().contains("organizer-icons.dat"));
+    }
+
     fn file(name: &str) -> Entry {
         Entry {
             created: 0,
@@ -1118,6 +1556,295 @@ mod tests {
         }
     }
 
+    #[test]
+    fn parity_scanner_keeps_all_download_controls_out_of_the_plan() {
+        let root = tempfile::tempdir().unwrap();
+        let dst = root.path().join("Итог");
+        fs::create_dir(&dst).unwrap();
+        let rules = vec![Rule {
+            extensions: "*".into(),
+            folder: dst,
+        }];
+        for name in [
+            "готово.txt",
+            "x.temp",
+            "a.OPDOWNLOAD",
+            "b.aria2",
+            "c.!ut",
+            "d.bc!",
+            "e.crdownload",
+            "~$отчёт.docx",
+        ] {
+            fs::write(root.path().join(name), "образец").unwrap();
+        }
+        let entries = snapshot(root.path(), &rules).unwrap();
+        assert_eq!(
+            entries.iter().map(|item| &*item.name).collect::<Vec<_>>(),
+            ["готово.txt"]
+        );
+    }
+
+    #[test]
+    fn parity_quick_selection_stops_at_200_files_even_with_more_matches() {
+        let root = tempfile::tempdir().unwrap();
+        let dst = root.path().join("Итог");
+        fs::create_dir(&dst).unwrap();
+        let rules = vec![Rule {
+            extensions: "*".into(),
+            folder: dst,
+        }];
+        for n in 0..203 {
+            fs::write(root.path().join(format!("{n:03}.txt")), "x").unwrap();
+        }
+        let candidates = preview_for(snapshot(root.path(), &rules).unwrap(), &rules, Mode::Move);
+        assert_eq!(candidates.iter().filter(|item| item.selected).count(), 200);
+    }
+
+    #[test]
+    fn parity_quick_selection_limit_includes_exactly_100_mib() {
+        let root = tempfile::tempdir().unwrap();
+        let dst = root.path().join("Итог");
+        fs::create_dir(&dst).unwrap();
+        let rules = vec![Rule {
+            extensions: "*".into(),
+            folder: dst,
+        }];
+        for name in ["1.bin", "2.bin", "3.bin"] {
+            fs::write(root.path().join(name), "x").unwrap();
+        }
+        let mut entries = snapshot(root.path(), &rules).unwrap();
+        // ApplyQuickBatchLimit sorts small files first even when a boundary
+        // file appears earlier in the original enumeration.
+        for (entry, length) in entries.iter_mut().zip([100 << 20, 1, (100 << 20) + 1]) {
+            entry.size = length;
+        }
+        let by_size: Vec<_> = preview_for(entries.clone(), &rules, Mode::Copy)
+            .into_iter()
+            .filter(|item| item.selected)
+            .map(|item| item.file.size)
+            .collect();
+        assert_eq!(by_size, vec![1]);
+        entries[1].size = (100 << 20) + 2;
+        let selected: Vec<_> = preview_for(entries, &rules, Mode::Copy)
+            .into_iter()
+            .filter(|item| item.selected)
+            .map(|item| item.file.size)
+            .collect();
+        assert_eq!(selected, vec![100 << 20]);
+    }
+
+    #[test]
+    fn parity_watcher_persists_only_a_supported_delay_never_permission() {
+        for (delay, expected) in [
+            (10, 10),
+            (60, 60),
+            (300, 300),
+            (1800, 1800),
+            (3600, 3600),
+            (43200, 43200),
+            (0, 10),
+            (45, 10),
+            (-60, 10),
+        ] {
+            let view = Organizer::new(&serde_json::json!({"delay":delay,"auto":true}));
+            assert!(view.watch.is_none());
+            assert_eq!(view.value()["delay"], expected);
+        }
+    }
+
+    #[test]
+    fn parity_rescan_preserves_reviewed_selection_and_marks_new_items_for_review() {
+        let root = tempfile::tempdir().unwrap();
+        let dst = root.path().join("Итог");
+        fs::create_dir(&dst).unwrap();
+        let rules = vec![Rule {
+            extensions: "txt".into(),
+            folder: dst,
+        }];
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            fs::write(root.path().join(name), "один").unwrap();
+        }
+        let candidates = || preview_for(snapshot(root.path(), &rules).unwrap(), &rules, Mode::Move);
+        let mut old = candidates();
+        old.iter_mut()
+            .find(|r| r.file.name == "b.txt")
+            .unwrap()
+            .selected = false;
+        fs::write(root.path().join("d.txt"), "новый").unwrap();
+        fs::write(root.path().join("c.txt"), "изменённый").unwrap();
+        let (tx, rx) = mpsc::channel();
+        tx.send(Output::Preview(candidates())).ok().unwrap();
+        let mut app = Organizer {
+            rows: Some(old),
+            job: Some(rx),
+            ..Default::default()
+        };
+        app.tick();
+        let scanned = app.rows.unwrap();
+        assert_eq!(scanned.len(), 4);
+        let selected: Vec<_> = scanned
+            .iter()
+            .filter(|r| r.selected)
+            .map(|r| &*r.file.name)
+            .collect();
+        assert_eq!(selected, ["a.txt"]);
+    }
+
+    #[test]
+    fn parity_rescan_keeps_only_valid_manual_buckets_and_rechecks_conflicts() {
+        let root = tempfile::tempdir().unwrap();
+        let docs = root.path().join("Документы");
+        let other = root.path().join("Прочее");
+        let foreign = root.path().join("Не из правил");
+        for folder in [&docs, &other, &foreign] {
+            fs::create_dir(folder).unwrap();
+        }
+        let rules = vec![
+            Rule {
+                extensions: "txt".into(),
+                folder: docs.clone(),
+            },
+            Rule {
+                extensions: "*".into(),
+                folder: other.clone(),
+            },
+        ];
+        let a = root.path().join("a.txt");
+        fs::write(&a, "тест").unwrap();
+        let scan = || preview_for(snapshot(root.path(), &rules).unwrap(), &rules, Mode::Copy);
+        let mut old = scan();
+        old[0].folder = other.clone();
+        let mut next = scan();
+        reconcile(old, &mut next);
+        assert_eq!(next[0].folder, other);
+        assert!(next[0].selected && !next[0].taken);
+        let mut stale = scan();
+        stale[0].folder = foreign;
+        let mut checked = scan();
+        reconcile(stale, &mut checked);
+        assert_eq!(checked[0].folder, docs);
+        assert!(!checked[0].selected);
+        fs::write(other.join("a.txt"), "занято").unwrap();
+        let mut locked = scan();
+        reconcile(next, &mut locked);
+        assert!(!locked[0].selected && locked[0].taken);
+        assert!(apply(locked, || false).receipts.is_empty());
+        assert_eq!(fs::read_to_string(other.join("a.txt")).unwrap(), "занято");
+        assert_eq!(fs::read_to_string(a).unwrap(), "тест");
+        assert!(!docs.join("a.txt").exists());
+    }
+
+    #[test]
+    fn parity_rescan_loses_automatic_selection_when_quick_limit_is_exceeded() {
+        let root = tempfile::tempdir().unwrap();
+        let dst = root.path().join("Итог");
+        fs::create_dir(&dst).unwrap();
+        let rules = [Rule {
+            extensions: "txt".into(),
+            folder: dst,
+        }];
+        fs::write(root.path().join("b.txt"), "первый").unwrap();
+        let scan = || {
+            let mut rows = snapshot(root.path(), &rules).unwrap();
+            rows.iter_mut()
+                .find(|row| row.name == "b.txt")
+                .unwrap()
+                .size = QUICK_BYTES;
+            preview_for(rows, &rules, Mode::Move)
+        };
+        let old = scan();
+        assert!(old[0].selected);
+        fs::write(root.path().join("a.txt"), "a").unwrap();
+        let mut fresh = scan();
+        assert!(fresh.iter().any(|r| r.file.name == "b.txt" && !r.selected));
+        reconcile(old, &mut fresh);
+        assert!(fresh.iter().all(|r| !r.selected));
+    }
+
+    #[test]
+    fn parity_watcher_restarts_delay_for_same_size_change_within_a_second() {
+        use std::fs::{FileTimes, OpenOptions};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        let write = |text: &str, millis: u64| {
+            fs::write(&file, text).unwrap();
+            let timestamp = UNIX_EPOCH + Duration::from_millis(1_700_000_000_000 + millis);
+            OpenOptions::new()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_times(FileTimes::new().set_modified(timestamp))
+                .unwrap();
+        };
+        let files = || Tab::new(dir.path().to_owned()).entries().unwrap();
+        let start = Instant::now();
+        let mut tracker = Settling::start(Vec::new());
+        let mut advance = |seconds| {
+            tracker.changes_at(
+                files(),
+                start + Duration::from_secs(seconds),
+                Duration::from_secs(10),
+            )
+        };
+        write("aa", 100);
+        assert!(advance(0).is_empty());
+        write("bb", 500);
+        assert!(advance(7).is_empty());
+        assert!(advance(11).is_empty());
+        assert_eq!(advance(17).len(), 1);
+        assert!(advance(30).is_empty());
+    }
+
+    #[test]
+    fn resume_copy_link_and_zip_after_partial_publication() {
+        for mode in [Mode::Copy, Mode::Archive, Mode::Link] {
+            let dir = tempfile::tempdir().unwrap();
+            let (src, dest) = (dir.path().join("Source"), dir.path().join("Result"));
+            fs::create_dir(&src).unwrap();
+            fs::create_dir(&dest).unwrap();
+            for name in ["a.txt", "b.txt", "c.txt"] {
+                fs::write(src.join(name), b"test").unwrap();
+            }
+            let rules = [Rule {
+                extensions: "txt".into(),
+                folder: dest.clone(),
+            }];
+            let profile = dir.path().join("layout.json");
+            let mut app = Organizer::default();
+            app.set_profile(&profile);
+            app.rows = Some(preview_for(snapshot(&src, &rules).unwrap(), &rules, mode));
+            app.start_plan().unwrap();
+            let mut rows = app.rows.take().unwrap();
+            rows.retain(|r| r.file.name == "a.txt");
+            let journal = app.pending.clone().map(|p| (p, app.plan.clone()));
+            let batch = apply_recorded(rows, || false, None, journal);
+            assert_eq!(batch.receipts.len(), 1, "{}", batch.message);
+            let created = batch.receipts[0].output.clone();
+            if mode == Mode::Archive {
+                let mut zip = zip::ZipArchive::new(fs::File::open(&created).unwrap()).unwrap();
+                assert_eq!(zip.by_index(0).unwrap().name().unwrap(), "a.txt");
+            }
+            let foreign = mode.output(&src.join("c.txt"), &dest).unwrap();
+            fs::write(&foreign, b"test").unwrap();
+            drop(app);
+            let mut restart = Organizer::default();
+            restart.set_profile(&profile);
+            let result = recover(&restart.plan, restart.icons.as_ref());
+            assert_eq!(
+                (result.ready.len(), result.done.len(), result.skipped),
+                (1, 1, 1)
+            );
+            assert_eq!(result.done[0].output, created);
+            assert_eq!(result.ready[0].mode, mode);
+            assert_eq!(result.ready[0].file.name, "b.txt");
+            fs::write(&created, b"modified").unwrap();
+            let changed = recover(&restart.plan, restart.icons.as_ref());
+            assert!(changed.done.is_empty());
+            assert_eq!(changed.skipped, 2);
+            assert_eq!(fs::read(foreign).unwrap(), b"test");
+            assert_eq!(fs::read(src.join("a.txt")).unwrap(), b"test");
+        }
+    }
     #[test]
     fn resumed_transfer_checks_identity_and_recovers_only_verified_movements() {
         let root = tempfile::tempdir().unwrap();
@@ -1157,7 +1884,7 @@ mod tests {
         app.set_profile(&profile);
         assert_eq!(app.plan.len(), 4);
         assert!(source.join("2.txt").exists());
-        let status = recover(app.plan.clone());
+        let status = recover(&app.plan, app.icons.as_ref());
         assert_eq!(status.skipped, 2);
         assert_eq!(status.ready.len(), 1);
         assert_eq!(status.done.len(), 1);

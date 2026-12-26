@@ -1,11 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 // Glide — independent Rust port of DeskBox 1.6.5, GPL-3.0-only.
+mod activation;
 mod archive;
 mod backup;
 mod bridge;
 mod calculator;
 mod checks;
 mod desktop;
+mod diagnostics;
 mod displays;
 mod everything;
 mod extras;
@@ -14,10 +16,14 @@ mod find;
 mod gestures;
 mod glance;
 mod groups;
+mod hotkeys;
 mod http;
+mod import_job;
 mod instances;
 mod library;
 mod links;
+mod local_pipe;
+mod maintenance;
 mod migration;
 mod model;
 mod organize;
@@ -52,6 +58,7 @@ struct Glide {
     last_saved: Vec<u8>,
     writable: bool,
     checks: Option<checks::Checks>,
+    preferences: settings::remote::Host,
 }
 
 fn initial(path: &std::path::Path, testing: bool) -> (Layout, String, bool) {
@@ -104,16 +111,18 @@ impl Glide {
         {
             std::process::exit(3);
         }
+        diagnostics::install(&storage);
         style::fonts(ctx);
         style::theme(ctx, layout.dark);
         let mut desk = Desk::new(ctx, layout, storage.clone());
-        let controls = Controls::new(ctx, testing, desk.options.keys);
+        let controls = Controls::new(ctx, testing, hotkeys::selected(&desk.options));
         desk.has_tray = controls.tray.is_some();
         if writable {
             if !msg.is_empty() {
                 desk.files.notice.set(msg);
             }
         } else {
+            desk.health.event(diagnostics::Code::ReadOnly);
             desk.error = msg;
         }
         Self {
@@ -124,6 +133,7 @@ impl Glide {
             last_saved: Vec::new(),
             writable: writable && checks.is_none(),
             checks,
+            preferences: Default::default(),
         }
     }
     fn save_changes(&mut self) {
@@ -132,6 +142,7 @@ impl Glide {
         }
         let mut d = self.desk.lock().unwrap();
         if std::mem::take(&mut d.restored) {
+            d.health.event(diagnostics::Code::Restored);
             self.writable = true;
             self.last_saved.clear();
         }
@@ -145,10 +156,14 @@ impl Glide {
         if snapshot != self.last_saved {
             match model::save(&self.storage, &d.layout) {
                 Ok(()) => {
+                    d.health.save(true);
                     self.last_saved = snapshot;
                     d.error.clear();
                 }
-                Err(e) => d.error = e,
+                Err(e) => {
+                    d.health.save(false);
+                    d.error = e;
+                }
             }
         }
     }
@@ -158,13 +173,15 @@ impl eframe::App for Glide {
         [0.; 4]
     }
     fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        let begin = Instant::now();
         let tick = self.last.elapsed() >= Duration::from_millis(950);
         {
             let mut d = self.desk.lock().unwrap();
-            for cmd in self.controls.rx.try_iter() {
+            while let Ok(cmd) = self.controls.rx.try_recv() {
                 match cmd {
                     Command::Quit => ctx.send_viewport_cmd(V::Close),
                     Command::Home => d.show_manager(ctx),
+                    Command::Preferences => d.open_preferences = true,
                     Command::Studio | Command::Notes | Command::Tasks => {
                         d.show_manager(ctx);
                         d.go(workspace::Page::Tool(match cmd {
@@ -200,12 +217,45 @@ impl eframe::App for Glide {
                         d.toggle(ctx);
                     }
                     Command::Reveal => d.reveal(ctx),
-                    Command::HotkeyError => d.hotkey_error = true,
+                    Command::Registered(result) => {
+                        d.health.event(if result.conflict == 0 {
+                            diagnostics::Code::HotkeysReady
+                        } else {
+                            diagnostics::Code::HotkeyConflict
+                        });
+                        self.controls.registered(&mut d, result)
+                    }
                 }
             }
             self.controls
                 .gestures(d.options.double_ctrl, d.options.desktop_click);
+            self.preferences
+                .tick(ctx, &mut d, self.writable || self.checks.is_some());
+            if let Some(keyboard) = &mut self.controls.keyboard {
+                let workspace::Desk {
+                    options,
+                    key_editor,
+                    ..
+                } = &mut *d;
+                keyboard.update(options, key_editor);
+            }
             d.tick(ctx, tick);
+            if self.writable {
+                let mut notifications = std::mem::take(&mut d.notifications);
+                notifications.update(&mut d, ctx);
+                d.notifications = notifications;
+            } else {
+                d.notifications = Default::default();
+            }
+            d.health.frame(begin);
+            if tick {
+                let (panels, widgets, count) = (
+                    d.layout.panels.len(),
+                    d.pins.len() + d.instances.len(),
+                    d.windows().len(),
+                );
+                d.health.tick(panels, widgets, count);
+            }
         }
         if tick {
             self.save_changes();
@@ -223,6 +273,7 @@ impl eframe::App for Glide {
             if let Some(checks) = &mut self.checks {
                 checks.run(&ctx, &mut d);
             }
+            crate::files::reset_drop(&ctx);
             d.manager(ui);
             d.windows()
         };
@@ -236,6 +287,7 @@ impl eframe::App for Glide {
                 }
             });
         }
+        crate::files::show_popovers(&ctx, self.desk.clone());
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.save_changes();
@@ -245,6 +297,9 @@ fn testing() -> bool {
     cfg!(test) || env::var_os("GLIDE_RUST_TEST_PROFILE").is_some()
 }
 fn main() {
+    if let Some(code) = maintenance::forward() {
+        std::process::exit(code);
+    }
     if env::args_os()
         .nth(1)
         .is_some_and(|a| a == "--thumbnail-worker")
@@ -267,7 +322,19 @@ fn main() {
     {
         std::process::exit(2);
     }
-    if env::args_os().nth(1).is_some_and(|arg| arg == "--studio") {
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--preferences-worker")
+    {
+        if settings::remote::run(test).is_err() {
+            std::process::exit(2);
+        }
+        return;
+    }
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--studio" || arg == "widget" || arg == "--widget-cli")
+    {
         let profile = test.clone().unwrap_or_else(|| {
             PathBuf::from(env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join("GlideRust")
         });
@@ -297,7 +364,7 @@ fn main() {
             .with_inner_size([985., 682.])
             .with_min_inner_size([810., 546.])
             .with_icon(platform::logo())
-            .with_drag_and_drop(true)
+            .with_drag_and_drop(crate::testing())
             .with_active(test.is_none()),
         centered: true,
         persist_window: false,

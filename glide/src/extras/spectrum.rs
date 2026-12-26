@@ -5,74 +5,10 @@ use windows::Win32::{
     Media::Audio::*,
     System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree},
 };
-const SAMPLES: usize = 2048;
-const BANDS: usize = 28;
-const MIN_HZ: f32 = 50.;
-const MAX_HZ: f32 = 15_000.;
-type Levels = [f32; BANDS];
-
-struct Analyzer {
-    samples: [f32; SAMPLES],
-    window: [f32; SAMPLES],
-    pos: usize,
-    bands: [usize; SAMPLES / 2],
-}
-impl Analyzer {
-    fn new(sample_rate: u32) -> Self {
-        let max = MAX_HZ.min(sample_rate as f32 * 0.5);
-        Self {
-            samples: [0.; SAMPLES],
-            pos: 0,
-            window: std::array::from_fn(|i| {
-                0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / SAMPLES as f32).cos()
-            }),
-            bands: std::array::from_fn(|i| {
-                let freq = i as f32 * sample_rate as f32 / SAMPLES as f32;
-                if freq > max || freq < MIN_HZ {
-                    return BANDS;
-                }
-                (((freq / MIN_HZ).ln() / (max / MIN_HZ).ln() * BANDS as f32) as usize)
-                    .min(BANDS - 1)
-            }),
-        }
-    }
-    fn push(&mut self, v: f32) {
-        self.samples[self.pos] = if v.is_finite() { v.clamp(-1., 1.) } else { 0. };
-        self.pos = (self.pos + 1) % SAMPLES;
-    }
-    fn spectrum(&self) -> Levels {
-        // Radix-2, decimation in time with bit-reversed windowed input.
-        let mut bins = [(0f32, 0f32); SAMPLES];
-        for i in 0..SAMPLES {
-            let dst = i.reverse_bits() >> (usize::BITS - SAMPLES.ilog2());
-            bins[dst].0 = self.samples[(self.pos + i) % SAMPLES] * self.window[i];
-        }
-        let mut width = 2;
-        while width <= SAMPLES {
-            let (sin, cos) = (-std::f32::consts::TAU / width as f32).sin_cos();
-            for block in bins.chunks_exact_mut(width) {
-                let (left, right) = block.split_at_mut(width / 2);
-                let (mut c, mut s) = (1., 0.);
-                for (a, b) in left.iter_mut().zip(right) {
-                    let (re, im) = (b.0 * c - b.1 * s, b.0 * s + b.1 * c);
-                    *b = (a.0 - re, a.1 - im);
-                    *a = (a.0 + re, a.1 + im);
-                    (c, s) = (c * cos - s * sin, s * cos + c * sin);
-                }
-            }
-            width *= 2;
-        }
-        let mut values = [0f32; BANDS];
-        for (&band, &(x, y)) in self.bands.iter().zip(&bins) {
-            if band < BANDS {
-                values[band] = values[band].max(x.hypot(y));
-            }
-        }
-        values.map(|mag| {
-            ((20. * (mag * 4. / SAMPLES as f32).max(1e-6).log10() + 72.) / 72.).clamp(0., 1.)
-        })
-    }
-}
+#[path = "music/analysis.rs"]
+mod analysis;
+use analysis::{Analyzer, BANDS, Levels, Motion, SAMPLES, Style, map};
+pub(super) use analysis::{Layout, button_size};
 #[derive(Clone, Copy)]
 enum Sample {
     Float,
@@ -114,7 +50,10 @@ fn capture(keep: mpsc::Receiver<()>, levels: SyncSender<Levels>) -> Option<()> {
     unsafe {
         let devices: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-        let endpoint = devices.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
+        let endpoint = devices
+            .GetDefaultAudioEndpoint(eRender, eMultimedia)
+            .or_else(|_| devices.GetDefaultAudioEndpoint(eRender, eConsole))
+            .ok()?;
         let client: IAudioClient = endpoint.Activate(CLSCTX_ALL, None).ok()?;
         let mix = Mix(client.GetMixFormat().ok()?);
         if mix.0.is_null() {
@@ -245,65 +184,224 @@ impl Worker {
 }
 #[derive(Default)]
 pub(super) struct Spectrum {
-    active: bool,
+    live: bool,
+    unavailable: bool,
+    style: Style,
+    current: Style,
     worker: Option<Worker>,
-    levels: Levels,
+    input: Levels,
+    motion: Motion,
     last: Option<Instant>,
+    received: Option<Instant>,
 }
 impl Spectrum {
     pub fn options(&mut self, ui: &mut Ui) {
-        ui.add_enabled(
-            !isolated(),
-            egui::Checkbox::new(&mut self.active, "Спектр системного звука"),
-        )
-        .on_hover_text(
-            "Показывать частоты всего выводимого звука при воспроизведении. Без записи на диск.",
-        );
+        ui.menu_button("Спектр", |ui| {
+            for (value, label) in Style::OPTIONS {
+                if ui.selectable_value(&mut self.style, value, label).clicked() {
+                    ui.close();
+                }
+            }
+            ui.separator();
+            let hint = concat!(
+                "По умолчанию используется анимация. ",
+                "Анализ охватывает весь звук устройства вывода, ",
+                "без микрофона и записи на диск."
+            );
+            if ui
+                .add_enabled(
+                    !isolated() && self.style != Style::Off,
+                    egui::Checkbox::new(&mut self.live, "Анализ системного звука"),
+                )
+                .on_hover_text(hint)
+                .changed()
+            {
+                self.unavailable = false;
+            }
+            if self.unavailable {
+                ui.weak("Нет доступа к звуку. Включена анимация.");
+            }
+        });
     }
-    pub fn show(&mut self, ui: &mut Ui, playing: bool) {
-        if !self.active || !playing || isolated() {
-            self.worker = None;
+    pub fn stop(&mut self) {
+        self.worker = None;
+        self.input = [0.; BANDS];
+        self.last = None;
+        self.received = None;
+        self.motion = Motion::default();
+    }
+    pub fn begin(&mut self, ui: &Ui, playing: bool, layout: Layout) {
+        self.current = self.style.resolve(layout);
+        if !playing || self.current == Style::Off || !ui.is_visible() {
+            self.stop();
             return;
         }
+        let now = Instant::now();
         if self
             .last
             .is_some_and(|t| t.elapsed() > Duration::from_millis(750))
         {
-            self.worker = None;
+            self.stop();
         }
-        self.last = Some(Instant::now());
-        if self.worker.is_none() {
-            self.worker = Worker::start();
-        }
-        if let Some(worker) = &self.worker
-            && !matches!(
-                worker.keep.try_send(()),
-                Err(mpsc::TrySendError::Disconnected(_))
-            )
-        {
-            for values in worker.rx.try_iter() {
-                for (level, new) in self.levels.iter_mut().zip(values) {
-                    *level = (*level * 0.82).max(new);
-                }
+        let dt = self
+            .last
+            .replace(now)
+            .map_or(0.032, |t| now.saturating_duration_since(t).as_secs_f32());
+        if self.live && !isolated() {
+            if self.worker.is_none() {
+                self.worker = Worker::start();
             }
-        } else {
-            ui.weak("Спектр недоступен для этого устройства.");
-            self.active = false;
+            if let Some(worker) = &self.worker
+                && !matches!(
+                    worker.keep.try_send(()),
+                    Err(mpsc::TrySendError::Disconnected(_))
+                )
+            {
+                if let Some(frame) = worker.rx.try_iter().last() {
+                    self.input = frame;
+                    self.received = Some(now);
+                } else if self
+                    .received
+                    .is_none_or(|t| t.elapsed() > Duration::from_millis(125))
+                {
+                    self.input = [0.; BANDS];
+                }
+            } else {
+                self.live = false;
+                self.unavailable = true;
+            }
+        }
+        if !self.live || isolated() {
+            self.worker = None;
+            self.input = [0.; BANDS];
+        }
+        self.motion
+            .advance(dt, true, self.worker.is_some(), self.input);
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
+    }
+    pub fn halo(&self) -> bool {
+        self.current == Style::Halo
+    }
+    pub fn ring(&self, ui: &Ui, center: egui::Pos2, radius: f32) {
+        if self.last.is_none() || !self.halo() {
             return;
         }
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 54.), Sense::hover());
-        let step = r.width() / BANDS as f32;
-        for (i, level) in self.levels.iter().enumerate() {
-            let h = (level * 49.).max(2.);
-            let center = pos2(r.left() + step * (i as f32 + 0.5), r.bottom() - h * 0.5);
-            let color = accent(ui).gamma_multiply(0.4 + 0.6 * level);
-            ui.painter().rect_filled(
-                egui::Rect::from_center_size(center, vec2((step - 3.).clamp(2., 14.), h)),
-                4,
-                color,
+        for i in 0..64 {
+            let a = std::f32::consts::TAU * i as f32 / 64.;
+            let direction = vec2(a.sin(), -a.cos());
+            let v = map(&self.motion.levels, Style::Halo, i, 64);
+            ui.painter().line_segment(
+                [
+                    center + direction * (radius * 0.78),
+                    center + direction * (radius * (0.8 + 0.2 * v)),
+                ],
+                egui::Stroke::new(
+                    (radius * 0.047).clamp(1., 3.),
+                    accent(ui).gamma_multiply(0.55 + 0.45 * v),
+                ),
             );
         }
-        ui.ctx().request_repaint_after(Duration::from_millis(33));
+    }
+    pub fn badge(&self, ui: &mut Ui) {
+        if self.last.is_none() || ui.available_width() < 24. {
+            return;
+        }
+        let (r, _) = ui.allocate_exact_size(vec2(19., 16.), Sense::hover());
+        for (i, v) in analysis::badge(&self.motion.levels).into_iter().enumerate() {
+            let base = pos2(r.left() + 2. + i as f32 * 4.5, r.bottom());
+            ui.painter().line_segment(
+                [base, base - vec2(0., 2. + v * 13.)],
+                egui::Stroke::new(2.5, accent(ui)),
+            );
+        }
+    }
+    pub fn strip(&self, ui: &mut Ui, progress: f32, seek: bool) -> Option<f32> {
+        if self.halo()
+            || self.current == Style::Off
+            || (self.last.is_none() && self.current != Style::Scrub)
+        {
+            return None;
+        }
+        let scrub = self.current == Style::Scrub && seek;
+        let (r, response) = ui.allocate_exact_size(
+            vec2(ui.available_width().max(1.), 28.),
+            if scrub {
+                Sense::click_and_drag()
+            } else {
+                Sense::hover()
+            },
+        );
+        let n = (r.width() / 5.).clamp(12., 128.) as usize;
+        let width = r.width() / n as f32;
+        let p = ui.painter_at(r);
+        let tint = accent(ui);
+        let mut prev = [None; 3];
+        for i in 0..n {
+            let t = (i as f32 + 0.5) / n as f32;
+            let x = r.left() + t * r.width();
+            let level = map(&self.motion.levels, self.current, i, n);
+            let h = 2. + level * (r.height() - 5.);
+            let line = |y: f32, h: f32, color: egui::Color32| {
+                p.rect_filled(
+                    egui::Rect::from_center_size(pos2(x, y), vec2(width * 0.65, h)),
+                    2,
+                    color,
+                );
+            };
+            match self.current {
+                Style::Silk => {
+                    for (k, last) in prev.iter_mut().enumerate() {
+                        let phase = k as f32 * 1.6 + self.motion.time * (1.55 + k as f32 * 0.3);
+                        let pt = pos2(
+                            x,
+                            r.center().y + (t * 10. + phase).sin() * (3. + level * 9.),
+                        );
+                        if let Some(a) = last.replace(pt) {
+                            p.line_segment(
+                                [a, pt],
+                                egui::Stroke::new(
+                                    2. + level * 3.,
+                                    tint.gamma_multiply(0.78 - 0.18 * k as f32),
+                                ),
+                            );
+                        }
+                    }
+                }
+                Style::Matrix => {
+                    for j in 0..7 {
+                        let color = if j as f32 / 7. < level {
+                            tint
+                        } else {
+                            tint.gamma_multiply(0.12)
+                        };
+                        line(r.bottom() - 2. - j as f32 * 4., 2.8, color);
+                    }
+                }
+                Style::Peaks => {
+                    let peak = map(&self.motion.peaks, self.current, i, n);
+                    line(r.bottom() - h / 2., h, tint.gamma_multiply(0.7));
+                    line(r.bottom() - 3. - peak * (r.height() - 5.), 1.8, tint);
+                }
+                _ => {
+                    let color = if self.current == Style::Scrub && t > progress {
+                        quiet(ui)
+                    } else {
+                        tint
+                    };
+                    line(r.center().y, h, color);
+                }
+            }
+        }
+        if scrub {
+            let commit = response.clicked() || response.drag_stopped();
+            response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Перемотка по волне");
+            if commit && let Some(pt) = ui.input(|s| s.pointer.latest_pos()) {
+                return Some(((pt.x - r.left()) / r.width()).clamp(0., 1.));
+            }
+        }
+        None
     }
 }
 #[cfg(test)]
@@ -323,10 +421,43 @@ mod tests {
             .max_by(|a, b| a.1.total_cmp(b.1))
             .unwrap()
             .0;
-        assert_eq!(best, a.bands[40]);
+        assert!((13..=16).contains(&best));
         assert!(levels[best] > 0.8);
         assert!(Worker::start().is_none());
         assert_eq!(Sample::I16.read(&[0, 128]), -1.);
         assert_eq!(Sample::I24.read(&[0, 0, 128]), -1.);
+    }
+
+    #[test]
+    fn all_styles_render_without_capture_and_clear_on_pause() {
+        let ctx = egui::Context::default();
+        for (style, _) in Style::OPTIONS {
+            let mut s = Spectrum {
+                style,
+                live: true,
+                ..Default::default()
+            };
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(150., 150.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    s.begin(ui, true, Layout::Horizontal);
+                    assert!(s.worker.is_none());
+                    s.badge(ui);
+                    s.ring(ui, pos2(60., 60.), 38.);
+                    assert!(s.strip(ui, 0.5, true).is_none());
+                    assert!(ui.min_rect().width() <= 150.1);
+                    s.begin(ui, false, Layout::Horizontal);
+                    assert!(s.last.is_none() && s.worker.is_none());
+                    assert_eq!(s.motion.levels, [0.; BANDS]);
+                },
+            );
+            output.drop_without_applying_deltas();
+        }
     }
 }

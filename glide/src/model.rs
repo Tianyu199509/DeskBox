@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet},
-    env, fs,
+    fs,
     io::{self, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering::Relaxed},
@@ -108,7 +108,7 @@ pub fn matches(haystack: &str, query: &str) -> bool {
         .all(|word| text.contains(word))
 }
 
-fn path_key(path: &Path) -> String {
+pub(crate) fn path_key(path: &Path) -> String {
     path.to_string_lossy().replace('/', "\\").to_lowercase()
 }
 
@@ -250,13 +250,14 @@ impl Tab {
     }
 }
 
+#[cfg(test)]
 pub fn upstream_path() -> Option<PathBuf> {
     [
         ("LOCALAPPDATA", "DeskBox/data/widget-layout.json"),
         ("USERPROFILE", "DeskBox/.appdata/widget-layout.json"),
     ]
     .into_iter()
-    .filter_map(|(var, tail)| env::var_os(var).map(|v| PathBuf::from(v).join(tail)))
+    .filter_map(|(var, tail)| std::env::var_os(var).map(|v| PathBuf::from(v).join(tail)))
     .find(|path| path.is_file())
 }
 
@@ -272,10 +273,7 @@ fn import_tab(widget: &Value) -> Option<Tab> {
     {
         return None;
     }
-    let folder = PathBuf::from(widget["mappedFolderPath"].as_str()?);
-    if !folder.is_absolute() {
-        return None;
-    }
+    let folder = crate::migration::mixed::mapped_path(widget)?;
     let mut tab = Tab::new(folder);
     if let Some(title) = widget["name"].as_str().filter(|n| !n.trim().is_empty()) {
         tab.name = title.to_owned();
@@ -326,10 +324,13 @@ fn import_panel(config: &Value, first: Tab) -> Panel {
 }
 
 pub fn import(path: &Path) -> Result<Layout, String> {
-    let bytes =
-        fs::read(path).map_err(|e| format!("Не удалось открыть «{}» — {e}", path.display()))?;
-    let root: Value =
-        serde_json::from_slice(json_bytes(&bytes)).map_err(|e| format!("Ошибка в JSON — {e}"))?;
+    let root = crate::migration::mixed::read_layout(path)?;
+    if root
+        .get("schemaVersion")
+        .is_some_and(|v| !matches!(v.as_u64(), Some(1..=3)))
+    {
+        return Err("Неподдерживаемая версия раскладки DeskBox.".into());
+    }
     let source = root.get("layout").unwrap_or(&root);
     let widgets = source["widgets"]
         .as_array()
@@ -339,6 +340,7 @@ pub fn import(path: &Path) -> Result<Layout, String> {
     let mut index = HashMap::new();
     for w in widgets {
         if let Some(tab) = import_tab(w) {
+            crate::migration::mixed::verify_panel_folder(&tab.folder)?;
             if let Some(id) = w["id"].as_str() {
                 index.entry(id).or_insert(tabs.len());
             }
@@ -382,6 +384,9 @@ pub fn import(path: &Path) -> Result<Layout, String> {
 fn validate(layout: &Layout) -> Result<(), String> {
     if !layout.extras.is_object() && !layout.extras.is_null() {
         return Err("Неверный формат параметров виджетов".into());
+    }
+    if let Some(instances) = layout.extras.get("instances") {
+        crate::instances::validate(instances)?;
     }
     if !layout.icon_size.is_finite() || !(12.0..=256.0).contains(&layout.icon_size) {
         return Err("Некорректный размер значков".into());
@@ -524,6 +529,134 @@ pub fn save(path: &Path, layout: &Layout) -> Result<(), String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn window_list(count: usize) -> serde_json::Value {
+        use crate::widgets::{Pin, Tool};
+        (1..=count)
+            .map(|id| {
+                json!({
+                    "id": id,
+                    "pin": Pin::new(Tool::Tasks, id),
+                    "label": format!("Проект {id}"),
+                    "shown": id % 2 == 0,
+                    "data": {"tasks":[{"text":format!("Запись {id}")}]}
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn instances_reject_overflow_and_duplicates_before_read_or_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("layout.json");
+        let mut layout = Layout {
+            extras: json!({"instances":window_list(24)}),
+            ..Default::default()
+        };
+        save(&path, &layout).unwrap();
+        let good = fs::read(&path).unwrap();
+        let mut duplicate = window_list(2);
+        duplicate[1]["id"] = json!(1);
+        for bad in [window_list(25), duplicate] {
+            layout.extras["instances"] = bad;
+            layout.dark = !layout.dark;
+            let result = decode(&serde_json::to_vec(&layout).unwrap());
+            assert!(
+                result.is_err(),
+                "Принята раскладка, часть окон которой пропадёт"
+            );
+            assert!(save(&path, &layout).is_err());
+            assert_eq!(fs::read(&path).unwrap(), good);
+        }
+    }
+
+    #[test]
+    fn instances_reject_bad_pins_labels_and_damaged_data() {
+        let bad = [
+            ("/id", json!(0)),
+            ("/pin", json!(null)),
+            ("/pin/tool", json!("Unknown")),
+            ("/pin/tool", json!("Clipboard")),
+            ("/pin/x", json!(100001)),
+            ("/pin/h", json!(0)),
+            ("/pin/w", json!(8192)),
+            ("/shown", json!(1)),
+            ("/label", json!("Я".repeat(53))),
+            ("/data", json!([])),
+            ("/data/tasks", json!("повреждено")),
+        ];
+        let mut layout = Layout {
+            extras: json!({"instances":{}}),
+            ..Default::default()
+        };
+        assert!(validate(&layout).is_err());
+        for (key, value) in bad {
+            let mut windows = window_list(2);
+            *windows[1].pointer_mut(key).unwrap() = value;
+            layout.extras["instances"] = windows;
+            assert!(validate(&layout).is_err(), "Не проверено поле {key}");
+        }
+    }
+
+    #[test]
+    fn instances_all_24_tasks_survive_a_theme_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("layout.json");
+        let mut layout = Layout {
+            extras: json!({"instances":window_list(24)}),
+            ..Default::default()
+        };
+        save(&path, &layout).unwrap();
+        let previous = layout.extras["instances"].clone();
+        layout = load(&path).unwrap();
+        let windows = crate::instances::Instance::read(&layout.extras["instances"], &path);
+        layout.extras["instances"] = windows.iter().map(|w| w.save()).collect();
+        layout.dark = !layout.dark;
+        save(&path, &layout).unwrap();
+        let after = load(&path).unwrap().extras["instances"].clone();
+        assert_eq!(after.as_array().unwrap().len(), 24);
+        for i in 0..24 {
+            for key in ["id", "label", "pin", "shown"] {
+                assert_eq!(after[i][key], previous[i][key]);
+            }
+            assert_eq!(
+                after[i]["data"]["tasks"][0]["text"],
+                previous[i]["data"]["tasks"][0]["text"]
+            );
+        }
+    }
+
+    #[test]
+    fn instances_recovery_keeps_all_bytes_of_rejected_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("layout.json");
+        let good = Layout {
+            extras: json!({"instances":window_list(2)}),
+            ..Default::default()
+        };
+        let invalid = Layout {
+            extras: json!({"instances":window_list(25)}),
+            ..Default::default()
+        };
+        let rejected = serde_json::to_vec(&invalid).unwrap();
+        fs::write(&path, &rejected).unwrap();
+        assert!(load(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), rejected);
+        fs::write(
+            path.with_added_extension("bak"),
+            serde_json::to_vec(&good).unwrap(),
+        )
+        .unwrap();
+        let mut loaded = load(&path).unwrap();
+        assert_eq!(loaded.extras, good.extras);
+        loaded.dark = !loaded.dark;
+        save(&path, &loaded).unwrap();
+        assert!(
+            fs::read_dir(dir.path().join("recovery"))
+                .unwrap()
+                .any(|entry| { fs::read(entry.unwrap().path()).unwrap() == rejected })
+        );
+    }
     use tempfile::tempdir;
 
     #[test]
@@ -555,6 +688,34 @@ mod tests {
         assert!(!matches("Папка с отчётами", "отчёты код"));
     }
 
+    #[test]
+    fn legacy_panel_input_is_bounded_and_never_imports_network_addresses() {
+        let tmp = tempdir().unwrap();
+        let src = tmp.path().join("check.json");
+        for folder in [
+            r"\\unknown\share",
+            r"\\?\UNC\unknown\share",
+            r"C:\docs\..\secrets",
+            r"C:\bad:stream",
+        ] {
+            fs::write(
+                &src,
+                json!({"widgets":[{"mappedFolderPath":folder}]}).to_string(),
+            )
+            .unwrap();
+            assert!(import(&src).is_err(), "accepted {folder}");
+        }
+        fs::write(
+            &src,
+            json!({"widgets":[{"mappedFolderPath":tmp.path()}]}).to_string(),
+        )
+        .unwrap();
+        let mut file = fs::OpenOptions::new().append(true).open(&src).unwrap();
+        file.write_all(&vec![b' '; 16 * 1024 * 1024]).unwrap();
+        drop(file);
+        let error = import(&src).unwrap_err();
+        assert!(!error.is_empty());
+    }
     #[test]
     fn import_groups_and_active_member() {
         let dir = tempdir().unwrap();

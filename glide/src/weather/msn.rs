@@ -12,6 +12,7 @@ pub(super) struct Session {
     pub enabled: bool,
     pub target: Option<City>,
     key: String,
+    backup: bool,
 }
 
 fn valid_key(key: &str) -> bool {
@@ -88,6 +89,8 @@ impl Weather {
         if input.changed() {
             self.error = None;
         }
+        ui.checkbox(&mut self.msn.backup,"Заполнить пробелы из Open-Meteo")
+            .on_hover_text("Если данных MSN не хватит, разрешить один запрос с координатами города в Open-Meteo. Ключ MSN туда не передаётся.");
         let valid = valid_key(&self.msn.key);
         if !valid && !self.msn.key.is_empty() {
             ui.colored_label(ui.visuals().error_fg_color,"Вставьте сам ключ без адреса и пробелов. До 256 латинских букв, цифр и символов - . _ ~");
@@ -101,7 +104,10 @@ impl Weather {
                 .clicked()
             {
                 let key = self.msn.key.clone();
-                self.request(move || fetch(city, key));
+                let allow = self.msn.backup;
+                self.request(move || {
+                    refresh::finish(fetch(city.clone(), key), || refresh::open(city), allow)
+                });
             }
             if ui
                 .add_enabled(
@@ -134,7 +140,7 @@ impl Weather {
 
 // Fixed TLS destination, redirects disabled by the shared HTTP client. Do
 // not log the request, raw response or provider-supplied error strings.
-fn fetch(city: City, key: String) -> Result<Reply> {
+fn fetch(city: City, key: String) -> Result<Box<Snapshot>> {
     if crate::testing() || !city.valid() || !valid_key(&key) {
         return Err(UNAVAILABLE);
     }
@@ -153,12 +159,12 @@ fn fetch(city: City, key: String) -> Result<Reply> {
     )
     .map_err(|_| UNAVAILABLE)?;
     let data = parse(&bytes).ok_or(UNAVAILABLE)?;
-    Ok(Reply::Weather(Box::new(Snapshot {
+    Ok(Box::new(Snapshot {
         city,
         data,
         received: Local::now().timestamp(),
         from_msn: true,
-    })))
+    }))
 }
 
 fn local(value: &Value) -> Option<NaiveDateTime> {
@@ -189,38 +195,106 @@ fn day(row: &Value, time: NaiveDateTime) -> u8 {
     }
 }
 
-fn caption(s: &str) -> Option<u8> {
-    let s = s.to_lowercase();
-    let has = |a: &str, b: &str| s.contains(a) || s.contains(b);
-    Some(if has("thunder", "гроз") {
-        95
-    } else if has("hail", "град") {
-        96
-    } else if has("freezing rain", "ледян") || has("sleet", "мокрый снег") {
-        67
-    } else if has("snow", "снег") || s.contains("flurr") {
-        71
-    } else if has("drizzle", "морос") {
-        53
-    } else if has("shower", "лив") {
-        80
-    } else if has("rain", "дожд") {
-        61
-    } else if has("fog", "туман") || s.contains("mist") {
-        45
-    } else if has("mostly sunny", "малооблач") {
-        1
-    } else if has("partly", "переменн") {
-        2
-    } else if has("cloud", "облач") || has("overcast", "пасмур") {
-        3
-    } else if has("sunny", "солнеч") || has("clear", "ясно") {
-        0
-    } else {
-        return None;
+fn caption(s: &str) -> Option<u16> {
+    let s = s
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    Some(match s.as_str() {
+        "晴" | "sunny" | "clear" | "clear sky" | "ясно" | "солнечно" => 0,
+        "晴间多云" | "mostly sunny" | "mainly clear" | "mostly clear" | "малооблачно" => {
+            1
+        }
+        "多云"
+        | "partly cloudy"
+        | "partly sunny"
+        | "scattered clouds"
+        | "переменная облачность" => 2,
+        "阴" | "overcast" | "cloudy" | "mostly cloudy" | "облачно" | "пасмурно" => {
+            3
+        }
+        "雾" | "薄雾" | "沙尘暴" | "浮尘" | "扬沙" | "fog" | "foggy" | "mist" | "haze"
+        | "sandstorm" | "dust" | "sand" | "туман" => 45,
+        "冻雾" | "freezing fog" | "изморозь" => 48,
+        "light drizzle" | "毛毛雨" | "drizzle" | "морось" => 51,
+        "moderate drizzle" => 53,
+        "heavy drizzle" => 55,
+        "freezing drizzle" | "light freezing drizzle" | "ледяная морось" => 56,
+        "heavy freezing drizzle" => 57,
+        "雨夹雪"
+        | "sleet"
+        | "rain and snow"
+        | "light rain and snow"
+        | "heavy rain and snow"
+        | "rain/snow"
+        | "rain mixed with snow"
+        | "snow and rain"
+        | "wintry mix"
+        | "rain and snow mix"
+        | "дождь со снегом"
+        | "мокрый снег" => RAIN_SNOW,
+        "阵雨夹雪"
+        | "rain and snow showers"
+        | "light rain and snow showers"
+        | "heavy rain and snow showers"
+        | "rain/snow showers"
+        | "sleet showers"
+        | "ливень со снегом" => RAIN_SNOW_SHOWERS,
+        "小雨" | "light rain" | "небольшой дождь" | "слабый дождь" => 61,
+        "中雨" | "rain" | "moderate rain" | "дождь" | "умеренный дождь" => 63,
+        "大雨"
+        | "暴雨"
+        | "heavy rain"
+        | "torrential rain"
+        | "very heavy rain"
+        | "сильный дождь" => 65,
+        "冻雨" | "freezing rain" | "light freezing rain" | "ice rain" | "ледяной дождь" => {
+            66
+        }
+        "heavy freezing rain" => 67,
+        "小雪" | "light snow" | "небольшой снег" | "слабый снег" => 71,
+        "中雪" | "moderate snow" | "snow" | "снег" => 73,
+        "大雪" | "heavy snow" | "сильный снег" | "снегопад" => 75,
+        "米雪" | "snow grains" | "снежные зёрна" => 77,
+        "阵雨"
+        | "rain showers"
+        | "showers"
+        | "scattered showers"
+        | "light rain showers"
+        | "light showers"
+        | "isolated showers"
+        | "ливень"
+        | "ливневый дождь" => 80,
+        "moderate rain showers" => 81,
+        "强阵雨" | "heavy rain showers" | "heavy showers" => 82,
+        "阵雪"
+        | "snow showers"
+        | "light snow showers"
+        | "snow flurries"
+        | "flurries"
+        | "снежные заряды" => 85,
+        "强阵雪" | "heavy snow showers" => 86,
+        "雷阵雨"
+        | "thundershowers"
+        | "thunderstorm"
+        | "thunderstorms"
+        | "thundershower"
+        | "雷暴"
+        | "thunder"
+        | "scattered thunderstorms"
+        | "гроза" => 95,
+        "雷阵雨伴冰雹" | "thunderstorm with hail" | "гроза с градом" | "hail" | "град" => {
+            96
+        }
+        "强雷暴" | "heavy thunderstorm" | "severe thunderstorms" | "сильная гроза" => {
+            97
+        }
+        "雷阵雨伴大冰雹" | "thunderstorm with heavy hail" => 99,
+        _ => return None,
     })
 }
-fn condition_code(row: &Value, extra: &Value) -> u8 {
+fn condition_code(row: &Value, extra: &Value) -> u16 {
     for value in [&row["cap"], &row["pvdrCap"], extra] {
         if let Some(c) = value.as_str().and_then(caption) {
             return c;
@@ -238,7 +312,8 @@ fn condition_code(row: &Value, extra: &Value) -> u8 {
         Some("4100") => 61,
         Some("3120") => 85,
         Some("4120") => 71,
-        Some("3110" | "4110") => 67,
+        Some("3110") => RAIN_SNOW_SHOWERS,
+        Some("4110") => RAIN_SNOW,
         _ => match row["icon"].as_u64() {
             Some(1 | 28) => 0,
             Some(2 | 29) => 1,
@@ -246,7 +321,7 @@ fn condition_code(row: &Value, extra: &Value) -> u8 {
             Some(4 | 5 | 31 | 32) => 3,
             Some(19 | 46) => 61,
             Some(20 | 47) => 71,
-            Some(75 | 76) => 67,
+            Some(75 | 76) => RAIN_SNOW,
             _ => 255,
         },
     }
@@ -259,14 +334,27 @@ fn parse(bytes: &[u8]) -> Option<Forecast> {
     // Some responses use UTC for the observation but local timestamps for
     // the forecast. Display the observation in the city's forecast offset.
     let raw_now = c["created"].as_str()?;
-    let offset = body
-        .pointer("/forecast/days/0/daily/valid")
-        .and_then(Value::as_str)
-        .and_then(|d| DateTime::parse_from_rfc3339(d).ok());
+    let groups = body.pointer("/forecast/days")?.as_array()?;
+    let explicit = |v: &Value| {
+        DateTime::parse_from_rfc3339(v.as_str()?)
+            .ok()
+            .map(|t| *t.offset())
+    };
+    let offset = groups
+        .iter()
+        .take(16)
+        .flat_map(|g| g["hourly"].as_array().into_iter().flatten().take(32))
+        .find_map(|h| explicit(&h["valid"]))
+        .or_else(|| {
+            groups.iter().take(16).find_map(|g| {
+                explicit(&g["daily"]["valid"])
+                    .or_else(|| explicit(&g["almanac"]["sunrise"]))
+                    .or_else(|| explicit(&g["almanac"]["sunset"]))
+            })
+        })
+        .or_else(|| explicit(&c["created"]).filter(|_| !raw_now.ends_with('Z')));
     let now = match (DateTime::parse_from_rfc3339(raw_now), offset) {
-        (Ok(time), Some(date)) if time.offset().local_minus_utc() == 0 => {
-            time.naive_utc().checked_add_offset(*date.offset())?
-        }
+        (Ok(t), Some(zone)) => t.naive_utc().checked_add_offset(zone)?,
         _ => local(&c["created"])?,
     };
     let current = Current {
@@ -281,7 +369,7 @@ fn parse(bytes: &[u8]) -> Option<Forecast> {
     };
     let mut dates = BTreeMap::new();
     let mut times = BTreeMap::new();
-    for group in body.pointer("/forecast/days")?.as_array()?.iter().take(16) {
+    for group in groups.iter().take(16) {
         let d = &group["daily"];
         if let (Some(time), Some(min), Some(max)) = (
             local(&d["valid"]).or_else(|| {
@@ -299,9 +387,25 @@ fn parse(bytes: &[u8]) -> Option<Forecast> {
             } else {
                 &d["night"]
             };
-            dates
-                .entry(time.date())
-                .or_insert((min, max, condition_code(period, &d["pvdrCap"])));
+            let clock = |field: &str| {
+                local(&group["almanac"][field])
+                    .filter(|t| t.date() == time.date())
+                    .map(|t| t.format("%H:%M").to_string())
+            };
+            let extra = observations::DayDetails {
+                precip: percent(&d["day"]["precip"]).max(percent(&d["night"]["precip"])),
+                uv: number(&d["uv"]).filter(|n| (0.0..=50.).contains(n)),
+                sunrise: clock("sunrise"),
+                sunset: clock("sunset"),
+            };
+            if time.date() >= now.date() && valid_temp(min) && valid_temp(max) && min <= max {
+                dates.entry(time.date()).or_insert((
+                    min,
+                    max,
+                    condition_code(period, &d["pvdrCap"]),
+                    extra,
+                ));
+            }
         }
         for hour in group["hourly"].as_array().into_iter().flatten().take(32) {
             if let (Some(time), Some(temp)) = (local(&hour["valid"]), number(&hour["temp"])) {
@@ -316,17 +420,30 @@ fn parse(bytes: &[u8]) -> Option<Forecast> {
             }
         }
     }
-    let mut daily = Daily {
-        time: vec![],
-        temperature_2m_min: vec![],
-        temperature_2m_max: vec![],
-        weather_code: vec![],
+    let mut daily = Daily::default();
+    let mut details = observations::Details {
+        offset: offset.map(|o| o.local_minus_utc()),
+        pressure: number(&c["baro"]).filter(|x| (700.0..=1250.).contains(x)),
+        clouds: percent(&c["cloudCover"]).or_else(|| percent(&c["cldCvr"])),
+        visibility_m: number(&c["vis"])
+            .filter(|x| (0.0..=1000.).contains(x))
+            .map(|n| n * 1000.),
+        ..Default::default()
     };
-    for (date, (low, high, code)) in dates.into_iter().take(DISPLAY_DAYS) {
+    for (date, (low, high, code, extra)) in dates.into_iter().take(DISPLAY_DAYS) {
+        if date == now.date() {
+            details.set_day(&extra);
+        }
+        daily.extra.push(extra);
         daily.time.push(date.to_string());
         daily.temperature_2m_min.push(low);
         daily.temperature_2m_max.push(high);
         daily.weather_code.push(code);
+    }
+    // The panel may still display an observed UV reading if no peak is
+    // available. Keep it out of the studio daily forecast.
+    if details.uv.is_none() {
+        details.uv = number(&c["uv"]).filter(|n| (0.0..=50.).contains(n));
     }
     let mut hourly = Hourly {
         time: vec![],
@@ -344,6 +461,7 @@ fn parse(bytes: &[u8]) -> Option<Forecast> {
     }
     let hourly = (!hourly.time.is_empty()).then_some(hourly);
     let data = Forecast {
+        details,
         current,
         daily,
         hourly,
@@ -370,6 +488,66 @@ mod tests {
             ]}
         }]}]}]})
     }
+    #[test]
+    fn mixed_precipitation_and_specific_captions_precede_generic_icons() {
+        for (caption, symbol, expected) in [
+            ("Light rain and snow", "d4110", 1001),
+            ("雨夹雪", "", 1001),
+            ("Light rain and snow showers", "d3110", 1002),
+            ("unknown", "n3110", 1002),
+            ("Light snow showers", "", 85),
+            ("Freezing rain", "", 66),
+            ("Heavy thunderstorm", "", 97),
+            ("Thunderstorm with heavy hail", "", 99),
+            ("  Light   RAIN ", "", 61),
+        ] {
+            let code = condition_code(
+                &json!({"cap":caption,"symbol":symbol,"icon":76}),
+                &Value::Null,
+            );
+            assert_eq!(i32::from(code), expected, "{caption}");
+        }
+    }
+
+    #[test]
+    fn msn_days_use_the_larger_valid_probability_and_local_almanac() {
+        let mut sample = fixture();
+        let body = &mut sample["value"][0]["responses"][0]["weather"][0];
+        let days = &mut body["forecast"]["days"];
+        days[0]["daily"]["day"]["precip"] = 15.into();
+        days[0]["daily"]["night"] = json!({"precip":68});
+        days[0]["daily"]["uv"] = 3.into();
+        days[0]["almanac"] =
+            json!({"sunrise":"2027-01-03T08:18:00+06:00","sunset":"2027-01-03T17:56:00+06:00"});
+        days[1]["daily"]["night"]["precip"] = 0.into();
+        let mut v = super::super::tests::fixture();
+        let utc = chrono::DateTime::parse_from_rfc3339("2027-01-03T00:15:00+06:00")
+            .unwrap()
+            .timestamp();
+        v["received"] = utc.into();
+        v["data"] = json!(parse(&serde_json::to_vec(&sample).unwrap()).unwrap());
+        let out = Weather::new(&v).widget_weather_at("", utc);
+        assert_eq!(out["precip"], "68%");
+        assert_eq!(out["uvNum"], 3.0);
+        assert_eq!(out["sunrise"], "08:18");
+        assert_eq!(out["sunset"], "17:56");
+        assert_eq!(out["forecast"][1]["precip"], "0%");
+    }
+
+    #[test]
+    fn current_uv_survives_without_confusing_it_with_the_daily_peak() {
+        let mut sample = fixture();
+        let body = &mut sample["value"][0]["responses"][0]["weather"][0];
+        body["current"]["uv"] = json!(2.5);
+        let data = parse(&serde_json::to_vec(&sample).unwrap()).unwrap();
+        assert_eq!(data.details.uv, Some(2.5));
+        assert_eq!(
+            data.day_details(stamp(&data.current.time).unwrap().date())
+                .uv,
+            None
+        );
+    }
+
     #[test]
     fn normalized_times_and_units() {
         let data = parse(&serde_json::to_vec(&fixture()).unwrap()).unwrap();

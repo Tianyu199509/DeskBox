@@ -333,10 +333,13 @@ impl Table<'_> {
             live,
         } = self;
         let cols = list(n, "columns");
-        if live {
+        let input = run.inputs.rows(key).is_some()
+            || run.host.rows(key).is_some()
+            || run.calendar.rows(key).is_some();
+        if live && !input {
             exchange(ui, run, doc, id, key, n, cols);
         }
-        if n["allowAdd"] == true && ui.button("Добавить строку").clicked() {
+        if !input && n["allowAdd"] == true && ui.button("Добавить строку").clicked() {
             let row = Value::Object(
                 cols.iter()
                     .map(|c| (field(c, "key").to_owned(), Value::Null))
@@ -346,7 +349,7 @@ impl Table<'_> {
                 run.error = e;
             }
         }
-        let mut rows = run.rows.get(key).cloned().unwrap_or_default();
+        let mut rows = run.records(key).to_vec();
         if n["searchable"] == true {
             let filter = run.tables.filters.entry(id.to_owned()).or_default();
             if ui
@@ -424,7 +427,7 @@ impl Table<'_> {
                         let k=field(c,"key");
                         let mut value=row[k].clone();
                         let env=Env{doc,item:row,value:&Value::Null};
-                        if c["editable"]==true {
+                        if !input&&c["editable"]==true {
                             if edit(ui,c,&mut value){
                                 let action=json!({"type":"collection.update","collection":key,"targetId":"${$item.id}","item":{(k):"${$value}"}});
                                 if let Err(e)=run.dispatch(&Env{doc,item:row,value:&value},&action){run.error=e;}
