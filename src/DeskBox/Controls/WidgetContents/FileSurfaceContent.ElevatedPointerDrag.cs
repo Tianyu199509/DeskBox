@@ -82,6 +82,7 @@ public sealed partial class FileSurfaceContent
 
         public bool PointerDragRegistered { get; set; }
         public bool ResourcesReleased { get; set; }
+        public WidgetInteraction? LayerOperation { get; init; }
 
         public required bool IsStackHeader { get; init; }
 
@@ -768,7 +769,6 @@ public sealed partial class FileSurfaceContent
         }
 
         _pendingPointerDragItems = [];
-        App.Current?.WidgetManager?.BeginWidgetInteraction("elevated-pointer-drag");
         if (sourcePaths.Length > 0)
         {
             ActiveDeskBoxDragRegistry.Begin(
@@ -793,6 +793,8 @@ public sealed partial class FileSurfaceContent
             DeviceType = candidate.DeviceType,
             IsSecondaryButtonDrag = candidate.IsSecondaryButtonDrag,
             PointerDragRegistered = true,
+            LayerOperation = InteractionManager?.BeginWidgetInteraction(
+                "elevated-pointer-drag", WidgetInteractionKind.FileDrag, _hostWindowHandle),
             IsStackHeader = effectiveIsStackHeader,
             StackReorderKey = stackReorderKey,
             FromStackPopover = candidate.FromStackPopover,
@@ -3262,8 +3264,7 @@ public sealed partial class FileSurfaceContent
             }
         }
 
-        App.Current?.WidgetManager?.EndWidgetInteraction(
-            "elevated-pointer-drag-completed");
+        session.LayerOperation?.Dispose();
         NotifyOutboundDragCompletedIfIdle();
     }
 

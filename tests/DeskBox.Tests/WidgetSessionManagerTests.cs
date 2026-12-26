@@ -4,163 +4,78 @@ namespace DeskBox.Tests;
 
 public sealed class WidgetSessionManagerTests
 {
-    [Fact]
-    public void MarkRaisedSession_RecordsRaisedState()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NestedInteractionsCanEndInEitherOrderAndOnlyOnce(bool raised)
     {
-        var manager = new WidgetSessionManager();
+        var session = new WidgetSessionManager();
+        if (raised) session.MarkRaisedSession("raised");
+        var changes = new List<bool>();
+        session.InteractionActiveChanged += () => changes.Add(session.IsInteractionActive);
+        var first = session.BeginInteraction("begin");
+        var second = session.BeginInteraction("begin");
+        var completed = new List<long>();
+        session.InteractionCompleted += item => completed.Add(item.Id);
+        first.Dispose();
+        first.Dispose();
+        Assert.Equal(WidgetSessionState.InteractionActive, session.State);
+        Assert.True(second.IsCurrent);
+        second.Dispose();
+        Assert.False(session.IsInteractionActive);
+        Assert.Equal(raised, session.IsRaised);
+        Assert.Equal(raised ? WidgetSessionState.RaisedSession : WidgetSessionState.DesktopResting, session.State);
+        Assert.Equal(new[] { true, false }, changes);
+        Assert.Equal(new[] { first.Id, second.Id }, completed);
+    }
 
-        manager.MarkRaisedSession("test");
-
-        Assert.Equal(WidgetSessionState.RaisedSession, manager.State);
-        Assert.True(manager.IsRaised);
-        Assert.False(manager.IsInteractionActive);
+    [Theory]
+    [InlineData("hide")]
+    [InlineData("reset")]
+    [InlineData("retire")]
+    public void ADelayedCompletionCannotEndAReopenedSession(string path)
+    {
+        var session = new WidgetSessionManager();
+        session.MarkRaisedSession("old");
+        var old = session.BeginInteraction("edit");
+        if (path == "hide")
+        {
+            session.MarkHidden("hide");
+            Assert.Equal(WidgetSessionState.Hidden, session.State);
+        }
+        else if (path == "reset") session.ForceResetInteractions("expired");
+        else session.InvalidateInteractions("mode");
+        Assert.False(session.IsInteractionActive);
+        Assert.False(old.IsCurrent);
+        session.MarkRaisedSession("reopen");
+        var current = session.BeginInteraction("edit");
+        int completions = 0;
+        session.InteractionCompleted += _ => completions++;
+        old.Dispose();
+        Assert.True(session.IsInteractionActive);
+        Assert.Equal(0, completions);
+        current.Dispose();
+        Assert.Equal(1, completions);
+        Assert.False(session.IsInteractionActive);
+        Assert.Equal(WidgetSessionState.RaisedSession, session.State);
     }
 
     [Fact]
-    public void Interaction_ReturnsToPreviousDesktopState()
+    public void LongRunningShellAndDragOperationsSurviveTheControlWatchdog()
     {
-        var manager = new WidgetSessionManager();
-
-        manager.BeginInteraction("start");
-        manager.EndInteraction("end");
-
-        Assert.Equal(WidgetSessionState.DesktopResting, manager.State);
-        Assert.False(manager.IsInteractionActive);
-    }
-
-    [Fact]
-    public void Interaction_ReturnsToPreviousRaisedState()
-    {
-        var manager = new WidgetSessionManager();
-        manager.MarkRaisedSession("raised");
-
-        manager.BeginInteraction("start");
-        manager.EndInteraction("end");
-
-        Assert.Equal(WidgetSessionState.RaisedSession, manager.State);
-        Assert.True(manager.IsRaised);
-        Assert.False(manager.IsInteractionActive);
-    }
-
-    [Fact]
-    public void NestedInteraction_RemainsActiveUntilAllInteractionsEnd()
-    {
-        var manager = new WidgetSessionManager();
-        manager.MarkRaisedSession("raised");
-
-        manager.BeginInteraction("first");
-        manager.BeginInteraction("second");
-        manager.EndInteraction("second-ended");
-
-        Assert.Equal(WidgetSessionState.InteractionActive, manager.State);
-        Assert.True(manager.IsInteractionActive);
-
-        manager.EndInteraction("first-ended");
-
-        Assert.Equal(WidgetSessionState.RaisedSession, manager.State);
-        Assert.False(manager.IsInteractionActive);
-    }
-
-    [Fact]
-    public void MarkHidden_ClearsInteractionState()
-    {
-        var manager = new WidgetSessionManager();
-        manager.BeginInteraction("start");
-
-        manager.MarkHidden("hidden");
-
-        Assert.Equal(WidgetSessionState.Hidden, manager.State);
-        Assert.False(manager.IsRaised);
-        Assert.False(manager.IsInteractionActive);
-    }
-
-    [Fact]
-    public void EndInteraction_WithoutActiveInteraction_DoesNotChangeState()
-    {
-        var manager = new WidgetSessionManager();
-        manager.MarkRaisedSession("raised");
-
-        manager.EndInteraction("stray-end");
-
-        Assert.Equal(WidgetSessionState.RaisedSession, manager.State);
-        Assert.False(manager.IsInteractionActive);
-    }
-
-    [Fact]
-    public void SwallowedPostResetEnd_LeavesPhantomDepth_ReconcileClearsIt()
-    {
-        var manager = new WidgetSessionManager();
-        manager.BeginInteraction("leaked");
-        manager.ForceResetInteractions("watchdog");
-        // A short-lived interaction opened and closed inside the grace
-        // window: its End is swallowed as stale, parking the depth at one.
-        manager.BeginInteraction("new");
-        manager.EndInteraction("new-ended");
-
-        Assert.True(manager.IsInteractionActive);
-
-        bool reconciled = manager.ReconcilePostResetDepth(
-            DateTime.UtcNow.AddSeconds(5),
-            foregroundConsistentWithNoLiveInteraction: true);
-
-        Assert.True(reconciled);
-        Assert.False(manager.IsInteractionActive);
-        Assert.Equal(WidgetSessionState.DesktopResting, manager.State);
-    }
-
-    [Fact]
-    public void ReconcilePostResetDepth_BeginAfterSwallow_ProtectsTheDepth()
-    {
-        var manager = new WidgetSessionManager();
-        manager.BeginInteraction("leaked");
-        manager.ForceResetInteractions("watchdog");
-        manager.BeginInteraction("swallowed");
-        manager.EndInteraction("swallowed-ended");
-        // A real interaction begins after the swallow — the depth may belong
-        // to it, reconciliation must not clear it.
-        manager.BeginInteraction("live");
-
-        bool reconciled = manager.ReconcilePostResetDepth(
-            DateTime.UtcNow.AddSeconds(5),
-            foregroundConsistentWithNoLiveInteraction: true);
-
-        Assert.False(reconciled);
-        Assert.True(manager.IsInteractionActive);
-    }
-
-    [Fact]
-    public void ReconcilePostResetDepth_RequiresDelayAndForeignForeground()
-    {
-        var manager = new WidgetSessionManager();
-        manager.BeginInteraction("leaked");
-        manager.ForceResetInteractions("watchdog");
-        manager.BeginInteraction("swallowed");
-        manager.EndInteraction("swallowed-ended");
-
-        // Within the reconcile delay: no clear.
-        Assert.False(manager.ReconcilePostResetDepth(
-            DateTime.UtcNow.AddMilliseconds(500),
-            foregroundConsistentWithNoLiveInteraction: true));
-        // Foreground still on DeskBox-side (an active widget interaction is
-        // plausible): no clear.
-        Assert.False(manager.ReconcilePostResetDepth(
-            DateTime.UtcNow.AddSeconds(5),
-            foregroundConsistentWithNoLiveInteraction: false));
-        Assert.True(manager.IsInteractionActive);
-    }
-
-    [Fact]
-    public void SwallowedEnd_WithoutForceReset_DoesNotOccur()
-    {
-        var manager = new WidgetSessionManager();
-        manager.BeginInteraction("normal");
-
-        manager.EndInteraction("normal-ended");
-
-        // No force-reset stamped the grace window, so this End must pass.
-        Assert.False(manager.IsInteractionActive);
-        Assert.False(manager.ReconcilePostResetDepth(
-            DateTime.UtcNow.AddSeconds(5),
-            foregroundConsistentWithNoLiveInteraction: true));
+        var session = new WidgetSessionManager();
+        var drag = session.BeginInteraction("drag", WidgetInteractionKind.FileDrag, 1);
+        var shell = session.BeginInteraction("confirm", WidgetInteractionKind.Shell, 2);
+        session.ForceResetInteractions("timeout");
+        Assert.True(session.HasPendingDialog);
+        Assert.True(session.HasFileDrag);
+        drag.Dispose();
+        session.MarkRaisedSession("new presentation");
+        session.ForceResetInteractions("timeout");
+        Assert.True(session.HasPendingDialog);
+        Assert.False(session.HasFileDrag);
+        shell.Dispose();
+        Assert.Equal(WidgetSessionState.RaisedSession, session.State);
+        Assert.False(session.HasExternalOperation);
     }
 }

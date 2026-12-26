@@ -1,5 +1,6 @@
 using DeskBox.Helpers;
 using DeskBox.Models;
+using DeskBox.Services;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -11,6 +12,7 @@ namespace DeskBox.Controls.WidgetContents;
 
 public sealed partial class FileSurfaceContent
 {
+    private WidgetInteraction? _stackRenameInteraction;
     private TextBox? _stackPopoverItemRenameEditor;
     private WidgetItem? _stackPopoverItemRenameTarget;
     private TextBlock? _stackPopoverItemRenameNameText;
@@ -169,8 +171,7 @@ public sealed partial class FileSurfaceContent
         editor.IsHitTestVisible = true;
         _stackPopoverItemRenameOpenedAtTick = Environment.TickCount64;
         SetItemsViewScrollingSuspended(true);
-        App.Current?.WidgetManager?.BeginWidgetInteraction(
-            "surface-stack-popover-item-rename-opened");
+        _stackRenameInteraction ??= App.Current?.WidgetManager?.BeginWidgetInteraction("surface-stack-popover-item-rename-opened");
         ActivateStackPopoverInput();
         SelectItemNameForRename(editor, renameItem.IsFolder);
     }
@@ -349,8 +350,7 @@ public sealed partial class FileSurfaceContent
         _stackPopoverItemRenameOriginalVisibility = Visibility.Visible;
         if (hadTarget)
         {
-            App.Current?.WidgetManager?.EndWidgetInteraction(
-                "surface-stack-popover-item-rename-closed");
+            Interlocked.Exchange(ref _stackRenameInteraction, null)?.Dispose();
         }
 
         if (finishPendingClose)

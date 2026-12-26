@@ -58,7 +58,10 @@ public sealed class QuickRevealLayerContractTests
         string contentWindow = File.ReadAllText(TestPaths.FromRepository(
             "src/DeskBox/Views/ContentWidgetWindow.TrayAnimations.cs"));
 
-        Assert.Contains("HoldGroupTopMostWithoutActivation", trayAnimation, StringComparison.Ordinal);
+        Assert.Contains("HoldQuickReveal(visibleHandles)", trayAnimation, StringComparison.Ordinal);
+        string presentation = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Features/Interaction/WidgetManager.Presentation.cs"));
+        Assert.Contains("HoldGroupTopMostWithoutActivation", presentation, StringComparison.Ordinal);
         Assert.Contains("holdQuickRevealTopMostDuringHide", manager, StringComparison.Ordinal);
         Assert.Contains("Win32Helper.SetWindowTopMost(handle)", layer, StringComparison.Ordinal);
         Assert.Contains("FinishWindowHide(Environment.TickCount64, releaseBackdrop: false)", contentWindow, StringComparison.Ordinal);

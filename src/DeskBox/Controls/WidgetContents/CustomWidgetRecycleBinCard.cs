@@ -444,6 +444,7 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
             return 0;
         }
 
+        using var operation = WidgetManager.TrackWindowOperation(_ownerHwndResolver(), "custom-recycle", WidgetInteractionKind.Shell);
         CustomWidgetRecycleBatchOutcome outcome = await CustomWidgetRecycleBinService.Shared
             .RecycleDroppedFilesWithUndoAsync(
                 paths,
@@ -833,6 +834,7 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
                 RequestedTheme = NeutralInteractionBrush.ResolveEffectiveElementTheme(this)
             };
 
+            using var operation = WidgetManager.TrackWindowOperation(_ownerHwndResolver(), "custom-empty", WidgetInteractionKind.Shell);
             ContentDialogResult result = await dialog.ShowAsync();
             if (result != ContentDialogResult.Primary)
             {

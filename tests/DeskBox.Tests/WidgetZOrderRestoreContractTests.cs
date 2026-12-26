@@ -858,27 +858,11 @@ public sealed class WidgetZOrderRestoreContractTests
         Assert.True(refresh >= 0 && elapsed > refresh,
             "exemption refresh must precede the elapsed computation");
         Assert.Contains("[TrayBatch] Interaction watchdog", tick, StringComparison.Ordinal);
-        // A stale End from an interaction cleared by the force reset must
-        // not zero a NEW interaction opened inside the grace window.
-        Assert.Contains(
-            "_forceResetInteractionsUtc < StaleEndGraceAfterForceReset",
-            sessionManager,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "_forceResetInteractionsUtc = DateTime.UtcNow;",
-            sessionManager,
-            StringComparison.Ordinal);
-        // T2 (2026-10-18): a swallowed End parks the depth at one; the tick
-        // must reconcile it (with foreign foreground) before judging a leak,
-        // and the swallow itself must be visible in the default log.
-        Assert.Contains("ReconcilePostResetDepth", tick, StringComparison.Ordinal);
-        Assert.Contains("foregroundConsistentWithNoLiveInteraction", tick, StringComparison.Ordinal);
-        int reconcile = tick.IndexOf("ReconcilePostResetDepth", StringComparison.Ordinal);
-        int threshold = tick.IndexOf("TimeSpan threshold = ", StringComparison.Ordinal);
-        Assert.True(reconcile >= 0 && threshold > reconcile,
-            "depth reconciliation must run before the leak-threshold judgment");
-        Assert.Contains("ReconcilePostResetDepth", sessionManager, StringComparison.Ordinal);
-        Assert.Contains("_logImportant ?? _log", sessionManager, StringComparison.Ordinal);
+        // A retired identity cannot release the next gesture, even without
+        // a grace period. An outstanding Shell question is not a stale editor.
+        Assert.Contains("_epoch != token.Epoch", sessionManager, StringComparison.Ordinal);
+        Assert.Contains("_active.Remove(token.Id)", sessionManager, StringComparison.Ordinal);
+        Assert.Contains("_sessionManager.HasExternalOperation", tick, StringComparison.Ordinal);
     }
 
     [Fact]

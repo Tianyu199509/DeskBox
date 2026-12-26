@@ -21,6 +21,7 @@ namespace DeskBox.Controls.WidgetContents;
 
 public sealed partial class FileSurfaceContent
 {
+    private WidgetInteraction? _stackTitleInteraction;
 
     internal static readonly TimeSpan StackPopoverIdleReleaseDelay =
         TimeSpan.FromSeconds(45);
@@ -97,7 +98,6 @@ public sealed partial class FileSurfaceContent
     private bool _stackPopoverIsListMode;
     private bool _stackPopoverContextMenuOpen;
     private bool _stackPopoverSystemContextMenuOpen;
-    private int _stackPopoverModalDialogOpenCount;
     private Services.FlyoutBridgeBandPromoter? _popoverFlyoutBandPromoter;
     private bool _stackPopoverDragActive;
     private bool _stackPopoverCleanupPending;
@@ -147,33 +147,6 @@ public sealed partial class FileSurfaceContent
         _stackPopoverItemsView?.Items
             .OfType<WidgetItem>()
             .Any(candidate => ReferenceEquals(candidate, item)) == true;
-
-    internal async Task<T> RunWithDialogOwnerAsync<T>(
-        WidgetItem? item,
-        Func<IntPtr, Task<T>> operation)
-    {
-        bool fromStackPopover = IsItemHostedInStackPopover(item);
-        IntPtr popoverHwnd = fromStackPopover ? ActiveStackPopoverWindowHandle : IntPtr.Zero;
-        if (popoverHwnd == IntPtr.Zero)
-        {
-            return await operation(_hostWindowHandle);
-        }
-
-        _stackPopoverModalDialogOpenCount++;
-        TryBringStackPopoverToForeground();
-        try
-        {
-            return await operation(popoverHwnd);
-        }
-        finally
-        {
-            _stackPopoverModalDialogOpenCount = Math.Max(0, _stackPopoverModalDialogOpenCount - 1);
-            if (_stackPopoverModalDialogOpenCount == 0)
-            {
-                SchedulePopoverDismissIfDeactivated();
-            }
-        }
-    }
 
     internal IntPtr ActiveStackPopoverWindowHandle =>
         (_stackPopoverPopupOpen ||
@@ -1855,8 +1828,7 @@ public sealed partial class FileSurfaceContent
         editor.Visibility = Visibility.Visible;
         editor.IsHitTestVisible = true;
         HideStackPopoverTitleDeleteButton(editor);
-        App.Current?.WidgetManager?.BeginWidgetInteraction(
-            "surface-stack-popover-title-rename-opened");
+        _stackTitleInteraction ??= App.Current?.WidgetManager?.BeginWidgetInteraction("surface-stack-popover-title-rename-opened");
         ActivateStackPopoverInput();
         InlineEditorFocus.FocusWhenLoaded(
             editor,
@@ -2078,8 +2050,7 @@ public sealed partial class FileSurfaceContent
         {
             title.Visibility = Visibility.Visible;
         }
-        App.Current?.WidgetManager?.EndWidgetInteraction(
-            "surface-stack-popover-title-rename-closed");
+        Interlocked.Exchange(ref _stackTitleInteraction, null)?.Dispose();
         if (_stackPopoverPopupOpen && !_stackPopoverCleanupPending)
         {
             _stackPopoverItemsView?.Focus(FocusState.Programmatic);
@@ -3060,9 +3031,12 @@ public sealed partial class FileSurfaceContent
     private void SchedulePopoverDismissIfDeactivated()
     {
         if (_stackPopoverHostWindow is not { } host) return;
+        long generation = _stackPopoverShowGeneration;
         _ = DispatcherQueue.TryEnqueue(() =>
         {
-            if (!_stackPopoverPopupOpen || _stackPopoverContextMenuOpen || _stackPopoverSystemContextMenuOpen ||
+            if (generation != _stackPopoverShowGeneration || !ReferenceEquals(host, _stackPopoverHostWindow) ||
+                _stackPopoverModalDialogOpenCount > 0 ||
+                !_stackPopoverPopupOpen || _stackPopoverContextMenuOpen || _stackPopoverSystemContextMenuOpen ||
                 _stackPopoverDragActive || _pendingMenuRenameHandoffDepth > 0) return;
             IntPtr fg = Win32Helper.GetForegroundWindow();
             if (Win32Helper.GetForegroundWindow() != host.WindowHandle && fg != host.WindowHandle &&
@@ -5780,6 +5754,8 @@ public sealed partial class FileSurfaceContent
             AddItem(T("Common.Cancel"), StackPopoverRightDropChoice.Cancel);
         }
 
+        using var choiceOperation = InteractionManager?.BeginWidgetInteraction(
+            "right-drop", WidgetInteractionKind.Choice, _hostWindowHandle);
         bool isPopoverHost = trackPopoverContextMenu ||
             (_stackPopoverHostWindow is { WindowHandle: not 0 } popHostWindow &&
              placementWindowHandle == popHostWindow.WindowHandle);

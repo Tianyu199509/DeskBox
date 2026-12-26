@@ -181,7 +181,7 @@ public sealed class TrayContextMenuResilienceTests
             "internal async Task CreateFolderWidgetFromPickerAsync");
 
         Assert.Contains("BeginWidgetInteraction(\"tray-settings-opening\")", settings, StringComparison.Ordinal);
-        Assert.Contains("EndWidgetInteraction(\"tray-settings-opened\")", settings, StringComparison.Ordinal);
+        Assert.Contains("interaction?.Dispose();", settings, StringComparison.Ordinal);
         Assert.DoesNotContain("Task.Delay(300)", settings, StringComparison.Ordinal);
         Assert.DoesNotContain("SecondWindowContextMenuOpened", tray, StringComparison.Ordinal);
     }

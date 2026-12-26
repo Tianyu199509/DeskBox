@@ -63,7 +63,7 @@ public sealed partial class FileSurfaceContent
                 async ownerHwnd => await ViewModel.OpenItemAsync(
                     item,
                     ownerHwnd,
-                    _lifetimeCancellation.Token));
+                    _lifetimeCancellation.Token), WidgetInteractionKind.Launch);
             if (!opening.IsCompleted)
             {
                 using var delay = new CancellationTokenSource();

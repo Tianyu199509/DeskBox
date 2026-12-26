@@ -99,7 +99,7 @@ public sealed class RecycleBinDropContractTests
 
         Assert.Contains(
             "await ViewModel.DeleteDroppedPathsForBinAsync(",
-            surface,
+            ReadRepositoryFile("src/DeskBox/Controls/WidgetContents/FileSurfaceContent.Dialogs.cs"),
             StringComparison.Ordinal);
     }
 

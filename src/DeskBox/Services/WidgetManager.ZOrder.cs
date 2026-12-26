@@ -83,7 +83,6 @@ public sealed partial class WidgetManager
     private bool _lastMouseButtonsDown;
     private bool _outsideMousePressObserved;
     private readonly RaisedCaptureOverlaySession _raisedCapture = new(Win32Helper.IsWindowInCurrentProcess);
-    private bool _quickRevealDismissQueued;
     private QuickRevealOutsideInteractionState _quickRevealOutsideInteraction;
     private DispatcherQueueTimer? _dynamicBlankDesktopTimer;
     private bool _dynamicBlankDesktopPromoted;
@@ -420,20 +419,38 @@ public sealed partial class WidgetManager
         return false;
     }
 
+    private string _lastClickScope;
+
+    private bool LayerSettingsChanged()
+    {
+        var shell = _settingsService.Settings.WidgetShell;
+        return _lastWidgetLayerMode != SettingsService.NormalizeWidgetLayerModeSetting(shell.WidgetLayerMode) ||
+            _lastKeepWidgetsVisibleOnShowDesktop != shell.KeepWidgetsVisibleOnShowDesktop ||
+            _lastClickScope != SettingsService.NormalizeDynamicClickRaiseScopeSetting(shell.DynamicClickRaiseScope);
+    }
+
     private void ApplyWidgetLayerModeIfChanged() => ApplyWidgetLayerModeIfChanged(RefreshVisibleWidgetDesktopLayers);
 
     internal void ApplyWidgetLayerModeIfChanged(Action<string> refreshLayers)
     {
+        if (!LayerSettingsChanged()) return;
+        _presentation.Advance();
+        if (_sessionManager.HasExternalOperation || _isTogglingWidgetsDesktopLayer)
+        {
+            _refreshAfterOperation = true;
+            return;
+        }
+        string scope = SettingsService.NormalizeDynamicClickRaiseScopeSetting(
+            _settingsService.Settings.WidgetShell.DynamicClickRaiseScope);
+        bool scopeChanged = scope != _lastClickScope;
+        _lastClickScope = scope;
         string layerMode = SettingsService.NormalizeWidgetLayerModeSetting(_settingsService.Settings.WidgetShell.WidgetLayerMode);
         bool keepVisibleOnShowDesktop = _settingsService.Settings.WidgetShell.KeepWidgetsVisibleOnShowDesktop;
         bool showDesktopVisibilityChanged =
             _lastKeepWidgetsVisibleOnShowDesktop != keepVisibleOnShowDesktop;
         if (string.Equals(layerMode, _lastWidgetLayerMode, StringComparison.Ordinal))
         {
-            if (!showDesktopVisibilityChanged)
-            {
-                return;
-            }
+            if (!showDesktopVisibilityChanged && !scopeChanged) return;
 
             // The settings page asks for a layer refresh when the switch is
             // clicked, but that request does not carry the value. The value
@@ -445,13 +462,18 @@ public sealed partial class WidgetManager
             CancelImeLayerObservation();
             _showDesktopSession.Reset();
             App.Log($"[WidgetManager] Keep visible on show desktop changed -> {keepVisibleOnShowDesktop}");
-            refreshLayers("show-desktop-visibility-changed");
+            if (_widgetsRaisedFromTray && scopeChanged && !showDesktopVisibilityChanged) return;
+            refreshLayers(scopeChanged ? "click-scope-changed" : "show-desktop-visibility-changed");
             return;
         }
 
         CancelImeLayerObservation();
         _showDesktopSession.Reset();
         _lastPinnedSelection = null;
+        _sessionManager.InvalidateInteractions("layer-mode-changed");
+        _hideAfterOperation = false;
+        EndPresentation("layer-mode-changed");
+        ClearTemporaryRaiseLease("layer-mode-changed");
         string previousMode = _lastWidgetLayerMode;
         _lastWidgetLayerMode = layerMode;
         _lastKeepWidgetsVisibleOnShowDesktop = keepVisibleOnShowDesktop;
@@ -465,7 +487,7 @@ public sealed partial class WidgetManager
 
         if (string.Equals(previousMode, SettingsService.WidgetLayerModeQuickReveal, StringComparison.Ordinal))
         {
-            _ = SetAllWidgetsVisibleAsync(true);
+            _ = ReturnFromQuickRevealAsync(layerMode);
             return;
         }
 
@@ -624,15 +646,11 @@ public sealed partial class WidgetManager
         }
 
         TimeSpan elapsed = DateTime.UtcNow - _interactionLeakObservedUtc;
-        // Clear a phantom depth-one left by a swallowed post-reset End before
-        // the leak threshold judgment: at this point the foreground is
-        // neither DeskBox, taskbar, nor a proxy menu round — no live widget
-        // interaction can hold it, so the depth cannot belong to one.
-        if (_sessionManager.ReconcilePostResetDepth(
-                DateTime.UtcNow,
-                foregroundConsistentWithNoLiveInteraction: foreground != IntPtr.Zero))
+        // A live Shell prompt, drop choice or managed drag can legitimately
+        // have an external foreground for longer than the control watchdog.
+        if (_sessionManager.HasExternalOperation || ActiveDeskBoxDragRegistry.HasActiveDrag)
         {
-            QueueIdleWidgetZOrderNormalization("post-reset-depth-reconciled");
+            _interactionLeakObservedUtc = DateTime.UtcNow;
             return;
         }
 
@@ -1510,6 +1528,7 @@ public sealed partial class WidgetManager
             activeWidgetHandle == IntPtr.Zero ||
             !Win32Helper.IsWindow(activeWidgetHandle) ||
             !IsForegroundDeskBoxWindow() ||
+            !_presentation.Contains(activeWidgetHandle) || BlocksOutsideDismiss ||
             DateTime.UtcNow < _suppressRaisedGroupReassertUntilUtc)
         {
             return false;
@@ -1552,7 +1571,7 @@ public sealed partial class WidgetManager
 
         IReadOnlyList<IDesktopWidgetWindow> visibleWindows =
             GetWindowsInIdleHighestFirstOrder(
-                GetLoadedDesktopWindows().Where(window => window.Visible));
+                GetLoadedDesktopWindows().Where(window => window.Visible && _presentation.Contains(window.WindowHandle)));
         if (!visibleWindows.Any(window =>
                 window.WindowHandle == activeWidgetHandle))
         {
@@ -1589,7 +1608,7 @@ public sealed partial class WidgetManager
         if (!_widgetsRaisedFromTray ||
             generation != _trayRaiseBatchGeneration ||
             _isTogglingWidgetsDesktopLayer ||
-            IsWidgetInteractionActive ||
+            IsWidgetInteractionActive || BlocksOutsideDismiss ||
             ShellContextMenuProxy.IsMenuRoundInFlight ||
             DateTime.UtcNow < _suppressTrayLayerRestoreUntilUtc)
         {
@@ -1626,6 +1645,9 @@ public sealed partial class WidgetManager
                 return;
             }
 
+            if (_presentation.Yielded && WidgetLayerService.UsesQuickRevealMode() &&
+                IsWidgetWindow(foreground))
+                ResumeQuickReveal();
             _hasDeskBoxForegroundSinceRaise = true;
             App.LogVerbose($"[TrayBatch] RaisedState kept reason={reason} foreground=0x{foreground.ToInt64():X}");
             return;
@@ -1716,50 +1738,39 @@ public sealed partial class WidgetManager
         bool outsideInteraction,
         bool taskbarOrigin = false)
     {
-        if (_quickRevealDismissQueued || !HasVisibleWidgets)
-        {
-            return;
-        }
+        if (!HasVisibleWidgets || !_widgetsRaisedFromTray ||
+            _presentation.RequestExit(BlocksOutsideDismiss || IsWidgetInteractionActive) is not { } stamp) return;
 
-        _lastQuickRevealDismissUtc = DateTime.UtcNow;
-        _lastQuickRevealDismissTaskbarOrigin = taskbarOrigin;
-        _quickRevealDismissQueued = true;
-        if (outsideInteraction)
-        {
-            Win32Helper.POINT? cursor = TryGetCursorPosition();
-            if (cursor.HasValue)
-            {
-                _quickRevealDesktopDismissTracker.Record(
-                    cursor.Value.X,
-                    cursor.Value.Y,
-                    unchecked((uint)Environment.TickCount));
-            }
-            else
-            {
-                _quickRevealDesktopDismissTracker.Clear();
-            }
-        }
-
-        StopTrayLayerRestoreMonitor();
-        App.LogVerbose($"[QuickReveal] Dismiss queued reason={reason}");
+        var cursor = outsideInteraction ? TryGetCursorPosition() : null;
+        uint pressedAt = unchecked((uint)Environment.TickCount);
         if (!App.UiDispatcherQueue.TryEnqueue(async () =>
         {
             try
             {
-                await SetAllWidgetsVisibleAsync(false);
+                await ExecuteTrayVisibilityOperationAsync(reason, async () =>
+                {
+                    // Recheck after the visibility gate, not just at enqueue time.
+                    if (!_presentation.ConsumeExit(stamp, BlocksOutsideDismiss || IsWidgetInteractionActive ||
+                        !_widgetsRaisedFromTray || !WidgetLayerService.UsesQuickRevealMode() ||
+                        ShellContextMenuProxy.IsMenuRoundInFlight || _isTogglingWidgetsDesktopLayer))
+                        return;
+                    _lastQuickRevealDismissUtc = DateTime.UtcNow;
+                    _lastQuickRevealDismissTaskbarOrigin = taskbarOrigin;
+                    if (cursor is { } point)
+                        _quickRevealDesktopDismissTracker.Record(point.X, point.Y, pressedAt);
+                    else
+                        _quickRevealDesktopDismissTracker.Clear();
+                    YieldQuickReveal();
+                    await SetAllWidgetsVisibleCoreAsync(false);
+                });
             }
             catch (Exception ex)
             {
                 App.Log($"[QuickReveal] Dismiss failed reason={reason}: {ex}");
             }
-            finally
-            {
-                _quickRevealDismissQueued = false;
-            }
         }))
         {
-            _quickRevealDismissQueued = false;
-            App.Log($"[QuickReveal] Dismiss dispatch rejected reason={reason}");
+            _presentation.ConsumeExit(stamp, blocked: true);
         }
     }
 
@@ -1853,11 +1864,10 @@ public sealed partial class WidgetManager
         bool widgetsRaisedFromTray,
         bool isContextMenuInFlight,
         bool isTogglingDesktopLayer,
-        bool withinRestoreSuppressionWindow) =>
-        !widgetsRaisedFromTray ||
-        isContextMenuInFlight ||
-        isTogglingDesktopLayer ||
-        withinRestoreSuppressionWindow;
+        bool withinRestoreSuppressionWindow,
+        bool interactive = false) =>
+        !WidgetPresentation.CanSampleOutside(widgetsRaisedFromTray, isTogglingDesktopLayer,
+            interactive, isContextMenuInFlight, withinRestoreSuppressionWindow);
 
     private void TrayMouseSamplerTimer_Tick(DispatcherQueueTimer sender, object args)
     {
@@ -1872,9 +1882,10 @@ public sealed partial class WidgetManager
                 _widgetsRaisedFromTray,
                 ShellContextMenuProxy.IsMenuRoundInFlight,
                 _isTogglingWidgetsDesktopLayer,
-                DateTime.UtcNow < _suppressTrayLayerRestoreUntilUtc))
+                DateTime.UtcNow < _suppressTrayLayerRestoreUntilUtc,
+                IsWidgetInteractionActive || BlocksOutsideDismiss))
         {
-            _lastMouseButtonsDown = isDown;
+            ResetOutsideInput();
             return;
         }
 
@@ -1968,35 +1979,10 @@ public sealed partial class WidgetManager
         IntPtr foreground = Win32Helper.GetForegroundWindow();
         if (ObserveRaisedCapture(foreground)) return;
 
-        if (ActiveDeskBoxDragRegistry.HasActiveDrag)
+        if (ActiveDeskBoxDragRegistry.HasActiveDrag && IsExternalApplicationForeground(foreground))
         {
-            if (foreground != IntPtr.Zero &&
-                foreground != _foregroundAtRaiseTime &&
-                !IsDeskBoxForegroundWindow(foreground) &&
-                !IsTaskbarWindow(foreground) &&
-                !IsDesktopShellWindow(foreground))
-            {
-                // The user dragged a file out of a raised/QuickReveal widget and
-                // activated a normal target window (e.g. via Taskbar hover or
-                // Alt+Tab). Drop HWND_TOPMOST without hiding the source widget so
-                // StartDragAsync stays alive while the target app rises above us.
-                foreach (IDesktopWidgetWindow window in GetLoadedDesktopWindows())
-                {
-                    if (window.Visible && window.WindowHandle != IntPtr.Zero)
-                    {
-                        _ = Win32Helper.SetWindowPos(
-                            window.WindowHandle,
-                            Win32Helper.HWND_NOTOPMOST,
-                            0,
-                            0,
-                            0,
-                            0,
-                            Win32Helper.SWP_NOMOVE |
-                                Win32Helper.SWP_NOSIZE |
-                                Win32Helper.SWP_NOACTIVATE);
-                    }
-                }
-            }
+            // Let a hovered drop target receive the pointer without hiding its source.
+            YieldQuickReveal();
         }
 
         TryRestoreRaisedWidgetsAfterInteraction(

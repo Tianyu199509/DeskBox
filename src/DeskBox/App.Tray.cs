@@ -922,7 +922,7 @@ public partial class App
     private async Task RunTraySettingsActionAsync(Action action)
     {
         var widgetManager = WidgetManager;
-        widgetManager?.BeginWidgetInteraction("tray-settings-opening");
+        var interaction = widgetManager?.BeginWidgetInteraction("tray-settings-opening");
         try
         {
             // TrackPopupMenuEx is a native modal loop that has already closed
@@ -932,7 +932,7 @@ public partial class App
         }
         finally
         {
-            widgetManager?.EndWidgetInteraction("tray-settings-opened");
+            interaction?.Dispose();
         }
     }
 

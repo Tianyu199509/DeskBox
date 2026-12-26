@@ -46,8 +46,10 @@ public sealed class WidgetGroupCloseConfirmationContractTests
             "private void QueueCloseWidgetFlyout(IDisposable? interactionHandoff)",
             "private MenuFlyout CreateFeatureWidgetCloseFlyout(");
 
-        Assert.Contains("BeginCompactInteraction();", acquire, StringComparison.Ordinal);
-        Assert.Contains("BeginWidgetInteraction(", acquire, StringComparison.Ordinal);
+        Assert.Contains("AcquireFlyoutHandoff(", acquire, StringComparison.Ordinal);
+        string shared = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Views/WidgetWindowBase.Interaction.cs"));
+        Assert.Contains("BeginWidgetInteraction(", shared, StringComparison.Ordinal);
         Assert.Contains("ShowCloseWidgetFlyout(ContentWidgetShell)", queue, StringComparison.Ordinal);
         Assert.Contains("interactionHandoff?.Dispose();", queue, StringComparison.Ordinal);
         // The queued show is awaited so the confirmation acquires its own
@@ -55,8 +57,8 @@ public sealed class WidgetGroupCloseConfirmationContractTests
         Assert.True(
             queue.IndexOf("await showAsync();", StringComparison.Ordinal) <
             queue.IndexOf("interactionHandoff?.Dispose();", StringComparison.Ordinal));
-        Assert.Contains("owner.EndCompactInteraction();", source, StringComparison.Ordinal);
-        Assert.Contains("widgetManager?.EndWidgetInteraction(", source, StringComparison.Ordinal);
+        Assert.Contains("owner.EndCompactInteraction();", shared, StringComparison.Ordinal);
+        Assert.Contains("interaction?.Dispose();", shared, StringComparison.Ordinal);
     }
 
     private static string ExtractSection(

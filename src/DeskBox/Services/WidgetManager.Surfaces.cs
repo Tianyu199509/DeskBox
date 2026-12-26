@@ -202,6 +202,7 @@ public sealed partial class WidgetManager
 
     private void UnregisterSurfaceHost(IDesktopWidgetWindow window)
     {
+        _presentation.Forget(window.WindowHandle);
         _temporaryRaiseLease = WidgetTemporaryRaiseLeasePolicy.Forget(
             _temporaryRaiseLease,
             window.WindowHandle);

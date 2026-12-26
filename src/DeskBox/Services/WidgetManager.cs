@@ -412,26 +412,30 @@ public sealed partial class WidgetManager
             .ToList();
     }
 
-    public void BeginWidgetInteraction(string reason)
+    public WidgetInteraction BeginWidgetInteraction(string reason) =>
+        BeginWidgetInteraction(reason, WidgetInteractionKind.Control, IntPtr.Zero);
+
+    internal WidgetInteraction BeginWidgetInteraction(string reason, WidgetInteractionKind kind, IntPtr origin)
     {
         App.NotifyMemoryCleanupActivity();
         _idlePeerOrderGeneration++;
         // A user interaction ends any open removal grace immediately (spec
         // 5.6): the user is actively working with the widgets right now.
         EndRemovalGraceByUserAction?.Invoke();
-        _sessionManager.BeginInteraction(reason);
+        WidgetInteraction operation = _sessionManager.BeginInteraction(reason, kind, origin);
+        OperationStarted(operation);
+        return operation;
     }
 
-    public void EndWidgetInteraction(string reason)
+    private void OnWidgetInteractionCompleted(WidgetInteraction operation)
     {
-        _sessionManager.EndInteraction(reason);
-        if (!_sessionManager.IsInteractionActive)
+        if (operation.Kind != WidgetInteractionKind.Control) ResetOutsideInput();
+        if (_sessionManager.HasExternalOperation) return;
+        long latest = _sessionManager.LastOperationId;
+        UiDispatch.PostAfterCallback(() =>
         {
-            RestoreTemporarilyRaisedWidgetsToDesktopLayer(
-                $"{reason}-interaction-ended");
-            QueueIdleWidgetZOrderNormalization(reason);
-            App.Current.ReconcileQuiescenceWorkingSetTrimSchedule();
-        }
+            if (latest == _sessionManager.LastOperationId) FinishOperation(operation);
+        });
     }
 
     public event Action<string>? WidgetRemoved;
@@ -611,6 +615,7 @@ public sealed partial class WidgetManager
         _todoSettings = todoSettings;
         _quickCaptureSettings = quickCaptureSettings;
         _fileService = fileService;
+        _fileService.BeginShellInteraction = BeginShellTransfer;
         _organizerService = organizerService;
         _themeService = themeService;
         _quickCaptureService = quickCaptureService;
@@ -620,6 +625,7 @@ public sealed partial class WidgetManager
         _widgetRegistry = WidgetRegistry.Default;
         _sessionManager = new WidgetSessionManager(App.LogVerbose, App.Log);
         _sessionManager.InteractionActiveChanged += OnSessionInteractionActiveChanged;
+        _sessionManager.InteractionCompleted += OnWidgetInteractionCompleted;
         _fileWidgetHostDiagnostics = new FileWidgetHostDiagnostics();
         _trayToggleRequestQueue = new(ExecuteQueuedTrayToggleAsync, onAcceptedWhileBusy: CancelStalledHideBatchForQueuedToggle);
         InitializeCapsuleArrangementState();
@@ -631,6 +637,8 @@ public sealed partial class WidgetManager
         }
         _lastWidgetLayerMode = SettingsService.NormalizeWidgetLayerModeSetting(_settingsService.Settings.WidgetLayerMode);
         _lastKeepWidgetsVisibleOnShowDesktop = _settingsService.Settings.WidgetShell.KeepWidgetsVisibleOnShowDesktop;
+        _lastClickScope = SettingsService.NormalizeDynamicClickRaiseScopeSetting(
+            _settingsService.Settings.WidgetShell.DynamicClickRaiseScope);
         _lastPerformanceSettings =
             PerformanceSettingsPolicy.Resolve(_settingsService.Settings);
         _lastIdleWorkingSetTrimEnabled =
@@ -842,6 +850,12 @@ public sealed partial class WidgetManager
         if (!HasUiThreadAccess())
         {
             UiDispatch.RunOrDefer(() => RefreshVisibleWidgetDesktopLayers(reason));
+            return;
+        }
+
+        if (_sessionManager.HasExternalOperation)
+        {
+            _refreshAfterOperation = true;
             return;
         }
 
@@ -1660,8 +1674,15 @@ public sealed partial class WidgetManager
     private async Task SetAllWidgetsVisibleCoreAsync(bool visible)
     {
         using var perfScope = PerformanceLogger.Measure("WidgetManager.SetAllWidgetsVisible", $"visible={visible}");
+        if (!visible && BlocksOutsideDismiss)
+        {
+            _hideAfterOperation = true;
+            return;
+        }
+        _hideAfterOperation = false;
+        _presentation.Advance();
         bool holdQuickRevealTopMostDuringHide =
-            !visible &&
+            !visible && !_presentation.Yielded &&
             _widgetsRaisedFromTray &&
             WidgetLayerService.UsesQuickRevealMode();
         App.LogVerbose(
@@ -1790,6 +1811,7 @@ public sealed partial class WidgetManager
 
             ClearTemporaryRaiseLease("set-all-hidden");
             SetWidgetsRaisedFromTray(false);
+            _presentation.Begin([]);
             _sessionManager.MarkHidden("set-all-hidden");
             long endedRaiseGeneration = _trayRaiseBatchGeneration;
             _trayRaiseBatchGeneration++;
@@ -2810,6 +2832,7 @@ public sealed partial class WidgetManager
         SetWidgetsRaisedFromTray(false);
         long endedRaiseGeneration = _trayRaiseBatchGeneration;
         _trayRaiseBatchGeneration++;
+        _presentation.Begin([]);
         StopTrayLayerRestoreMonitor();
         IReadOnlyList<IDesktopWidgetWindow> windows =
             GetWindowsInIdleHighestFirstOrder(
@@ -2935,6 +2958,8 @@ public sealed partial class WidgetManager
         StopInteractionLeakWatchdog();
         DisposeManagedStorageRootWatcher();
         _sessionManager.InteractionActiveChanged -= OnSessionInteractionActiveChanged;
+        _sessionManager.InteractionCompleted -= OnWidgetInteractionCompleted;
+        _fileService.BeginShellInteraction = null;
         DisposeWidgetDetachPlacementPreview();
         _settingsService.SettingsChanged -= OnSettingsChanged;
         _settingsService.AppearancePreviewChanged -= ApplyAppearancePreview;

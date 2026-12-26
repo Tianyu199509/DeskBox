@@ -1997,6 +1997,7 @@ public sealed partial class ContentWidgetWindow
             return NativeRightDropChoice.Cancel;
         }
 
+        using var operation = WidgetManager.TrackWindowOperation(HWnd, "native-right-drop", WidgetInteractionKind.Choice);
         var completion = new TaskCompletionSource<NativeRightDropChoice>(
             TaskCreationOptions.RunContinuationsAsynchronously);
         var menu = new MenuFlyout();

@@ -1007,6 +1007,7 @@ public sealed partial class SearchPopupWindow
                     }
                 }
 
+                using var operation = WidgetManager.TrackWindowOperation(_hwnd, "search-recycle", WidgetInteractionKind.Shell);
                 var batch = await Task.Run(() => RecycleDropPolicy.Capture(draggedPaths, null));
                 if (batch is null) return false;
                 IReadOnlySet<string> deleted = await binFileService.DeleteEntriesWithShellAsync(

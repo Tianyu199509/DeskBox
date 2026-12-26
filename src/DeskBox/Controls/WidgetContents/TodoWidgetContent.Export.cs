@@ -103,7 +103,7 @@ public sealed partial class TodoWidgetContent
             TodoExportOptions chosenOptions = panel.CurrentOptions;
             TodoItem[] itemsToWrite = panel.CurrentPreview.Items.ToArray();
 
-            widgetManager?.BeginWidgetInteraction("todo-selected-export-picker");
+            var interaction = widgetManager?.BeginWidgetInteraction("todo-selected-export-picker", WidgetInteractionKind.Shell, IntPtr.Zero);
             try
             {
                 IntPtr pickerOwnerHwnd = ResolveExportOwnerWindowHandle();
@@ -128,7 +128,7 @@ public sealed partial class TodoWidgetContent
             finally
             {
                 exportPopover.ClosePopover(restoreOwnerForeground: false);
-                widgetManager?.EndWidgetInteraction("todo-selected-export-picker-done");
+                interaction?.Dispose();
             }
         };
 

@@ -1096,14 +1096,8 @@ public sealed partial class ContentWidgetWindow
             target);
     }
 
-    private IDisposable AcquireCloseWidgetFlyoutHandoff()
-    {
-        BeginCompactInteraction();
-        WidgetManager? widgetManager = App.Current.WidgetManager;
-        widgetManager?.BeginWidgetInteraction(
-            "content-close-confirmation-handoff");
-        return new CloseWidgetFlyoutHandoff(this, widgetManager);
-    }
+    private IDisposable AcquireCloseWidgetFlyoutHandoff() =>
+        AcquireFlyoutHandoff("content-close-confirmation-handoff");
 
     private void QueueCloseWidgetFlyout(IDisposable? interactionHandoff)
     {
@@ -1424,6 +1418,7 @@ public sealed partial class ContentWidgetWindow
             }
 
             InteractionBreadcrumbRecorder.Record("file-remove", $"{removalAction} hwnd=0x{HWnd.ToInt64():X}");
+            using var operation = widgetManager.BeginWidgetInteraction("remove-widget", WidgetInteractionKind.Shell, HWnd);
             await widgetManager.RemoveWidgetCoreAsync(widgetId, removalAction, HWnd, folder);
         }
         catch (ManagedFolderNeedsConfirmationException) when (folder is not null)
@@ -1564,7 +1559,7 @@ public sealed partial class ContentWidgetWindow
         _titleRenameOpenedAtTick = Environment.TickCount64;
         _titleRenameInitialText = _titleViewModel.DisplayName;
         BeginCompactInteraction();
-        App.Current.WidgetManager?.BeginWidgetInteraction("content-title-rename-opened");
+        _titleInteraction ??= App.Current.WidgetManager?.BeginWidgetInteraction("content-title-rename-opened");
         var editor = CreateTitleRenameEditor();
         ContentWidgetShell.TitleEditorContent = editor;
         HoldTemporaryTopMost();
@@ -1722,6 +1717,8 @@ public sealed partial class ContentWidgetWindow
         CompleteTitleRename("content-title-rename-canceled");
     }
 
+    private WidgetInteraction? _titleInteraction;
+
     private void CompleteTitleRename(string reason)
     {
         if (ContentWidgetShell.TitleEditorContent is TextBox editor)
@@ -1732,7 +1729,7 @@ public sealed partial class ContentWidgetWindow
 
         ContentWidgetShell.TitleEditorContent = null;
         EndCompactInteraction();
-        App.Current.WidgetManager?.EndWidgetInteraction(reason);
+        Interlocked.Exchange(ref _titleInteraction, null)?.Dispose();
         if (App.Current.WidgetManager is { WidgetsRaisedFromTray: true })
         {
             return;
@@ -1744,15 +1741,20 @@ public sealed partial class ContentWidgetWindow
     private void ShowFlyoutWithInteraction(FlyoutBase flyout, FrameworkElement target, Windows.Foundation.Point? position = null, FlyoutPlacementMode? placement = null)
     {
         BeginCompactInteraction();
-        App.Current.WidgetManager?.BeginWidgetInteraction("content-flyout-opened");
+        var manager = App.Current.WidgetManager;
+        var interaction = manager?.BeginWidgetInteraction("content-flyout-opened");
+        long generation = WindowInteractionGeneration;
         if (flyout is Flyout settings && WidgetQuickSettings.IsPanel(settings))
             ActiveQuickSettings = settings;
-        flyout.Closed += (_, _) =>
+        flyout.Closed += OnClosed;
+        void OnClosed(object? sender, object args)
         {
+            flyout.Closed -= OnClosed;
             if (ReferenceEquals(ActiveQuickSettings, flyout)) ActiveQuickSettings = null;
             EndCompactInteraction();
-            App.Current.WidgetManager?.EndWidgetInteraction("content-flyout-closed");
-            if (App.Current.WidgetManager is { WidgetsRaisedFromTray: true })
+            bool current = interaction?.IsCurrent != false && IsCurrentWindowInteraction(generation);
+            interaction?.Dispose();
+            if (!current || manager is { WidgetsRaisedFromTray: true } or { IsWidgetInteractionActive: true })
             {
                 return;
             }
@@ -1793,38 +1795,9 @@ public sealed partial class ContentWidgetWindow
             // expanded forever; a failed show never raises Closed.
             if (ReferenceEquals(ActiveQuickSettings, flyout)) ActiveQuickSettings = null;
             EndCompactInteraction();
-            App.Current.WidgetManager?.EndWidgetInteraction("content-flyout-show-failed");
+            flyout.Closed -= OnClosed;
+            interaction?.Dispose();
             App.Log($"[ContentWidget] Flyout show failed: {ex}");
-        }
-    }
-
-    private sealed class CloseWidgetFlyoutHandoff : IDisposable
-    {
-        private ContentWidgetWindow? _owner;
-        private WidgetManager? _widgetManager;
-
-        public CloseWidgetFlyoutHandoff(
-            ContentWidgetWindow owner,
-            WidgetManager? widgetManager)
-        {
-            _owner = owner;
-            _widgetManager = widgetManager;
-        }
-
-        public void Dispose()
-        {
-            ContentWidgetWindow? owner = Interlocked.Exchange(ref _owner, null);
-            WidgetManager? widgetManager = Interlocked.Exchange(
-                ref _widgetManager,
-                null);
-            if (owner is null)
-            {
-                return;
-            }
-
-            owner.EndCompactInteraction();
-            widgetManager?.EndWidgetInteraction(
-                "content-close-confirmation-handoff-completed");
         }
     }
 

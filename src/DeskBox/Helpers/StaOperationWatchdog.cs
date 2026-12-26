@@ -94,6 +94,8 @@ internal sealed class StaOperationWatchdog
         _lastActivityMilliseconds = _clockMilliseconds();
     }
 
+    internal Services.ShellTransferInteraction? WindowScope { get; init; }
+
     internal TimeSpan InactivityTimeout =>
         TimeSpan.FromMilliseconds(_inactivityTimeoutMilliseconds);
 

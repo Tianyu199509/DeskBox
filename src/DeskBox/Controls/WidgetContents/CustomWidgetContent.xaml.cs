@@ -823,6 +823,7 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
             return await hit.HandleDroppedPathsAsync(paths);
         }
 
+        using var operation = WidgetManager.TrackWindowOperation(hostHwnd, "custom-recycle", WidgetInteractionKind.Shell);
         CustomWidgetRecycleBatchOutcome outcome = await CustomWidgetRecycleBinService.Shared
             .RecycleDroppedFilesWithUndoAsync(
                 paths,
