@@ -1,7 +1,9 @@
 //! Journal, opt-in clipboard and local media. Unofficial GPL-3.0-only port.
 mod clips;
+mod exchange;
 mod music;
 mod notes;
+mod spectrum;
 use music::Media;
 mod schedule;
 mod tasks;
@@ -62,6 +64,9 @@ struct Journal {
     notes: Vec<Note>,
     selected: usize,
     old_style: bool,
+    calendar: crate::glance::CalendarMode,
+    festivals: bool,
+    solar_terms: bool,
 }
 
 #[derive(Default)]
@@ -78,12 +83,56 @@ pub struct Extras {
     task_epoch: u64,
     task_ui: TaskUi,
     note_ui: NoteUi,
+    profile: std::path::PathBuf,
+    active_reminder: u64,
 }
 
 impl Extras {
+    pub fn set_profile(&mut self, layout: &std::path::Path) {
+        self.profile = layout.to_path_buf();
+        self.clipboard.volume = Some(layout.with_file_name("clipboard.dpapi"));
+    }
+
+    pub fn snooze_ui(&mut self, ui: &mut Ui) -> bool {
+        let mut dismissed = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Отложить");
+            for (caption, minutes) in [("5 мин", 5), ("15 мин", 15), ("1 ч", 60), ("Сутки", 1440)]
+            {
+                if ui.small_button(caption).clicked() {
+                    dismissed = self.snooze_at(Local::now().naive_local(), minutes);
+                }
+            }
+        });
+        dismissed
+    }
+
+    fn snooze_at(&mut self, now: chrono::NaiveDateTime, minutes: i64) -> bool {
+        if self.active_reminder == 0 {
+            return false;
+        }
+        let Some(task) = self
+            .journal
+            .tasks
+            .iter_mut()
+            .find(|t| t.reminder_id == self.active_reminder && t.notified && !t.done)
+        else {
+            return false;
+        };
+        let Some(at) = now.checked_add_signed(chrono::TimeDelta::minutes(minutes)) else {
+            return false;
+        };
+        task.snooze = Some(at.format("%Y-%m-%dT%H:%M:%S").to_string());
+        task.notified = false;
+        self.active_reminder = 0;
+        true
+    }
+
     pub fn restore(&mut self, data: &Value) {
         let clipboard = std::mem::take(&mut self.clipboard);
+        let profile = std::mem::take(&mut self.profile);
         *self = Self::new(data);
+        self.profile = profile;
         self.clipboard = clipboard;
     }
     pub fn merge_journal(
@@ -112,7 +161,15 @@ impl Extras {
         let parsed = serde_json::from_value(value.clone());
         let unreadable = (value.is_object() && parsed.is_err()).then(|| {
             let mut raw = serde_json::Map::new();
-            for field in ["notes", "tasks", "selected", "old_style"] {
+            for field in [
+                "notes",
+                "tasks",
+                "selected",
+                "old_style",
+                "calendar",
+                "festivals",
+                "solar_terms",
+            ] {
                 if let Some(v) = value.get(field) {
                     raw.insert(field.to_string(), v.clone());
                 }
@@ -155,6 +212,9 @@ impl Extras {
             .iter_mut()
             .find(|t| t.due_reminder(now))?;
         task.notified = true;
+        task.snooze = None;
+        self.active_reminder = next_transient_id();
+        task.reminder_id = self.active_reminder;
         Some(format!("{}  ·  {}", task.due()?.format("%d.%m"), task.text))
     }
 
@@ -285,7 +345,9 @@ impl Extras {
                     self.selected_day = Some(today);
                 }
             });
-            let focus = self.selected_day.unwrap_or(today);
+            let focus =
+                self.selected_day
+                    .unwrap_or(if self.month.is_some() { first } else { today });
             ui.horizontal_wrapped(|ui| {
                 let weekday = [
                     "Понедельник",
@@ -301,11 +363,17 @@ impl Extras {
                     focus.format("%d.%m"),
                     focus.iso_week().week()
                 ));
-                ui.checkbox(&mut self.journal.old_style, "Старый стиль");
-                if self.journal.old_style
-                    && let Some((d, m, y)) = julian(focus)
-                {
-                    ui.weak(format!("{d:02}.{m:02}.{y}"));
+                let j = &mut self.journal;
+                if j.old_style && j.calendar == crate::glance::CalendarMode::Gregorian {
+                    j.calendar = crate::glance::CalendarMode::Julian;
+                }
+                j.calendar.picker(ui, &mut j.festivals, &mut j.solar_terms);
+                j.old_style = j.calendar == crate::glance::CalendarMode::Julian;
+                if let Some(label) = j.calendar.label(focus) {
+                    ui.weak(label);
+                }
+                if let Some(event) = j.calendar.event(focus, j.festivals, j.solar_terms) {
+                    ui.colored_label(accent(ui), event);
                 }
             });
             let column = ui.available_width() / 7.;
@@ -343,6 +411,31 @@ impl Extras {
                 let p = center(7 + start + date.day0() as usize);
                 let bounds = egui::Rect::from_center_size(p, vec2(column, row));
                 let response = ui.interact(bounds, ui.scope_id().with(date), Sense::click());
+                let event = self.journal.calendar.event(
+                    date,
+                    self.journal.festivals,
+                    self.journal.solar_terms,
+                );
+                if response.hovered() {
+                    response.clone().on_hover_ui(|ui| {
+                        ui.label(date.format("%d.%m.%Y").to_string());
+                        if let Some(label) = self.journal.calendar.label(date) {
+                            ui.weak(label);
+                        }
+                        if let Some(event) = &event {
+                            ui.colored_label(accent(ui), event);
+                        }
+                        for t in self
+                            .journal
+                            .tasks
+                            .iter()
+                            .filter(|t| !t.done && t.date.as_deref() == Some(&date.to_string()))
+                            .take(5)
+                        {
+                            ui.label(&t.text);
+                        }
+                    });
+                }
                 if response.clicked() {
                     self.selected_day = if self.selected_day == Some(date) {
                         None
@@ -351,7 +444,11 @@ impl Extras {
                     };
                 }
                 let selected = Some(date) == self.selected_day;
-                let mut color = ui.visuals().text_color();
+                let mut color = if event.is_some() {
+                    accent(ui)
+                } else {
+                    ui.visuals().text_color()
+                };
                 let tile =
                     egui::Rect::from_center_size(p, vec2(column.min(row + 4.), row)).shrink(1.);
                 if date == today {
@@ -418,7 +515,7 @@ impl Extras {
 
 // Gregorian date -> Julian day number -> Julian calendar date. Unlike a
 // constant offset, this also handles Julian leap days at century boundaries.
-fn julian(date: NaiveDate) -> Option<(i32, i32, i32)> {
+pub(crate) fn julian(date: NaiveDate) -> Option<(i32, i32, i32)> {
     if date.year() < 1 {
         return None;
     }
@@ -432,6 +529,12 @@ fn julian(date: NaiveDate) -> Option<(i32, i32, i32)> {
         m + 3 - 12 * (m / 10),
         d - 4800 + m / 10,
     ))
+}
+
+fn next_transient_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 fn title(text: &str) -> String {
@@ -538,6 +641,29 @@ mod tests {
         assert_eq!(
             restored.journal.tasks[0].date.as_deref(),
             Some("2028-02-29")
+        );
+    }
+
+    #[test]
+    fn snooze_survives_restart_and_moving_tasks() {
+        let date = NaiveDate::from_ymd_opt(2030, 1, 1).unwrap();
+        let mut app = Extras::new(
+            &serde_json::json!({"tasks":[{"text":"Звонок","date":"2030-01-01","time":"11:00","reminder":0}]}),
+        );
+        let now = date.and_hms_opt(11, 0, 30).unwrap();
+        assert!(app.reminder_at(now).is_some());
+        app.journal.tasks.insert(0, Task::default());
+        assert!(app.snooze_at(now, 5));
+        let mut restored = Extras::new(&app.value());
+        assert!(
+            restored
+                .reminder_at(date.and_hms_opt(11, 5, 29).unwrap())
+                .is_none()
+        );
+        assert!(
+            restored
+                .reminder_at(date.and_hms_opt(11, 5, 30).unwrap())
+                .is_some()
         );
     }
 

@@ -31,7 +31,9 @@ pub struct Desk {
     pub lib: Library,
     pub files: FileView,
     pub page: Page,
+    pub instances: Vec<crate::instances::Instance>,
     pub pins: Vec<Pin>,
+    pub drop_group: crate::groups::DropGroup,
     pub groups: crate::groups::Groups,
     pub visible: bool,
     pub raised: bool,
@@ -55,8 +57,10 @@ pub struct Desk {
     pub studio: crate::studio::Studio,
     pub options: crate::settings::Options,
     pub display: crate::displays::Displays,
+    pub system: crate::desktop::Desktop,
     pub backup: crate::backup::Backup,
     pub alert: Option<String>,
+    pub alert_owner: Option<u64>,
     pub settings_page: usize,
     pub stage: crate::bridge::Inbox,
     pub bar: [f32; 2],
@@ -93,12 +97,19 @@ impl Desk {
             TextureOptions::LINEAR,
         );
         let data = &layout.extras;
+        let mut files = FileView::new(&data["files"]);
+        files.set_profile(&path);
+        let mut rules = Organizer::new(&data["organizer"]);
+        rules.set_profile(&path);
+        let mut tools = Extras::new(data);
+        tools.set_profile(&path);
         Self {
             page: first(&layout),
             logo,
+            instances: crate::instances::Instance::read(&data["instances"], &path),
             path,
             lib: Library::new(ctx),
-            files: FileView::new(&data["files"]),
+            files,
             paste_to: None,
             quick: None,
             quick_query: String::new(),
@@ -108,15 +119,18 @@ impl Desk {
             options: crate::settings::Options::read(data, ctx, layout.dark),
             display: crate::displays::Displays::new(&data["screens"]),
             backup: Default::default(),
+            system: Default::default(),
             alert: None,
+            alert_owner: None,
             settings_page: 0,
             stage: Default::default(),
             bar: serde_json::from_value(data["bar"].clone()).unwrap_or([120., 72.]),
-            tools: Extras::new(data),
+            tools,
             glance: serde_json::from_value(data["glance"].clone()).unwrap_or_default(),
             weather: Weather::new(&data["weather"]),
-            rules: Organizer::new(&data["organizer"]),
+            rules,
             pins: read_pins(data),
+            drop_group: Default::default(),
             groups: serde_json::from_value(data["groups"].clone()).unwrap_or_default(),
             visible: data["visible"].as_bool().unwrap_or(false),
             raised: false,
@@ -132,6 +146,12 @@ impl Desk {
     }
     pub fn persist_extras(&mut self) {
         let mut v = self.tools.value();
+        v["instances"] = self
+            .instances
+            .iter()
+            .map(|r| r.save())
+            .collect::<Vec<_>>()
+            .into();
         v["pins"] = serde_json::json!(self.pins);
         v["groups"] = serde_json::json!(self.groups);
         v["visible"] = self.visible.into();
@@ -159,7 +179,11 @@ impl Desk {
         self.groups.normalize(&self.layout, &self.pins);
         if tick {
             self.tools.tick();
+            for r in &mut self.instances {
+                r.tick(&mut self.alert, &mut self.alert_owner);
+            }
             if self.alert.is_none() {
+                self.alert_owner = None;
                 self.alert = self.tools.take_reminder();
             }
             if self.options.screen_memory && !crate::testing() {
@@ -169,11 +193,15 @@ impl Desk {
             if self.options.auto_backup {
                 self.backup.schedule(&self.path);
             }
+            self.backup.clock.tick(&self.path);
             self.weather.poll();
             self.rules.tick();
         }
+        self.lib.previews(self.options.previews);
         self.files.size = self.layout.icon_size;
         self.files.single = self.layout.single_click;
+        self.files
+            .poll(&mut self.layout, &mut self.lib, &mut self.rules);
         if self.lib.sync(&self.layout, ctx) && self.visible {
             for panel in &self.layout.panels {
                 if panel.visible {
@@ -385,7 +413,7 @@ impl Desk {
         ui.add_space(10.);
     }
     pub fn manager(&mut self, ui: &mut Ui) {
-        crate::style::backdrop(ui);
+        self.background(ui);
         if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5)) {
             self.lib.refresh();
         }
@@ -451,6 +479,7 @@ impl Desk {
                     }
                 }
                 self.group_menu(ui, t);
+                self.instance_menu(ui, t);
             });
         });
         ui.add_space(8.);
@@ -749,18 +778,25 @@ impl Desk {
                     self.error = e;
                     return;
                 }
+                self.backup.clock = Default::default();
                 self.restored = true;
                 self.error.clear();
                 self.files = FileView::new(&l.extras["files"]);
+                self.files.set_profile(&self.path);
                 self.studio = crate::studio::Studio::new(&l.extras["studio"]);
                 self.options = crate::settings::Options::read(&l.extras, ctx, l.dark);
                 self.display = crate::displays::Displays::new(&l.extras["screens"]);
                 self.bar = serde_json::from_value(l.extras["bar"].clone()).unwrap_or([120., 72.]);
+                self.alert = None;
+                self.alert_owner = None;
                 self.tools.restore(&l.extras);
                 self.glance =
                     serde_json::from_value(l.extras["glance"].clone()).unwrap_or_default();
                 self.weather = Weather::new(&l.extras["weather"]);
                 self.rules = Organizer::new(&l.extras["organizer"]);
+                self.rules.set_profile(&self.path);
+                self.instances =
+                    crate::instances::Instance::read(&l.extras["instances"], &self.path);
                 self.pins = read_pins(&l.extras);
                 self.groups =
                     serde_json::from_value(l.extras["groups"].clone()).unwrap_or_default();

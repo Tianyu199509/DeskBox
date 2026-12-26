@@ -413,6 +413,7 @@ pub(super) struct Media {
     unavailable: bool,
     cover: Option<(egui::TextureHandle, egui::Color32)>,
     lyrics: Lyrics,
+    spectrum: super::spectrum::Spectrum,
 }
 impl Media {
     pub fn start() -> Self {
@@ -452,6 +453,7 @@ impl Media {
             unavailable: false,
             cover: None,
             lyrics: Lyrics::default(),
+            spectrum: Default::default(),
         }
     }
     #[cfg(test)]
@@ -548,6 +550,7 @@ impl Media {
                     }
                 });
                 ui.menu_button("···", |ui| {
+                    self.spectrum.options(ui);
                     if let Some(enabled) = track.shuffle
                         && ui.selectable_label(enabled, "Вперемешку").clicked()
                     {
@@ -686,6 +689,7 @@ impl Media {
                     ui.weak("Плеер не передаёт позицию воспроизведения.");
                 }
             }
+            self.spectrum.show(ui, track.playing);
             if track.failed {
                 ui.weak("Плеер отклонил команду.");
             }

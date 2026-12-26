@@ -152,6 +152,20 @@ fn export_only_templates_never_live_values_or_existing_targets() {
 }
 
 #[test]
+fn script_package_roundtrip_keeps_grant_disabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("offline.dbxwidget");
+    let mut draft = Draft::parse(SCRIPT_EXAMPLE).unwrap();
+    draft.run.js.enabled = true;
+    package::save(&file, &draft).unwrap();
+    let source = package::load(&file).unwrap();
+    let restored = Draft::parse(&source).unwrap();
+    assert_eq!(restored.manifest, draft.manifest);
+    assert!(!restored.run.js.enabled);
+    assert_eq!(restored.run.state["count"], 0);
+}
+
+#[test]
 fn archives_can_translate_labels_but_not_run_scripts_or_escape() {
     let dir = tempfile::tempdir().unwrap();
     let mut doc = example(0).manifest;

@@ -15,7 +15,28 @@ const DAYS: [&str; 7] = [
 ];
 
 // Every shape uses the same 44-point local coordinate system.
-fn icon(ui: &Ui, center: Pos2, size: f32, code: u8, day: bool) {
+fn icon(pack: u8, ui: &Ui, center: Pos2, size: f32, code: u8, day: bool) {
+    if let Some((name, pixels)) = artwork(pack, code, day) {
+        let id = egui::Id::unique(("weather", pack, name));
+        let tex = ui
+            .data(|d| d.get_temp::<egui::TextureHandle>(id))
+            .unwrap_or_else(|| {
+                let t = ui.ctx().load_texture(
+                    name,
+                    egui::ColorImage::from_rgba_premultiplied([112, 112], pixels),
+                    egui::TextureOptions::LINEAR,
+                );
+                ui.data_mut(|d| d.insert_temp(id, t.clone()));
+                t
+            });
+        ui.painter().image(
+            tex.id(),
+            Rect::from_center_size(center, Vec2::splat(size * 1.18)),
+            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+            Color32::WHITE,
+        );
+        return;
+    }
     let p = ui.painter();
     let k = size / 44.;
     let at = |x: f32, y: f32| center + vec2(x * k, y * k);
@@ -129,6 +150,7 @@ fn current(ui: &mut Ui, snapshot: &Snapshot, units: Units, wide: bool) {
     let p = ui.painter();
     let color = ui.visuals().text_color();
     icon(
+        units.pack,
         ui,
         rect.left_center() + vec2(sz * 0.5, 0.),
         sz,
@@ -280,6 +302,7 @@ fn hourly(ui: &mut Ui, data: &Forecast, units: Units, first: &mut Option<usize>,
             .get(i)
             .map_or_else(|| (6..18).contains(&dt.hour()), |&v| v == 1);
         icon(
+            units.pack,
             ui,
             pos2(x, r.top() + r.height() * 0.39),
             if wide { 31. } else { 25. },
@@ -466,6 +489,7 @@ fn daily(ui: &mut Ui, data: &Forecast, units: Units, first: &mut Option<usize>, 
             );
         }
         icon(
+            units.pack,
             ui,
             pos2(icon_x, y),
             if height > 30. { 39. } else { 27. },
@@ -555,4 +579,71 @@ pub(super) fn summary(
         }
         credit(ui);
     });
+}
+
+include!(concat!(env!("OUT_DIR"), "/weather.rs"));
+fn artwork(pack: u8, code: u8, day: bool) -> Option<(&'static str, &'static [u8])> {
+    let name = match code {
+        0 => {
+            if day {
+                "clear-day"
+            } else {
+                "clear-night"
+            }
+        }
+        1 | 2 => {
+            if day {
+                "partly-cloudy-day"
+            } else {
+                "partly-cloudy-night"
+            }
+        }
+        3 => "overcast",
+        45 | 48 => {
+            if pack == 3 {
+                "fog"
+            } else if day {
+                "fog-day"
+            } else {
+                "fog-night"
+            }
+        }
+        51..=55 => "drizzle",
+        56 | 57 | 66 | 67 => "sleet",
+        65 if pack == 1 => "heavy-rain",
+        80..=82 if pack == 3 => "rain-showers",
+        80..=82 => {
+            if day {
+                "partly-cloudy-day-rain"
+            } else {
+                "partly-cloudy-night-rain"
+            }
+        }
+        61..=65 => "rain",
+        85 | 86 if pack != 3 => {
+            if day {
+                "partly-cloudy-day-snow"
+            } else {
+                "partly-cloudy-night-snow"
+            }
+        }
+        71..=77 | 85 | 86 => "snow",
+        95 => "thunderstorms",
+        96 | 99 => "thunderstorms-hail",
+        _ => return None,
+    };
+    Some((name, asset(pack, name)?))
+}
+#[test]
+fn four_complete_weather_packs() {
+    for pack in 1..=4 {
+        for day in [true, false] {
+            for code in [
+                0, 1, 2, 3, 45, 48, 51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 71, 73, 75, 77, 80, 81,
+                82, 85, 86, 95, 96, 99,
+            ] {
+                assert_eq!(artwork(pack, code, day).unwrap().1.len(), 112 * 112 * 4);
+            }
+        }
+    }
 }

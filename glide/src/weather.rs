@@ -1,5 +1,6 @@
 //! Manual forecasts. Opening the panel, loading saved data and editing the
 //! search field never trigger a network request.
+mod msn;
 mod view;
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime};
 use eframe::egui::{self, Button, Color32, Label, RichText, ScrollArea, TextEdit, Ui, vec2};
@@ -69,6 +70,8 @@ struct Snapshot {
     city: City,
     received: i64,
     data: Forecast,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    from_msn: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -176,6 +179,7 @@ enum Wind {
 #[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 struct Units {
+    pack: u8,
     fahrenheit: bool,
     wind: Wind,
 }
@@ -200,6 +204,14 @@ impl Units {
     }
     fn menu(&mut self, ui: &mut Ui) {
         ui.menu_button(format!("°{}", self.suffix()), |ui| {
+            ui.weak("Значки погоды");
+            for (i, n) in ["Smooth", "Cirrus", "Плоские", "Fluent", "Контуры"]
+                .into_iter()
+                .enumerate()
+            {
+                ui.selectable_value(&mut self.pack, i as u8, n);
+            }
+            ui.separator();
             ui.weak("Температура");
             ui.selectable_value(&mut self.fahrenheit, false, "Цельсий (°C)");
             ui.selectable_value(&mut self.fahrenheit, true, "Фаренгейт (°F)");
@@ -250,6 +262,7 @@ fn forecast(city: City) -> Result<Reply> {
         city,
         received: Local::now().timestamp(),
         data,
+        from_msn: false,
     })))
 }
 
@@ -259,6 +272,7 @@ fn get(host: PCWSTR, path: &str) -> Result<Vec<u8>> {
 
 #[derive(Default)]
 pub struct Weather {
+    msn: msn::Session,
     saved: Option<Box<Snapshot>>,
     others: Vec<Snapshot>,
     units: Units,
@@ -325,6 +339,7 @@ impl Weather {
         self.close_picker();
     }
     fn close_picker(&mut self) {
+        self.msn.target = None;
         self.choosing = false;
         self.query.clear();
         self.matches.clear();
@@ -373,7 +388,9 @@ impl Weather {
         ui.spacing_mut().item_spacing = vec2(6., 5.);
         ui.spacing_mut().button_padding = vec2(7., 4.);
         ScrollArea::vertical().id_salt("weather").show(ui, |ui| {
-            if self.saved.is_none() || self.choosing {
+            if self.msn.target.is_some() {
+                self.msn_form(ui, busy);
+            } else if self.saved.is_none() || self.choosing {
                 self.picker(ui, busy);
             } else if let Some(saved) = &self.saved {
                 let wide = ui.available_width() >= 460.;
@@ -391,7 +408,7 @@ impl Weather {
                             self.error = None;
                         }
                     } else {
-                        let width = (ui.available_width() - 216.).max(48.);
+                        let width = (ui.available_width() - 253.).max(32.);
                         ui.allocate_ui(vec2(width, 25.), |ui| {
                             ui.add(Label::new(RichText::new(&saved.city.name).strong()).truncate())
                                 .on_hover_text(saved.city.label());
@@ -402,20 +419,47 @@ impl Weather {
                         }
                     }
                     self.units.menu(ui);
+                    if self.msn.selector(ui, busy, !wide) {
+                        self.error = None;
+                        if self.msn.enabled {
+                            self.msn.target = Some(saved.city.clone());
+                        }
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         update = ui
-                            .add_enabled(!busy, Button::new("Обновить"))
-                            .on_hover_text("Получить свежие данные Open-Meteo")
+                            .add_enabled(
+                                !busy,
+                                Button::new(if self.msn.enabled {
+                                    "Прогноз…"
+                                } else {
+                                    "Обновить"
+                                }),
+                            )
+                            .on_hover_text(if self.msn.enabled {
+                                "Подготовить запрос MSN"
+                            } else {
+                                "Получить свежие данные Open-Meteo"
+                            })
                             .clicked();
                     });
                 });
+                if saved.from_msn {
+                    ui.small("Сохранённый прогноз MSN Weather");
+                }
                 view::summary(ui, saved, self.units, &mut self.first_hour, wide);
                 if update {
                     let city = saved.city.clone();
-                    self.request(move || forecast(city));
+                    if self.msn.enabled {
+                        self.msn.target = Some(city);
+                        self.error = None;
+                    } else {
+                        self.request(move || forecast(city));
+                    }
                 }
             }
-            if let Some(error) = self.error {
+            if self.msn.target.is_none()
+                && let Some(error) = self.error
+            {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
             if self.pending.is_some() {
@@ -486,7 +530,12 @@ impl Weather {
             }
             ui.add_space(8.);
         }
-        ui.label("Добавить город");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Добавить город");
+            if self.msn.selector(ui, busy, false) {
+                self.error = None;
+            }
+        });
         if self.others.len() == MAX_CITIES - 1 {
             ui.weak("Сохраняются последние 8 городов. При добавлении нового самый давний прогноз уйдёт из списка.");
         }
@@ -510,8 +559,12 @@ impl Weather {
         });
         if submit {
             self.matches.clear();
-            let query = self.query.clone();
-            self.request(move || cities(&query));
+            if self.msn.safe_query(&self.query) {
+                let query = self.query.clone();
+                self.request(move || cities(&query));
+            } else {
+                self.error = Some("Введите только название города.");
+            }
         }
         ui.horizontal_wrapped(|ui| {
             if self.saved.is_some() && ui.add_enabled(!busy, Button::new("Назад")).clicked() {
@@ -519,8 +572,17 @@ impl Weather {
             }
             credit(ui);
         });
-        if self.matches.is_empty() && self.pending.is_none() && self.error.is_none() {
+        if !self.msn.enabled
+            && self.matches.is_empty()
+            && self.pending.is_none()
+            && self.error.is_none()
+        {
             ui.weak("Нажмите «Найти», чтобы отправить название в Open-Meteo. Выберите город из списка для загрузки прогноза.");
+        }
+        if self.msn.enabled {
+            ui.weak(
+                "Поиск города через Open-Meteo. После выбора города подтвердите отправку в MSN.",
+            );
         }
         for city in &self.matches {
             let label = city.label();
@@ -533,7 +595,12 @@ impl Weather {
                 .clicked()
             {
                 let city = city.clone();
-                self.request(move || forecast(city));
+                if self.msn.enabled {
+                    self.msn.target = Some(city);
+                    self.error = None;
+                } else {
+                    self.request(move || forecast(city));
+                }
                 break;
             }
         }
@@ -559,6 +626,7 @@ fn condition(code: u8) -> &'static str {
 }
 
 fn credit(ui: &mut Ui) {
+    ui.small("Поиск городов");
     ui.hyperlink_to(
         RichText::new("Open-Meteo").small(),
         "https://open-meteo.com/",
@@ -573,7 +641,7 @@ fn credit(ui: &mut Ui) {
 mod tests {
     use super::*;
 
-    fn fixture() -> Value {
+    pub(super) fn fixture() -> Value {
         serde_json::json!({
             "city": {"name": "Очень длинное название города", "latitude": 52., "longitude": 13.},
             "received": 3000,
@@ -610,6 +678,7 @@ mod tests {
         weather.activate(serde_json::from_value(v.clone()).unwrap());
         weather.activate(serde_json::from_value(v).unwrap());
         weather.units = Units {
+            pack: 3,
             fahrenheit: true,
             wind: Wind::Kmh,
         };

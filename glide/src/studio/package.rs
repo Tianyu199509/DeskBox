@@ -1,4 +1,4 @@
-//! Only manifest.json is admitted. Never extract, open links or evaluate scripts.
+//! Read a manifest and optional sidecars without extracting files or running scripts.
 use super::{Draft, Result};
 use serde_json::Value;
 use std::{
@@ -58,6 +58,7 @@ fn unpack(bytes: Vec<u8>) -> Result<Vec<u8>> {
     let mut data = None;
     let mut ru = None;
     let mut en = None;
+    let mut logic = None;
     for i in 0..zip.len() {
         let file = zip
             .by_index(i)
@@ -70,14 +71,12 @@ fn unpack(bytes: Vec<u8>) -> Result<Vec<u8>> {
         if name.starts_with('/') || name.contains(':') || name.split('/').any(|s| s == "..") {
             return Err("В пакете есть небезопасные пути".into());
         }
-        if name.ends_with(".js") || name.ends_with(".mjs") {
-            return Err(
-                "В пакете есть JavaScript. Выберите декларативный manifest.json без скриптов."
-                    .into(),
-            );
+        if (name.ends_with(".js") || name.ends_with(".mjs")) && name != "logic.js" {
+            return Err("В пакете разрешён только один файл logic.js".into());
         }
         let slot = match name.as_str() {
             "manifest.json" => &mut data,
+            "logic.js" => &mut logic,
             "locales/ru-ru.json" => &mut ru,
             "locales/en-us.json" => &mut en,
             _ => continue,
@@ -88,17 +87,32 @@ fn unpack(bytes: Vec<u8>) -> Result<Vec<u8>> {
         *slot = Some(read_bytes(file, MAX)?);
     }
     let data = data.ok_or("В корне пакета нет manifest.json")?;
-    let Some(locale) = ru.or(en) else {
+    if ru.is_none() && en.is_none() && logic.is_none() {
         return Ok(data);
-    };
+    }
     let parse = |data: &[u8]| {
         serde_json::from_slice::<Value>(data.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(data))
             .map_err(|e| e.to_string())
     };
     let mut root = parse(&data)?;
-    let dict = parse(&locale)?;
-    let mut remaining = MAX;
-    localize(&mut root, &dict, &mut remaining)?;
+    if let Some(locale) = ru.or(en) {
+        let dict = parse(&locale)?;
+        let mut remaining = MAX;
+        localize(&mut root, &dict, &mut remaining)?;
+    }
+    if let Some(code) = logic {
+        if code.len() > 128 * 1024
+            || root["script"]["entry"] != "logic.js"
+            || root["script"].get("inline").is_some()
+        {
+            return Err("Проверьте размер logic.js и единственное объявление script.entry".into());
+        }
+        root["script"]["inline"] = Value::from(
+            std::str::from_utf8(&code)
+                .map_err(|_| "Нужна кодировка UTF-8 для logic.js")?
+                .trim_start_matches('\u{feff}'),
+        );
+    }
     let out = serde_json::to_vec(&root).map_err(|e| e.to_string())?;
     if out.len() > MAX {
         return Err("После перевода файл больше 2 МБ".into());
@@ -157,7 +171,6 @@ fn sensitive(s: &str) -> bool {
         "users/",
         "/home/",
         ":/",
-        "//",
         "bearer ",
         "github_pat_",
         "ghp_",
@@ -175,6 +188,7 @@ fn sensitive(s: &str) -> bool {
     ]
     .iter()
     .any(|s| lower.contains(s))
+        || s.starts_with("\\\\")
 }
 fn contains_private(v: &Value) -> bool {
     match v {
@@ -187,14 +201,36 @@ fn contains_private(v: &Value) -> bool {
 
 pub(super) fn save(path: &Path, draft: &Draft) -> Result<()> {
     let packed = is_archive(path)?;
+    let data = encode(draft, packed)?;
+    let mut file = File::create_new(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            "Файл уже существует. Выберите новое имя.".to_owned()
+        } else {
+            e.to_string()
+        }
+    })?;
+    file.write_all(&data)
+        .and_then(|_| file.sync_all())
+        .map_err(|e| e.to_string())
+}
+pub(super) fn encode(draft: &Draft, packed: bool) -> Result<Vec<u8>> {
     // Export the declaration only. Runtime values, user records and settings never go into it.
-    if contains_private(&draft.manifest) {
+    if contains_private(draft.source()) {
         return Err(
             "Проверьте JSON и уберите пути, адреса и возможные ключи доступа перед экспортом."
                 .into(),
         );
     }
-    let mut data = serde_json::to_vec_pretty(&draft.manifest).map_err(|e| e.to_string())?;
+    let mut manifest = draft.source().clone();
+    let logic = if packed {
+        manifest
+            .get_mut("script")
+            .and_then(Value::as_object_mut)
+            .and_then(|s| s.remove("inline"))
+    } else {
+        None
+    };
+    let mut data = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
     if data.len() > MAX {
         return Err("Файл превышает 2 МБ".into());
     }
@@ -206,16 +242,15 @@ pub(super) fn save(path: &Path, draft: &Draft) -> Result<()> {
         )
         .map_err(|e| e.to_string())?;
         zip.write_all(&data).map_err(|e| e.to_string())?;
+        if let Some(Value::String(code)) = logic {
+            zip.start_file(
+                "logic.js",
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated),
+            )
+            .map_err(|e| e.to_string())?;
+            zip.write_all(code.as_bytes()).map_err(|e| e.to_string())?;
+        }
         data = zip.finish().map_err(|e| e.to_string())?.into_inner();
     }
-    let mut file = File::create_new(path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::AlreadyExists {
-            "Файл уже существует. Выберите новое имя.".to_owned()
-        } else {
-            e.to_string()
-        }
-    })?;
-    file.write_all(&data)
-        .and_then(|_| file.sync_all())
-        .map_err(|e| e.to_string())
+    Ok(data)
 }

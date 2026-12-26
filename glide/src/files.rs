@@ -1,4 +1,11 @@
 mod actions;
+mod attachments;
+pub(crate) mod journal;
+mod quicklook;
+mod stacks;
+mod storage;
+mod windows_menu;
+pub use storage::storage_root;
 mod navigation;
 pub(crate) mod operations;
 mod preview;
@@ -64,15 +71,19 @@ impl Notice {
 }
 #[derive(Default)]
 pub struct FileView {
+    quicklook: quicklook::Client,
     pub selected: Option<PathBuf>,
     pub notice: Notice,
     pub single: bool,
     pub size: f32,
     preferences: HashMap<u64, (Groups, bool)>,
+    stack_settings: HashMap<u64, stacks::Options>,
     trails: HashMap<u64, Trail>,
     prompt: Option<(ViewportId, Prompt)>,
     preview: Option<(ViewportId, preview::Preview)>,
     history: VecDeque<operations::Receipt>,
+    journal: Option<journal::Journal>,
+    storage: storage::Storage,
     job: Option<Receiver<Report>>,
 }
 #[derive(Clone)]
@@ -251,17 +262,27 @@ fn move_to(tab: &mut Tab, rows: &[Entry], from: &Path, to: &Path) -> bool {
 impl FileView {
     pub fn busy(&mut self, lib: &mut Library) -> bool {
         self.complete(lib);
-        self.job.is_some()
+        self.job.is_some() || self.storage.busy()
     }
 
     pub fn new(value: &serde_json::Value) -> Self {
         Self {
-            preferences: serde_json::from_value(value.clone()).unwrap_or_default(),
+            preferences: serde_json::from_value(value.get("preferences").unwrap_or(value).clone())
+                .unwrap_or_default(),
+            storage: storage::Storage::new(value),
+            stack_settings: serde_json::from_value(value["stacks"].clone()).unwrap_or_default(),
             ..Default::default()
         }
     }
     pub fn value(&self) -> serde_json::Value {
-        serde_json::to_value(&self.preferences).unwrap_or_default()
+        serde_json::json!({"preferences":&self.preferences,"storage": &self.storage.token, "stacks": &self.stack_settings})
+    }
+    pub fn set_profile(&mut self, path: &Path) {
+        let journal = journal::Journal::new(path, "file-history.dat");
+        match journal.load_history(&mut self.history) {
+            Ok(()) => self.journal = Some(journal),
+            Err(e) => self.notice.set(e),
+        }
     }
     fn actions(&mut self, ui: &mut Ui, item: &Entry) {
         let path = &item.path;
@@ -289,7 +310,7 @@ impl FileView {
 
     pub fn display(&mut self, ui: &mut Ui, lib: &mut Library, root: &mut Tab) {
         self.complete(lib);
-        if self.job.is_some() {
+        if self.job.is_some() || self.storage.busy() {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label("Обрабатываю файлы…");
@@ -304,6 +325,11 @@ impl FileView {
             Trail {
                 group,
                 explore,
+                options: self
+                    .stack_settings
+                    .get(&root.id)
+                    .cloned()
+                    .unwrap_or_default(),
                 ..Default::default()
             }
         });
@@ -330,6 +356,10 @@ impl FileView {
         }
         self.preferences
             .insert(root.id, (trail.group, trail.explore));
+        if trail.options_changed {
+            self.stack_settings.insert(root.id, trail.options.clone());
+            trail.options_changed = false;
+        }
         self.trails.insert(root.id, trail);
     }
 
@@ -396,6 +426,9 @@ impl FileView {
             return;
         }
         let keyboard = ui.input(|i| i.focused) && !ui.ctx().egui_wants_keyboard_input();
+        if keyboard && ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.quicklook.close(ui.ctx());
+        }
         let back = !root || trail.filter.is_some();
         if back && keyboard && ui.input(|i| i.key_pressed(Key::Backspace)) {
             *next = Step::Back;
@@ -441,6 +474,8 @@ impl FileView {
                         (Groups::None, "Без стопок"),
                         (Groups::Type, "Стопки по типу"),
                         (Groups::Date, "Стопки по дате"),
+                        (Groups::Created, "По дате создания"),
+                        (Groups::Custom, "Свои стопки"),
                     ] {
                         if ui
                             .selectable_value(&mut trail.group, group, title)
@@ -452,6 +487,14 @@ impl FileView {
                         }
                     }
                     ui.checkbox(&mut trail.explore, "Папки в Проводнике");
+                });
+                ui.menu_button("Параметры стопок", |ui| {
+                    if trail.options.edit(ui, &mut trail.group) {
+                        trail.options_changed = true;
+                        trail.viewed = Default::default();
+                        trail.filter = None;
+                        trail.selected.clear();
+                    }
                 });
                 ui.menu_button("Сортировка", |ui| sorted_menu(ui, tab, lib));
                 if ui.button("Открыть папку").clicked() {
@@ -530,11 +573,13 @@ impl FileView {
                                 Groups::None => "Файлы",
                                 Groups::Type => "Стопки по типу",
                                 Groups::Date => "Стопки по дате",
+                                Groups::Created => "По дате создания",
+                                Groups::Custom => "Свои стопки",
                             }
                             .to_owned()
                         }
                     },
-                    |(_, s)| s.to_owned(),
+                    |key| trail.options.title(key).to_owned(),
                 );
                 ui.add(
                     Label::new(RichText::new(text).font(bold(12.5)).color(quiet(ui))).truncate(),
@@ -568,8 +613,15 @@ impl FileView {
         blank.context_menu(|ui| open_menu(self, ui, lib, tab, trail));
         if trail.group != Groups::None && root && !entries.is_empty() {
             trail.sync(&entries, root);
+            if trail.stacks.is_empty() {
+                trail.filter = None;
+                self.grid(ui, lib, tab, trail, next, &entries);
+                return;
+            }
             let stacks = &trail.stacks;
-            if let Some(filter) = trail.filter {
+            if let Some(filter) = trail.filter
+                && !trail.options.popup
+            {
                 if let Some(filtered) = stacks.get(&filter) {
                     entries = filtered.clone();
                 } else {
@@ -577,6 +629,7 @@ impl FileView {
                     return;
                 }
             } else {
+                let popup = trail.filter.is_some();
                 ScrollArea::vertical()
                     .id_salt(("stacks", tab.id))
                     .show(ui, |ui| {
@@ -599,7 +652,8 @@ impl FileView {
                                     ),
                                 );
                             }
-                            let label = ellipsis(ui, key.1, bold(13.), r.width() - 114.);
+                            let label =
+                                ellipsis(ui, trail.options.title(key), bold(13.), r.width() - 114.);
                             ui.painter().text(
                                 r.left_center() + vec2(55., 0.),
                                 Align2::LEFT_CENTER,
@@ -618,28 +672,149 @@ impl FileView {
                                 trail.filter = Some(key);
                                 trail.selected.clear();
                             }
-                            response.on_hover_cursor(CursorIcon::PointingHand);
+                            response
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text("Открыть стопку");
+                        }
+                        if !trail.loose.is_empty() {
+                            if !stacks.is_empty() {
+                                ui.separator();
+                            }
+                            let loose = trail.loose.clone();
+                            let top = ui.cursor().min.y;
+                            let h = 38.;
+                            let start = ((ui.clip_rect().top() - top).max(0.) / h) as usize;
+                            let end = (((ui.clip_rect().bottom() - top).max(0.) / h).ceil()
+                                as usize)
+                                .min(loose.len());
+                            ui.add_space(start.min(loose.len()) as f32 * h);
+                            ui.spacing_mut().item_spacing.y = 0.;
+                            for entry in loose.iter().take(end).skip(start) {
+                                let (r, response) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), h),
+                                    Sense::click(),
+                                );
+                                if response.hovered() {
+                                    ui.painter().rect_filled(r, 10, well(ui));
+                                }
+                                if trail.selected.contains(&entry.path) {
+                                    ring(ui, r, 10);
+                                }
+                                paint_icon(
+                                    ui,
+                                    lib,
+                                    entry,
+                                    Rect::from_center_size(
+                                        r.left_center() + vec2(21., 0.),
+                                        Vec2::splat(24.),
+                                    ),
+                                );
+                                ui.painter().text(
+                                    r.left_center() + vec2(48., 0.),
+                                    Align2::LEFT_CENTER,
+                                    ellipsis(ui, &entry.name, bold(13.), r.width() - 56.),
+                                    bold(13.),
+                                    ui.visuals().text_color(),
+                                );
+                                if response.clicked() {
+                                    trail.selected.clear();
+                                    trail.selected.insert(entry.path.clone());
+                                    self.selected = Some(entry.path.clone());
+                                }
+                                if response.double_clicked() || (self.single && response.clicked())
+                                {
+                                    if entry.is_dir && !trail.explore {
+                                        *next = Step::Enter(entry.clone());
+                                    } else {
+                                        self.notice.check(shell::open(&entry.path));
+                                    }
+                                }
+                                response.context_menu(|ui| {
+                                    self.actions(ui, entry);
+                                    self.tools(ui, vec![entry.path.clone()], &tab.folder);
+                                });
+                            }
+                            ui.add_space((loose.len() - end) as f32 * h);
                         }
                     });
+                if popup && let Some(key) = trail.filter {
+                    let Some(group) = trail.stacks.get(&key).cloned() else {
+                        trail.filter = None;
+                        return;
+                    };
+                    let viewport = ui.ctx().content_rect();
+                    let cols = match trail.options.columns {
+                        3 => 3,
+                        5 => 5,
+                        _ if group.len() > 9 => 5,
+                        _ => 3,
+                    };
+                    let size = self.size.clamp(24., 60.);
+                    let rows = group.len().div_ceil(cols).min(cols);
+                    let area = vec2(
+                        (cols as f32 * (size + 44.) + 12.).min((viewport.width() - 42.).max(122.)),
+                        (rows as f32 * (size + 42.) + 8.).min((viewport.height() - 84.).max(85.)),
+                    );
+                    let mut open = true;
+                    let mut frame = Frame::window(ui.style()).corner_radius(16).inner_margin(10);
+                    if !trail.options.neutral {
+                        frame = frame.fill(raised(ui));
+                    }
+                    let title = format!("{} · {}", trail.options.title(key), group.len());
+                    let response = egui::Window::new(title)
+                        .id(Id::unique(("file-stack", tab.id, key)))
+                        .open(&mut open)
+                        .collapsible(false)
+                        .frame(frame)
+                        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                        .fixed_size(area)
+                        .show(ui.ctx(), |ui| self.grid(ui, lib, tab, trail, next, &group));
+                    if !open
+                        || ui.input(|i| i.key_pressed(Key::Escape))
+                        || response.is_some_and(|r| r.response.clicked_elsewhere())
+                            && !egui::Popup::is_any_open(ui.ctx())
+                    {
+                        trail.back();
+                    }
+                }
                 return;
             }
         }
+        self.grid(ui, lib, tab, trail, next, &entries);
+    }
+
+    fn grid(
+        &mut self,
+        ui: &mut Ui,
+        lib: &mut Library,
+        tab: &mut Tab,
+        trail: &mut Trail,
+        next: &mut Step,
+        entries: &[Entry],
+    ) {
         if entries.is_empty() {
             ui.centered_and_justified(|ui| {
                 ui.weak("Пусто. Добавьте файлы через «+» или перетащите их сюда.")
             });
             return;
         }
+        let keyboard = ui.input(|i| i.focused) && !ui.ctx().egui_wants_keyboard_input();
         if keyboard && ui.input(|i| i.modifiers.ctrl && i.key_pressed(Key::A)) {
             trail.selected = entries.iter().map(|e| e.path.clone()).collect();
             self.selected = Some(entries[0].path.clone());
         }
-        let size = self.size.clamp(24., 72.);
-        let list = tab.list;
+        let popup = trail.filter.is_some() && trail.options.popup;
+        let size = self.size.clamp(24., if popup { 60. } else { 72. });
+        let list = tab.list && !popup;
         let w = (ui.available_width() - 9.).max(70.);
-        let spacing = if w > 580. { 64. } else { 44. };
+        let spacing = if w > 580. && !popup { 64. } else { 44. };
         let cols = if list {
             1
+        } else if popup && matches!(trail.options.columns, 3 | 5) {
+            trail
+                .options
+                .columns
+                .min((w / 55.).floor().max(1.) as usize)
         } else {
             (w / (size + spacing)).floor().max(1.) as usize
         };
@@ -650,7 +825,7 @@ impl FileView {
             .as_ref()
             .and_then(|sel| entries.iter().position(|e| e.path == *sel));
         let mut scroll = None;
-        if ui.input(|i| i.focused) && !ui.ctx().egui_wants_keyboard_input() {
+        if keyboard {
             let key = ui.input(|i| {
                 [
                     Key::ArrowLeft,
@@ -669,6 +844,9 @@ impl FileView {
                     if let Some(i) = idx {
                         let item = &entries[i];
                         match key {
+                            Key::Space if ui.input(|i| i.modifiers.shift) => {
+                                self.quicklook.toggle(ui.ctx(), &item.path)
+                            }
                             Key::Space => self.show_preview(ui.ctx(), item.path.clone()),
                             Key::F2 => {
                                 self.prompt(ui, Prompt::Rename(item.path.clone(), name(&item.path)))
@@ -688,6 +866,7 @@ impl FileView {
                         idx.map_or(0, |i| i.saturating_add_signed(delta).min(entries.len() - 1));
                     trail.select(&entries[i], None, false);
                     self.selected = Some(entries[i].path.clone());
+                    self.quicklook.switch(ui.ctx(), &entries[i].path);
                     scroll = Some(i);
                 }
             }
@@ -824,6 +1003,9 @@ impl FileView {
                             .selected
                             .contains(&item.path)
                             .then(|| item.path.clone());
+                        if r.clicked() && self.selected.is_some() {
+                            self.quicklook.switch(ui.ctx(), &item.path);
+                        }
                         r.surrender_focus();
                     }
                     if !mods.ctrl
@@ -871,7 +1053,7 @@ impl FileView {
                     if let Some(from) = r.dnd_release_payload::<Dragged>()
                         && from.0 == tab.id
                         && trail.filter.is_none()
-                        && move_to(tab, &entries, &from.1, &item.path)
+                        && move_to(tab, entries, &from.1, &item.path)
                     {
                         lib.update(tab);
                     }
@@ -932,6 +1114,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let child = temp.path().join("папка");
         std::fs::create_dir(&child).unwrap();
+        for i in 0..4 {
+            std::fs::write(temp.path().join(format!("тест{i}.txt")), "данные").unwrap();
+        }
         std::fs::write(child.join("заметка.txt"), "образец").unwrap();
         std::fs::write(child.join("заметка2.txt"), "другой образец").unwrap();
         let mut root = Tab::new(temp.path().into());
@@ -1004,6 +1189,17 @@ mod tests {
         frame(&mut view, &mut lib, &mut root, Some(Key::Backspace));
         assert!(view.trails[&root_id].stack.is_empty());
         assert_eq!(root.folder, temp.path());
+        let trail = view.trails.get_mut(&root_id).unwrap();
+        trail.group = Groups::Type;
+        trail.filter = Some((2, "Документы"));
+        trail.options.columns = 3;
+        trail.options_changed = true;
+        frame(&mut view, &mut lib, &mut root, None);
+        frame(&mut view, &mut lib, &mut root, Some(Key::ArrowDown));
+        assert_eq!(view.selected, Some(temp.path().join("тест0.txt")));
+        frame(&mut view, &mut lib, &mut root, Some(Key::Escape));
+        assert_eq!(view.trails[&root_id].filter, None);
+        assert_eq!(view.trails[&root_id].loose.len(), 1);
         let loaded = FileView::new(&view.value());
         assert_eq!(loaded.value(), view.value());
         assert!(loaded.trails.is_empty());
@@ -1016,6 +1212,7 @@ mod tests {
             .map(|s| Entry {
                 path: PathBuf::from(s),
                 name: s.to_string(),
+                created: 0,
                 modified: 0,
                 is_dir: false,
                 size: 0,

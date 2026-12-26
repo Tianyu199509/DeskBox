@@ -35,6 +35,12 @@ fn read(path: &Path) -> Result<Content, String> {
         .unwrap_or_default()
         .to_string_lossy()
         .to_lowercase();
+    if matches!(
+        operations::Format::detect(path),
+        Some(operations::Format::Tar | operations::Format::TarGz)
+    ) {
+        return operations::tarball::preview(path).map(Content::Text);
+    }
     let file = File::open(path).map_err(|e| e.to_string())?;
     if extension == "zip" {
         let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;

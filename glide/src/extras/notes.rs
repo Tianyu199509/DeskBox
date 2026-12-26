@@ -10,10 +10,18 @@ use std::{
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Note {
+    #[serde(skip)]
+    pub(super) window: Option<Popout>,
     pub body: String,
     pub pinned: bool,
     pub archived: bool,
     pub files: Vec<PathBuf>,
+}
+
+#[derive(Clone)]
+pub(super) struct Popout {
+    id: u64,
+    topmost: bool,
 }
 
 impl From<&str> for Note {
@@ -84,19 +92,67 @@ fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
     file.sync_all()
 }
 
-pub(super) fn attachments(ui: &mut Ui, files: &mut Vec<PathBuf>, status: &mut String) {
-    if ui
-        .small_button("Прикрепить файлы…")
-        .on_hover_text("Сохранить ссылки на выбранные файлы")
-        .clicked()
-        && let Some(paths) = rfd::FileDialog::new().pick_files()
-    {
-        for path in paths {
-            if !files.contains(&path) {
-                files.push(path);
+fn copy_attachment(profile: &Path, src: &Path) -> std::io::Result<PathBuf> {
+    const MAX: u64 = 64 << 20;
+    let meta = src.symlink_metadata()?;
+    if !profile.is_absolute() || !meta.is_file() || meta.len() > MAX {
+        return Err(std::io::Error::other("Нужен обычный файл до 64 МБ"));
+    }
+    let name = src
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("Нет имени файла"))?;
+    let root = profile.with_file_name("attachments");
+    fs::create_dir_all(&root)?;
+    if !root.symlink_metadata()?.is_dir() {
+        return Err(std::io::Error::other("Недоступна папка вложений"));
+    }
+    let mut input = fs::File::open(src)?.take(MAX + 1);
+    let dir = tempfile::Builder::new().prefix("item-").tempdir_in(root)?;
+    let dest = dir.path().join(name);
+    let mut output = fs::File::create_new(&dest)?;
+    if std::io::copy(&mut input, &mut output)? > MAX {
+        return Err(std::io::Error::other("Вложение больше 64 МБ"));
+    }
+    output.sync_all()?;
+    let _ = dir.keep();
+    Ok(dest)
+}
+
+pub(super) fn attachments(
+    ui: &mut Ui,
+    files: &mut Vec<PathBuf>,
+    status: &mut String,
+    profile: &Path,
+) {
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .small_button("Прикрепить файлы…")
+            .on_hover_text("Сохранить ссылки на выбранные файлы")
+            .clicked()
+            && let Some(paths) = rfd::FileDialog::new().pick_files()
+        {
+            for path in paths {
+                if !files.contains(&path) {
+                    files.push(path);
+                }
             }
         }
-    }
+        if profile.is_absolute()
+            && ui
+                .small_button("Добавить копию…")
+                .on_hover_text(
+                    "Копия до 64 МБ в папке профиля. При удалении ссылки файл сохранится.",
+                )
+                .clicked()
+            && !isolated()
+            && let Some(src) = rfd::FileDialog::new().pick_file()
+        {
+            match copy_attachment(profile, &src) {
+                Ok(path) => files.push(path),
+                Err(e) => *status = format!("Не удалось скопировать вложение — {e}"),
+            }
+        }
+    });
     let mut remove = None;
     for (i, path) in files.iter().enumerate() {
         ui.horizontal(|ui| {
@@ -230,10 +286,84 @@ pub(super) struct NoteUi {
     // make the app read from an arbitrary local or remote path.
     folder: Option<PathBuf>,
     seen: BTreeMap<PathBuf, (Option<usize>, String)>,
+    write_paths: BTreeSet<PathBuf>,
     checked: Option<Instant>,
 }
 
+fn store_markdown(folder: &Path, body: &str, name: &str) -> Result<PathBuf, String> {
+    if body.trim().is_empty() || body.len() > 512 * 1024 {
+        return Err("Нужна непустая заметка до 512 КБ".into());
+    }
+    let mut out = tempfile::Builder::new()
+        .prefix(name)
+        .suffix(".md")
+        .tempfile_in(folder)
+        .map_err(|e| e.to_string())?;
+    out.write_all(body.as_bytes())
+        .and_then(|_| out.as_file().sync_all())
+        .map_err(|e| e.to_string())?;
+    out.keep().map(|(_, path)| path).map_err(|e| e.to_string())
+}
+
+// Keep a recoverable version before replacing a mirrored file. Read the
+// original a second time immediately before the atomic rename.
+fn replace_markdown(path: &Path, old: &str, text: &str) -> Result<(), String> {
+    let folder = path.parent().ok_or("Нет папки")?;
+    if text.trim().is_empty()
+        || text.len() > 512 * 1024
+        || !path
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && !m.permissions().readonly())
+    {
+        return Err("Нельзя сохранить заметку в файл".into());
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(folder).map_err(|e| e.to_string())?;
+    tmp.write_all(text.as_bytes())
+        .and_then(|_| tmp.as_file().sync_all())
+        .map_err(|e| e.to_string())?;
+    let backup = folder.join(".glide-history");
+    fs::create_dir_all(&backup).map_err(|e| e.to_string())?;
+    if !backup.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Err("Нельзя создать резервную копию".into());
+    }
+    store_markdown(&backup, old, "before-")?;
+    if read_markdown(path)? != old {
+        return Err("Файл изменился, повторите синхронизацию".into());
+    }
+    tmp.persist(path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 impl NoteUi {
+    fn set_write(&mut self, j: &Journal, enabled: bool) -> Result<(), String> {
+        let folder = self.folder.as_deref().ok_or("Нет папки")?;
+        let i = j.selected;
+        let file = self
+            .seen
+            .iter()
+            .find(|(_, (index, _))| *index == Some(i))
+            .map(|(p, _)| p.clone());
+        if !enabled {
+            if let Some(path) = file {
+                self.write_paths.remove(&path);
+            }
+            return Ok(());
+        }
+        let path = if let Some(path) = file {
+            path
+        } else {
+            if self.seen.len() >= 100 {
+                return Err("Достигнут предел в 100 файлов".into());
+            }
+            let body = &j.notes[i].body;
+            let path = store_markdown(folder, body, "Glide-")?;
+            self.seen.insert(path.clone(), (Some(i), body.clone()));
+            path
+        };
+        self.write_paths.insert(path);
+        self.checked = None;
+        Ok(())
+    }
     pub fn reset(&mut self) {
         self.filter.clear();
         self.preview = false;
@@ -280,6 +410,7 @@ impl NoteUi {
         let mut changed = 0;
         let mut total = 0;
         let mut skipped = 0;
+        let mut conflicts = 0;
         for entry in items.flatten().take(1000) {
             let path = entry.path();
             if !path
@@ -300,6 +431,42 @@ impl NoteUi {
             total += text.len();
             if text.trim().is_empty() {
                 continue;
+            }
+            if let Some((Some(i), old)) = self.seen.get(&path)
+                && self.write_paths.contains(&path)
+                && let Some(local) = j.notes.get(*i).map(|n| &n.body)
+                && local != old
+            {
+                let index = *i;
+                if local == &text {
+                    self.seen.insert(path, (Some(index), text));
+                    continue;
+                }
+                if old == &text {
+                    if replace_markdown(&path, old, local).is_ok() {
+                        self.seen.insert(path, (Some(index), local.clone()));
+                        changed += 1;
+                    } else {
+                        // Do not create repeated backups while a file is locked.
+                        self.write_paths.remove(&path);
+                        skipped += 1;
+                        self.status =
+                            "Не удалось записать файл. Включите синхронизацию повторно.".into();
+                    }
+                    continue;
+                }
+                // Both sides changed. Keep the remote path untouched and
+                // continue writing this note only into a new, unique file.
+                conflicts += 1;
+                self.write_paths.remove(&path);
+                if self.seen.len() < 100
+                    && let Ok(copy) = store_markdown(folder, local, "Glide-conflict-")
+                {
+                    self.write_paths.insert(copy.clone());
+                    self.seen.insert(copy, (Some(index), local.clone()));
+                } else {
+                    skipped += 1;
+                }
             }
             let target = match self.seen.get(&path) {
                 Some((_, old)) if old == &text => continue,
@@ -323,8 +490,13 @@ impl NoteUi {
             };
             self.seen.insert(path, (index, text));
         }
-        if changed != 0 || skipped != 0 {
+        if changed != 0 || skipped != 0 || conflicts != 0 {
             self.status = format!("Обновлено {changed} · пропущено {skipped}");
+            if conflicts != 0 {
+                self.status.push_str(&format!(
+                    " · конфликтов {conflicts}, обе версии сохранены в заметках"
+                ));
+            }
         }
     }
 
@@ -391,6 +563,90 @@ impl NoteUi {
 }
 
 impl Extras {
+    pub fn note_windows(&self) -> Vec<(u64, egui::ViewportBuilder)> {
+        self.journal
+            .notes
+            .iter()
+            .filter_map(|n| {
+                let state = n.window.as_ref()?;
+                let offset = 24. * ((state.id % 9) as f32);
+                let mut builder = egui::ViewportBuilder::default()
+                    .with_title("Glide Rust · Заметка")
+                    .with_position([170. + offset, 115. + offset])
+                    .with_inner_size([420., 340.])
+                    .with_min_inner_size([280., 175.])
+                    .with_resizable(true)
+                    .with_active(!isolated());
+                if state.topmost {
+                    builder = builder.with_always_on_top();
+                }
+                Some((state.id, builder))
+            })
+            .collect()
+    }
+
+    pub fn note_popup(&mut self, ui: &mut Ui, id: u64) {
+        let Some(i) = self
+            .journal
+            .notes
+            .iter()
+            .position(|n| n.window.as_ref().is_some_and(|w| w.id == id))
+        else {
+            return;
+        };
+        let note = &mut self.journal.notes[i];
+        if ui.input(|inp| inp.viewport().close_requested()) {
+            note.window = None;
+            ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+            return;
+        }
+        crate::style::backdrop(ui);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().inner_margin(14))
+            .show(ui, |ui| {
+                let Some(state) = &mut note.window else {
+                    return;
+                };
+                let mut close = false;
+                ui.horizontal_wrapped(|ui| {
+                    if ui.checkbox(&mut state.topmost, "Поверх окон").changed() {
+                        let lvl = if state.topmost {
+                            egui::WindowLevel::AlwaysOnTop
+                        } else {
+                            egui::WindowLevel::Normal
+                        };
+                        ui.ctx()
+                            .send_viewport_cmd(egui::ViewportCommand::WindowLevel(lvl));
+                        ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+                    }
+                    if ui.small_button("Закрыть").clicked() {
+                        close = true;
+                        ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+                    }
+                });
+                if close {
+                    note.window = None;
+                }
+                ui.separator();
+                ScrollArea::vertical().show(ui, |ui| {
+                    if ui
+                        .add(
+                            TextEdit::multiline(&mut note.body)
+                                .id_salt(("popout", id))
+                                .desired_rows(12)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("Текст заметки…")
+                                .frame(egui::Frame::NONE),
+                        )
+                        .changed()
+                    {
+                        ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+                    }
+                });
+            });
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
+    }
+
     pub fn capture(&mut self) {
         let j = &mut self.journal;
         j.selected = j
@@ -455,6 +711,25 @@ impl Extras {
             }
             ui.menu_button("···", |ui| {
                 let note = &mut j.notes[j.selected];
+                if ui
+                    .button(if note.window.is_some() {
+                        "Закрыть отдельное окно"
+                    } else {
+                        "Открыть отдельно"
+                    })
+                    .clicked()
+                {
+                    note.window = if note.window.is_some() {
+                        None
+                    } else {
+                        Some(Popout {
+                            id: next_transient_id(),
+                            topmost: true,
+                        })
+                    };
+                    ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+                    ui.close();
+                }
                 ui.checkbox(&mut note.pinned, "Закрепить в списке");
                 ui.checkbox(&mut note.archived, "В архиве");
                 if ui.button("Создать задачу").clicked() && !note.body.trim().is_empty()
@@ -500,9 +775,24 @@ impl Extras {
                     ui.close();
                 }
                 if state.folder.is_some() {
+                    let path=state.seen.iter().find(|(_, (i,_))|*i==Some(j.selected)).map(|(p,_)|p);
+                    let writing=path.is_some_and(|p|state.write_paths.contains(p));
+                    if let Some(p)=path {ui.weak(p.file_name().unwrap_or_default().to_string_lossy());}
+                    if ui.button(if writing {"Отключить запись этой заметки"} else {"Синхронизировать эту заметку"})
+                        .on_hover_text("Двусторонний обмен до выхода. Предыдущие версии сохраняются в .glide-history, конфликтующие правки — отдельно.")
+                        .clicked() && !isolated() {
+                        state.status=match state.set_write(j,!writing) {
+                            Ok(()) if writing=>"Осталось только чтение".into(),
+                            Ok(())=>"Синхронизация каждые 10 секунд до выхода".into(),
+                            Err(e)=>e,
+                        };
+                        ui.close();
+                    }
+                    if ui.button("Обновить сейчас").clicked(){state.checked=None; state.refresh(j); ui.close();}
                     if ui.button("Отключить папку").clicked() {
                         state.folder = None;
                         state.seen.clear();
+                        state.write_paths.clear();
                         state.status.clear();
                         ui.close();
                     }
@@ -521,7 +811,8 @@ impl Extras {
                 if ui.button("Удалить заметку").clicked() {
                     state.undo = Some((j.selected, j.notes.remove(j.selected)));
                     state.merge.clear();
-                    for (index, _) in state.seen.values_mut() {
+                    for (path,(index, _)) in &mut state.seen {
+                        if *index==Some(j.selected) {state.write_paths.remove(path);}
                         *index = index.and_then(|i| {
                             if i == j.selected {
                                 None
@@ -580,7 +871,7 @@ impl Extras {
                 }
             }
             ui.separator();
-            attachments(ui, &mut note.files, &mut state.status);
+            attachments(ui, &mut note.files, &mut state.status, &self.profile);
         });
     }
 }
@@ -588,6 +879,60 @@ impl Extras {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn copies_are_unique_and_sync_keeps_both_revisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("layout.json");
+        let file = dir.path().join("пример.md");
+        write_new(&file, "начало").unwrap();
+        let a = copy_attachment(&profile, &file).unwrap();
+        let b = copy_attachment(&profile, &file).unwrap();
+        assert_ne!(a, b);
+        let mut state = NoteUi {
+            folder: Some(dir.path().to_owned()),
+            ..Default::default()
+        };
+        let mut journal = Journal::default();
+        state.refresh(&mut journal);
+        state.set_write(&journal, true).unwrap();
+        journal.notes[0].body = "первая правка".into();
+        state.refresh(&mut journal);
+        assert_eq!(read_markdown(&file).unwrap(), "первая правка");
+        assert_eq!(read_markdown(&a).unwrap(), "начало");
+        assert_eq!(
+            fs::read_dir(dir.path().join(".glide-history"))
+                .unwrap()
+                .count(),
+            1
+        );
+        journal.notes[0].body = "вторая правка".into();
+        fs::write(&file, "внешняя правка").unwrap();
+        state.checked = None;
+        state.refresh(&mut journal);
+        assert_eq!(read_markdown(&file).unwrap(), "внешняя правка");
+        assert_eq!(journal.notes.len(), 2);
+        assert_eq!(journal.notes[1].body, "внешняя правка");
+        assert_eq!(
+            read_markdown(state.write_paths.first().unwrap()).unwrap(),
+            "вторая правка"
+        );
+        assert!(state.status.contains("конфликтов 1"));
+    }
+    #[test]
+    fn note_windows_are_independent_and_never_autostart_from_import() {
+        let mut app = Extras::new(&serde_json::json!({"notes":["A","B"]}));
+        for n in &mut app.journal.notes {
+            n.window = Some(Popout {
+                id: next_transient_id(),
+                topmost: true,
+            });
+        }
+        let windows = app.note_windows();
+        assert_eq!(windows.len(), 2);
+        assert_ne!(windows[0].0, windows[1].0);
+        assert!(Extras::new(&app.value()).note_windows().is_empty());
+    }
+
     #[test]
     fn capture_prefers_an_empty_note() {
         let mut e =

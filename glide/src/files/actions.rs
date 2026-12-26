@@ -1,6 +1,6 @@
 use super::{
     FileView,
-    operations::{self, Receipt},
+    operations::{self, Format, Receipt},
     preview::Preview,
 };
 use crate::{library::Library, shell, style::*};
@@ -19,22 +19,24 @@ pub(super) enum Create {
 }
 
 pub(super) enum Prompt {
+    Attachments(super::attachments::Dialog),
     New(PathBuf, Create, String),
     Website(PathBuf, String, String),
     Rename(PathBuf, String),
     Transfer(Vec<PathBuf>, PathBuf),
-    Pack(Vec<PathBuf>),
+    Pack(Vec<PathBuf>, Format),
     Unpack(PathBuf),
     History,
     Undo(usize),
 }
 
 enum Action {
+    Attachments(super::attachments::Request),
     Create(PathBuf, Create, String),
     Website(PathBuf, String, String),
     Rename(PathBuf, String),
     Transfer(Vec<PathBuf>, PathBuf, bool),
-    Pack(Vec<PathBuf>),
+    Pack(Vec<PathBuf>, Format),
     Unpack(PathBuf),
     Undo(usize, Receipt),
 }
@@ -148,6 +150,11 @@ impl Action {
     fn run(self) -> Report {
         let mut report = Report::default();
         match self {
+            Self::Attachments(request) => {
+                if let Err(e) = request.save(|result| report.push(result)) {
+                    report.push(Err(e));
+                }
+            }
             Self::Create(dir, k, name) => report.push(create(&dir, k, name)),
             Self::Website(folder, name, url) => report.push(website(&folder, &name, &url)),
             Self::Rename(path, name) => report.push(rename(path, name)),
@@ -156,9 +163,9 @@ impl Action {
                     report.push(transfer(&path, &folder, copy));
                 }
             }
-            Self::Pack(paths) => {
-                report.push(operations::pack(&paths).map(|out| Receipt::created("Архив", out)))
-            }
+            Self::Pack(paths, format) => report.push(
+                operations::pack_as(&paths, format).map(|out| Receipt::created("Архив", out)),
+            ),
             Self::Unpack(path) => report
                 .push(operations::unpack(&path).map(|out| Receipt::created("Распаковка", out))),
             Self::Undo(index, mut receipt) => match receipt.undo() {
@@ -216,6 +223,17 @@ impl FileView {
                 self.prompt(ui, Prompt::Transfer(files, folder.into()));
             }
         }
+        if ui
+            .button("Вставить вложения…")
+            .on_hover_text("Виртуальные файлы, скопированные в почте или браузере")
+            .clicked()
+        {
+            self.prompt(
+                ui,
+                Prompt::Attachments(super::attachments::Dialog::new(ui.ctx(), folder.to_owned())),
+            );
+            ui.close();
+        }
         if ui.button("История операций").clicked() {
             self.prompt(ui, Prompt::History);
             ui.close();
@@ -227,7 +245,21 @@ impl FileView {
             return;
         }
         let path = &paths[0];
+        if ui.button("Меню Проводника…")
+            .on_hover_text("Команды Windows и расширений. Для дополнительных команд нажмите Shift. В истории Glide они не сохраняются.")
+            .clicked(){
+            ui.close();
+            self.notice.check(super::windows_menu::show(&paths,ui.input(|i|i.modifiers.shift)));
+        }
         if paths.len() == 1 {
+            if ui
+                .button("QuickLook    Shift + Пробел")
+                .on_hover_text("Отправить путь уже запущенному QuickLook")
+                .clicked()
+            {
+                self.quicklook.toggle(ui.ctx(), path);
+                ui.close();
+            }
             if ui.button("Просмотр    Пробел").clicked() {
                 self.show_preview(ui.ctx(), path.clone());
                 ui.close();
@@ -236,11 +268,7 @@ impl FileView {
                 self.prompt(ui, Prompt::Rename(path.clone(), name(path)));
                 ui.close();
             }
-            if path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
-                && ui.button("Извлечь всё…").clicked()
-            {
+            if Format::detect(path).is_some() && ui.button("Извлечь всё…").clicked() {
                 self.prompt(ui, Prompt::Unpack(path.clone()));
                 ui.close();
             }
@@ -248,13 +276,13 @@ impl FileView {
         let count = paths.len();
         if ui
             .button(if count > 1 {
-                format!("Создать ZIP · {count}")
+                format!("Создать архив · {count}")
             } else {
-                "Создать ZIP…".into()
+                "Создать архив…".into()
             })
             .clicked()
         {
-            self.prompt(ui, Prompt::Pack(paths.clone()));
+            self.prompt(ui, Prompt::Pack(paths.clone(), Format::Zip));
             ui.close();
         }
         if ui.button("Копия или ярлык в…").clicked() {
@@ -270,6 +298,7 @@ impl FileView {
     }
 
     pub(super) fn complete(&mut self, lib: &mut Library) {
+        self.quicklook.poll(&mut self.notice);
         let Some(task) = &self.job else {
             return;
         };
@@ -299,6 +328,9 @@ impl FileView {
                     }
                     self.history.truncate(200);
                 }
+                if let Some(journal) = &self.journal {
+                    self.notice.check(journal.save_history(&self.history));
+                }
                 lib.refresh();
             }
             Err(mpsc::TryRecvError::Empty) => return,
@@ -321,6 +353,7 @@ impl FileView {
         ui.spacing_mut().button_padding = vec2(9., 5.);
         ScrollArea::vertical().id_salt("file-confirm").auto_shrink([false,false]).show(ui,|ui|{
             match &mut prompt {
+                Prompt::Attachments(dialog)=>action=dialog.ui(ui).map(Action::Attachments),
                 Prompt::Website(folder,name,address)=>{
                     caption(ui,"Ссылка на сайт");
                     path_label(ui,folder);
@@ -356,10 +389,15 @@ impl FileView {
                         }
                     });
                 }
-                Prompt::Pack(files)=>{
-                    caption(ui,&format!("Создать ZIP рядом с выбранными объектами? · {}",files.len()));
+                Prompt::Pack(files,format)=>{
+                    caption(ui,&format!("Создать архив рядом с выбранными объектами? · {}",files.len()));
+                    ui.horizontal_wrapped(|ui|{
+                        for option in [Format::Zip,Format::Tar,Format::TarGz]{
+                            ui.selectable_value(format,option,option.title());
+                        }
+                    });
                     path_label(ui,&files[0]);
-                    if primary(ui,"Упаковать").clicked(){action=Some(Action::Pack(files.clone()));}
+                    if primary(ui,"Упаковать").clicked(){action=Some(Action::Pack(files.clone(),*format));}
                 }
                 Prompt::Unpack(file)=>{
                     caption(ui,"Извлечь в новую папку рядом с архивом?");
@@ -369,7 +407,7 @@ impl FileView {
                 Prompt::History=>{
                     ui.horizontal(|ui|{
                         close|=glyph(ui,"\u{e72b}","К файлам").clicked();
-                        caption(ui,"История сеанса");
+                        caption(ui,"История операций");
                     });
                     if self.history.is_empty(){ui.weak("Здесь появятся операции с файлами.");}
                     for (i,receipt) in self.history.iter().enumerate() {

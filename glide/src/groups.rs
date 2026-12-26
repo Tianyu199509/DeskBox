@@ -42,7 +42,7 @@ impl Groups {
     pub fn hosts(&self, k: Key) -> bool {
         self.0.iter().any(|g| g.host == k)
     }
-    fn move_to(&mut self, t: Tool, to: Option<Key>) {
+    pub(crate) fn move_to(&mut self, t: Tool, to: Option<Key>) {
         if self.hosts(Key::Tool(t)) || to == Some(Key::Tool(t)) {
             return;
         }
@@ -199,4 +199,169 @@ mod tests {
         d.visible = false;
         assert_eq!(d.windows()[0].2, Key::Quick(false));
     }
+}
+
+#[derive(Default)]
+pub struct DropGroup {
+    pub source: Option<Key>,
+    pub target: Option<Key>,
+}
+impl Desk {
+    fn allowed_join(&self, from: Key, to: Key) -> bool {
+        if from == to || self.groups.hosts(from) {
+            return false;
+        }
+        let available = |id: u64| {
+            self.layout
+                .panels
+                .iter()
+                .any(|p| p.id == id && p.visible && !p.locked && !p.collapsed)
+        };
+        let standalone = |t: Tool| {
+            self.pins.iter().any(|p| p.tool == t && !p.collapsed) && !self.groups.nested(t)
+        };
+        match (from, to) {
+            (Key::Tool(a), Key::Panel(b)) => standalone(a) && available(b),
+            (Key::Tool(a), Key::Tool(b)) => standalone(a) && standalone(b),
+            (Key::Panel(a), Key::Panel(b)) => available(a) && available(b),
+            _ => false,
+        }
+    }
+    fn join_windows(&mut self, from: Key, to: Key) {
+        if !self.allowed_join(from, to) {
+            return;
+        }
+        match (from, to) {
+            (Key::Tool(t), _) => self.groups.move_to(t, Some(to)),
+            (Key::Panel(a), Key::Panel(b)) => {
+                let Some(i) = self.layout.panels.iter().position(|p| p.id == a) else {
+                    return;
+                };
+                let source = self.layout.panels.remove(i);
+                let dest = self.layout.panels.iter_mut().find(|p| p.id == b).unwrap();
+                dest.active = dest.tabs.len() + source.active;
+                dest.tabs.extend(source.tabs);
+                if self.page == crate::workspace::Page::Group(a) {
+                    self.page = crate::workspace::Page::Group(b);
+                }
+                if let Some(g) = self.groups.0.iter_mut().find(|g| g.host == to) {
+                    g.current = None;
+                }
+            }
+            _ => {}
+        }
+    }
+    pub fn track_join(&mut self, ui: &mut Ui, key: Key) {
+        use egui::*;
+        let Some(source) = self.drop_group.source else {
+            return;
+        };
+        let ctx = ui.ctx();
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.drop_group = Default::default();
+            ctx.request_repaint_of(source.id());
+            return;
+        }
+        if key == source {
+            let (pos, down) = ctx.input(|i| {
+                let point = i
+                    .pointer
+                    .interact_pos()
+                    .zip(i.viewport().inner_rect)
+                    .map(|(pos, rect)| pos + rect.min.to_vec2());
+                (point, i.pointer.primary_down())
+            });
+            let mut next = None;
+            if let Some(pos) = pos {
+                let keys = self
+                    .layout
+                    .panels
+                    .iter()
+                    .map(|p| super::widgets::Key::Panel(p.id))
+                    .chain(self.pins.iter().map(|p| super::widgets::Key::Tool(p.tool)));
+                for k in keys {
+                    if self.allowed_join(source, k)
+                        && ctx.input(|i| {
+                            i.raw
+                                .viewports
+                                .get(&k.id())
+                                .and_then(|v| v.inner_rect)
+                                .is_some_and(|r| r.contains(pos))
+                        })
+                    {
+                        next = Some(k);
+                        break;
+                    }
+                }
+            }
+            if self.drop_group.target != next {
+                for k in [self.drop_group.target, next].into_iter().flatten() {
+                    ctx.request_repaint_of(k.id());
+                }
+                self.drop_group.target = next;
+            }
+            if !down {
+                if let Some(t) = next {
+                    self.join_windows(source, t);
+                    ctx.request_repaint_of(t.id());
+                }
+                self.drop_group = Default::default();
+                ctx.request_repaint_of(ViewportId::ROOT);
+                return;
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+        let target = self.drop_group.target == Some(key);
+        if target || source == key {
+            let p = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("join-preview")));
+            let rect = ctx.content_rect().shrink(4.);
+            let c = crate::style::accent(ui);
+            p.rect_stroke(rect, 14, Stroke::new(3., c), StrokeKind::Inside);
+            let text = if target {
+                "Отпустите, чтобы объединить"
+            } else {
+                "Перенесите на другую панель  ·  Esc"
+            };
+            let label = Rect::from_center_size(rect.center(), vec2(rect.width().min(300.), 40.));
+            p.rect_filled(label, 12, c);
+            p.text(
+                label.center(),
+                Align2::CENTER_CENTER,
+                text,
+                crate::style::bold(14.),
+                crate::style::on_accent(ui),
+            );
+        }
+    }
+}
+#[test]
+fn drag_group_preserves_tabs_and_lock() {
+    use crate::{
+        model::{Panel, Tab},
+        workspace::Page,
+    };
+    let mut a = Panel::new(Tab::new("first".into()));
+    let b = Panel::new(Tab::new("second".into()));
+    let (ka, kb) = (Key::Panel(a.id), Key::Panel(b.id));
+    let id = b.id;
+    let name = a.tabs[0].name.clone();
+    a.locked = true;
+    let mut d = Desk::new(
+        &egui::Context::default(),
+        Layout {
+            panels: vec![a, b],
+            ..Default::default()
+        },
+        "layout.json".into(),
+    );
+    d.join_windows(ka, kb);
+    assert_eq!(d.layout.panels.len(), 2);
+    d.layout.panels[0].locked = false;
+    d.join_windows(ka, kb);
+    assert_eq!(d.layout.panels.len(), 1);
+    assert!(d.page == Page::Group(id));
+    assert_eq!(d.layout.panels[0].tabs[1].name, name);
+    d.pins.push(Pin::new(Tool::Weather, 0));
+    d.join_windows(Key::Tool(Tool::Weather), kb);
+    assert!(d.groups.nested(Tool::Weather));
 }

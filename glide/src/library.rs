@@ -1,8 +1,5 @@
 //! Folder scans and shell extensions can block. Keep both off the UI thread.
-use crate::{
-    model::{Entry, Layout, Tab},
-    shell,
-};
+use crate::model::{Entry, Layout, Tab};
 use eframe::egui::{self, Context, TextureHandle, ViewportId};
 use std::{
     collections::{HashMap, HashSet},
@@ -16,14 +13,15 @@ use std::{
 
 pub type Listing = Result<Arc<Vec<Entry>>, String>;
 type Scan = (u64, Listing);
-type Icon = (PathBuf, Option<egui::ColorImage>);
+type Icon = (PathBuf, bool, Option<egui::ColorImage>);
 
 pub struct Library {
     scan: Sender<Tab>,
     rows: Receiver<Scan>,
     pending: HashSet<u64>,
     images: Receiver<Icon>,
-    request: Sender<PathBuf>,
+    request: Sender<(PathBuf, bool)>,
+    previews: bool,
     icons: HashMap<PathBuf, Option<TextureHandle>>,
     listings: HashMap<u64, Listing>,
     nested: HashMap<u64, Tab>,
@@ -33,7 +31,7 @@ impl Library {
     pub fn new(ctx: &Context) -> Self {
         let (scan, reader) = mpsc::channel::<Tab>();
         let (results, rows) = mpsc::channel();
-        let (request, paths) = mpsc::channel::<PathBuf>();
+        let (request, paths) = mpsc::channel::<(PathBuf, bool)>();
         let (textures, images) = mpsc::channel();
         let c = ctx.clone();
         std::thread::spawn(move || {
@@ -46,9 +44,10 @@ impl Library {
         });
         let c = ctx.clone();
         std::thread::spawn(move || {
-            for path in paths {
-                let icon = shell::icon(&path);
-                if textures.send((path, icon)).is_err() {
+            let mut helper = crate::thumbnails::Worker::default();
+            for (path, mode) in paths {
+                let icon = helper.icon(&path, mode);
+                if textures.send((path, mode, icon)).is_err() {
                     break;
                 }
                 c.request_repaint_after_for(Duration::from_millis(32), ViewportId::ROOT);
@@ -58,6 +57,7 @@ impl Library {
             scan,
             rows,
             request,
+            previews: false,
             images,
             pending: HashSet::new(),
             icons: HashMap::new(),
@@ -89,7 +89,10 @@ impl Library {
                 self.listings.insert(id, result);
             }
         }
-        for (path, im) in self.images.try_iter() {
+        for (path, mode, im) in self.images.try_iter() {
+            if mode != self.previews {
+                continue;
+            }
             self.icons.insert(
                 path,
                 im.map(|v| ctx.load_texture("shell", v, egui::TextureOptions::LINEAR)),
@@ -150,9 +153,15 @@ impl Library {
     pub fn icon(&mut self, path: &Path) -> Option<egui::TextureId> {
         if !self.icons.contains_key(path) {
             self.icons.insert(path.to_owned(), None);
-            let _ = self.request.send(path.to_owned());
+            let _ = self.request.send((path.to_owned(), self.previews));
         }
         self.icons.get(path)?.as_ref().map(|t| t.id())
+    }
+    pub fn previews(&mut self, on: bool) {
+        if self.previews != on {
+            self.previews = on;
+            self.refresh();
+        }
     }
     pub fn refresh(&mut self) {
         self.refresh = Instant::now();

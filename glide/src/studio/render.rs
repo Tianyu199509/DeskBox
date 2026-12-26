@@ -17,6 +17,8 @@ struct Scene<'a> {
 
 pub(super) fn display(ui: &mut Ui, draft: &mut Draft, live: bool) {
     let doc = &draft.manifest;
+    draft.run.sources.refresh(doc);
+    let ready = draft.run.script_controls(ui, doc, live);
     if !list(doc, "sources").is_empty() {
         ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
@@ -47,7 +49,10 @@ pub(super) fn display(ui: &mut Ui, draft: &mut Draft, live: bool) {
     } else {
         field(doc, "root")
     };
-    scene.node(ui, root, &Value::Null);
+    ui.add_enabled_ui(ready, |ui| scene.node(ui, root, &Value::Null));
+    if scene.run.js.enabled {
+        ui.ctx().request_repaint_after(Duration::from_millis(150));
+    }
     if scene.remaining == 0 {
         caption(ui, "Достигнут лимит элементов за кадр");
     }
@@ -431,7 +436,13 @@ impl Scene<'_> {
                         .filter_map(|r| number(&r[field(n, "valueField")]))
                         .collect::<Vec<_>>();
                     if samples.is_empty() {
-                        samples = s("sparkline")
+                        let raw = field(n, "sparkline");
+                        samples = self
+                            .run
+                            .sources
+                            .get(raw)
+                            .map(text)
+                            .unwrap_or_else(|| s("sparkline"))
                             .split(',')
                             .filter_map(|s| s.trim().parse::<f64>().ok())
                             .filter(|x| x.is_finite())

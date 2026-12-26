@@ -29,6 +29,7 @@ fn sample(x: f32, y: f32) -> [u8; 4] {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    weather(&out);
     let sizes = [16u8, 24, 32, 48, 64, 128];
     let mut ico = vec![0, 0, 1, 0, sizes.len() as u8, 0];
     let mut data = Vec::new();
@@ -89,4 +90,47 @@ fn main() {
         )
         .compile()
         .unwrap();
+}
+
+// Rasterize the vendored weather artwork at compile time. The Windows binary
+// needs neither a browser nor an SVG library at runtime.
+fn weather(out: &std::path::Path) {
+    use resvg::{tiny_skia, usvg};
+    println!("cargo:rerun-if-changed=assets/weather");
+    let mut entries =
+        String::from("fn asset(pack:u8,name:&str)->Option<&'static [u8]>{match (pack,name){\n");
+    for (index, pack) in ["cirrus", "flat", "fluent", "line"].into_iter().enumerate() {
+        let dir = PathBuf::from("assets/weather").join(pack);
+        let mut paths: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        paths.sort();
+        for path in paths {
+            if path.extension().is_none_or(|x| x != "svg") {
+                continue;
+            }
+            let name = path.file_stem().unwrap().to_str().unwrap();
+            let file = format!("{pack}-{name}.rgba");
+            let tree = usvg::Tree::from_data(&fs::read(&path).unwrap(), &usvg::Options::default())
+                .unwrap();
+            let mut pix = tiny_skia::Pixmap::new(112, 112).unwrap();
+            let size = tree.size();
+            let scale = 112. / size.width().max(size.height());
+            let transform = tiny_skia::Transform::from_scale(scale, scale).post_translate(
+                (112. - size.width() * scale) / 2.,
+                (112. - size.height() * scale) / 2.,
+            );
+            resvg::render(&tree, transform, &mut pix.as_mut());
+            assert!(pix.data().iter().any(|x| *x > 0), "empty icon {file}");
+            fs::write(out.join(&file), pix.data()).unwrap();
+            entries.push_str(&format!(
+                "({},\"{name}\")=>Some(include_bytes!(\"{file}\")),\n",
+                index + 1
+            ));
+        }
+    }
+    entries.push_str("_=>None}}\n");
+    fs::write(out.join("weather.rs"), entries).unwrap();
 }

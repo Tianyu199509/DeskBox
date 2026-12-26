@@ -1,4 +1,4 @@
-//! Validation of the flat v1 element graph. No file, URL, script or OS action handlers.
+//! Validation of the flat v1 element graph. Script execution is separately gated.
 use super::{Result, package};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -16,14 +16,19 @@ fn key(id: &str) -> bool {
         && id.len() <= 128
         && id.chars().all(|c| c.is_alphanumeric() || "_-.".contains(c))
 }
-fn check_size(v: &Value, depth: u8) -> bool {
+pub(super) fn check_size(v: &Value, depth: u8) -> bool {
     depth < 24
         && match v {
             Value::Array(a) => a.len() <= 1024 && a.iter().all(|v| check_size(v, depth + 1)),
             Value::Object(o) => {
                 o.len() <= 1024
-                    && o.iter()
-                        .all(|(k, v)| k.len() <= 256 && check_size(v, depth + 1))
+                    && o.iter().all(|(k, v)| {
+                        k.len() <= 256
+                            && (check_size(v, depth + 1)
+                                || (k == "inline"
+                                    && depth == 1
+                                    && v.as_str().is_some_and(|s| s.len() <= 128 * 1024)))
+                    })
             }
             Value::String(s) => s.len() <= 16384,
             _ => true,
@@ -51,6 +56,8 @@ fn version(version: &str) -> bool {
 fn check_action(action: &Value, doc: &Value) -> Result<()> {
     let ty = field(action, "type");
     match ty {
+        "script.run"
+            if doc["script"].is_object() && super::worker::function_name(field(action, "fn")) => {}
         "state.set" | "state.toggle" | "state.increment" | "settings.set" | "text.transform" => {
             if !key(field(action, "key")) {
                 return Err(format!("У действия {ty} нет корректного key"));
@@ -73,53 +80,53 @@ fn check_action(action: &Value, doc: &Value) -> Result<()> {
     Ok(())
 }
 
+pub(super) const NODES: &[&str] = &[
+    "Stack",
+    "Grid",
+    "Scroll",
+    "Wrap",
+    "AdaptiveRow",
+    "Card",
+    "List",
+    "ItemsWrap",
+    "ItemsGrid",
+    "Expander",
+    "Text",
+    "Caption",
+    "Badge",
+    "CodeBlock",
+    "Divider",
+    "Spacer",
+    "Input",
+    "TextArea",
+    "Button",
+    "IconButton",
+    "Toggle",
+    "CheckBox",
+    "NumberBox",
+    "Slider",
+    "Segmented",
+    "RadioGroup",
+    "Select",
+    "ProgressBar",
+    "ProgressRow",
+    "ProgressRing",
+    "RingGauge",
+    "KeyValueRow",
+    "StatCard",
+    "Table",
+    "BarList",
+    "Sparkline",
+    "EmptyState",
+    "Icon",
+    "ControlTile",
+];
 fn validate_node(doc: &Value, id: &str, node: &Value) -> Result<()> {
     let ty = field(node, "type");
     if !key(id) {
         return Err(format!("Недопустимое имя элемента «{id}»"));
     }
-    if !matches!(
-        ty,
-        "Stack"
-            | "Grid"
-            | "Scroll"
-            | "Wrap"
-            | "AdaptiveRow"
-            | "Card"
-            | "List"
-            | "ItemsWrap"
-            | "ItemsGrid"
-            | "Expander"
-            | "Text"
-            | "Caption"
-            | "Badge"
-            | "CodeBlock"
-            | "Divider"
-            | "Spacer"
-            | "Input"
-            | "TextArea"
-            | "Button"
-            | "IconButton"
-            | "Toggle"
-            | "CheckBox"
-            | "NumberBox"
-            | "Slider"
-            | "Segmented"
-            | "RadioGroup"
-            | "Select"
-            | "ProgressBar"
-            | "ProgressRow"
-            | "ProgressRing"
-            | "RingGauge"
-            | "KeyValueRow"
-            | "StatCard"
-            | "Table"
-            | "BarList"
-            | "Sparkline"
-            | "EmptyState"
-            | "Icon"
-            | "ControlTile"
-    ) {
+    if !NODES.contains(&ty) {
         return Err(format!("Элемент {id} имеет неподдерживаемый тип «{ty}»"));
     }
     if node.get("children").is_some() && !node["children"].is_array() {
@@ -215,7 +222,6 @@ pub(super) fn parse(json: &str) -> Result<Value> {
     }
     let doc: Value = serde_json::from_str(json.trim_start_matches('\u{feff}'))
         .map_err(|e| format!("Ошибка JSON в строке {}, столбец {}", e.line(), e.column()))?;
-    check(&doc)?;
     Ok(doc)
 }
 pub(super) fn check(doc: &Value) -> Result<()> {
@@ -239,8 +245,14 @@ pub(super) fn check(doc: &Value) -> Result<()> {
     {
         return Err("Укажите короткое имя name и идентификатор id".into());
     }
+    if let Some(script) = doc.get("script")
+        && (field(script, "entry") != "logic.js"
+            || field(script, "inline").trim().is_empty()
+            || field(script, "inline").len() > 128 * 1024)
+    {
+        return Err("Нужен logic.js в пакете или поле script.inline до 128 КБ".into());
+    }
     if [
-        "script",
         "scripts",
         "view",
         "permissions",
@@ -256,15 +268,18 @@ pub(super) fn check(doc: &Value) -> Result<()> {
         doc.get(k)
             .is_some_and(|v| !v.is_null() && !v.as_array().is_some_and(Vec::is_empty))
     }) {
-        return Err("Нужен плоский манифест без скриптов и внешних разрешений".into());
+        return Err("Виджет содержит неподдерживаемое поле или внешнее разрешение".into());
     }
     if let Some(sources) = doc.get("sources")
         && (!sources.is_array()
-            || list(doc, "sources")
-                .iter()
-                .any(|s| field(s, "type") != "clock"))
+            || list(doc, "sources").iter().any(|s| {
+                !matches!(
+                    field(s, "type"),
+                    "clock" | "calendar" | "systemMetrics" | "deviceState"
+                )
+            }))
     {
-        return Err("Из внешних источников поддерживаются только локальные часы".into());
+        return Err("Разрешены источники clock, calendar, systemMetrics и deviceState".into());
     }
     for k in ["state", "collections", "popovers", "computed"] {
         if doc.get(k).is_some_and(|v| !v.is_object()) {

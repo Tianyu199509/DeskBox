@@ -15,15 +15,22 @@ pub(super) enum Groups {
     None,
     Type,
     Date,
+    Created,
+    Custom,
 }
 
-type Category = (u8, &'static str);
-type Stacks = BTreeMap<Category, Arc<Vec<Entry>>>;
+pub(super) type Category = (u8, &'static str);
+pub(super) type Stacks = BTreeMap<Category, Arc<Vec<Entry>>>;
 impl Groups {
     // Categories follow WidgetStackGroupingService in DeskBox 1.6.5.
     fn category(self, entry: &Entry, today: NaiveDate) -> Category {
-        if self == Self::Date {
-            let date = DateTime::from_timestamp(entry.modified as i64, 0)
+        if matches!(self, Self::Date | Self::Created) {
+            let seconds = if self == Self::Date {
+                entry.modified
+            } else {
+                entry.created
+            };
+            let date = DateTime::from_timestamp(seconds as i64, 0)
                 .map(|d| d.with_timezone(&Local).date_naive())
                 .unwrap_or(NaiveDate::MIN);
             return match (today - date).num_days() {
@@ -72,6 +79,9 @@ impl Groups {
 
 #[derive(Default)]
 pub(super) struct Trail {
+    pub options: super::stacks::Options,
+    pub options_changed: bool,
+    pub loose: Arc<Vec<Entry>>,
     pub stack: Vec<Tab>,
     pub filter: Option<Category>,
     pub selected: HashSet<PathBuf>,
@@ -87,7 +97,8 @@ impl Trail {
     /// Recompute derived groups only when the folder, grouping or local date changes.
     pub fn sync(&mut self, rows: &Arc<Vec<Entry>>, root: bool) {
         let group = if root { self.group } else { Groups::None };
-        let day = (group == Groups::Date).then(|| Local::now().date_naive());
+        let day =
+            matches!(group, Groups::Date | Groups::Created).then(|| Local::now().date_naive());
         if self.stack_kind == group
             && self.stack_day == day
             && self
@@ -100,10 +111,10 @@ impl Trail {
         self.viewed = Arc::downgrade(rows);
         self.stack_kind = group;
         self.stack_day = day;
-        self.stacks = if group == Groups::None {
-            Stacks::new()
+        (self.stacks, self.loose) = if group == Groups::None {
+            Default::default()
         } else {
-            group.stacks(rows)
+            self.options.build(group, rows)
         };
         if !self.selected.is_empty() {
             let visible = self

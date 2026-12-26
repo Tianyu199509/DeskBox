@@ -25,6 +25,8 @@ pub struct Search {
     answer: Option<f64>,
     apps: Option<Vec<PathBuf>>,
     apps_rx: Option<Receiver<Vec<PathBuf>>>,
+    store: Option<Vec<crate::find::App>>,
+    store_rx: Option<Receiver<Vec<crate::find::App>>>,
     pending: Option<Receiver<(String, Lookup)>>,
     results: Option<Lookup>,
 }
@@ -67,7 +69,13 @@ fn applications() -> Vec<PathBuf> {
     rows
 }
 impl Search {
-    fn update(&mut self, ctx: &Context, q: &str, use_everything: bool) {
+    fn update(
+        &mut self,
+        ctx: &Context,
+        q: &str,
+        use_everything: bool,
+        pref: &crate::find::Preferences,
+    ) {
         if self.last != q {
             self.last = q.into();
             self.changed = Some(Instant::now());
@@ -77,7 +85,21 @@ impl Search {
         if crate::testing() {
             return;
         }
-        if self.apps.is_none() && self.apps_rx.is_none() {
+        if pref.store && self.store.is_none() && self.store_rx.is_none() {
+            let (tx, rx) = mpsc::channel();
+            self.store_rx = Some(rx);
+            let ctx = ctx.clone();
+            let id = ctx.viewport_id();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::find::packaged());
+                ctx.request_repaint_of(id);
+            });
+        }
+        if let Some(Ok(apps)) = self.store_rx.as_ref().map(|r| r.try_recv()) {
+            self.store = Some(apps);
+            self.store_rx = None;
+        }
+        if pref.menu && self.apps.is_none() && self.apps_rx.is_none() {
             let (tx, rx) = mpsc::channel();
             self.apps_rx = Some(rx);
             let ctx = ctx.clone();
@@ -128,6 +150,7 @@ enum Target {
     Tool(Page, usize),
     Journal(Kind, String),
     Calculator(f64),
+    Store(String),
     Web,
     Toggle,
     Raise,
@@ -161,54 +184,68 @@ impl Row {
             name: name.clone(),
             is_dir: false,
             modified: 0,
+            created: 0,
             size: 0,
         };
         Self::new(name, FOLDER, source, Target::File(e))
     }
 }
 impl Desk {
-    fn rows(&self, q: &str) -> Vec<Row> {
+    fn rows(&self, filter: &crate::find::Filter) -> Vec<Row> {
+        let q = filter.text.as_str();
+        let pref = &self.options.discover;
+        let all = filter.only.is_none() && !filter.file_rules();
+        let allow = |kind| all || (!filter.file_rules() && filter.only == Some(kind));
         let mut rows = vec![];
-        if let Some((num, s)) = calculator::evaluate(q, self.search.answer) {
-            rows.push(Row::new(
-                s,
-                "\u{e8ef}",
-                "Калькулятор",
-                Target::Calculator(num),
-            ));
-        }
-        let needle = q.trim_start_matches('>').trim();
-        for (s, icon, action) in [
-            ("Настройки", PREFS, Target::Tool(Page::Settings, 0)),
-            (
-                "Сортировка файлов",
-                "\u{e8b5}",
-                Target::Tool(Page::Rules, 0),
-            ),
-            ("Показать или скрыть панели", EYE, Target::Toggle),
-            ("Поверх остальных окон", "\u{e74a}", Target::Raise),
-        ] {
-            if matches(s, needle) {
-                rows.push(Row::new(s, icon, "Команда", action));
+        for path in &pref.pinned {
+            if all
+                && crate::model::matches(&path.file_name().unwrap_or_default().to_string_lossy(), q)
+            {
+                rows.push(Row::path(path, "Закреплено"));
             }
         }
-        for t in Tool::ALL {
-            if matches(t.name(), needle) {
+        if all {
+            if let Some((num, s)) = calculator::evaluate(q, self.search.answer) {
                 rows.push(Row::new(
-                    t.name(),
-                    t.icon(),
-                    "Виджет",
-                    Target::Tool(Page::Tool(t), 0),
-                ))
+                    s,
+                    "\u{e8ef}",
+                    "Калькулятор",
+                    Target::Calculator(num),
+                ));
             }
-        }
-        if q.starts_with('>') {
-            return rows;
+            let needle = q.trim_start_matches('>').trim();
+            for (s, icon, action) in [
+                ("Настройки", PREFS, Target::Tool(Page::Settings, 0)),
+                (
+                    "Сортировка файлов",
+                    "\u{e8b5}",
+                    Target::Tool(Page::Rules, 0),
+                ),
+                ("Показать или скрыть панели", EYE, Target::Toggle),
+                ("Поверх остальных окон", "\u{e74a}", Target::Raise),
+            ] {
+                if matches(s, needle) {
+                    rows.push(Row::new(s, icon, "Команда", action));
+                }
+            }
+            for t in Tool::ALL {
+                if matches(t.name(), needle) {
+                    rows.push(Row::new(
+                        t.name(),
+                        t.icon(),
+                        "Виджет",
+                        Target::Tool(Page::Tool(t), 0),
+                    ))
+                }
+            }
+            if q.starts_with('>') {
+                return rows;
+            }
         }
         let mut seen = HashSet::new();
         for p in &self.layout.panels {
             for (i, tab) in p.tabs.iter().enumerate() {
-                if matches(&tab.name, q) {
+                if all && matches(&tab.name, q) {
                     rows.push(Row::new(
                         &tab.name,
                         FOLDER,
@@ -218,28 +255,61 @@ impl Desk {
                 }
             }
         }
-        if q.is_empty() {
+        if q.is_empty() && all {
             return rows;
         }
-        for (k, text) in self.tools.search(q).into_iter().take(32) {
-            let t = journal_tool(k);
-            rows.push(Row::new(
-                text.lines().next().unwrap_or_default().to_owned(),
-                t.icon(),
-                t.name(),
-                Target::Journal(k, text),
-            ));
+        if pref.personal && !filter.file_rules() {
+            for (k, text) in self
+                .tools
+                .search(q)
+                .into_iter()
+                .filter(|(k, _)| {
+                    allow(match k {
+                        Kind::Tasks => "task",
+                        Kind::Notes => "note",
+                        _ => "clip",
+                    })
+                })
+                .take(32)
+            {
+                let t = journal_tool(k);
+                rows.push(Row::new(
+                    text.lines().next().unwrap_or_default().to_owned(),
+                    t.icon(),
+                    t.name(),
+                    Target::Journal(k, text),
+                ));
+            }
         }
-        for p in self
-            .search
-            .apps
-            .iter()
-            .flatten()
-            .filter(|a| matches(&a.file_stem().unwrap_or_default().to_string_lossy(), q))
-            .take(24)
-        {
-            if seen.insert(p.clone()) {
-                rows.push(Row::path(p, "Приложение"));
+        if pref.store && allow("app") {
+            for app in self
+                .search
+                .store
+                .iter()
+                .flatten()
+                .filter(|a| matches(&a.name, q))
+                .take(48)
+            {
+                rows.push(Row::new(
+                    &app.name,
+                    GRID,
+                    "Windows",
+                    Target::Store(app.id.clone()),
+                ));
+            }
+        }
+        if pref.menu && allow("app") {
+            for p in self
+                .search
+                .apps
+                .iter()
+                .flatten()
+                .filter(|a| matches(&a.file_stem().unwrap_or_default().to_string_lossy(), q))
+                .take(24)
+            {
+                if seen.insert(p.clone()) {
+                    rows.push(Row::path(p, "Приложение"));
+                }
             }
         }
         for tab in self.layout.panels.iter().flat_map(|p| &p.tabs) {
@@ -248,7 +318,7 @@ impl Desk {
                     if rows.len() >= 200 {
                         break;
                     }
-                    if matches(&e.name, q) && seen.insert(e.path.clone()) {
+                    if filter.fits(e) && matches(&e.name, q) && seen.insert(e.path.clone()) {
                         rows.push(Row::new(
                             &e.name,
                             FOLDER,
@@ -259,7 +329,8 @@ impl Desk {
                 }
             }
         }
-        if self.options.everything
+        if all
+            && self.options.everything
             && let Some(Ok(paths)) = &self.search.results
         {
             for p in paths {
@@ -268,8 +339,8 @@ impl Desk {
                 }
             }
         }
-        if !q.starts_with('=') {
-            rows.push(Row::new(q, "\u{e774}", "Искать в Google", Target::Web));
+        if all && pref.web && !q.starts_with('=') {
+            rows.push(Row::new(q, "\u{e774}", pref.provider().0, Target::Web));
         }
         rows
     }
@@ -280,8 +351,20 @@ impl Desk {
             self.query.trim()
         }
         .to_owned();
-        self.search.update(ui.ctx(), &q, self.options.everything);
-        let rows = self.rows(&q);
+        let filter = crate::find::Filter::from(&q);
+        if filter.bad {
+            ui.weak(
+                "Проверьте тип, расширение, размер или дату. Примеры есть в настройках поиска.",
+            );
+            return;
+        }
+        self.search.update(
+            ui.ctx(),
+            &q,
+            self.options.everything && filter.only.is_none() && !filter.file_rules(),
+            &self.options.discover,
+        );
+        let rows = self.rows(&filter);
         let n = rows.len();
         if n == 0 {
             ui.weak("Нет совпадений");
@@ -386,7 +469,7 @@ impl Desk {
                                 ui,
                                 match row.target {
                                     Target::Calculator(_) => "Скопировать",
-                                    Target::Web => "Искать в Google",
+                                    Target::Web => "Искать в интернете",
                                     _ => "Открыть",
                                 },
                             )
@@ -411,7 +494,7 @@ impl Desk {
         });
         caption(
             ui,
-            "Enter   Открыть      ↑ ↓   Выбрать      Shift + Enter   Google      >   Команды      Esc   Закрыть",
+            "Enter   Открыть      ↑ ↓   Выбрать      Shift + Enter   Веб      >   Команды      Esc   Закрыть",
         );
         if let Some(idx) = chosen {
             let r = &rows[idx];
@@ -441,9 +524,11 @@ impl Desk {
                         .notice
                         .set("Результат скопирован. Введите ans для следующего расчёта.");
                 }
+                Target::Store(id) => self.files.notice.check(crate::find::launch(id)),
                 Target::Web => {
-                    let mut url = url::Url::parse("https://www.google.com/search").unwrap();
-                    url.query_pairs_mut().append_pair("q", &q);
+                    let (_, base, param) = self.options.discover.provider();
+                    let mut url = url::Url::parse(base).unwrap();
+                    url.query_pairs_mut().append_pair(param, &q);
                     ui.ctx().open_url(OpenUrl::new_tab(url.as_str()));
                 }
             }

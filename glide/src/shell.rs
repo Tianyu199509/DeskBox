@@ -322,9 +322,20 @@ fn with_selection<T>(
     files: &[PathBuf],
     callback: impl FnOnce(&windows::Win32::System::Com::IDataObject) -> windows::core::Result<T>,
 ) -> Result<T, String> {
+    use windows::Win32::UI::Shell::BHID_DataObject;
+    with_items(files, |items| {
+        // SAFETY: the OLE apartment outlives both the shell items and the data object.
+        let data = unsafe { items.BindToHandler(None, &BHID_DataObject) }?;
+        callback(&data)
+    })
+}
+pub(crate) fn with_items<T>(
+    files: &[PathBuf],
+    callback: impl FnOnce(&windows::Win32::UI::Shell::IShellItemArray) -> windows::core::Result<T>,
+) -> Result<T, String> {
     use windows::Win32::{
         System::Ole::{OleInitialize, OleUninitialize},
-        UI::Shell::{BHID_DataObject, Common::ITEMIDLIST, SHCreateShellItemArrayFromIDLists},
+        UI::Shell::{Common::ITEMIDLIST, SHCreateShellItemArrayFromIDLists},
     };
     struct Apartment;
     impl Drop for Apartment {
@@ -359,8 +370,7 @@ fn with_selection<T>(
     // SAFETY: the owned PIDLs outlive the array and data object.
     let items =
         unsafe { SHCreateShellItemArrayFromIDLists(&pointers) }.map_err(|e| e.to_string())?;
-    let data = unsafe { items.BindToHandler(None, &BHID_DataObject) }.map_err(|e| e.to_string())?;
-    callback(&data).map_err(|e| e.to_string())
+    callback(&items).map_err(|e| e.to_string())
 }
 
 pub fn drag_copy(files: &[PathBuf]) -> Result<bool, String> {

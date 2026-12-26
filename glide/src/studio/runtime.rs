@@ -20,6 +20,10 @@ pub(super) struct Runtime {
     pub error: String,
     #[serde(skip)]
     pub tables: super::table::Tables,
+    #[serde(skip)]
+    pub js: super::script::Session,
+    #[serde(skip)]
+    pub sources: super::sources::Sources,
 }
 
 pub(super) fn text(v: &Value) -> String {
@@ -176,6 +180,66 @@ impl Runtime {
         if let Some(s) = expr.strip_prefix('!') {
             return Value::Bool(!truth(&ev(s)));
         }
+        if let Some((function, params)) = expr.strip_suffix(')').and_then(|s| s.split_once('(')) {
+            if function == "round" {
+                let (input, places) = params.rsplit_once(',').unwrap_or((params, "0"));
+                let factor = 10f64.powi(
+                    places
+                        .trim()
+                        .parse::<i32>()
+                        .unwrap_or_default()
+                        .clamp(0, 12),
+                );
+                return number(&ev(input))
+                    .map_or(Value::Null, |v| numeric((v * factor).round() / factor));
+            }
+            if matches!(
+                function,
+                "sum" | "avg" | "min" | "max" | "count" | "countIf"
+            ) {
+                let mut args = params
+                    .split(',')
+                    .map(|s| s.trim().trim_matches(['\'', '"']));
+                let collection = args.next().unwrap_or_default();
+                let rows = self.rows.get(collection).map_or(&[][..], Vec::as_slice);
+                let key = args.next().unwrap_or_default();
+                let value = args.next();
+                if function == "count" {
+                    return Value::from(rows.len());
+                }
+                if function == "countIf" {
+                    return Value::from(
+                        rows.iter()
+                            .filter(|r| {
+                                value.map_or_else(
+                                    || truth(&r[key]),
+                                    |v| text(&r[key]).to_lowercase() == v.to_lowercase(),
+                                )
+                            })
+                            .count(),
+                    );
+                }
+                let data = rows
+                    .iter()
+                    .filter_map(|r| number(&r[key]))
+                    .collect::<Vec<_>>();
+                return match function {
+                    "sum" => numeric(data.iter().sum()),
+                    "avg" if !data.is_empty() => {
+                        numeric(data.iter().sum::<f64>() / data.len() as f64)
+                    }
+                    "min" => data
+                        .into_iter()
+                        .reduce(f64::min)
+                        .map_or(Value::Null, numeric),
+                    "max" => data
+                        .into_iter()
+                        .reduce(f64::max)
+                        .map_or(Value::Null, numeric),
+                    _ => Value::Null,
+                };
+            }
+        }
         if let Some(s) = expr.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
             return ev(s);
         }
@@ -194,7 +258,13 @@ impl Runtime {
             self.settings.get(key)
         } else if let Some(key) = expr.strip_prefix("$item.") {
             env.item.get(key)
-        } else if let Some(key) = expr.strip_prefix("$computed.") {
+        } else if let Some(key) = expr
+            .strip_prefix("$computed.")
+            .or_else(|| expr.strip_prefix("computed."))
+        {
+            if let Some(v) = self.js.computed.get(key) {
+                return v.clone();
+            }
             let formula = &env.doc["computed"][key];
             let raw = formula
                 .as_str()
@@ -216,7 +286,7 @@ impl Runtime {
                 "$clock.utcTime" => return Value::from(Utc::now().format("%H:%M:%S").to_string()),
                 "$clock.unixSeconds" => return Value::from(Utc::now().timestamp()),
                 "$clock.iso" => return Value::from(Local::now().to_rfc3339()),
-                _ => None,
+                _ => self.sources.get(expr),
             }
         };
         v.filter(|v| !v.is_object() && !v.is_array())
@@ -235,7 +305,10 @@ impl Runtime {
             .map_or(std::slice::from_ref(actions), Vec::as_slice);
         // Commit an event as a single transaction. A failed save must not clear the input.
         let mut next = self.clone();
-        for action in items.iter().take(32) {
+        for (index, action) in items.iter().take(32).enumerate() {
+            if field(action, "type") == "script.run" && index + 1 != items.len() {
+                return Err("Сценарий должен завершать список действий".into());
+            }
             if !next.allows(env, &action["guard"]) {
                 continue;
             }
@@ -256,6 +329,7 @@ impl Runtime {
         let val = self.resolve(env, &action["value"]);
         let current = self.state.get(key).unwrap_or(&Value::Null);
         let next = match kind {
+            "script.run" => return self.begin_js(env, action),
             "state.set" => val,
             "state.toggle" => Value::Bool(!truth(current)),
             "state.increment" => {

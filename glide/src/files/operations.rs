@@ -99,7 +99,7 @@ pub fn local_meta(path: &Path) -> Result<fs::Metadata> {
     Ok(meta)
 }
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Stamp {
     volume: u32,
     index: u64,
@@ -196,9 +196,15 @@ pub struct Receipt {
     pub undone: Option<PathBuf>,
     // A restored/imported journal must never authorize operations on the PC.
     #[serde(skip)]
-    stamp: Option<Stamp>,
+    pub(super) stamp: Option<Stamp>,
 }
 impl Receipt {
+    pub fn same_move(&self, other: &Self) -> bool {
+        self.source == other.source
+            && self.output == other.output
+            && self.undone.is_none()
+            && self.stamp == other.stamp
+    }
     pub fn created(operation: &str, output: PathBuf) -> Self {
         let id = if output.is_file() {
             stamp(&output).ok()
@@ -226,7 +232,7 @@ impl Receipt {
     }
     pub fn undo(&mut self) -> Result<PathBuf> {
         let Some(id) = self.stamp.filter(|_| self.can_undo()) else {
-            return Err("Отмена доступна только в исходном сеансе".into());
+            return Err("Нет подтверждённой локальной записи для отмены".into());
         };
         if stamp(&self.output)? != id {
             return Err("Объект изменился или был заменён".into());
@@ -249,13 +255,13 @@ impl Receipt {
     }
 }
 
-fn stage(dir: &Path) -> Result<tempfile::TempDir> {
+pub(super) fn stage(dir: &Path) -> Result<tempfile::TempDir> {
     tempfile::Builder::new()
         .prefix(".glide-rust-")
         .tempdir_in(dir)
         .map_err(err)
 }
-fn commit(staged: &Path, target: &Path) -> Result<()> {
+pub(super) fn commit(staged: &Path, target: &Path) -> Result<()> {
     // No COPY_ALLOWED or REPLACE_EXISTING. A concurrent name collision fails.
     unsafe {
         MoveFileExW(
@@ -301,6 +307,21 @@ fn verify(source: &mut File, dest: &Path) -> Result<()> {
 }
 
 pub fn copy_verified(from: &Path, to: &Path) -> Result<()> {
+    copy_checked(from, to, false)
+}
+
+pub(super) fn copy_tree_verified(from: &Path, to: &Path) -> Result<()> {
+    copy_checked(from, to, true)
+}
+
+fn inventory(paths: &[PathBuf]) -> Result<std::collections::BTreeMap<PathBuf, Stamp>> {
+    paths
+        .iter()
+        .map(|path| Ok((path.clone(), stamp(path)?)))
+        .collect()
+}
+
+fn copy_checked(from: &Path, to: &Path, check_tree: bool) -> Result<()> {
     let folder = parent(to)?;
     part(to)?;
     if to.try_exists().map_err(err)? {
@@ -316,6 +337,7 @@ pub fn copy_verified(from: &Path, to: &Path) -> Result<()> {
     }
     let mut paths = Vec::new();
     walk(from, &mut paths, 0)?;
+    let original = check_tree.then(|| inventory(&paths)).transpose()?;
     let temp = stage(folder)?;
     let staged = temp.path().join("payload");
     for path in paths {
@@ -333,10 +355,49 @@ pub fn copy_verified(from: &Path, to: &Path) -> Result<()> {
             verify(&mut file, &dest)?;
         }
     }
+    if let Some(before) = original {
+        let mut current = Vec::new();
+        walk(from, &mut current, 0)?;
+        if before != inventory(&current)? {
+            return Err(
+                "Содержимое хранилища изменилось при копировании. Повторите перенос.".into(),
+            );
+        }
+    }
     commit(&staged, to)
 }
 
-pub fn pack(paths: &[PathBuf]) -> Result<PathBuf> {
+#[path = "tarball.rs"]
+pub(super) mod tarball;
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub(super) enum Format {
+    Zip,
+    Tar,
+    TarGz,
+}
+impl Format {
+    pub(super) fn detect(path: &Path) -> Option<Self> {
+        let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+        if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
+            Some(Self::TarGz)
+        } else if name.ends_with(".tar") {
+            Some(Self::Tar)
+        } else if name.ends_with(".zip") {
+            Some(Self::Zip)
+        } else {
+            None
+        }
+    }
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            Self::Zip => "ZIP",
+            Self::Tar => "TAR",
+            Self::TarGz => "TAR.GZ",
+        }
+    }
+}
+
+pub(super) fn pack_as(paths: &[PathBuf], format: Format) -> Result<PathBuf> {
     let first = paths.first().ok_or("Выберите файл")?;
     let folder = parent(first)?;
     let base = if first.is_dir() {
@@ -347,7 +408,10 @@ pub fn pack(paths: &[PathBuf]) -> Result<PathBuf> {
             .and_then(|s| s.to_str())
             .ok_or("Некорректное имя")?
     };
-    let out = available(&folder.join(format!("{base}.zip")), false)?;
+    let out = available(
+        &folder.join(format!("{base}.{}", format.title().to_ascii_lowercase())),
+        false,
+    )?;
     let mut nodes = Vec::new();
     for path in paths {
         if parent(path)? != folder {
@@ -357,7 +421,13 @@ pub fn pack(paths: &[PathBuf]) -> Result<PathBuf> {
     }
     let temp = stage(folder)?;
     let staged = temp.path().join("payload");
-    let mut zip = ZipWriter::new(File::create_new(&staged).map_err(err)?);
+    let payload = File::create_new(&staged).map_err(err)?;
+    if format != Format::Zip {
+        tarball::write(payload, folder, &nodes, format == Format::TarGz)?;
+        commit(&staged, &out)?;
+        return Ok(out);
+    }
+    let mut zip = ZipWriter::new(payload);
     for path in nodes {
         let relative = path.strip_prefix(folder).map_err(err)?;
         let meta = local_meta(&path)?;
@@ -388,7 +458,7 @@ fn zip_path(name: &str) -> Result<PathBuf> {
     }
     Ok(path)
 }
-fn zone_stream(path: &Path) -> PathBuf {
+pub(super) fn zone_stream(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(":Zone.Identifier");
     name.into()
@@ -408,6 +478,9 @@ fn zone_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 pub fn unpack(path: &Path) -> Result<PathBuf> {
+    if matches!(Format::detect(path), Some(Format::Tar | Format::TarGz)) {
+        return tarball::extract(path);
+    }
     let file = locked(path, false)?;
     info(&file)?;
     let mut zip = ZipArchive::new(file).map_err(err)?;
@@ -506,7 +579,7 @@ mod tests {
         assert!(copy_verified(&source, &dest).is_err());
         assert!(copy_verified(&source, &source.join("ошибка")).is_err());
         fs::write(source.with_extension("zip"), b"pre-existing").unwrap();
-        let packed = pack(std::slice::from_ref(&source)).unwrap();
+        let packed = pack_as(std::slice::from_ref(&source), Format::Zip).unwrap();
         assert_eq!(packed, root.path().join("Проект (2).zip"));
         assert_eq!(
             fs::read(source.with_extension("zip")).unwrap(),

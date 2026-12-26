@@ -19,6 +19,8 @@ const MAX: usize = 24 * 1024 * 1024;
 type Reply = Result<Option<Layout>, String>;
 #[derive(Default)]
 pub struct Backup {
+    pub archive: crate::archive::Archive,
+    pub clock: crate::transfer::Schedule,
     last: String,
     status: String,
     url: String,
@@ -27,7 +29,7 @@ pub struct Backup {
     pending: Option<Receiver<Reply>>,
     confirm: bool,
 }
-fn portable(l: &Layout) -> Layout {
+pub(crate) fn portable(l: &Layout) -> Layout {
     let mut clean = l.clone();
     if let Some(o) = clean.extras.as_object_mut() {
         for key in [
@@ -37,6 +39,15 @@ fn portable(l: &Layout) -> Layout {
             "clipboard_settings",
         ] {
             o.remove(key);
+        }
+        if let Some(items) = o.get_mut("instances").and_then(|v| v.as_array_mut()) {
+            for entry in items {
+                if let Some(data) = entry.get_mut("data").and_then(|v| v.as_object_mut()) {
+                    for k in ["clipboard_pins", "clipboard", "clipboard_settings"] {
+                        data.remove(k);
+                    }
+                }
+            }
         }
         if let Some(r) = o.get_mut("organizer").and_then(|v| v.as_object_mut()) {
             r.remove("history");
@@ -84,7 +95,7 @@ pub fn checked_url(s: &str) -> Result<Url, String> {
     }
     Ok(url)
 }
-fn webdav(url: Url, login: String, pass: String, payload: Option<Vec<u8>>) -> Reply {
+pub(crate) fn webdav(url: Url, login: String, pass: String, payload: Option<Vec<u8>>) -> Reply {
     let host = HSTRING::from(url.host_str().ok_or("Нет сервера")?);
     let mut headers = String::new();
     if !login.is_empty() {
@@ -191,11 +202,17 @@ impl Desk {
                 match model::load(&p){Ok(v)=>self.dialog=Some(Dialog::Restore(v)),Err(e)=>self.backup.status=e}
             }
             if ui.button("Отчёт…").on_hover_text("Версия, архитектура и количество панелей. Без имён, путей и записей.").clicked() && let Some(p)=rfd::FileDialog::new().set_file_name("GlideRust-diagnostics.json").save_file(){
-                let report=serde_json::json!({"app":"Glide Rust","version":env!("CARGO_PKG_VERSION"),"arch":std::env::consts::ARCH,"panels":self.layout.panels.len(),"widgets":self.pins.len(),"hotkey_error":self.hotkey_error,"tray":self.has_tray});
+                let report=serde_json::json!({"app":"Glide Rust","version":env!("CARGO_PKG_VERSION"),"arch":std::env::consts::ARCH,"panels":self.layout.panels.len(),"widgets":self.pins.len(),"windows":self.windows().len(),"tabs":self.layout.panels.iter().map(|p|p.tabs.len()).sum::<usize>(),"scale":ui.ctx().pixels_per_point(),"display":ui.input(|i|i.viewport().monitor_size.map(|m|[m.x,m.y])),"recoverable":self.path.with_added_extension("bak").is_file(),"snapshots":self.path.with_file_name("snapshots").read_dir().map_or(0,|it|it.take(10000).count()),"graphics":self.options.surface,"hotkey_error":self.hotkey_error,"tray":self.has_tray});
                 self.backup.status=match write_new(&p,report.to_string().as_bytes()){Ok(())=>"Отчёт сохранён".into(),Err(e)=>e};
             }
         });
         ui.add_space(12.);
+        self.archive_ui(ui);
+        if self.path.with_file_name("clipboard.dpapi").is_file() && ui.button("Сохранить зашифрованную историю буфера…").on_hover_text("Только для восстановления в этой учётной записи Windows. Обычная резервная копия не содержит буфер.").clicked()
+            && let Some(file)=rfd::FileDialog::new().set_file_name("clipboard.dpapi").save_file(){
+                self.backup.status=match fs::read(self.path.with_file_name("clipboard.dpapi")).map_err(|e|e.to_string()).and_then(|data|write_new(&file,&data)){Ok(())=>"Сохранена отдельная копия DPAPI. Для восстановления откройте её в исходной учётной записи.".into(),Err(e)=>e};
+        }
+        ui.add_space(10.);
         caption(ui, "ЛИЧНЫЙ СЕРВЕР WEBDAV");
         ui.weak("Для новой копии задайте новое имя файла. Адрес и пароль не сохраняются. Сервер сможет прочитать копию.");
         let b = &mut self.backup;
@@ -242,6 +259,7 @@ impl Desk {
                     .desired_width(180.),
             );
         });
+        b.clock.ui(ui, &b.url, &b.login, &mut b.pass);
         let mut upload = false;
         ui.add_enabled_ui(b.pending.is_none() && !crate::testing(), |ui| {
             ui.horizontal_wrapped(|ui| {

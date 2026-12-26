@@ -2,7 +2,10 @@
 //! DesktopOrganizationTransaction and the workbench. A fresh session starts
 //! with shortcuts, no watcher and no permission to undo imported receipts.
 use crate::{
-    files::operations::{self, Receipt, Stamp},
+    files::{
+        journal::Journal,
+        operations::{self, Receipt, Stamp},
+    },
     model::{Entry, Layout, Tab},
     shell, style,
 };
@@ -308,41 +311,38 @@ impl Settling {
 struct Watch {
     // Dropping the sender ends the worker, even when the page is closed.
     _stop: Sender<()>,
-    progress: Receiver<Batch>,
+    progress: Receiver<Result<Vec<Candidate>, String>>,
 }
 
 impl Watch {
     fn start(rules: Vec<Rule>, mode: Mode, source: Option<PathBuf>) -> Self {
-        let (tx, progress) = mpsc::channel();
+        // Monitoring is read-only. Only the owner of the active watch may
+        // commit its next batch, after persisting an undo plan for moves.
+        let (tx, progress) = mpsc::sync_channel(2);
         let (stop, cancelled) = mpsc::channel();
         std::thread::spawn(move || {
             let source = source.unwrap_or_else(shell::desktop);
             let mut tracker = match snapshot(&source, &rules) {
                 Ok(files) => Settling::start(files),
                 Err(e) => {
-                    let _ = tx.send(e.into());
+                    let _ = tx.send(Err(e));
                     return;
                 }
             };
-            let _ = tx.send("Отслеживаю новые файлы до выхода".to_owned().into());
+            let _ = tx.send(Ok(Vec::new()));
             while let Err(mpsc::RecvTimeoutError::Timeout) =
                 cancelled.recv_timeout(Duration::from_secs(3))
             {
                 let files = match snapshot(&source, &rules) {
                     Ok(files) => files,
                     Err(e) => {
-                        let _ = tx.send(format!("Отслеживание остановлено. {e}").into());
+                        let _ = tx.send(Err(format!("Отслеживание остановлено. {e}")));
                         break;
                     }
                 };
                 let rows = preview_for(tracker.changes(files), &rules, mode);
-                if rows.iter().any(|r| r.selected) {
-                    let summary = apply(rows, || {
-                        !matches!(cancelled.try_recv(), Err(mpsc::TryRecvError::Empty))
-                    });
-                    if tx.send(summary).is_err() {
-                        break;
-                    }
+                if rows.iter().any(|r| r.selected) && tx.send(Ok(rows)).is_err() {
+                    break;
                 }
             }
         });
@@ -353,7 +353,64 @@ impl Watch {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone)]
+struct Planned {
+    source: PathBuf,
+    folder: PathBuf,
+    before: Stamp,
+    size: u64,
+    modified: u64,
+}
+
+struct Recovery {
+    ready: Vec<Candidate>,
+    done: Vec<Receipt>,
+    skipped: usize,
+}
+
+fn recover(plan: Vec<Planned>) -> Recovery {
+    let mut out = Recovery {
+        ready: vec![],
+        done: vec![],
+        skipped: 0,
+    };
+    for row in plan {
+        let Some(to) = Mode::Move.output(&row.source, &row.folder) else {
+            out.skipped += 1;
+            continue;
+        };
+        if matches!(row.source.try_exists(), Ok(false))
+            && operations::stamp(&to).ok() == Some(row.before)
+        {
+            out.done
+                .push(Receipt::moved("Перемещение", row.source, to, row.before));
+        } else if matches!(to.try_exists(), Ok(false))
+            && operations::stamp(&row.source).ok() == Some(row.before)
+        {
+            out.ready.push(Candidate {
+                file: Entry {
+                    created: 0,
+                    name: short(&row.source),
+                    path: row.source,
+                    is_dir: false,
+                    size: row.size,
+                    modified: row.modified,
+                },
+                folder: row.folder,
+                selected: true,
+                taken: false,
+                mode: Mode::Move,
+                before: Some(row.before),
+            });
+        } else {
+            out.skipped += 1;
+        }
+    }
+    out
+}
+
 enum Output {
+    Recovered(Recovery),
     Preview(Vec<Candidate>),
     Message(String),
     Applied(Batch),
@@ -361,12 +418,17 @@ enum Output {
 }
 
 pub struct Organizer {
+    journal: Option<Journal>,
+    pending: Option<Journal>,
+    plan: Vec<Planned>,
+    reviewing: bool,
     mode: Mode,
     source: Option<PathBuf>,
     history: VecDeque<Receipt>,
     show_history: bool,
     undo: Option<usize>,
     confirm_move: bool,
+    auto_confirm: Option<PathBuf>,
     rules: Vec<Rule>,
     rows: Option<Vec<Candidate>>,
     job: Option<Receiver<Output>>,
@@ -389,6 +451,10 @@ impl Default for Organizer {
         .collect();
         Self {
             rules,
+            journal: None,
+            pending: None,
+            plan: Vec::new(),
+            reviewing: false,
             rows: None,
             job: None,
             watch: None,
@@ -398,12 +464,119 @@ impl Default for Organizer {
             show_history: false,
             undo: None,
             confirm_move: false,
+            auto_confirm: None,
             message: String::new(),
         }
     }
 }
 
 impl Organizer {
+    pub fn can_rebase(&self) -> bool {
+        !self.busy()
+            && self.rows.is_none()
+            && self.plan.is_empty()
+            && self.undo.is_none()
+            && self.auto_confirm.is_none()
+    }
+    pub fn rebase(&mut self, from: &Path, to: &Path) {
+        for path in self
+            .rules
+            .iter_mut()
+            .map(|rule| &mut rule.folder)
+            .chain(self.source.iter_mut())
+        {
+            if let Ok(relative) = path.strip_prefix(from) {
+                let new = to.join(relative);
+                if new.is_dir() {
+                    *path = new;
+                }
+            }
+        }
+    }
+    pub fn set_profile(&mut self, path: &Path) {
+        let history = Journal::new(path, "organizer-history.dat");
+        let pending = Journal::new(path, "organizer-pending.dat");
+        if let Err(e) = history.load_history(&mut self.history) {
+            self.message = e;
+            return;
+        }
+        self.journal = Some(history);
+        match pending.read::<Vec<Planned>>() {
+            Ok(value) => {
+                self.plan = value.unwrap_or_default();
+                self.pending = Some(pending);
+            }
+            Err(e) => self.message = e,
+        }
+    }
+    fn persist(&mut self) -> bool {
+        if let Some(journal) = &self.journal
+            && let Err(e) = journal.save_history(&self.history)
+        {
+            self.message = e;
+            return false;
+        }
+        true
+    }
+    fn start_plan(&mut self) -> Result<(), String> {
+        self.pending
+            .as_ref()
+            .ok_or("Журнал недоступен. Перемещение остановлено")?;
+        let plan: Vec<_> = self
+            .rows
+            .iter()
+            .flatten()
+            .filter(|r| r.selected && !r.taken)
+            .map(|r| {
+                Ok::<_, String>(Planned {
+                    source: r.file.path.clone(),
+                    folder: r.folder.clone(),
+                    before: r.before.ok_or("Не удалось подтвердить источник")?,
+                    size: r.file.size,
+                    modified: r.file.modified,
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        if self.reviewing && !self.persist() {
+            return Err(self.message.clone());
+        }
+        self.pending.as_ref().unwrap().save(&plan)?;
+        self.plan = plan;
+        self.reviewing = false;
+        Ok(())
+    }
+    fn finish_plan(&mut self) {
+        self.reviewing = false;
+        if self.persist()
+            && let Some(pending) = &self.pending
+        {
+            match pending.save(&Vec::<Planned>::new()) {
+                Ok(()) => self.plan.clear(),
+                Err(e) => self.message = e,
+            }
+        }
+    }
+    fn review(&mut self, recovery: Recovery) {
+        let count = recovery.done.len();
+        self.message = format!(
+            "Выполнено — {count}, осталось — {}, конфликтов — {}",
+            recovery.ready.len(),
+            recovery.skipped
+        );
+        for receipt in recovery.done {
+            if !self.history.iter().any(|old| old.same_move(&receipt)) {
+                self.history.push_front(receipt);
+            }
+        }
+        self.history.truncate(200);
+        if !self.persist() {
+            return;
+        }
+        self.rows = Some(recovery.ready);
+        self.mode = Mode::Move;
+        self.reviewing = true;
+    }
+
     pub fn busy(&self) -> bool {
         self.job.is_some() || self.watch.is_some()
     }
@@ -417,7 +590,11 @@ impl Organizer {
         organizer
     }
     pub fn value(&self) -> Value {
-        serde_json::json!({"rules":&self.rules,"history":&self.history})
+        if self.journal.is_some() {
+            serde_json::json!({"rules":&self.rules})
+        } else {
+            serde_json::json!({"rules":&self.rules,"history":&self.history})
+        }
     }
     fn applied(&mut self, batch: Batch) {
         self.message = batch.message;
@@ -425,18 +602,40 @@ impl Organizer {
             self.history.push_front(item);
         }
         self.history.truncate(200);
+        self.persist();
     }
     pub fn tick(&mut self) {
-        if self.watch.is_some() {
-            loop {
-                match self.watch.as_ref().unwrap().progress.try_recv() {
-                    Ok(batch) => self.applied(batch),
-                    Err(mpsc::TryRecvError::Empty) => break,
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        self.watch = None;
-                        break;
-                    }
+        if self.job.is_none()
+            && self.plan.is_empty()
+            && let Some(watch) = &self.watch
+        {
+            match watch.progress.try_recv() {
+                Ok(Ok(rows)) if rows.is_empty() => {
+                    self.message = "Отслеживаю новые файлы до выхода".into()
                 }
+                Ok(Ok(rows)) => {
+                    self.rows = Some(rows);
+                    if self.mode == Mode::Move
+                        && let Err(e) = self.start_plan()
+                    {
+                        self.message = e;
+                        self.rows = None;
+                        self.watch = None;
+                        return;
+                    }
+                    let rows = self.rows.take().unwrap();
+                    let (tx, rx) = mpsc::channel();
+                    self.job = Some(rx);
+                    std::thread::spawn(move || {
+                        let _ = tx.send(Output::Applied(apply(rows, || false)));
+                    });
+                }
+                Ok(Err(e)) => {
+                    self.message = e;
+                    self.watch = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => (),
+                Err(mpsc::TryRecvError::Disconnected) => self.watch = None,
             }
         }
         if let Some(job) = &self.job {
@@ -445,15 +644,25 @@ impl Organizer {
                 Err(_) => self.message = "Не удалось завершить сортировку".into(),
                 Ok(Output::Preview(items)) => self.rows = Some(items),
                 Ok(Output::Message(text)) => self.message = text,
-                Ok(Output::Applied(batch)) => self.applied(batch),
+                Ok(Output::Applied(batch)) => {
+                    self.applied(batch);
+                    if !self.plan.is_empty() {
+                        self.finish_plan();
+                    }
+                }
+                Ok(Output::Recovered(recovery)) => self.review(recovery),
                 Ok(Output::Undone(i, receipt)) => {
                     if let Some(item) = self.history.get_mut(i) {
                         *item = receipt;
                     }
                     self.message = "Операция отменена".into();
+                    self.persist();
                 }
             }
             self.job = None;
+            if !self.plan.is_empty() {
+                self.watch = None;
+            }
         }
     }
 
@@ -476,7 +685,7 @@ impl Organizer {
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add_enabled(
-                        self.rows.is_none() && self.job.is_none(),
+                        self.rows.is_none() && self.job.is_none() && self.auto_confirm.is_none(),
                         Button::new(if self.show_history {
                             "К правилам".into()
                         } else {
@@ -488,7 +697,7 @@ impl Organizer {
                     self.show_history = !self.show_history;
                     self.undo = None;
                 }
-                if self.mode != Mode::Move && !self.show_history {
+                if !self.show_history && self.plan.is_empty() && self.auto_confirm.is_none() {
                     let mut enabled = self.watch.is_some();
                     let active = self.rules.iter().any(|r| !r.folder.as_os_str().is_empty());
                     if ui
@@ -501,14 +710,20 @@ impl Organizer {
                         )
                         .changed()
                     {
-                        self.watch = enabled.then(|| {
-                            Watch::start(self.rules.clone(), self.mode, self.source.clone())
-                        });
-                        self.message = if enabled {
-                            "Подключаю папку…".into()
+                        if enabled && self.mode == Mode::Move {
+                            self.auto_confirm =
+                                Some(self.source.clone().unwrap_or_else(shell::desktop));
+                            self.message.clear();
                         } else {
-                            "Отслеживание выключено".into()
-                        };
+                            self.watch = enabled.then(|| {
+                                Watch::start(self.rules.clone(), self.mode, self.source.clone())
+                            });
+                            self.message = if enabled {
+                                "Подключаю папку…".into()
+                            } else {
+                                "Отслеживание выключено".into()
+                            };
+                        }
                     }
                 }
             });
@@ -526,6 +741,41 @@ impl Organizer {
         }
         if self.show_history {
             self.history_ui(ui);
+            return;
+        }
+        if let Some(source) = self.auto_confirm.clone() {
+            ui.label("Автоматически перемещать новые файлы до выхода?");
+            ui.label(format!("Из папки «{}»", source.display()));
+            ui.weak("Новые файлы исчезнут из исходной папки после двух одинаковых проверок. Уже существующие файлы останутся на месте. Перенос только в пределах диска. Отмена доступна в истории.");
+            ui.horizontal_wrapped(|ui| {
+                if style::primary(ui, "Разрешить автоперенос").clicked() {
+                    self.auto_confirm = None;
+                    self.watch = Some(Watch::start(self.rules.clone(), Mode::Move, Some(source)));
+                    self.message = "Подключаю папку…".into();
+                }
+                if ui.button("Отмена").clicked() {
+                    self.auto_confirm = None;
+                }
+            });
+            ScrollArea::vertical().id_salt("auto-rules").show(ui, |ui| {
+                for rule in self
+                    .rules
+                    .iter()
+                    .filter(|rule| !rule.folder.as_os_str().is_empty())
+                {
+                    ui.label(format!("{} → {}", rule.extensions, rule.folder.display()));
+                }
+            });
+            return;
+        }
+        if !self.plan.is_empty() && !self.reviewing {
+            ui.label(format!("Прервано перемещение · {} файлов", self.plan.len()));
+            ui.weak("Сверьте файлы с локальным журналом. Продолжение потребует отдельного подтверждения.");
+            if style::primary(ui, "Проверить и восстановить историю").clicked()
+            {
+                let plan = self.plan.clone();
+                self.run(ui.ctx().clone(), move || Output::Recovered(recover(plan)));
+            }
             return;
         }
         ui.add_enabled_ui(self.rows.is_none() && self.watch.is_none(), |ui| {
@@ -559,7 +809,11 @@ impl Organizer {
                 }
             });
         });
-        ui.weak(self.mode.description());
+        ui.weak(if self.watch.is_some() && self.mode == Mode::Move {
+            "Новые файлы автоматически перемещаются по правилам до выхода."
+        } else {
+            self.mode.description()
+        });
         if self.rows.is_some() {
             self.show_preview(ui);
         } else {
@@ -570,7 +824,7 @@ impl Organizer {
         if self.watch.is_some() {
             ui.weak("Остановите автосортировку, чтобы отменять операции.");
         } else {
-            ui.weak("Храним последние 200 записей. Отмена доступна до перезапуска и только для неизменённых файлов.");
+            ui.weak("Последние 200 операций. Отмена доступна для неизменённых файлов из локального журнала.");
         }
         if let Some(i) = self.undo
             && let Some(item) = self.history.get(i)
@@ -753,7 +1007,7 @@ impl Organizer {
         let mut back = false;
         let mut submit = false;
         if self.confirm_move {
-            ui.label(format!("Переместить выбранные файлы ({count})? Они исчезнут из исходной папки. Отмена через историю доступна до выхода из программы."));
+            ui.label(format!("Переместить выбранные файлы ({count})? Они исчезнут из исходной папки. Вернуть неизменённые файлы можно через историю."));
             ui.horizontal(|ui| {
                 submit = style::primary(ui, "Да, переместить").clicked();
                 if ui.button("Назад").clicked() {
@@ -762,6 +1016,10 @@ impl Organizer {
             });
             if submit {
                 self.confirm_move = false;
+                if let Err(e) = self.start_plan() {
+                    self.message = e;
+                    return;
+                }
                 let rows = self.rows.take().unwrap();
                 self.run(ui.ctx().clone(), move || {
                     Output::Applied(apply(rows, || false))
@@ -770,7 +1028,13 @@ impl Organizer {
             return;
         }
         ui.horizontal(|ui| {
-            back = ui.button("К правилам").clicked();
+            back = ui
+                .button(if self.reviewing {
+                    "Завершить без продолжения"
+                } else {
+                    "К правилам"
+                })
+                .clicked();
             if !rows.is_empty() {
                 if ui
                     .button(if count == 0 {
@@ -817,6 +1081,9 @@ impl Organizer {
         });
         if back {
             self.rows = None;
+            if self.reviewing {
+                self.finish_plan();
+            }
         } else if submit && self.mode == Mode::Move {
             self.confirm_move = true;
         } else if submit {
@@ -842,6 +1109,7 @@ mod tests {
 
     fn file(name: &str) -> Entry {
         Entry {
+            created: 0,
             path: PathBuf::from(name),
             name: name.into(),
             is_dir: false,
@@ -850,6 +1118,131 @@ mod tests {
         }
     }
 
+    #[test]
+    fn resumed_transfer_checks_identity_and_recovers_only_verified_movements() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("layout.json");
+        let source = root.path().join("Исходные");
+        let folder = root.path().join("Готово");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        for name in ["1.txt", "2.txt", "3.txt", "4.txt"] {
+            fs::write(source.join(name), b"original").unwrap();
+        }
+        let rules = vec![Rule {
+            extensions: "txt".into(),
+            folder: folder.clone(),
+        }];
+        let mut app = Organizer::default();
+        app.set_profile(&profile);
+        app.rows = Some(preview_for(
+            snapshot(&source, &rules).unwrap(),
+            &rules,
+            Mode::Move,
+        ));
+        app.start_plan().unwrap();
+        create(
+            app.rows
+                .as_ref()
+                .unwrap()
+                .iter()
+                .find(|row| row.file.name == "1.txt")
+                .unwrap(),
+        )
+        .unwrap();
+        drop(app);
+        fs::write(source.join("3.txt"), b"changed").unwrap();
+        fs::write(folder.join("4.txt"), b"conflict").unwrap();
+        let mut app = Organizer::default();
+        app.set_profile(&profile);
+        assert_eq!(app.plan.len(), 4);
+        assert!(source.join("2.txt").exists());
+        let status = recover(app.plan.clone());
+        assert_eq!(status.skipped, 2);
+        assert_eq!(status.ready.len(), 1);
+        assert_eq!(status.done.len(), 1);
+        app.review(status);
+        app.start_plan().unwrap();
+        let rows = app.rows.take().unwrap();
+        app.applied(apply(rows, || false));
+        app.finish_plan();
+        drop(app);
+        let mut app = Organizer::default();
+        app.set_profile(&profile);
+        assert!(app.plan.is_empty());
+        assert_eq!(app.history.len(), 2);
+        assert!(app.value().get("history").is_none());
+        for item in &mut app.history {
+            item.undo().unwrap();
+        }
+        assert_eq!(fs::read(source.join("1.txt")).unwrap(), b"original");
+        assert_eq!(fs::read(source.join("2.txt")).unwrap(), b"original");
+        assert_eq!(fs::read(source.join("3.txt")).unwrap(), b"changed");
+        assert_eq!(fs::read(folder.join("4.txt")).unwrap(), b"conflict");
+    }
+    #[test]
+    fn automatic_move_waits_for_local_journal_and_never_restarts() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("layout.json");
+        let from = root.path().join("from");
+        let to = root.path().join("to");
+        for folder in [&from, &to] {
+            fs::create_dir(folder).unwrap();
+        }
+        fs::write(from.join("existing.txt"), "old").unwrap();
+        let rules = vec![Rule {
+            extensions: "txt".into(),
+            folder: to.clone(),
+        }];
+        let mut changes = Settling::start(snapshot(&from, &rules).unwrap());
+        fs::write(from.join("new.txt"), "new").unwrap();
+        assert!(changes.changes(snapshot(&from, &rules).unwrap()).is_empty());
+        let make_rows = || {
+            preview_for(
+                snapshot(&from, &rules)
+                    .unwrap()
+                    .into_iter()
+                    .filter(|file| file.name == "new.txt")
+                    .collect(),
+                &rules,
+                Mode::Move,
+            )
+        };
+        let watch = |rows: Vec<Candidate>| {
+            let (tx, progress) = mpsc::channel();
+            let (_stop, _) = mpsc::channel();
+            tx.send(Ok(rows)).unwrap();
+            Watch { _stop, progress }
+        };
+        let mut app = Organizer {
+            mode: Mode::Move,
+            watch: Some(watch(make_rows())),
+            ..Default::default()
+        };
+        app.tick();
+        assert!(from.join("new.txt").exists());
+        assert!(app.job.is_none() && app.watch.is_none());
+        app.set_profile(&profile);
+        app.watch = Some(watch(preview_for(
+            changes.changes(snapshot(&from, &rules).unwrap()),
+            &rules,
+            Mode::Move,
+        )));
+        for _ in 0..500 {
+            app.tick();
+            if !app.history.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        assert!(from.join("existing.txt").exists() && to.join("new.txt").exists());
+        let mut loaded = Organizer::new(&app.value());
+        loaded.set_profile(&profile);
+        assert!(loaded.watch.is_none() && loaded.auto_confirm.is_none() && loaded.plan.is_empty());
+        assert_eq!(loaded.mode, Mode::Link);
+        loaded.history[0].undo().unwrap();
+        assert!(from.join("new.txt").exists() && !to.join("new.txt").exists());
+    }
     #[test]
     fn rule_formats_and_first_match() {
         let rule = Rule {
@@ -930,7 +1323,7 @@ mod tests {
     }
 
     #[test]
-    fn accurate_rules_win_and_undo_is_session_only() {
+    fn accurate_rules_win_and_imported_receipts_have_no_authority() {
         let root = tempfile::tempdir().unwrap();
         let src = root.path().join("source");
         let dst = root.path().join("destination");

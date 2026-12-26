@@ -93,6 +93,7 @@ pub struct Entry {
     pub name: String,
     pub is_dir: bool,
     pub modified: u64,
+    pub created: u64,
     pub size: u64,
 }
 
@@ -215,6 +216,11 @@ impl Tab {
                 name,
                 is_dir,
                 modified,
+                created: meta
+                    .created()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map_or(modified, |d| d.as_secs()),
                 size: if is_dir { 0 } else { meta.len() },
             };
             rows.push((entry, wide_name, ext, index, timestamp));

@@ -62,6 +62,9 @@ impl Drop for Instance {
 #[derive(Clone, Copy)]
 pub enum Command {
     Home,
+    Tasks,
+    Notes,
+    Studio,
     Reveal,
     Search,
     Clipboard,
@@ -71,6 +74,7 @@ pub enum Command {
     HotkeyError,
 }
 pub struct Controls {
+    gestures: Arc<std::sync::atomic::AtomicU8>,
     pub rx: Receiver<Command>,
     pub tray: Option<TrayIcon>,
 }
@@ -80,11 +84,24 @@ fn post(ctx: &Context, tx: &Sender<Command>, cmd: Command) {
     }
 }
 impl Controls {
+    pub fn gestures(&self, ctrl: bool, mouse: bool) {
+        self.gestures.store(
+            u8::from(ctrl) | (u8::from(mouse) << 1),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
     pub fn new(ctx: &Context, testing: bool, keys: [u8; 4]) -> Self {
         let (tx, rx) = mpsc::channel();
+        let gestures = Arc::new(std::sync::atomic::AtomicU8::new(0));
         if testing {
-            return Self { rx, tray: None };
+            return Self {
+                gestures,
+                rx,
+                tray: None,
+            };
         }
+        crate::gestures::observe(ctx.clone(), tx.clone(), gestures.clone());
+        crate::links::listen(ctx.clone(), tx.clone());
         let tray = build_tray(keys).ok();
         let (c, t) = (ctx.clone(), tx.clone());
         MenuEvent::set_event_handler(Some(Arc::new(move |e| {
@@ -144,7 +161,7 @@ impl Controls {
                 }
             }
         });
-        Self { rx, tray }
+        Self { gestures, rx, tray }
     }
 }
 fn build_tray(keys: [u8; 4]) -> Result<TrayIcon, Box<dyn std::error::Error>> {

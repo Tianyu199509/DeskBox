@@ -35,6 +35,13 @@ pub(super) struct Task {
     pub time: Option<String>,
     pub repeat: Repeat,
     pub every: u16,
+    pub weekday_mask: u8,
+    pub day_start_hour: u8,
+    pub external_source: String,
+    pub external_id: String,
+    pub snooze: Option<String>,
+    #[serde(skip)]
+    pub reminder_id: u64,
     pub anchor: u32,
     pub reminder: Option<u16>,
     pub notified: bool,
@@ -98,6 +105,45 @@ impl Task {
             let word = words[i].as_str();
             let next = words.get(i + 1).map_or("", String::as_str);
             let last = words.get(i + 2).map_or("", String::as_str);
+            if word == "через"
+                && matches!(
+                    last,
+                    "минуту" | "минуты" | "минут" | "мин" | "час" | "часа" | "часов"
+                )
+                && let Ok(number) = next.parse::<u16>()
+                && let Some(when) = now.checked_add_signed(TimeDelta::minutes(
+                    i64::from(number) * if last.starts_with("час") { 60 } else { 1 },
+                ))
+            {
+                date = Some(when.date());
+                task.time = Some(when.format("%H:%M").to_string());
+                task.reminder = Some(0);
+                i += 3;
+                continue;
+            }
+            if matches!(word, "по" | "каждые" | "каждый" | "каждую") && task.repeat == Repeat::None
+            {
+                let mut index = i + 1;
+                let mut mask = 0;
+                while let Some(s) = words.get(index) {
+                    let Some(d) = weekday(s.trim_matches(',')) else {
+                        break;
+                    };
+                    mask |= 1 << ((d + 1) % 7);
+                    index += 1;
+                    if words.get(index).is_some_and(|s| s == "и")
+                        && words.get(index + 1).and_then(|s| weekday(s)).is_some()
+                    {
+                        index += 1;
+                    }
+                }
+                if mask != 0 {
+                    task.repeat = Repeat::Weekly;
+                    task.weekday_mask = mask;
+                    i = index;
+                    continue;
+                }
+            }
             let mut skip = 1;
             let (repeat, span) = match (word, next) {
                 ("ежедневно", _) => (Repeat::Daily, 1),
@@ -178,6 +224,9 @@ impl Task {
             if task.repeat == Repeat::Weekdays {
                 date = date.and_then(business_day);
             }
+            if task.repeat == Repeat::Weekly && task.weekday_mask != 0 {
+                date = date.and_then(|d| masked(d, task.weekday_mask));
+            }
         }
         task.date = date.map(|d| d.to_string());
         task
@@ -192,7 +241,7 @@ impl Task {
     pub fn overdue(&self, now: NaiveDateTime) -> bool {
         !self.done
             && self.due().is_some_and(|day| {
-                day < now.date()
+                day < self.schedule_date(now)
                     || (day == now.date() && self.clock().is_some_and(|t| t < now.time()))
             })
     }
@@ -203,6 +252,13 @@ impl Task {
         let (Some(day), Some(minutes)) = (self.due(), self.reminder.filter(|m| *m <= 10080)) else {
             return false;
         };
+        if let Some(until) = self
+            .snooze
+            .as_deref()
+            .and_then(|s| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").ok())
+        {
+            return now >= until;
+        }
         let due = day.and_time(
             self.clock()
                 .unwrap_or_else(|| NaiveTime::from_hms_opt(9, 0, 0).unwrap()),
@@ -210,15 +266,30 @@ impl Task {
         due.checked_sub_signed(TimeDelta::minutes(minutes.into()))
             .is_some_and(|at| now >= at)
     }
+    fn schedule_date(&self, now: NaiveDateTime) -> NaiveDate {
+        let day = now.date();
+        if self.repeat != Repeat::Daily {
+            return day;
+        }
+        let Some(boundary) = NaiveTime::from_hms_opt(self.day_start_hour.into(), 0, 0) else {
+            return day;
+        };
+        if self.clock().is_none_or(|t| t >= boundary) && now.time() < boundary {
+            day.pred_opt().unwrap_or(day)
+        } else {
+            day
+        }
+    }
     pub fn next_date(&self, now: NaiveDateTime) -> Option<NaiveDate> {
         let due = self.due()?;
-        let mut start = now.date();
+        let mut start = self.schedule_date(now);
         if self.clock().is_none_or(|t| t <= now.time()) {
             start = start.succ_opt()?;
         }
         start = start.max(due.succ_opt()?);
         match self.repeat {
             Repeat::None => None,
+            Repeat::Weekly if self.weekday_mask & 127 != 0 => masked(start, self.weekday_mask),
             Repeat::Daily | Repeat::Weekly => {
                 let interval = if self.repeat == Repeat::Daily {
                     u64::from(self.every.clamp(1, 365))
@@ -258,6 +329,10 @@ impl Task {
         copy.date = Some(date);
         copy.done = false;
         copy.notified = false;
+        copy.snooze = None;
+        copy.reminder_id = 0;
+        copy.external_id.clear();
+        copy.external_source.clear();
         copy.generated_date = None;
         for step in &mut copy.steps {
             step.0 = false;
@@ -286,6 +361,11 @@ impl Task {
     }
 }
 
+fn masked(start: NaiveDate, mask: u8) -> Option<NaiveDate> {
+    (0..7)
+        .filter_map(|days| start.checked_add_days(Days::new(days)))
+        .find(|day| mask & (1 << day.weekday().num_days_from_sunday()) != 0)
+}
 fn business_day(date: NaiveDate) -> Option<NaiveDate> {
     match date.weekday() {
         Weekday::Sat => date.checked_add_days(Days::new(2)),
@@ -347,6 +427,20 @@ mod tests {
             .unwrap()
     }
 
+    #[test]
+    fn weekdays_and_day_start_cross_midnight() {
+        let now = at("2028-01-31");
+        let t = Task::parse("Спорт по пн, ср и пт в 18:15", None, now);
+        assert_eq!(t.weekday_mask, 42);
+        assert_eq!(t.next_date(now), Some(at("2028-02-02").date()));
+        let t = Task::parse("Чай через 20 минут", None, now);
+        assert_eq!(t.time.as_deref(), Some("13:20"));
+        let mut t = Task::parse("Спорт сегодня каждый день", None, now);
+        t.day_start_hour = 5;
+        let early = at("2028-02-01").date().and_hms_opt(3, 0, 0).unwrap();
+        assert!(!t.overdue(early));
+        assert_eq!(t.next_date(early), Some(early.date()));
+    }
     #[test]
     fn russian_input_and_calendar_override() {
         let now = at("2028-02-28");

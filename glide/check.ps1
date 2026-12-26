@@ -29,6 +29,7 @@ $days = @(7..13 | ForEach-Object { "2026-09-{0:00}" -f $_ })
 $extra.weather.data.current.relative_humidity_2m=62
 $extra.weather.data.current.apparent_temperature=11
 $extra.weather.data.daily=@{time=$days;temperature_2m_max=@(17,18,16,16,15,14,12);temperature_2m_min=@(6,8,7,5,4,3,3);weather_code=@(0,3,61,95,77,1,45)}
+$extra.weather.units=@{pack=3}
 $extra.weather.data.hourly=@{
     time=@(foreach($day in $days){foreach($h in 0..23){"{0}T{1:00}:00" -f $day,$h}})
     temperature_2m=@(0..167|ForEach-Object{[int](12+4*[math]::Sin(($_-8)*0.262))})
@@ -47,7 +48,7 @@ try {
     if ($p.ExitCode -ne 0) { throw "Ошибка запуска $($p.ExitCode)" }
     $frames = Get-ChildItem -LiteralPath (Join-Path $out "frames") -Filter "*.png" -File
     $after = Get-Content -LiteralPath $profileFile -Raw | ConvertFrom-Json
-    if ($frames.Count -lt 18 -or $after.panels.Count -ne 1 -or $after.extras.tasks.Count -ne 3 -or $after.extras.notes.Count -ne 2) {
+    if ($frames.Count -lt 22 -or $after.panels.Count -ne 1 -or $after.extras.tasks.Count -ne 3 -or $after.extras.notes.Count -ne 2) {
         throw "Не все кадры или данные сохранены в $out"
     }
     $manifest = @{schemaVersion=1;id="check";name="Пример";root="a";elements=@{a=@{type="Text";text="Образец"}}} | ConvertTo-Json -Depth 6 -Compress
@@ -66,11 +67,31 @@ try {
     $server = Start-Process -FilePath $exePath -WorkingDirectory $out -ArgumentList "--mcp" -WindowStyle Hidden -PassThru -RedirectStandardInput $inputFile -RedirectStandardOutput $outputFile
     if (!$server.WaitForExit(10000) -or $server.ExitCode -ne 0) {throw "Ошибка MCP"}
     $replies = @(Get-Content -LiteralPath $outputFile -Encoding utf8 | ForEach-Object {ConvertFrom-Json $_})
-    if ($replies.Count -ne 5 -or $replies[0].result.serverInfo.name -ne "glide-rust" -or $replies[1].result.tools.Count -lt 3 -or
+    if ($replies.Count -ne 5 -or $replies[0].result.serverInfo.name -ne "glide-rust" -or $replies[1].result.tools.Count -lt 13 -or
         $replies[2].result.isError -ne $false -or $replies[3].result.isError -ne $false -or $replies[4].result.isError -ne $true -or
         @(Get-ChildItem (Join-Path $out "inbox") -File -Filter "*.json").Count -ne 1 -or $hash -ne (Get-FileHash -LiteralPath $profileFile).Hash) {
         throw "Ошибка проверки изоляции MCP в $out"
     }
+    $jsFile = Join-Path $out "script-result.json"
+    $worker = Start-Process -FilePath $exePath -WorkingDirectory $out -ArgumentList "--studio","selftest" -WindowStyle Hidden -PassThru -RedirectStandardOutput $jsFile
+    if (!$worker.WaitForExit(18000) -or $worker.ExitCode -ne 0){throw "Ошибка изолированного процесса JavaScript"}
+    $result = Get-Content -LiteralPath $jsFile -Encoding utf8 -Raw | ConvertFrom-Json
+    if ($result.worker -ne 'boa' -or $result.result -ne 42 -or !$result.loopStopped -or !$result.restricted){throw "Неверный ответ JavaScript"}
+    $manifestPath=Join-Path $out 'example.json'
+    [IO.File]::WriteAllText($manifestPath,$manifest,[Text.UTF8Encoding]::new($false))
+    foreach($step in @("preview example.json preview.png","export example.json example.dbxwidget","validate example.dbxwidget","diagnose example.json")){
+        $proc=Start-Process -FilePath $exePath -WorkingDirectory $out -ArgumentList "--studio $step" -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $out ($step.Split(" ")[0]+".log"))
+        if(!$proc.WaitForExit(15000) -or $proc.ExitCode -ne 0){throw "Ошибка проверки $step"}
+    }
+    $thumbIn=Join-Path $out "icon-input.txt"
+    $thumbOut=Join-Path $out "icon.bin"
+    $payload=ConvertTo-Json -InputObject @((Join-Path $out 'preview.png'),$true) -Compress
+    [IO.File]::WriteAllText($thumbIn,$payload+[Environment]::NewLine,[Text.UTF8Encoding]::new($false))
+    $proc=Start-Process -FilePath $exePath -WorkingDirectory $out -ArgumentList "--thumbnail-worker" -PassThru -WindowStyle Hidden -RedirectStandardInput $thumbIn -RedirectStandardOutput $thumbOut
+    if(!$proc.WaitForExit(15000) -or $proc.ExitCode -ne 0){throw "Ошибка процесса миниатюр"}
+    $pix=[IO.File]::ReadAllBytes($thumbOut)
+    if($pix.Length -lt 6 -or [Math]::Max($pix[0],$pix[1]) -ne 96 -or $pix.Length -ne (2+4*[int]$pix[0]*[int]$pix[1])){throw "Ошибка размера миниатюры $($pix.Length)"}
+    if ($hash -ne (Get-FileHash -LiteralPath $profileFile).Hash){throw 'Проверка затронула исходный профиль'}
     Write-Output $out
 } finally {
     $env:GLIDE_RUST_TEST_PROFILE=$previous

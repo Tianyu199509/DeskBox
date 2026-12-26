@@ -12,6 +12,7 @@ pub(super) struct TaskUi {
     step: String,
     undo: Option<(usize, Task)>,
     status: String,
+    exchange: super::exchange::Exchange,
 }
 
 fn marker(index: u8) -> Color32 {
@@ -156,7 +157,13 @@ impl TaskUi {
         action
     }
 
-    fn detail(&mut self, ui: &mut Ui, j: &mut Journal, now: NaiveDateTime) -> Option<Action> {
+    fn detail(
+        &mut self,
+        ui: &mut Ui,
+        j: &mut Journal,
+        now: NaiveDateTime,
+        profile: &std::path::Path,
+    ) -> Option<Action> {
         let Some(index) = self.editing else {
             ui.weak("Выберите задачу, чтобы изменить срок, добавить шаги или вложения.");
             return None;
@@ -276,6 +283,30 @@ impl TaskUi {
                                     .prefix("Интервал ")
                                     .suffix(" дн."),
                             );
+                            ui.add(
+                                egui::DragValue::new(&mut task.day_start_hour)
+                                    .range(0..=23)
+                                    .prefix("Начало дня ")
+                                    .suffix(":00"),
+                            );
+                        } else if task.repeat == Repeat::Weekly {
+                            ui.horizontal_wrapped(|ui| {
+                                for (idx, name) in ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+                                    .iter()
+                                    .enumerate()
+                                {
+                                    let bit = 1u8 << ((idx + 1) % 7);
+                                    if ui
+                                        .selectable_label(task.weekday_mask & bit != 0, *name)
+                                        .clicked()
+                                    {
+                                        task.weekday_mask ^= bit;
+                                    }
+                                }
+                            });
+                            if task.weekday_mask == 0 {
+                                ui.weak("День недели совпадает со сроком.");
+                            }
                         }
                     });
                     ui.horizontal_wrapped(|ui| {
@@ -307,14 +338,35 @@ impl TaskUi {
                                         .changed()
                                     {
                                         task.notified = false;
+                                        task.snooze = None;
                                     }
                                 }
                             });
                         if task.reminder.is_some() && task.time.is_none() {
                             ui.weak("Срок в 09:00");
                         }
+                        if let Some(until) = &task.snooze {
+                            ui.weak(format!("Отложено до {}", until.replace('T', " ")));
+                            if ui.small_button("Отменить отсрочку").clicked() {
+                                task.snooze = None;
+                            }
+                        }
                     });
                 }
+                ui.collapsing("Внешний идентификатор", |ui| {
+                    ui.add(
+                        TextEdit::singleline(&mut task.external_source)
+                            .hint_text("Источник")
+                            .char_limit(100)
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.add(
+                        TextEdit::singleline(&mut task.external_id)
+                            .hint_text("Идентификатор")
+                            .char_limit(256)
+                            .desired_width(f32::INFINITY),
+                    );
+                });
                 ui.add(
                     TextEdit::multiline(&mut task.notes)
                         .desired_width(f32::INFINITY)
@@ -348,7 +400,7 @@ impl TaskUi {
                         edit.request_focus();
                     }
                 });
-                attachments(ui, &mut task.files, &mut self.status);
+                attachments(ui, &mut task.files, &mut self.status, profile);
             });
         action
     }
@@ -370,6 +422,7 @@ impl TaskUi {
         task.time = time.map(|t| t.format("%H:%M").to_string());
         task.anchor = 0;
         task.notified = false;
+        task.snooze = None;
         if date.is_none() {
             task.repeat = Repeat::None;
             task.reminder = None;
@@ -425,6 +478,12 @@ impl Extras {
         let now = Local::now().naive_local();
         let state = &mut self.task_ui;
         let j = &mut self.journal;
+        if (state.editing.is_none() || wide)
+            && state.exchange.ui(ui, &mut j.tasks, &mut state.status)
+        {
+            self.task_epoch += 1;
+            state.editing = None;
+        }
         if !state.status.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 if ui.small_button("×").clicked() {
@@ -484,6 +543,7 @@ impl Extras {
                                 for task in j.tasks.iter_mut().filter(|t| t.overdue(now)) {
                                     task.date = Some(day.to_string());
                                     task.notified = false;
+                                    task.snooze = None;
                                     task.anchor = 0;
                                 }
                                 state.editing = None;
@@ -497,10 +557,10 @@ impl Extras {
         let action = if wide {
             ui.columns(2, |cols| {
                 let a = state.list(&mut cols[0], j, self.task_epoch, now, self.hide_completed);
-                state.detail(&mut cols[1], j, now).or(a)
+                state.detail(&mut cols[1], j, now, &self.profile).or(a)
             })
         } else if state.editing.is_some() {
-            state.detail(ui, j, now)
+            state.detail(ui, j, now, &self.profile)
         } else {
             state.list(ui, j, self.task_epoch, now, self.hide_completed)
         };

@@ -41,6 +41,9 @@ impl Checks {
             ("clipboard", Page::Tool(Tool::Clipboard)),
             ("search", Page::Settings),
             ("keys", Page::Settings),
+            ("capsules", Page::Settings),
+            ("apps", Page::Settings),
+            ("about", Page::Settings),
             ("copies", Page::Settings),
             ("light", Page::Settings),
         ];
@@ -52,9 +55,17 @@ impl Checks {
                 crate::style::theme(ctx, true);
                 d.visible = true;
                 d.pins = vec![Pin::new(Tool::Glance, 0)];
+                let mut pin = Pin::new(Tool::Weather, 2);
+                pin.w = 510.;
+                pin.h = 421.;
+                d.instances = crate::instances::Instance::read(
+                    &serde_json::json!([{"id":1,"pin":pin,"shown":true,"data":d.layout.extras["weather"]}]),
+                    &d.path,
+                );
             }
             if stage == 2 {
                 d.options.unified = true;
+                d.options.vertical = true;
                 for p in &mut d.layout.panels {
                     p.collapsed = true;
                 }
@@ -81,6 +92,13 @@ impl Checks {
             d.settings_page = match name {
                 "keys" => 2,
                 "copies" => 3,
+                "capsules" => {
+                    d.options.unified = true;
+                    d.options.vertical = true;
+                    1
+                }
+                "apps" => 4,
+                "about" => 5,
                 _ => 0,
             };
             if name == "light" {
@@ -101,6 +119,8 @@ impl Checks {
 
     pub fn path(&self, key: Surface) -> PathBuf {
         let name = match key {
+            Surface::Instance(_) => "instance",
+            Surface::Note(_) => "note",
             Surface::Panel(_) => "panel",
             Surface::Tool(_) => "widget",
             Surface::Bar => "bar",
@@ -156,4 +176,35 @@ mod tests {
         bad.panels.push(Panel::new(Tab::new(data.join(".."))));
         assert!(!isolated(&path, &bad));
     }
+}
+
+#[test]
+fn previous_layout_upgrade_roundtrip() {
+    use crate::{
+        model::{self, Layout, Panel, Tab},
+        workspace::Desk,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let storage = dir.path().join("layout.json");
+    let mut old = Layout {
+        panels: vec![Panel::new(Tab::new(dir.path().into()))],
+        ..Default::default()
+    };
+    old.extras = serde_json::json!({"notes":["Оставить"],"tasks":[{"text":"Встреча","date":"2028-02-29"}],"options":{"keys":[9,10,11,6],"everything":true,"unified":true,"screen_memory":false},"visible":false,"pins":[]});
+    model::save(&storage, &old).unwrap();
+    let ctx = eframe::egui::Context::default();
+    let mut desk = Desk::new(&ctx, model::load(&storage).unwrap(), storage.clone());
+    assert!(desk.options.everything && desk.options.unified && !desk.options.screen_memory);
+    assert!(!desk.options.desktop_click && !desk.options.double_ctrl);
+    desk.persist_extras();
+    model::save(&storage, &desk.layout).unwrap();
+    let new = model::load(&storage).unwrap();
+    assert_eq!(new.extras["notes"][0], "Оставить");
+    assert_eq!(new.extras["tasks"][0]["text"], "Встреча");
+    assert_eq!(
+        old.extras,
+        model::load(&storage.with_added_extension("bak"))
+            .unwrap()
+            .extras
+    );
 }

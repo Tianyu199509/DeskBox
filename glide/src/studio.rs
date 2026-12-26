@@ -1,13 +1,24 @@
 //! Glide Rust Studio. Preview and live instances always use separate runtime data.
 //! Schema adapted from DeskBox 1.6.5 © 2026 Tianyu Zhu, GPL-3.0-only.
 mod api;
+mod author;
+pub(crate) use author::{exercise_options, specification, with_script};
+mod compose;
 mod graph;
 mod handoff;
+mod inspection;
+pub(crate) use inspection::{capabilities, inspect, patch, schema};
 mod package;
+mod preview;
 mod render;
 mod runtime;
+mod script;
+mod sources;
 mod table;
 mod templates;
+mod worker;
+pub(crate) use worker::selftest as worker_selftest;
+pub(crate) use worker::worker_entry;
 #[cfg(test)]
 mod tests;
 
@@ -20,9 +31,20 @@ use serde_json::{Value, json};
 
 type Result<T> = std::result::Result<T, String>;
 const LIMIT: usize = 24;
+pub(crate) const SCRIPT_EXAMPLE: &str = r#"{
+    "schemaVersion":1,"id":"glide.script","name":"Сценарий","state":{"count":0},
+    "script":{"entry":"logic.js","inline":"export function bump(ctx){ ctx.state.count += 1; ctx.computed.double = ctx.state.count * 2; }"},
+    "root":"main","elements":{
+       "main":{"type":"Stack","children":["label","run"]},
+       "label":{"type":"Text","style":"title","text":"Нажатия   ·   ${state.count}"},
+       "run":{"type":"Button","variant":"accent","text":"Добавить","onClick":{"type":"script.run","fn":"bump"}}
+    }
+}"#;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Draft {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recipe: Option<Value>,
     manifest: Value,
     #[serde(default)]
     run: Runtime,
@@ -30,12 +52,26 @@ struct Draft {
 
 impl Draft {
     fn parse(json: &str) -> Result<Self> {
-        let manifest = graph::parse(json)?;
+        let source = graph::parse(json)?;
+        let (manifest, recipe) =
+            if source.get("components").is_some() || source.get("events").is_some() {
+                (compose::expand(&source)?, Some(source))
+            } else {
+                (source, None)
+            };
+        graph::check(&manifest)?;
         let run = Runtime::new(&manifest);
         if !run.within_quota() {
             return Err("Слишком большой объём начальных данных".into());
         }
-        Ok(Self { manifest, run })
+        Ok(Self {
+            manifest,
+            run,
+            recipe,
+        })
+    }
+    fn source(&self) -> &Value {
+        self.recipe.as_ref().unwrap_or(&self.manifest)
     }
     fn name(&self) -> &str {
         field(&self.manifest, "name")
@@ -43,6 +79,9 @@ impl Draft {
 }
 pub fn validate(json: &str) -> Result<()> {
     Draft::parse(json).map(|_| ())
+}
+pub fn load_source(path: &std::path::Path) -> Result<String> {
+    package::load(path)
 }
 
 #[derive(Default)]
@@ -54,6 +93,7 @@ pub struct Studio {
     staged: Option<Draft>,
     replacing: Option<usize>,
     source: String,
+    script_source: Option<String>,
     editing: bool,
     gallery: bool,
     filter: String,
@@ -103,7 +143,7 @@ impl Studio {
     }
 
     fn stage(&mut self, draft: Draft, replacing: Option<usize>) {
-        self.source = serde_json::to_string_pretty(&draft.manifest).unwrap_or_default();
+        self.source = serde_json::to_string_pretty(draft.source()).unwrap_or_default();
         self.staged = Some(draft);
         self.replacing = replacing;
         self.editing = false;
@@ -113,6 +153,7 @@ impl Studio {
     }
 
     fn cancel(&mut self) {
+        self.script_source = None;
         self.staged = None;
         self.replacing = None;
         self.editing = false;
@@ -134,6 +175,7 @@ impl Studio {
                 return Err("Новые данные не помещаются в виджет".into());
             }
             *old = Draft {
+                recipe: draft.recipe.clone(),
                 manifest: draft.manifest.clone(),
                 run,
             };
@@ -143,6 +185,7 @@ impl Studio {
                 return Err(format!("В библиотеке уже {LIMIT} виджета"));
             }
             self.library.push(Draft {
+                recipe: draft.recipe.clone(),
                 manifest: draft.manifest.clone(),
                 run: Runtime::new(&draft.manifest),
             });
@@ -254,6 +297,15 @@ impl Studio {
   }
 }"#
                 .into();
+                self.editing = true;
+                self.session = self.session.wrapping_add(1);
+            }
+            if ui
+                .button("JavaScript")
+                .on_hover_text("Открыть пример с logic.js в редакторе")
+                .clicked()
+            {
+                self.source = SCRIPT_EXAMPLE.to_owned();
                 self.editing = true;
                 self.session = self.session.wrapping_add(1);
             }
@@ -369,7 +421,7 @@ impl Studio {
             ui.label("Выберите шаблон и попробуйте его в предпросмотре. В JSON можно поменять надписи, цвета, поля и действия.");
             caption(
                 ui,
-                "Поддерживаются локальные виджеты схемы 1. Сеть, команды и JavaScript отключены.",
+                "Локальные виджеты схемы 1. Сценариям нужно отдельное разрешение. Сеть и команды для них отключены.",
             );
         } else {
             Frame::new()
@@ -384,11 +436,66 @@ impl Studio {
     }
 
     fn editor(&mut self, ui: &mut Ui) {
+        if let Some(code) = &mut self.script_source {
+            let mut save = false;
+            let mut discard = false;
+            ui.horizontal_wrapped(|ui| {
+                save = primary(ui, "Вернуть код в JSON").clicked();
+                discard = ui.button("Отменить правки кода").clicked();
+            });
+            caption(ui, "logic.js   ·   до 128 КБ   ·   код пока не выполняется");
+            ui.label("Для запуска задайте в манифесте действие script.run с полем fn. Доступны функции onInit(ctx), onTick(ctx) и обработчики кнопок.");
+            ui.add(
+                TextEdit::multiline(code)
+                    .code_editor()
+                    .id_salt(("studio-js", self.session))
+                    .desired_width(ui.available_width())
+                    .desired_rows(15)
+                    .char_limit(128 * 1024),
+            );
+            if save {
+                match graph::parse(&self.source) {
+                    Ok(mut doc)
+                        if doc.is_object()
+                            && (doc["script"].is_null() || doc["script"].is_object())
+                            && !code.trim().is_empty()
+                            && code.len() <= 128 * 1024 =>
+                    {
+                        doc["script"]["entry"] = Value::from("logic.js");
+                        doc["script"]["inline"] = Value::from(code.as_str());
+                        if let Ok(json) = serde_json::to_string_pretty(&doc) {
+                            self.source = json;
+                            self.error.clear();
+                            discard = true;
+                        }
+                    }
+                    _ => {
+                        self.error =
+                            "Проверьте манифест и длину сценария. Нужен непустой файл до 128 КБ."
+                                .into()
+                    }
+                }
+            }
+            if discard {
+                self.script_source = None;
+                self.session = self.session.wrapping_add(1);
+            }
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
             if primary(ui, "Проверить и просмотреть").clicked() {
                 match Draft::parse(&self.source) {
                     Ok(draft) => self.stage(draft, self.replacing),
                     Err(e) => self.error = e,
+                }
+            }
+            if ui.button("Править logic.js").clicked(){
+                match graph::parse(&self.source){
+                    Ok(doc) if doc.is_object()=> {
+                        self.script_source=Some(doc["script"]["inline"].as_str().unwrap_or("export function onInit(ctx) {\n  ctx.computed.ready = true;\n}").to_owned());
+                        self.session=self.session.wrapping_add(1);
+                    }
+                    _=>self.error="Сначала исправьте JSON манифеста".into()
                 }
             }
             if ui.button("Отменить").clicked() {
@@ -399,6 +506,23 @@ impl Studio {
             return;
         }
         caption(ui, "Манифест JSON   ·   схема 1   ·   до 2 МБ");
+        ui.collapsing("Локальные источники данных", |ui| {
+            ui.label(
+                "Добавьте массив sources в манифест. В поле text используйте выражения из списка.",
+            );
+            for (name, sample) in [
+                ("clock", "${$clock.fullTime}"),
+                ("calendar", "${$calendar.weekday}"),
+                (
+                    "systemMetrics",
+                    "${$sys.cpu.percent}%  ·  ${$sys.memory.summaryText}",
+                ),
+                ("deviceState", "${$device.battery.statusText}"),
+            ] {
+                ui.label(format!("{name}    {sample}"));
+            }
+            ui.code(r#""sources": [{"type":"systemMetrics"}]"#);
+        });
         ui.add(
             TextEdit::multiline(&mut self.source)
                 .code_editor()

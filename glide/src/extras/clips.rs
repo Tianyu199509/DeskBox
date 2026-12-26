@@ -1,6 +1,9 @@
 //! History is off at startup. No unencrypted clipboard data in the layout.
 //! Persisting selected text is a separate, explicit action.
 use super::*;
+mod rich;
+mod titles;
+mod vault;
 use arboard::{Clipboard, SetExtWindows};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::path::{Path, PathBuf};
@@ -224,6 +227,7 @@ fn join_lines(s: &str) -> String {
     output
 }
 
+#[derive(Clone)]
 enum Content {
     Text(String, Option<String>),
     Secret(Vec<u8>),
@@ -232,6 +236,7 @@ enum Content {
 }
 pub(super) struct Entry {
     value: Content,
+    rtf: Option<Vec<u8>>,
     pinned: bool,
     thumb: Option<egui::TextureHandle>,
 }
@@ -270,6 +275,9 @@ impl Entry {
         }
     }
     fn copy(&self, clipboard: &mut Clipboard) -> Result<(), arboard::Error> {
+        if let (Some(bytes), Some(text)) = (&self.rtf, self.text()) {
+            return rich::write(text, bytes).ok_or(arboard::Error::ClipboardOccupied);
+        }
         let write = clipboard.set().exclude_from_monitoring();
         match &self.value {
             Content::Text(t, Some(html)) => write.html(html.as_str(), Some(t.as_str())),
@@ -314,6 +322,10 @@ fn recognize(img: arboard::ImageData<'static>) -> windows::core::Result<String> 
 
 #[derive(Default)]
 pub(super) struct Clips {
+    pub volume: Option<PathBuf>,
+    vault: vault::Vault,
+    titles: titles::Titles,
+    auto_ocr: bool,
     pub enabled: bool,
     pub history: Vec<Entry>,
     sequence: u32,
@@ -361,6 +373,25 @@ fn verified_copy(text: &str) -> Option<u32> {
         .then_some(seq)
 }
 impl Clips {
+    fn start_ocr(&mut self, img: arboard::ImageData<'static>) {
+        if isolated() || self.ocr.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.ocr = Some(rx);
+        self.message = Some("Распознавание текста…");
+        let _ = std::thread::Builder::new()
+            .name("clipboard-ocr".into())
+            .spawn(move || {
+                // SAFETY: matched init/uninit on a fresh thread. No WinRT interfaces escape.
+                if unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_err() {
+                    return;
+                }
+                let result = recognize(img).ok();
+                unsafe { RoUninitialize() };
+                let _ = tx.send(result);
+            });
+    }
     pub fn new(value: &Value) -> Self {
         let saved = value
             .as_array()
@@ -369,11 +400,12 @@ impl Clips {
             .take(MAX_PINS)
             .filter_map(|v| v.as_str().filter(|s| s.len() < 100_000).map(str::to_owned))
             .collect();
-        Self {
-            exceptions: "KeePass.exe, KeePassXC.exe, 1Password.exe, Bitwarden.exe".into(),
-            saved,
-            ..Default::default()
-        }
+        let mut clips = Self::default();
+        clips
+            .exceptions
+            .push_str("KeePass.exe, KeePassXC.exe, 1Password.exe, Bitwarden.exe");
+        clips.saved = saved;
+        clips
     }
     pub fn saved(&self) -> Option<Value> {
         (!self.saved.is_empty()).then(|| serde_json::json!(self.saved))
@@ -466,6 +498,7 @@ impl Clips {
             0,
             Entry {
                 value,
+                rtf: None,
                 pinned,
                 thumb: None,
             },
@@ -492,6 +525,7 @@ impl Clips {
         if !self.enabled || isolated() {
             return;
         }
+        self.flush(false);
         if let Some(rx) = &self.ocr {
             match rx.try_recv() {
                 Ok(Some(s)) if !s.trim().is_empty() && s.len() <= MAX_TEXT => {
@@ -542,13 +576,34 @@ impl Clips {
                 .map(Content::Files)
                 .or_else(|| c.get_image().ok().map(Content::Image)),
         };
+        let rtf = if let Some(Content::Text(text, _)) = &item
+            && !sensitive(text)
+            && text.len() <= MAX_TEXT
+        {
+            rich::read()
+        } else {
+            None
+        };
         if unsafe { GetClipboardSequenceNumber() } != seq {
             return;
         }
         self.sequence = seq;
         self.message = None;
         if let Some(item) = item {
+            if self.auto_ocr
+                && let Content::Image(img) = &item
+                && img.bytes.len() <= MAX_PIXELS * 4
+            {
+                self.start_ocr(img.clone());
+            }
+            let previous = self.generation;
             self.insert(item);
+            if self.generation != previous
+                && let Some(first) = self.history.first_mut()
+            {
+                first.rtf = rtf;
+            }
+            self.flush(false);
         }
     }
     fn ids(&self) -> Vec<usize> {
@@ -571,12 +626,25 @@ impl Clips {
         ids
     }
     fn options(&mut self, ui: &mut Ui) {
+        self.storage_options(ui);
+        if ui
+            .checkbox(&mut self.auto_ocr, "Распознавать картинки на ПК")
+            .changed()
+        {
+            self.generation = self.generation.wrapping_add(1);
+        }
         ui.label("Не запоминать из приложений");
-        ui.add(
-            TextEdit::singleline(&mut self.exceptions)
-                .desired_width(216.)
-                .hint_text("Браузер.exe, Мессенджер.exe"),
-        );
+        if ui
+            .add(
+                TextEdit::singleline(&mut self.exceptions)
+                    .char_limit(1024)
+                    .desired_width(216.)
+                    .hint_text("Браузер.exe, Мессенджер.exe"),
+            )
+            .changed()
+        {
+            self.generation = self.generation.wrapping_add(1);
+        }
         ui.add(Label::new("Если источник неизвестен и есть исключения, запись пропускается. Защита распознаёт не все пароли.").wrap());
         if self.enabled
             && self
@@ -602,26 +670,48 @@ impl Clips {
                 ui.close();
             }
         }
-        if ui.button("Очистить список сеанса").clicked() {
+        if ui
+            .button(if self.vault.active {
+                "Очистить защищённую историю"
+            } else {
+                "Очистить список сеанса"
+            })
+            .clicked()
+        {
             self.history.clear();
-            self.ocr = None;
+            self.generation = self.generation.wrapping_add(1);
             self.message = None;
+            self.flush(true);
+            self.ocr = None;
             ui.close();
         }
     }
 
     pub fn ui(&mut self, ui: &mut Ui) {
+        self.titles.poll();
+        self.titles.retain(&self.history);
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
                     !isolated(),
-                    egui::Checkbox::new(&mut self.enabled, "История до выхода"),
+                    egui::Checkbox::new(
+                        &mut self.enabled,
+                        if self.vault.active {
+                            "История с DPAPI"
+                        } else {
+                            "История до выхода"
+                        },
+                    ),
                 )
                 .changed()
             {
+                self.message = None;
+                if self.vault.active {
+                    self.flush(true);
+                    self.vault.active = false;
+                }
                 self.history.clear();
                 self.ocr = None;
-                self.message = None;
                 self.query.clear();
                 if self.enabled {
                     self.sequence = unsafe { GetClipboardSequenceNumber() };
@@ -638,6 +728,10 @@ impl Clips {
             return;
         }
         if !self.enabled {
+            if let Some(message) = self.message {
+                ui.weak(message);
+            }
+            ui.weak("Для сохранения между запусками выберите «Открыть историю с DPAPI» в меню.");
             ui.weak("До 30 записей. Текст, ссылки, файлы и изображения хранятся в памяти. Пароли могут попасть в историю.");
             if !self.saved.is_empty() {
                 ui.weak("Есть сохранённый текст. После включения загрузите его через меню.");
@@ -758,7 +852,7 @@ impl Clips {
                         let font = FontId::proportional(13.);
                         let line = crate::style::ellipsis(
                             ui,
-                            &item.label(),
+                            &if let Some(title)=self.titles.label(item.text()){format!("{title}  ·  {}",item.label())}else if item.rtf.is_some(){format!("RTF  ·  {}",item.label())}else{item.label()},
                             font.clone(),
                             rect.width() - 48.,
                         );
@@ -783,6 +877,7 @@ impl Clips {
                             paste=Some(i);
                         }
                         ui.menu_button("···", |ui| {
+                            if let Some(s)=item.text(){self.titles.button(ui,s);}
                             if let Content::Image(img) = &item.value
                                 && ui
                                     .add_enabled(
@@ -850,21 +945,7 @@ impl Clips {
             }
         });
         if let Some(img) = image {
-            let (tx, rx) = mpsc::channel();
-            self.ocr = Some(rx);
-            self.message = Some("Распознавание текста…");
-            let _ = std::thread::Builder::new()
-                .name("clipboard-ocr".into())
-                .spawn(move || {
-                    // SAFETY: matched init/uninit on this fresh worker, all WinRT
-                    // interfaces are dropped inside recognize before uninitializing.
-                    if unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_err() {
-                        return;
-                    }
-                    let result = recognize(img).ok();
-                    unsafe { RoUninitialize() };
-                    let _ = tx.send(result);
-                });
+            self.start_ocr(img);
         }
         if let Some(index) = paste {
             self.paste_requested = false;
@@ -898,6 +979,7 @@ impl Clips {
             self.generation = self.generation.wrapping_add(1);
             self.history.remove(index);
         }
+        self.flush(false);
     }
 }
 

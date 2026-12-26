@@ -1,17 +1,23 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 // Glide — independent Rust port of DeskBox 1.6.5, GPL-3.0-only.
+mod archive;
 mod backup;
 mod bridge;
 mod calculator;
 mod checks;
+mod desktop;
 mod displays;
 mod everything;
 mod extras;
 mod files;
+mod find;
+mod gestures;
 mod glance;
 mod groups;
 mod http;
+mod instances;
 mod library;
+mod links;
 mod migration;
 mod model;
 mod organize;
@@ -21,6 +27,8 @@ mod settings;
 mod shell;
 mod studio;
 mod style;
+mod thumbnails;
+mod transfer;
 mod weather;
 mod widgets;
 mod workspace;
@@ -146,6 +154,9 @@ impl Glide {
     }
 }
 impl eframe::App for Glide {
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        [0.; 4]
+    }
     fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         let tick = self.last.elapsed() >= Duration::from_millis(950);
         {
@@ -154,6 +165,14 @@ impl eframe::App for Glide {
                 match cmd {
                     Command::Quit => ctx.send_viewport_cmd(V::Close),
                     Command::Home => d.show_manager(ctx),
+                    Command::Studio | Command::Notes | Command::Tasks => {
+                        d.show_manager(ctx);
+                        d.go(workspace::Page::Tool(match cmd {
+                            Command::Studio => widgets::Tool::Studio,
+                            Command::Tasks => widgets::Tool::Tasks,
+                            _ => widgets::Tool::Notes,
+                        }));
+                    }
                     Command::Search | Command::Clipboard => {
                         let clips = matches!(cmd, Command::Clipboard);
                         d.quick = if d.quick == Some(clips) {
@@ -184,6 +203,8 @@ impl eframe::App for Glide {
                     Command::HotkeyError => d.hotkey_error = true,
                 }
             }
+            self.controls
+                .gestures(d.options.double_ctrl, d.options.desktop_click);
             d.tick(ctx, tick);
         }
         if tick {
@@ -224,11 +245,34 @@ fn testing() -> bool {
     cfg!(test) || env::var_os("GLIDE_RUST_TEST_PROFILE").is_some()
 }
 fn main() {
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == "--thumbnail-worker")
+    {
+        if thumbnails::serve().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--studio-js-worker")
+    {
+        bridge::js_worker();
+        return;
+    }
     let test = env::var_os("GLIDE_RUST_TEST_PROFILE").map(PathBuf::from);
     if test.as_ref().is_some_and(|p| !p.is_absolute())
         || (test.is_none() && env::args_os().any(|a| a == "--check-ui"))
     {
         std::process::exit(2);
+    }
+    if env::args_os().nth(1).is_some_and(|arg| arg == "--studio") {
+        let profile = test.clone().unwrap_or_else(|| {
+            PathBuf::from(env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA")).join("GlideRust")
+        });
+        bridge::cli(&profile);
+        return;
     }
     if env::args_os().nth(1).is_some_and(|a| a == "--mcp") {
         let profile = test.unwrap_or_else(|| {
@@ -239,6 +283,7 @@ fn main() {
     }
     let _guard = if test.is_none() {
         let Some(instance) = platform::Instance::acquire() else {
+            links::signal();
             return;
         };
         Some(instance)
@@ -247,6 +292,7 @@ fn main() {
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_transparent(true)
             .with_title(platform::TITLE)
             .with_inner_size([985., 682.])
             .with_min_inner_size([810., 546.])

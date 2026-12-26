@@ -31,7 +31,7 @@ impl Tool {
         Tool::Clipboard,
         Tool::Studio,
     ];
-    fn kind(self) -> Option<Kind> {
+    pub(crate) fn kind(self) -> Option<Kind> {
         Some(match self {
             Self::Tasks => Kind::Tasks,
             Self::Notes => Kind::Notes,
@@ -86,6 +86,8 @@ impl Pin {
 }
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Key {
+    Instance(u64),
+    Note(u64),
     Panel(u64),
     Tool(Tool),
     Quick(bool),
@@ -98,7 +100,14 @@ impl Key {
     }
 }
 const BAR: f32 = 50.;
-fn geometry(ui: &Ui, x: &mut f32, y: &mut f32, w: &mut f32, h: &mut f32, collapsed: bool) {
+pub(crate) fn geometry(
+    ui: &Ui,
+    x: &mut f32,
+    y: &mut f32,
+    w: &mut f32,
+    h: &mut f32,
+    collapsed: bool,
+) {
     // winit expects the outer origin and the inner size. On Windows even
     // an undecorated resizable viewport may have a one-pixel nonclient edge.
     if let Some((outer, r)) = ui.input(|i| {
@@ -115,7 +124,7 @@ fn geometry(ui: &Ui, x: &mut f32, y: &mut f32, w: &mut f32, h: &mut f32, collaps
         }
     }
 }
-fn grip(ui: &mut Ui, locked: bool) {
+pub(crate) fn grip(ui: &mut Ui, locked: bool, join: bool) -> bool {
     let (rect, res) = ui.allocate_exact_size(vec2(22., 32.), Sense::click_and_drag());
     ui.painter().text(
         rect.center(),
@@ -126,15 +135,23 @@ fn grip(ui: &mut Ui, locked: bool) {
     );
     if !locked {
         if res.drag_started_by(PointerButton::Primary) {
+            if join && ui.input(|i| i.modifiers.shift) {
+                return true;
+            }
             ui.ctx().send_viewport_cmd(V::StartDrag);
         }
         res.on_hover_cursor(CursorIcon::Grab)
-            .on_hover_text("Переместить панель");
+            .on_hover_text(if join {
+                "Переместить панель. Удерживайте Shift для объединения."
+            } else {
+                "Переместить"
+            });
     } else {
         res.on_hover_text("Положение закреплено");
     }
+    false
 }
-fn resize(ui: &Ui) {
+pub(crate) fn resize(ui: &Ui) {
     let r = ui.ctx().content_rect().right_bottom();
     for d in [5., 9., 13.] {
         ui.painter().line_segment(
@@ -196,10 +213,15 @@ impl Desk {
                 })
                 .with_inner_size(size)
                 .with_min_inner_size([410., 300.])
+                .with_transparent(true)
                 .with_decorations(false)
                 .with_taskbar(false)
                 .with_active(!crate::testing())
                 .with_window_level(WindowLevel::AlwaysOnTop);
+            out.push((key.id(), builder, key));
+        }
+        for (id, builder) in self.tools.note_windows() {
+            let key = Key::Note(id);
             out.push((key.id(), builder, key));
         }
         if self.alert.is_some() {
@@ -207,7 +229,7 @@ impl Desk {
                 Key::Alert.id(),
                 ViewportBuilder::default()
                     .with_title("Glide Rust · Напоминание")
-                    .with_inner_size([380., 168.])
+                    .with_inner_size([420., 212.])
                     .with_taskbar(false)
                     .with_active(false)
                     .with_window_level(WindowLevel::AlwaysOnTop),
@@ -233,6 +255,7 @@ impl Desk {
                 .with_position(rect.min)
                 .with_inner_size(size)
                 .with_taskbar(false)
+                .with_transparent(true)
                 .with_decorations(false)
                 .with_resizable(!lock && !fold)
                 .with_drag_and_drop(true)
@@ -272,6 +295,16 @@ impl Desk {
                 false,
             );
         }
+        for r in self.instances.iter().filter(|r| r.shown) {
+            let p = &r.pin;
+            add(
+                Key::Instance(r.id),
+                &r.label,
+                Rect::from_min_size(pos2(p.x, p.y), vec2(p.w, p.h)),
+                p.collapsed,
+                false,
+            );
+        }
         let n = self
             .layout
             .panels
@@ -286,9 +319,10 @@ impl Desk {
         if self.options.unified && n > 0 {
             let builder = ViewportBuilder::default()
                 .with_title("Glide Rust · Капсулы")
-                .with_inner_size([(62. + n as f32 * 132.).min(760.), 60.])
+                .with_inner_size(bar_size(n, self.options.vertical, self.options.compact))
                 .with_position(pos2(self.bar[0], self.bar[1]))
                 .with_taskbar(false)
+                .with_transparent(true)
                 .with_decorations(false)
                 .with_resizable(false)
                 .with_active(false)
@@ -302,10 +336,19 @@ impl Desk {
         out
     }
     pub fn widget(&mut self, ui: &mut Ui, key: Key) {
+        if let Key::Note(id) = key {
+            return self.tools.note_popup(ui, id);
+        }
         if let Key::Quick(clips) = key {
             return self.launcher(ui, clips);
         }
-        crate::style::backdrop(ui);
+        self.background(ui);
+        if let Key::Instance(id) = key {
+            if let Some(r) = self.instances.iter_mut().find(|r| r.id == id) {
+                r.ui(ui);
+            }
+            return;
+        }
         let ctx = ui.ctx().clone();
         if self.raised && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.reveal(&ctx);
@@ -325,13 +368,34 @@ impl Desk {
         CentralPanel::default().frame(frame).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(3., 5.);
             match key {
-                Key::Quick(_) => {}
+                Key::Instance(_) | Key::Quick(_) | Key::Note(_) => {}
                 Key::Alert => {
                     if let Some(text) = &self.alert {
                         ui.heading("Пора выполнить задачу");
                         ui.add(Label::new(text).truncate());
                         if ui.button("К задачам").clicked() {
-                            manager = Some(Page::Tool(Tool::Tasks));
+                            if let Some(id) = self.alert_owner
+                                && let Some(r) = self.instances.iter_mut().find(|r| r.id == id)
+                            {
+                                r.shown = true;
+                                r.pin.collapsed = false;
+                                self.visible = true;
+                                self.raised = true;
+                                ctx.send_viewport_cmd_to(Key::Instance(id).id(), V::Focus);
+                            } else {
+                                manager = Some(Page::Tool(Tool::Tasks));
+                            }
+                            closed = true;
+                        }
+                        let defer = if let Some(id) = self.alert_owner {
+                            self.instances
+                                .iter_mut()
+                                .find(|r| r.id == id)
+                                .is_some_and(|r| r.snooze_ui(ui))
+                        } else {
+                            self.tools.snooze_ui(ui)
+                        };
+                        if defer {
                             closed = true;
                         }
                         if ui.button("Понятно").clicked() {
@@ -351,40 +415,75 @@ impl Desk {
                     {
                         self.bar = [r.left(), r.top()];
                     }
-                    ui.horizontal(|ui| {
-                        grip(ui, false);
-                        ScrollArea::horizontal().show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                for p in self
-                                    .layout
-                                    .panels
-                                    .iter_mut()
-                                    .filter(|p| p.visible && p.collapsed)
-                                {
-                                    if capsule(
-                                        ui,
-                                        &p.tabs[p.active].name,
-                                        FOLDER,
-                                        self.options.mask,
-                                        self.options.hover,
-                                    ) {
-                                        p.collapsed = false;
-                                        changed = true;
-                                    }
-                                }
-                                for p in self
-                                    .pins
-                                    .iter_mut()
-                                    .filter(|p| p.collapsed && !self.groups.nested(p.tool))
-                                {
-                                    if capsule(
-                                        ui,
-                                        p.tool.name(),
+                    let mut items: Vec<_> = self
+                        .layout
+                        .panels
+                        .iter()
+                        .filter(|p| p.visible && p.collapsed)
+                        .map(|p| {
+                            (
+                                Key::Panel(p.id),
+                                p.tabs[p.active].name.clone(),
+                                FOLDER,
+                                self.options.mask,
+                            )
+                        })
+                        .chain(
+                            self.pins
+                                .iter()
+                                .filter(|p| p.collapsed && !self.groups.nested(p.tool))
+                                .map(|p| {
+                                    (
+                                        Key::Tool(p.tool),
+                                        p.tool.name().to_owned(),
                                         p.tool.icon(),
                                         false,
+                                    )
+                                }),
+                        )
+                        .collect();
+                    if self.options.reverse {
+                        items.reverse();
+                    }
+                    let vert = self.options.vertical;
+                    let layout = if vert {
+                        egui::Layout::top_down(Align::Center)
+                    } else {
+                        egui::Layout::left_to_right(Align::Center)
+                    };
+                    ui.with_layout(layout, |ui| {
+                        grip(ui, false, false);
+                        ScrollArea::new([!vert, vert]).show(ui, |ui| {
+                            ui.with_layout(layout, |ui| {
+                                for (key, name, icon, mask) in items {
+                                    if capsule(
+                                        ui,
+                                        &name,
+                                        icon,
+                                        mask,
                                         self.options.hover,
+                                        self.options.compact,
                                     ) {
-                                        p.collapsed = false;
+                                        match key {
+                                            Key::Panel(id) => {
+                                                if let Some(p) = self
+                                                    .layout
+                                                    .panels
+                                                    .iter_mut()
+                                                    .find(|p| p.id == id)
+                                                {
+                                                    p.collapsed = false
+                                                }
+                                            }
+                                            Key::Tool(t) => {
+                                                if let Some(p) =
+                                                    self.pins.iter_mut().find(|p| p.tool == t)
+                                                {
+                                                    p.collapsed = false
+                                                }
+                                            }
+                                            _ => {}
+                                        }
                                         changed = true;
                                     }
                                 }
@@ -407,7 +506,9 @@ impl Desk {
                         p.tabs[p.active].list,
                     );
                     ui.horizontal(|ui| {
-                        grip(ui, p.locked);
+                        if grip(ui, p.locked, !p.collapsed) {
+                            self.drop_group.source = Some(key);
+                        }
                         if p.collapsed && self.options.mask {
                             ui.label("••••••");
                         } else {
@@ -488,7 +589,9 @@ impl Desk {
                     let p = &mut self.pins[index];
                     geometry(ui, &mut p.x, &mut p.y, &mut p.w, &mut p.h, p.collapsed);
                     ui.horizontal(|ui| {
-                        grip(ui, false);
+                        if grip(ui, false, !p.collapsed) {
+                            self.drop_group.source = Some(key);
+                        }
                         if ui
                             .add(
                                 Button::new(RichText::new(t.name()).font(bold(16.)))
@@ -534,6 +637,7 @@ impl Desk {
                 }
             }
         });
+        self.track_join(ui, key);
         self.files.notice.paint(ui);
         if let Some(page) = manager {
             self.raised = false;
@@ -564,8 +668,17 @@ fn hover(ui: &mut Ui, key: Key) -> bool {
     let first = ui.data_mut(|d| *d.get_temp_mut_or_insert_with::<f64>(id, || now));
     now - first > 0.5
 }
-fn capsule(ui: &mut Ui, name: &str, icon: &str, mask: bool, expand: bool) -> bool {
-    let (r, res) = ui.allocate_exact_size(vec2(124., 34.), Sense::click());
+fn bar_size(n: usize, vertical: bool, compact: bool) -> [f32; 2] {
+    let w = if compact { 36. } else { 124. };
+    if vertical {
+        [w + 27., (66. + n as f32 * 40.).min(570.)]
+    } else {
+        [(62. + n as f32 * (w + 6.)).min(760.), 60.]
+    }
+}
+fn capsule(ui: &mut Ui, name: &str, icon: &str, mask: bool, expand: bool, compact: bool) -> bool {
+    let (r, res) =
+        ui.allocate_exact_size(vec2(if compact { 36. } else { 124. }, 34.), Sense::click());
     ui.painter()
         .rect_filled(r, 17, if res.hovered() { tint(ui) } else { well(ui) });
     ui.painter().text(
@@ -575,7 +688,12 @@ fn capsule(ui: &mut Ui, name: &str, icon: &str, mask: bool, expand: bool) -> boo
         symbols(15.),
         accent(ui),
     );
-    let label = if mask {
+    if compact && !mask {
+        res.clone().on_hover_text(name);
+    }
+    let label = if compact {
+        String::new()
+    } else if mask {
         "••••••".to_owned()
     } else {
         ellipsis(ui, name, bold(13.), 82.)

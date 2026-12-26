@@ -43,6 +43,7 @@ pub fn request(
         return Err("Сеть отключена в тестовом режиме");
     }
     let method = HSTRING::from(method);
+    let range = headers.starts_with("Range: bytes=0-");
     let headers: Vec<u16> = headers.encode_utf16().collect();
     let len = u32::try_from(body.len()).map_err(|_| INVALID)?;
     let path = HSTRING::from(path);
@@ -50,7 +51,7 @@ pub fn request(
     // calls. The request is closed before its connection and parent session.
     unsafe {
         let session = Internet::checked(WinHttpOpen(
-            w!("GlideRust/0.2"),
+            w!("GlideRust/0.3"),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             PCWSTR::null(),
             PCWSTR::null(),
@@ -96,6 +97,7 @@ pub fn request(
         .map_err(|_| OFFLINE)?;
         match status {
             200..=204 => {}
+            206 if range => {}
             401 | 403 => return Err("Сервер отклонил доступ"),
             404 => return Err("Файл или каталог на сервере не найден"),
             412 => return Err("На сервере уже есть такой файл. Выберите другое имя"),
@@ -114,6 +116,10 @@ pub fn request(
             )
             .map_err(|_| OFFLINE)?;
             if read == 0 {
+                return Ok(bytes);
+            }
+            if range && bytes.len() + read as usize > limit {
+                bytes.extend_from_slice(&buffer[..limit - bytes.len()]);
                 return Ok(bytes);
             }
             if bytes.len() + read as usize > limit {
