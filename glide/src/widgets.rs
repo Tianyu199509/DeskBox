@@ -1,0 +1,595 @@
+//! Independent borderless Win32 windows. No injection into Explorer.
+use crate::{
+    extras::Kind,
+    files, shell,
+    style::*,
+    workspace::{Desk, Page},
+};
+use eframe::egui::{self, ViewportCommand as V, *};
+use serde::{Deserialize, Serialize};
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Tool {
+    Tasks,
+    Notes,
+    Calendar,
+    Weather,
+    Music,
+    Clipboard,
+    Studio,
+    Glance,
+}
+impl Tool {
+    pub const ALL: [Tool; 8] = [
+        Tool::Tasks,
+        Tool::Notes,
+        Tool::Calendar,
+        Tool::Glance,
+        Tool::Weather,
+        Tool::Music,
+        Tool::Clipboard,
+        Tool::Studio,
+    ];
+    fn kind(self) -> Option<Kind> {
+        Some(match self {
+            Self::Tasks => Kind::Tasks,
+            Self::Notes => Kind::Notes,
+            Self::Calendar => Kind::Calendar,
+            Self::Music => Kind::Music,
+            Self::Clipboard => Kind::Clipboard,
+            Self::Glance | Self::Weather | Self::Studio => return None,
+        })
+    }
+    pub fn name(self) -> &'static str {
+        if self == Self::Glance {
+            "Сегодня"
+        } else if self == Self::Studio {
+            "Студия"
+        } else {
+            self.kind().map_or("Погода", Kind::title)
+        }
+    }
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Glance => "\u{e823}",
+            Self::Studio => "\u{e943}",
+            Self::Tasks => "\u{e73a}",
+            Self::Notes => "\u{e70f}",
+            Self::Calendar => "\u{e787}",
+            Self::Weather => "\u{e753}",
+            Self::Music => "\u{e8d6}",
+            Self::Clipboard => "\u{e8c8}",
+        }
+    }
+}
+#[derive(Serialize, Deserialize)]
+pub struct Pin {
+    pub tool: Tool,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub collapsed: bool,
+}
+impl Pin {
+    pub fn new(tool: Tool, offset: usize) -> Self {
+        Self {
+            tool,
+            x: 120. + (offset as f32) * 35.,
+            y: 115. + (offset as f32) * 35.,
+            w: 400.,
+            h: 340.,
+            collapsed: false,
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Key {
+    Panel(u64),
+    Tool(Tool),
+    Quick(bool),
+    Bar,
+    Alert,
+}
+impl Key {
+    pub fn id(self) -> ViewportId {
+        ViewportId::from_hash_of(("GlideRust", self))
+    }
+}
+const BAR: f32 = 50.;
+fn geometry(ui: &Ui, x: &mut f32, y: &mut f32, w: &mut f32, h: &mut f32, collapsed: bool) {
+    // winit expects the outer origin and the inner size. On Windows even
+    // an undecorated resizable viewport may have a one-pixel nonclient edge.
+    if let Some((outer, r)) = ui.input(|i| {
+        let v = i.viewport();
+        v.outer_rect.zip(v.inner_rect).filter(|(outer, inner)| {
+            v.minimized != Some(true) && outer.left() > -30000. && inner.width() > 150.
+        })
+    }) {
+        *x = outer.left();
+        *y = outer.top();
+        *w = r.width();
+        if !collapsed && r.height() > 100. {
+            *h = r.height();
+        }
+    }
+}
+fn grip(ui: &mut Ui, locked: bool) {
+    let (rect, res) = ui.allocate_exact_size(vec2(22., 32.), Sense::click_and_drag());
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        if locked { "\u{e72e}" } else { GRIP },
+        symbols(14.),
+        quiet(ui),
+    );
+    if !locked {
+        if res.drag_started_by(PointerButton::Primary) {
+            ui.ctx().send_viewport_cmd(V::StartDrag);
+        }
+        res.on_hover_cursor(CursorIcon::Grab)
+            .on_hover_text("Переместить панель");
+    } else {
+        res.on_hover_text("Положение закреплено");
+    }
+}
+fn resize(ui: &Ui) {
+    let r = ui.ctx().content_rect().right_bottom();
+    for d in [5., 9., 13.] {
+        ui.painter().line_segment(
+            [r - vec2(d, 3.), r - vec2(3., d)],
+            Stroke::new(1., quiet(ui)),
+        );
+    }
+    let rect = Rect::from_min_max(r - Vec2::splat(16.), r);
+    let res = ui
+        .interact(rect, ui.scope_id().with("resize"), Sense::drag())
+        .on_hover_cursor(CursorIcon::ResizeNwSe);
+    if res.drag_started() {
+        ui.ctx()
+            .send_viewport_cmd(V::BeginResize(ResizeDirection::SouthEast));
+    }
+}
+impl Desk {
+    pub fn tool_ui(&mut self, ui: &mut Ui, t: Tool) {
+        if let Some(k) = t.kind() {
+            self.tools.ui(ui, k);
+        } else {
+            if t == Tool::Glance {
+                self.glance.ui(ui)
+            } else if t == Tool::Studio {
+                self.studio.widget(ui)
+            } else {
+                self.weather.ui(ui);
+            }
+        }
+    }
+    pub fn toggle(&mut self, ctx: &Context) {
+        self.raised = false;
+        self.visible = !self.visible;
+        if self.visible && self.layout.panels.iter().all(|p| !p.visible) && self.pins.is_empty() {
+            for p in &mut self.layout.panels {
+                p.visible = true;
+            }
+        }
+        ctx.send_viewport_cmd_to(ViewportId::ROOT, V::RequestPaintWhileHidden);
+    }
+    pub fn reveal(&mut self, ctx: &Context) {
+        self.visible = true;
+        self.raised = !self.raised;
+        ctx.send_viewport_cmd_to(ViewportId::ROOT, V::RequestPaintWhileHidden);
+        for (id, _, _) in self.windows() {
+            ctx.send_viewport_cmd_to(id, V::Minimized(false));
+        }
+    }
+    pub fn windows(&self) -> Vec<(ViewportId, ViewportBuilder, Key)> {
+        let mut out = vec![];
+        if let Some(clips) = self.quick {
+            let key = Key::Quick(clips);
+            let size = if clips { [480., 480.] } else { [800., 496.] };
+            let builder = ViewportBuilder::default()
+                .with_title(if clips {
+                    "Glide Rust · Буфер"
+                } else {
+                    "Glide Rust · Поиск"
+                })
+                .with_inner_size(size)
+                .with_min_inner_size([410., 300.])
+                .with_decorations(false)
+                .with_taskbar(false)
+                .with_active(!crate::testing())
+                .with_window_level(WindowLevel::AlwaysOnTop);
+            out.push((key.id(), builder, key));
+        }
+        if self.alert.is_some() {
+            out.push((
+                Key::Alert.id(),
+                ViewportBuilder::default()
+                    .with_title("Glide Rust · Напоминание")
+                    .with_inner_size([380., 168.])
+                    .with_taskbar(false)
+                    .with_active(false)
+                    .with_window_level(WindowLevel::AlwaysOnTop),
+                Key::Alert,
+            ));
+        }
+        if !self.visible {
+            return out;
+        }
+        let mut add = |key: Key, title: &str, rect: Rect, fold: bool, lock: bool| {
+            let min = if matches!(key, Key::Panel(_)) && !self.groups.hosts(key) {
+                [296., 148.]
+            } else {
+                [374., 254.]
+            };
+            let size = [
+                rect.width().max(min[0]),
+                if fold { BAR } else { rect.height().max(min[1]) },
+            ];
+            let builder = ViewportBuilder::default()
+                .with_title(format!("Glide Rust · {title}"))
+                .with_min_inner_size([min[0], if fold { BAR } else { min[1] }])
+                .with_position(rect.min)
+                .with_inner_size(size)
+                .with_taskbar(false)
+                .with_decorations(false)
+                .with_resizable(!lock && !fold)
+                .with_drag_and_drop(true)
+                .with_active(false)
+                .with_window_level(if self.raised {
+                    WindowLevel::AlwaysOnTop
+                } else {
+                    WindowLevel::AlwaysOnBottom
+                });
+            out.push((key.id(), builder, key));
+        };
+        for p in self.layout.panels.iter().filter(|p| p.visible) {
+            if self.options.unified && p.collapsed {
+                continue;
+            }
+            add(
+                Key::Panel(p.id),
+                if self.options.mask && p.collapsed {
+                    "Папка"
+                } else {
+                    &p.tabs[0].name
+                },
+                Rect::from_min_size(pos2(p.x, p.y), vec2(p.w, p.h)),
+                p.collapsed,
+                p.locked,
+            );
+        }
+        for p in &self.pins {
+            if self.groups.nested(p.tool) || (self.options.unified && p.collapsed) {
+                continue;
+            }
+            add(
+                Key::Tool(p.tool),
+                p.tool.name(),
+                Rect::from_min_size(pos2(p.x, p.y), vec2(p.w, p.h)),
+                p.collapsed,
+                false,
+            );
+        }
+        let n = self
+            .layout
+            .panels
+            .iter()
+            .filter(|p| p.visible && p.collapsed)
+            .count()
+            + self
+                .pins
+                .iter()
+                .filter(|p| p.collapsed && !self.groups.nested(p.tool))
+                .count();
+        if self.options.unified && n > 0 {
+            let builder = ViewportBuilder::default()
+                .with_title("Glide Rust · Капсулы")
+                .with_inner_size([(62. + n as f32 * 132.).min(760.), 60.])
+                .with_position(pos2(self.bar[0], self.bar[1]))
+                .with_taskbar(false)
+                .with_decorations(false)
+                .with_resizable(false)
+                .with_active(false)
+                .with_window_level(if self.raised {
+                    WindowLevel::AlwaysOnTop
+                } else {
+                    WindowLevel::AlwaysOnBottom
+                });
+            out.push((Key::Bar.id(), builder, Key::Bar));
+        }
+        out
+    }
+    pub fn widget(&mut self, ui: &mut Ui, key: Key) {
+        if let Key::Quick(clips) = key {
+            return self.launcher(ui, clips);
+        }
+        crate::style::backdrop(ui);
+        let ctx = ui.ctx().clone();
+        if self.raised && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.reveal(&ctx);
+        }
+        let mut closed = ui.input(|i| i.viewport().close_requested());
+        let mut manager = None;
+        let mut changed = false;
+        let border = if self.raised {
+            accent(ui)
+        } else {
+            ui.visuals().widgets.noninteractive.bg_stroke.color
+        };
+        let frame = Frame::new()
+            .inner_margin(8)
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::new(1., border));
+        CentralPanel::default().frame(frame).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(3., 5.);
+            match key {
+                Key::Quick(_) => {}
+                Key::Alert => {
+                    if let Some(text) = &self.alert {
+                        ui.heading("Пора выполнить задачу");
+                        ui.add(Label::new(text).truncate());
+                        if ui.button("К задачам").clicked() {
+                            manager = Some(Page::Tool(Tool::Tasks));
+                            closed = true;
+                        }
+                        if ui.button("Понятно").clicked() {
+                            closed = true;
+                        }
+                    }
+                    if closed {
+                        self.alert = None;
+                    }
+                }
+                Key::Bar => {
+                    if closed {
+                        self.options.unified = false;
+                    }
+                    if let Some(r) = ui.input(|i| i.viewport().outer_rect)
+                        && r.left() > -30000.
+                    {
+                        self.bar = [r.left(), r.top()];
+                    }
+                    ui.horizontal(|ui| {
+                        grip(ui, false);
+                        ScrollArea::horizontal().show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                for p in self
+                                    .layout
+                                    .panels
+                                    .iter_mut()
+                                    .filter(|p| p.visible && p.collapsed)
+                                {
+                                    if capsule(
+                                        ui,
+                                        &p.tabs[p.active].name,
+                                        FOLDER,
+                                        self.options.mask,
+                                        self.options.hover,
+                                    ) {
+                                        p.collapsed = false;
+                                        changed = true;
+                                    }
+                                }
+                                for p in self
+                                    .pins
+                                    .iter_mut()
+                                    .filter(|p| p.collapsed && !self.groups.nested(p.tool))
+                                {
+                                    if capsule(
+                                        ui,
+                                        p.tool.name(),
+                                        p.tool.icon(),
+                                        false,
+                                        self.options.hover,
+                                    ) {
+                                        p.collapsed = false;
+                                        changed = true;
+                                    }
+                                }
+                            })
+                        });
+                    });
+                }
+                Key::Panel(id) => {
+                    let Some(p) = self.layout.panels.iter_mut().find(|p| p.id == id) else {
+                        return;
+                    };
+                    if !p.locked {
+                        geometry(ui, &mut p.x, &mut p.y, &mut p.w, &mut p.h, p.collapsed);
+                    }
+                    let old = (
+                        p.active,
+                        p.collapsed,
+                        p.locked,
+                        p.visible,
+                        p.tabs[p.active].list,
+                    );
+                    ui.horizontal(|ui| {
+                        grip(ui, p.locked);
+                        if p.collapsed && self.options.mask {
+                            ui.label("••••••");
+                        } else {
+                            files::switch_tabs(ui, p, ui.available_width() - 72.);
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            ui.menu_button(RichText::new(MORE).font(symbols(14.)), |ui| {
+                                ui.set_min_width(142.);
+                                let tab = &mut p.tabs[p.active];
+                                if ui.button("Открыть Glide Rust").clicked() {
+                                    manager = Some(Page::Group(id));
+                                    ui.close();
+                                }
+                                if ui.button("Открыть папку").clicked() {
+                                    self.files.notice.check(shell::open(&tab.folder));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                ui.checkbox(&mut tab.list, "Список");
+                                ui.checkbox(&mut p.locked, "Закрепить");
+                                ui.menu_button("Сортировка", |ui| {
+                                    files::sorted_menu(ui, tab, &mut self.lib)
+                                });
+                                if ui.button("Скрыть панель").clicked() {
+                                    closed = true;
+                                    ui.close();
+                                }
+                            });
+                            if glyph(
+                                ui,
+                                if p.collapsed { "\u{e70d}" } else { "\u{e70e}" },
+                                "Свернуть или развернуть",
+                            )
+                            .clicked()
+                            {
+                                p.collapsed = !p.collapsed;
+                                ui.data_mut(|d| d.remove::<f64>(Id::unique(("hover", key))));
+                            }
+                        });
+                    });
+                    if p.collapsed && self.options.hover && hover(ui, key) {
+                        p.collapsed = false;
+                        changed = true;
+                    }
+                    let mut feature = None;
+                    if !p.collapsed {
+                        ui.separator();
+                        feature = self.groups.tabs(ui, key);
+                        if feature.is_none() {
+                            ui.scope(|ui| {
+                                self.files.display(ui, &mut self.lib, &mut p.tabs[p.active])
+                            });
+                        }
+                        if !p.locked {
+                            resize(ui);
+                        }
+                    }
+                    if closed {
+                        p.visible = false;
+                    }
+                    changed |= old
+                        != (
+                            p.active,
+                            p.collapsed,
+                            p.locked,
+                            p.visible,
+                            p.tabs[p.active].list,
+                        );
+                    if let Some(tool) = feature {
+                        self.tool_ui(ui, tool);
+                        ctx.request_repaint_after(Duration::from_secs(1));
+                    }
+                }
+                Key::Tool(t) => {
+                    let Some(index) = self.pins.iter().position(|p| p.tool == t) else {
+                        return;
+                    };
+                    let p = &mut self.pins[index];
+                    geometry(ui, &mut p.x, &mut p.y, &mut p.w, &mut p.h, p.collapsed);
+                    ui.horizontal(|ui| {
+                        grip(ui, false);
+                        if ui
+                            .add(
+                                Button::new(RichText::new(t.name()).font(bold(16.)))
+                                    .frame_when_inactive(false),
+                            )
+                            .clicked()
+                        {
+                            manager = Some(Page::Tool(t));
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if glyph(ui, CLOSED, "Снять с рабочего стола").clicked()
+                            {
+                                closed = true;
+                            }
+                            if glyph(
+                                ui,
+                                if p.collapsed { "\u{e70d}" } else { "\u{e70e}" },
+                                "Свернуть или развернуть",
+                            )
+                            .clicked()
+                            {
+                                p.collapsed = !p.collapsed;
+                                ui.data_mut(|d| d.remove::<f64>(Id::unique(("hover", key))));
+                                changed = true;
+                            }
+                        });
+                    });
+                    if p.collapsed && self.options.hover && hover(ui, key) {
+                        p.collapsed = false;
+                        changed = true;
+                    }
+                    if !p.collapsed {
+                        ui.separator();
+                        let tool = self.groups.tabs(ui, key).unwrap_or(t);
+                        self.tool_ui(ui, tool);
+                        resize(ui);
+                    }
+                    if closed {
+                        self.pins.remove(index);
+                        changed = true;
+                    }
+                    ctx.request_repaint_after(Duration::from_secs(1));
+                }
+            }
+        });
+        self.files.notice.paint(ui);
+        if let Some(page) = manager {
+            self.raised = false;
+            self.go(page);
+            self.show_manager(&ctx);
+        }
+        if changed || closed {
+            ctx.request_repaint_of(ViewportId::ROOT);
+        }
+    }
+}
+
+fn hover(ui: &mut Ui, key: Key) -> bool {
+    let id = Id::unique(("hover", key));
+    let (inside, now) = ui.input(|i| {
+        (
+            i.pointer
+                .hover_pos()
+                .is_some_and(|p| i.content_rect().contains(p)),
+            i.time,
+        )
+    });
+    if !inside {
+        ui.data_mut(|d| d.remove::<f64>(id));
+        return false;
+    }
+    ui.ctx().request_repaint_after(Duration::from_millis(80));
+    let first = ui.data_mut(|d| *d.get_temp_mut_or_insert_with::<f64>(id, || now));
+    now - first > 0.5
+}
+fn capsule(ui: &mut Ui, name: &str, icon: &str, mask: bool, expand: bool) -> bool {
+    let (r, res) = ui.allocate_exact_size(vec2(124., 34.), Sense::click());
+    ui.painter()
+        .rect_filled(r, 17, if res.hovered() { tint(ui) } else { well(ui) });
+    ui.painter().text(
+        r.left_center() + vec2(18., 0.),
+        Align2::CENTER_CENTER,
+        icon,
+        symbols(15.),
+        accent(ui),
+    );
+    let label = if mask {
+        "••••••".to_owned()
+    } else {
+        ellipsis(ui, name, bold(13.), 82.)
+    };
+    ui.painter().text(
+        r.left_center() + vec2(33., 0.),
+        Align2::LEFT_CENTER,
+        label,
+        bold(13.),
+        ui.visuals().text_color(),
+    );
+    if expand && res.hovered() {
+        ui.ctx().request_repaint_after(Duration::from_millis(100));
+    }
+    res.clicked()
+        || (expand && res.hovered() && ui.input(|i| i.pointer.time_since_last_movement() > 0.5))
+}

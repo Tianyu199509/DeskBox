@@ -139,3 +139,31 @@ native/prebuilt/
 # Python bytecode cache (scripts run locally)
 __pycache__/
 *.pyc
+
+# Glide Rust port — local builds and diagnostics
+/glide/target/
+/glide/checks/
+/Сборка/
+/Проверки/
+/*.zip
+
+# Local read-only DeskBox 1.6.5 checkout (source available in parent b0adc5e).
+/.githooks
+/.github
+/catalog
+/docs
+/installer
+/native
+/scripts
+/src
+/tests
+/CHANGELOG.md
+/CODE_OF_CONDUCT.md
+/CONTRIBUTING.md
+/DeskBox.sln
+/Directory.Build.props
+/Directory.Build.targets
+/global.json
+/README.zh-CN.md
+/SECURITY.md
+/SUPPORT.md

@@ -1,0 +1,473 @@
+use super::{
+    FileView,
+    operations::{self, Receipt},
+    preview::Preview,
+};
+use crate::{library::Library, shell, style::*};
+use eframe::egui::*;
+use std::{
+    fs::{self, File},
+    path::{Path, PathBuf},
+    sync::mpsc,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Create {
+    Folder,
+    Text,
+    Markdown,
+}
+
+pub(super) enum Prompt {
+    New(PathBuf, Create, String),
+    Website(PathBuf, String, String),
+    Rename(PathBuf, String),
+    Transfer(Vec<PathBuf>, PathBuf),
+    Pack(Vec<PathBuf>),
+    Unpack(PathBuf),
+    History,
+    Undo(usize),
+}
+
+enum Action {
+    Create(PathBuf, Create, String),
+    Website(PathBuf, String, String),
+    Rename(PathBuf, String),
+    Transfer(Vec<PathBuf>, PathBuf, bool),
+    Pack(Vec<PathBuf>),
+    Unpack(PathBuf),
+    Undo(usize, Receipt),
+}
+#[derive(Default)]
+pub(super) struct Report {
+    receipts: Vec<Receipt>,
+    undone: Option<(usize, Receipt)>,
+    error: String,
+}
+impl Report {
+    fn push(&mut self, result: Result<Receipt, String>) {
+        match result {
+            Ok(receipt) => self.receipts.push(receipt),
+            Err(msg) if self.error.is_empty() => self.error = msg,
+            _ => {}
+        }
+    }
+}
+
+fn create(folder: &Path, kind: Create, name: String) -> Result<Receipt, String> {
+    let suffix = match kind {
+        Create::Folder => "",
+        Create::Text => ".txt",
+        Create::Markdown => ".md",
+    };
+    if !operations::valid_name(&name) {
+        return Err("Недопустимое имя".into());
+    }
+    let name = if name.to_lowercase().ends_with(suffix) {
+        name
+    } else {
+        format!("{name}{suffix}")
+    };
+    if !operations::valid_name(&name) {
+        return Err("Слишком длинное имя".into());
+    }
+    let out = folder.join(name);
+    if kind == Create::Folder {
+        fs::create_dir(&out).map_err(|e| e.to_string())?;
+    } else {
+        File::create_new(&out).map_err(|e| e.to_string())?;
+    }
+    Ok(Receipt::created(
+        if kind == Create::Folder {
+            "Новая папка"
+        } else {
+            "Новый файл"
+        },
+        out,
+    ))
+}
+
+fn website(folder: &Path, name: &str, address: &str) -> Result<Receipt, String> {
+    use std::io::Write;
+    if address.chars().any(char::is_control) || address.len() > 8192 {
+        return Err("Некорректный адрес".into());
+    }
+    let parsed = url::Url::parse(address.trim()).map_err(|_| "Укажите полный адрес сайта")?;
+    if !matches!(parsed.scheme(), "https" | "http")
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err("Поддерживаются ссылки HTTP и HTTPS без имени пользователя и пароля".into());
+    }
+    let mut name = name.trim().to_owned();
+    if name.is_empty() {
+        name = parsed.host_str().unwrap_or("Сайт").to_owned();
+    }
+    if !name.to_ascii_lowercase().ends_with(".url") {
+        name.push_str(".url");
+    }
+    if !operations::valid_name(&name) {
+        return Err("Недопустимое имя ярлыка".into());
+    }
+    let out = operations::available(&folder.join(name), false)?;
+    let mut file = File::create_new(&out).map_err(|e| e.to_string())?;
+    write!(file, "[InternetShortcut]\r\nURL={}\r\n", parsed.as_str())
+        .and_then(|_| file.sync_all())
+        .map_err(|e| e.to_string())?;
+    drop(file);
+    Ok(Receipt::created("Ссылка на сайт", out))
+}
+
+fn rename(path: PathBuf, name: String) -> Result<Receipt, String> {
+    if !operations::valid_name(&name) {
+        return Err("Недопустимое имя".into());
+    }
+    let target = path.with_file_name(name);
+    let stamp = operations::stamp(&path)?;
+    operations::move_checked(&path, &target, stamp)?;
+    Ok(Receipt::moved("Переименование", path, target, stamp))
+}
+fn transfer(source: &Path, folder: &Path, copy: bool) -> Result<Receipt, String> {
+    let output = if copy {
+        let dest = operations::available(
+            &folder.join(source.file_name().ok_or("Нет имени")?),
+            source.is_dir(),
+        )?;
+        operations::copy_verified(source, &dest)?;
+        dest
+    } else {
+        shell::link(source, folder)?
+    };
+    Ok(Receipt::created(
+        if copy { "Копия" } else { "Ярлык" },
+        output,
+    ))
+}
+impl Action {
+    fn run(self) -> Report {
+        let mut report = Report::default();
+        match self {
+            Self::Create(dir, k, name) => report.push(create(&dir, k, name)),
+            Self::Website(folder, name, url) => report.push(website(&folder, &name, &url)),
+            Self::Rename(path, name) => report.push(rename(path, name)),
+            Self::Transfer(paths, folder, copy) => {
+                for path in paths {
+                    report.push(transfer(&path, &folder, copy));
+                }
+            }
+            Self::Pack(paths) => {
+                report.push(operations::pack(&paths).map(|out| Receipt::created("Архив", out)))
+            }
+            Self::Unpack(path) => report
+                .push(operations::unpack(&path).map(|out| Receipt::created("Распаковка", out))),
+            Self::Undo(index, mut receipt) => match receipt.undo() {
+                Ok(_) => report.undone = Some((index, receipt)),
+                Err(e) => report.error = e,
+            },
+        }
+        report
+    }
+}
+
+pub(super) fn name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+impl FileView {
+    pub(super) fn show_preview(&mut self, ctx: &Context, path: PathBuf) {
+        self.preview = Some((ctx.viewport_id(), Preview::start(ctx, path)));
+    }
+
+    pub(super) fn prompt(&mut self, ui: &Ui, p: Prompt) {
+        self.prompt = Some((ui.ctx().viewport_id(), p));
+        ui.ctx().request_repaint();
+    }
+
+    pub(super) fn new_menu(&mut self, ui: &mut Ui, folder: &Path) {
+        ui.menu_button("Создать", |ui| {
+            for (kind, label) in [
+                (Create::Folder, "Папку"),
+                (Create::Text, "Текстовый файл"),
+                (Create::Markdown, "Заметку Markdown"),
+            ] {
+                if ui.button(label).clicked() {
+                    self.prompt(ui, Prompt::New(folder.into(), kind, String::new()));
+                    ui.close();
+                }
+            }
+            if ui.button("Ссылку на сайт").clicked() {
+                self.prompt(
+                    ui,
+                    Prompt::Website(folder.into(), String::new(), String::new()),
+                );
+                ui.close();
+            }
+        });
+        if ui.button("Добавить файлы…").clicked() {
+            ui.close();
+            if let Some(files) = rfd::FileDialog::new()
+                .set_title("Добавить в панель")
+                .pick_files()
+            {
+                self.prompt(ui, Prompt::Transfer(files, folder.into()));
+            }
+        }
+        if ui.button("История операций").clicked() {
+            self.prompt(ui, Prompt::History);
+            ui.close();
+        }
+    }
+
+    pub(super) fn tools(&mut self, ui: &mut Ui, paths: Vec<PathBuf>, folder: &Path) {
+        if paths.is_empty() {
+            return;
+        }
+        let path = &paths[0];
+        if paths.len() == 1 {
+            if ui.button("Просмотр    Пробел").clicked() {
+                self.show_preview(ui.ctx(), path.clone());
+                ui.close();
+            }
+            if ui.button("Переименовать    F2").clicked() {
+                self.prompt(ui, Prompt::Rename(path.clone(), name(path)));
+                ui.close();
+            }
+            if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+                && ui.button("Извлечь всё…").clicked()
+            {
+                self.prompt(ui, Prompt::Unpack(path.clone()));
+                ui.close();
+            }
+        }
+        let count = paths.len();
+        if ui
+            .button(if count > 1 {
+                format!("Создать ZIP · {count}")
+            } else {
+                "Создать ZIP…".into()
+            })
+            .clicked()
+        {
+            self.prompt(ui, Prompt::Pack(paths.clone()));
+            ui.close();
+        }
+        if ui.button("Копия или ярлык в…").clicked() {
+            ui.close();
+            if let Some(dest) = rfd::FileDialog::new()
+                .set_directory(folder)
+                .set_title("Папка назначения")
+                .pick_folder()
+            {
+                self.prompt(ui, Prompt::Transfer(paths, dest));
+            }
+        }
+    }
+
+    pub(super) fn complete(&mut self, lib: &mut Library) {
+        let Some(task) = &self.job else {
+            return;
+        };
+        match task.try_recv() {
+            Ok(report) => {
+                let count = report.receipts.len();
+                if let Some((i, receipt)) = report.undone {
+                    if let Some(slot) = self.history.get_mut(i) {
+                        self.notice.set(format!(
+                            "Перемещено в «{}»",
+                            receipt.undone.as_ref().unwrap().display()
+                        ));
+                        *slot = receipt;
+                    }
+                } else {
+                    if !report.error.is_empty() {
+                        self.notice
+                            .set(format!("Готово — {count}. {}", report.error));
+                    } else if count == 1 {
+                        self.notice
+                            .set(format!("Готово · {}", name(&report.receipts[0].output)));
+                    } else {
+                        self.notice.set(format!("Готово · {count}"));
+                    }
+                    for receipt in report.receipts {
+                        self.history.push_front(receipt);
+                    }
+                    self.history.truncate(200);
+                }
+                lib.refresh();
+            }
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(_) => self.notice.set("Не удалось завершить операцию"),
+        }
+        self.job = None;
+    }
+
+    /// In-panel confirmation, also usable inside small frameless viewports.
+    pub(super) fn dialog(&mut self, ui: &mut Ui) -> bool {
+        let id = ui.ctx().viewport_id();
+        if self.prompt.as_ref().is_none_or(|(v, _)| *v != id) {
+            return false;
+        }
+        let (_, mut prompt) = self.prompt.take().unwrap();
+        let mut close = ui.input(|i| i.key_pressed(Key::Escape));
+        let mut action = None;
+        let mut undo = None;
+        ui.spacing_mut().item_spacing = vec2(7., 6.);
+        ui.spacing_mut().button_padding = vec2(9., 5.);
+        ScrollArea::vertical().id_salt("file-confirm").auto_shrink([false,false]).show(ui,|ui|{
+            match &mut prompt {
+                Prompt::Website(folder,name,address)=>{
+                    caption(ui,"Ссылка на сайт");
+                    path_label(ui,folder);
+                    ui.add(TextEdit::singleline(address).desired_width(ui.available_width()).hint_text("https://…"));
+                    ui.add(TextEdit::singleline(name).desired_width(ui.available_width()).hint_text("Имя ярлыка или пусто"));
+                    if ui.add_enabled(!address.trim().is_empty(),Button::new("Создать ярлык")).clicked(){
+                        action=Some(Action::Website(folder.clone(),name.clone(),address.clone()));
+                    }
+                }
+                Prompt::New(folder,kind,value)=>{
+                    caption(ui,match kind{Create::Folder=>"Новая папка",Create::Text=>"Новый файл TXT",Create::Markdown=>"Новый файл Markdown"});
+                    path_label(ui,folder);
+                    if edit(ui,value,"Создать") {
+                        action=Some(Action::Create(folder.clone(),*kind,value.clone()));
+                    }
+                }
+                Prompt::Rename(path,value)=>{
+                    caption(ui,"Переименовать на диске");
+                    path_label(ui,path);
+                    if edit(ui,value,"Переименовать"){
+                        action=Some(Action::Rename(path.clone(),value.clone()));
+                    }
+                }
+                Prompt::Transfer(files,folder)=>{
+                    caption(ui,&format!("Добавить объектов · {}",files.len()));
+                    path_label(ui,folder);
+                    ui.weak("Оригиналы останутся на месте. Копии сверяются с исходными файлами.");
+                    ui.horizontal_wrapped(|ui|{
+                        for (copy,label) in [(false,"Ярлыки"),(true,"Копии")]{
+                            if ui.button(label).clicked(){
+                                action=Some(Action::Transfer(files.clone(),folder.clone(),copy));
+                            }
+                        }
+                    });
+                }
+                Prompt::Pack(files)=>{
+                    caption(ui,&format!("Создать ZIP рядом с выбранными объектами? · {}",files.len()));
+                    path_label(ui,&files[0]);
+                    if primary(ui,"Упаковать").clicked(){action=Some(Action::Pack(files.clone()));}
+                }
+                Prompt::Unpack(file)=>{
+                    caption(ui,"Извлечь в новую папку рядом с архивом?");
+                    path_label(ui,file);
+                    if primary(ui,"Извлечь").clicked(){action=Some(Action::Unpack(file.clone()));}
+                }
+                Prompt::History=>{
+                    ui.horizontal(|ui|{
+                        close|=glyph(ui,"\u{e72b}","К файлам").clicked();
+                        caption(ui,"История сеанса");
+                    });
+                    if self.history.is_empty(){ui.weak("Здесь появятся операции с файлами.");}
+                    for (i,receipt) in self.history.iter().enumerate() {
+                        ui.push_id(i,|ui|{
+                            ui.horizontal(|ui|{
+                                if receipt.can_undo() && glyph(ui,"\u{e7a7}","Отменить…").clicked(){undo=Some(i);}
+                                let path=receipt.undone.as_ref().unwrap_or(&receipt.output);
+                                if glyph(ui,FOLDER,"Показать в Проводнике").clicked(){self.notice.check(shell::reveal(path));}
+                                ui.add(Label::new(format!("{}    {}    {}", receipt.time,if receipt.undone.is_some() {"Отменено"}else{&receipt.operation},name(path))).truncate()).on_hover_text(path.display().to_string());
+                            });
+                        });
+                    }
+                    return;
+                }
+                Prompt::Undo(i)=>{
+                    let Some(receipt)=self.history.get(*i) else{close=true;return;};
+                    caption(ui,"Подтвердите отмену");
+                    path_label(ui,&receipt.output);
+                    if let Some(path)=&receipt.source {
+                        ui.weak("Вернуть в исходное место без замены");
+                        path_label(ui,path);
+                    } else {
+                        ui.weak("Перенести в соседнюю папку «Glide Rust — отменённые». Файл останется на диске.");
+                    }
+                    if primary(ui,"Подтвердить").clicked(){action=Some(Action::Undo(*i,receipt.clone()));}
+                }
+            }
+            close|=ui.button("Отмена").clicked();
+        });
+        if let Some(action) = action {
+            let (tx, rx) = mpsc::channel();
+            self.job = Some(rx);
+            let ctx = ui.ctx().clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(action.run());
+                ctx.request_repaint_of(id);
+                ctx.request_repaint_of(ViewportId::ROOT);
+            });
+        } else if let Some(index) = undo {
+            self.prompt(ui, Prompt::Undo(index));
+        } else if !close {
+            self.prompt = Some((id, prompt));
+        }
+        true
+    }
+}
+
+fn path_label(ui: &mut Ui, path: &Path) {
+    ui.add(Label::new(path.display().to_string()).truncate())
+        .on_hover_text(path.display().to_string());
+}
+
+fn edit(ui: &mut Ui, value: &mut String, label: &str) -> bool {
+    let edit = ui.add(
+        TextEdit::singleline(value)
+            .desired_width(ui.available_width())
+            .hint_text("Имя"),
+    );
+    let ok = operations::valid_name(value);
+    let button = ui.add_enabled(ok, Button::new(label));
+    button.clicked() || (ok && edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn url_creation_does_not_execute_or_accept_configuration_injection() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        for invalid in [
+            "file:///C:/a",
+            "javascript:alert(1)",
+            "https://a:b@example.org",
+            "https://example.org\nIconFile=bad",
+        ] {
+            assert!(website(path, "Example", invalid).is_err());
+        }
+        let created = website(path, "", "https://example.org/проверка").unwrap();
+        assert_eq!(name(&created.output), "example.org.url");
+        let output = fs::read_to_string(&created.output).unwrap();
+        assert!(output.starts_with("[InternetShortcut]\r\nURL=https://example.org/%"));
+        let duplicate = website(path, "", "https://example.org/home").unwrap();
+        assert_ne!(created.output, duplicate.output);
+    }
+    #[test]
+    fn creation_is_scoped_and_never_overwrites() {
+        let base = tempfile::tempdir().unwrap();
+        let folder = base.path();
+        let file = create(folder, Create::Markdown, "заметка".into()).unwrap();
+        assert_eq!(file.output, folder.join("заметка.md"));
+        fs::write(&file.output, "original").unwrap();
+        assert!(create(folder, Create::Markdown, "заметка.md".into()).is_err());
+        assert!(create(folder, Create::Text, r"..\outside".into()).is_err());
+        assert!(rename(file.output.clone(), "data:ads".into()).is_err());
+        assert_eq!(fs::read_to_string(&file.output).unwrap(), "original");
+        let copied = transfer(&file.output, folder, true).unwrap();
+        assert_eq!(copied.output, folder.join("заметка (2).md"));
+        assert_eq!(fs::read_to_string(copied.output).unwrap(), "original");
+    }
+}

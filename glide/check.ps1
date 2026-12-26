@@ -1,0 +1,77 @@
+# Checks only the Glide Rust process, its own framebuffers and an isolated profile.
+param([string]$Exe = "$PSScriptRoot\target\release\glide-rust.exe")
+$ErrorActionPreference = "Stop"
+$exePath = (Resolve-Path -LiteralPath $Exe).Path
+$out = Join-Path $PSScriptRoot ("checks\ui-" + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+$desk = Join-Path $out "Desktop"
+New-Item -ItemType Directory -Path $desk | Out-Null
+foreach ($name in "Проекты","Снимки","Наброски","Материалы") {
+    New-Item -ItemType Directory -Path (Join-Path $desk $name) | Out-Null
+}
+foreach ($name in "Список дел.txt","Встреча.md","Проект.txt","Планы.csv") {
+    Set-Content -LiteralPath (Join-Path $desk $name) -Value "Проверка" -Encoding utf8
+}
+$tab = @{id=1;name="Проекты";folder=$desk;sort="Name";descending=$false;list=$false;order=@()}
+$tab2 = $tab.Clone()
+$tab2.id=2
+$tab2.name="Материалы"
+$tab2.folder=Join-Path $desk "Материалы"
+$panel = @{id=3;tabs=@($tab,$tab2);active=0;x=45;y=80;w=510;h=350;collapsed=$false;locked=$false;visible=$true}
+$extra = @{
+    tasks=@(@{text="Подготовить проект";important=$true;date=(Get-Date -Format yyyy-MM-dd);time="17:00"},@{text="Проверить отчёт";done=$true},@{text="Встреча с командой";date=(Get-Date).AddDays(1).ToString("yyyy-MM-dd")})
+    notes=@(("План проекта"+[Environment]::NewLine+"Обсудить материалы и собрать первую версию."), "Идеи для оформления")
+    weather=@{city=@{name="Казань";latitude=55.79;longitude=49.12};received=1;data=@{
+        current=@{time="2026-09-07T12:30";temperature_2m=12.2;weather_code=2;wind_speed_10m=3.1;is_day=1}
+        daily=@{time=@("2026-09-07","2026-09-08","2026-09-09");temperature_2m_max=@(17,18,16);temperature_2m_min=@(6,8,7);weather_code=@(0,3,61)}
+    }}
+}
+$days = @(7..13 | ForEach-Object { "2026-09-{0:00}" -f $_ })
+$extra.weather.data.current.relative_humidity_2m=62
+$extra.weather.data.current.apparent_temperature=11
+$extra.weather.data.daily=@{time=$days;temperature_2m_max=@(17,18,16,16,15,14,12);temperature_2m_min=@(6,8,7,5,4,3,3);weather_code=@(0,3,61,95,77,1,45)}
+$extra.weather.data.hourly=@{
+    time=@(foreach($day in $days){foreach($h in 0..23){"{0}T{1:00}:00" -f $day,$h}})
+    temperature_2m=@(0..167|ForEach-Object{[int](12+4*[math]::Sin(($_-8)*0.262))})
+    weather_code=@(2,2,1,1,0,0,2)*24
+    precipitation_probability=@(10,15,10,10,5,5,12)*24
+    is_day=@(0..167|ForEach-Object{[int](($_%24)-ge 7 -and ($_%24)-lt 19)})
+}
+$layout = @{panels=@($panel);dark=$true;single_click=$false;icon_size=40;extras=$extra}
+$profileFile = Join-Path $out "layout.json"
+$layout | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $profileFile -Encoding utf8
+$previous = $env:GLIDE_RUST_TEST_PROFILE
+$env:GLIDE_RUST_TEST_PROFILE = $out
+try {
+    $p = Start-Process -FilePath $exePath -WorkingDirectory $out -ArgumentList "--check-ui" -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $out "errors.txt")
+    if (!$p.WaitForExit(60000)) { throw "Проверка не завершилась. PID $($p.Id)" }
+    if ($p.ExitCode -ne 0) { throw "Ошибка запуска $($p.ExitCode)" }
+    $frames = Get-ChildItem -LiteralPath (Join-Path $out "frames") -Filter "*.png" -File
+    $after = Get-Content -LiteralPath $profileFile -Raw | ConvertFrom-Json
+    if ($frames.Count -lt 18 -or $after.panels.Count -ne 1 -or $after.extras.tasks.Count -ne 3 -or $after.extras.notes.Count -ne 2) {
+        throw "Не все кадры или данные сохранены в $out"
+    }
+    $manifest = @{schemaVersion=1;id="check";name="Пример";root="a";elements=@{a=@{type="Text";text="Образец"}}} | ConvertTo-Json -Depth 6 -Compress
+    $calls = @(
+        @{jsonrpc="2.0";id=1;method="initialize";params=@{protocolVersion="2025-06-18"}}
+        @{jsonrpc="2.0";id=2;method="tools/list"}
+        @{jsonrpc="2.0";id=3;method="tools/call";params=@{name="glide_validate_manifest";arguments=@{manifestJson=$manifest}}}
+        @{jsonrpc="2.0";id=4;method="tools/call";params=@{name="glide_stage_widget";arguments=@{manifestJson=$manifest}}}
+        @{jsonrpc="2.0";id=5;method="tools/call";params=@{name="glide_stage_widget";arguments=@{manifestJson=$manifest;commit=$true}}}
+    )
+    $inputFile = Join-Path $out "requests.jsonl"
+    $outputFile = Join-Path $out "response.jsonl"
+    $lines = $calls | ForEach-Object {ConvertTo-Json $_ -Compress -Depth 10}
+    [IO.File]::WriteAllLines($inputFile,[string[]]$lines,[Text.UTF8Encoding]::new($false))
+    $hash = (Get-FileHash -LiteralPath $profileFile).Hash
+    $server = Start-Process -FilePath $exePath -WorkingDirectory $out -ArgumentList "--mcp" -WindowStyle Hidden -PassThru -RedirectStandardInput $inputFile -RedirectStandardOutput $outputFile
+    if (!$server.WaitForExit(10000) -or $server.ExitCode -ne 0) {throw "Ошибка MCP"}
+    $replies = @(Get-Content -LiteralPath $outputFile -Encoding utf8 | ForEach-Object {ConvertFrom-Json $_})
+    if ($replies.Count -ne 5 -or $replies[0].result.serverInfo.name -ne "glide-rust" -or $replies[1].result.tools.Count -lt 3 -or
+        $replies[2].result.isError -ne $false -or $replies[3].result.isError -ne $false -or $replies[4].result.isError -ne $true -or
+        @(Get-ChildItem (Join-Path $out "inbox") -File -Filter "*.json").Count -ne 1 -or $hash -ne (Get-FileHash -LiteralPath $profileFile).Hash) {
+        throw "Ошибка проверки изоляции MCP в $out"
+    }
+    Write-Output $out
+} finally {
+    $env:GLIDE_RUST_TEST_PROFILE=$previous
+}

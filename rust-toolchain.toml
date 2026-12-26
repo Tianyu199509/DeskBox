@@ -1,5 +1,3 @@
 [toolchain]
-channel = "1.96.0"
+channel = "stable"
 profile = "minimal"
-components = ["clippy", "rustfmt"]
-targets = ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]
