@@ -241,6 +241,17 @@ public sealed partial class FileSurfaceContent
         var displacedFocus = focusedItem is not null && view.XamlRoot is { } root
             ? FocusManager.GetFocusedElement(root) as DependencyObject : null;
         IntPtr foreground = focusedItem is not null ? Win32Helper.GetForegroundWindow() : IntPtr.Zero;
+        SelectorItem? restored = null;
+        double expectedOffset = 0;
+
+        bool OwnsFocus(SelectorItem target) =>
+            target.IsLoaded && viewer.IsLoaded && target.IsSelected &&
+            ReferenceEquals(target.Content, focusedItem) &&
+            Win32Helper.GetForegroundWindow() == foreground &&
+            view.XamlRoot is { } xamlRoot && ReferenceEquals(target.XamlRoot, xamlRoot) &&
+            ReferenceEquals(viewer.XamlRoot, xamlRoot) &&
+            ReferenceEquals(FocusManager.GetFocusedElement(xamlRoot), target);
+
         bool RestoreRowFocus()
         {
             if (focusedItem is null || view.XamlRoot is not { } currentRoot ||
@@ -257,14 +268,17 @@ public sealed partial class FileSurfaceContent
 
             double center = row.TransformToVisual(viewer).TransformPoint(default).Y + row.ActualHeight / 2;
             if (center < 0 || center >= viewer.ViewportHeight) return false;
-            return row.Focus(focusState);
+
+            if (!FocusVisibleRow(view, viewer, row, focusState)) return false;
+            restored = row;
+            expectedOffset = viewer.VerticalOffset;
+            return true;
         }
 
         if (!Current()) return;
         if (anchor is not null) view.ScrollIntoView(anchor, ScrollIntoViewAlignment.Leading);
         view.UpdateLayout();
-        Align();
-        bool focusSettled = RestoreRowFocus();
+        bool focusSettled = Align() && RestoreRowFocus();
 
         // Focus can trigger a deferred bring-into-view. A virtualizing
         // panel may subsequently revise item positions at the same offset.
@@ -277,6 +291,18 @@ public sealed partial class FileSurfaceContent
             {
                 await WidgetTrayAnimationPreparation.WaitForColdFrameAsync();
                 if (!Current()) return;
+                if (restored is not null)
+                {
+                    if (!OwnsFocus(restored)) return;
+                    // An explicit ChangeView can run before the second
+                    // stable frame without changing the system input tick.
+                    // A remeasure shifts the row's content coordinate.
+                    // Scrolling just shifts its position inside the viewport.
+                    double y = restored.TransformToVisual(viewer).TransformPoint(default).Y;
+                    double scroll = viewer.VerticalOffset - expectedOffset;
+                    if (Math.Abs(scroll) >= 0.5 && Math.Abs(y - top + scroll) < 0.5) return;
+                    expectedOffset = viewer.VerticalOffset;
+                }
                 settled = Align() ? settled + 1 : 0;
                 if (!focusSettled && settled > 0)
                 {
@@ -286,25 +312,19 @@ public sealed partial class FileSurfaceContent
                 if (settled >= 2 && focusSettled) break;
             }
 
-            if (!focusSettled || focusedItem is null || !ReferenceEquals(anchor, focusedItem) ||
-                view.ContainerFromItem(focusedItem) is not SelectorItem { IsLoaded: true } target)
+            if (restored is not { } target || !ReferenceEquals(anchor, focusedItem) ||
+                !OwnsFocus(target))
                 return;
 
             // Observe just the focused container through the remaining
             // layout transition. A real scroll, focus change, or recycling
             // of this container ends ownership of the viewport.
-            double expectedOffset = viewer.VerticalOffset;
+            expectedOffset = viewer.VerticalOffset;
             bool active = true;
             int corrections = 0;
             void PositionChanged(FrameworkElement sender, EffectiveViewportChangedEventArgs args)
             {
-                if (!active || !Current() || !target.IsLoaded || !viewer.IsLoaded || !target.IsSelected ||
-                    !ReferenceEquals(target.Content, focusedItem) ||
-                    Win32Helper.GetForegroundWindow() != foreground ||
-                    view.XamlRoot is not { } xamlRoot ||
-                    !ReferenceEquals(target.XamlRoot, xamlRoot) ||
-                    !ReferenceEquals(viewer.XamlRoot, xamlRoot) ||
-                    !ReferenceEquals(FocusManager.GetFocusedElement(xamlRoot), target) ||
+                if (!active || !Current() || !OwnsFocus(target) ||
                     Math.Abs(viewer.VerticalOffset - expectedOffset) >= 0.5)
                 {
                     active = false;
@@ -327,5 +347,40 @@ public sealed partial class FileSurfaceContent
                 target.EffectiveViewportChanged -= PositionChanged;
             }
         });
+    }
+
+    // WinUI can queue GotFocus after Focus returns. The row is already
+    // positioned, so prevent this one request from adding another scroll.
+    // Use the attached property on the view to preserve the template binding.
+    private static bool FocusVisibleRow(ListViewBase view, ScrollViewer viewer,
+        SelectorItem row, FocusState state)
+    {
+        var property = ScrollViewer.BringIntoViewOnFocusChangeProperty;
+        if (!viewer.BringIntoViewOnFocusChange ||
+            view.ReadLocalValue(property) != DependencyProperty.UnsetValue)
+            return row.Focus(state);
+
+        bool active = true;
+        void Resume()
+        {
+            if (!active) return;
+            active = false;
+            view.GotFocus -= Focused;
+            if (view.ReadLocalValue(property) is false) view.ClearValue(property);
+        }
+        void Focused(object sender, RoutedEventArgs args) => Resume();
+
+        bool pending = false;
+        try
+        {
+            view.GotFocus += Focused;
+            ScrollViewer.SetBringIntoViewOnFocusChange(view, false);
+            if (!row.Focus(state)) return false;
+            // An existing focus, cancellation or unload may produce no event.
+            pending = active && view.DispatcherQueue.TryEnqueue(
+                Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, Resume);
+            return true;
+        }
+        finally { if (!pending) Resume(); }
     }
 }

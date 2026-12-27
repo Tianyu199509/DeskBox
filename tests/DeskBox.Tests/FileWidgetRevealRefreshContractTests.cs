@@ -56,7 +56,15 @@ public sealed class FileWidgetRevealRefreshContractTests
         Assert.InRange(restart, restore + 1, deferred.IndexOf("settled >= 2", StringComparison.Ordinal));
         Assert.Contains("!_stackProjectionTransitionPending", source);
         Assert.Contains("Math.Abs(viewer.VerticalOffset - expectedOffset)", deferred);
-        Assert.Contains("!ReferenceEquals(target.Content, focusedItem)", deferred);
+        Assert.Contains("ReferenceEquals(target.Content, focusedItem)", source);
+        Assert.Contains("view.ReadLocalValue(property) != DependencyProperty.UnsetValue", source);
+        Assert.Contains("if (view.ReadLocalValue(property) is false) view.ClearValue(property);", source);
+        Assert.Contains("view.GotFocus -= Focused;", source);
+        Assert.Contains("finally { if (!pending) Resume(); }", source);
+        int align = deferred.IndexOf("settled = Align()", StringComparison.Ordinal);
+        Assert.InRange(deferred.IndexOf("if (!OwnsFocus(restored)) return;", StringComparison.Ordinal), check + 1, align - 1);
+        Assert.InRange(deferred.IndexOf("Math.Abs(y - top + scroll)", StringComparison.Ordinal), check + 1, align - 1);
+        Assert.Contains("!OwnsFocus(target)", deferred);
         Assert.Contains("target.EffectiveViewportChanged += PositionChanged;", deferred);
         Assert.Contains("target.EffectiveViewportChanged -= PositionChanged;", deferred);
     }
