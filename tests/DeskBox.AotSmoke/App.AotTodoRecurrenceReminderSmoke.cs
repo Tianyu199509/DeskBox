@@ -457,7 +457,7 @@ public partial class App
                 RequireAotTodo(
                     result,
                     result.After.StoreFileExists &&
-                    result.After.StoreVersion == 3 &&
+                    result.After.StoreVersion == 4 &&
                     result.After.Items.Count == 0,
                     "store-cleared",
                     "The product Todo clear path did not persist an empty version 3 store.");
@@ -467,7 +467,7 @@ public partial class App
                 RequireAotTodo(
                     result,
                     result.Before.StoreFileExists &&
-                    result.Before.StoreVersion == 3 &&
+                    result.Before.StoreVersion == 4 &&
                     result.Before.Items.Count == 0,
                     "cleanup-restart-empty",
                     "The postflight process did not reload the cleared Todo store.");
@@ -651,7 +651,7 @@ public partial class App
         RequireAotTodo(
             result,
             state.StoreFileExists &&
-            state.StoreVersion == 3 &&
+            state.StoreVersion == 4 &&
             state.Items.Count == 5 &&
             recurring.SnoozedUntil == AotTodoBaseClock.AddMinutes(10) &&
             recurring.SnoozeLastNotifiedAt is null &&
@@ -674,7 +674,7 @@ public partial class App
         RequireAotTodo(
             result,
             state.StoreFileExists &&
-            state.StoreVersion == 3 &&
+            state.StoreVersion == 4 &&
             state.Items.Count == 6 &&
             source.IsCompleted &&
             source.CompletedAt == AotTodoBaseClock.AddMinutes(10) &&

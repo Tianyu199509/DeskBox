@@ -196,7 +196,7 @@ public partial class App
         AotManagedUiTodoItemEvidence item = state.Items.Single();
         AotManagedUiTodoStepEvidence step = item.Steps.Single();
         double expectedOpacity = expectedCompleted ? 0.58 : 1;
-        if (state.StoreVersion != 3 ||
+        if (state.StoreVersion != 4 ||
             !state.StoreFileExists ||
             state.TombstoneIdCount != 0 ||
             state.TombstoneIds.Count != 0 ||
@@ -246,7 +246,7 @@ public partial class App
         string expectedItemId)
     {
         AotManagedUiTodoItemEvidence item = state.Items.Single();
-        if (state.StoreVersion != 3 ||
+        if (state.StoreVersion != 4 ||
             !state.StoreFileExists ||
             state.TombstoneIdCount != 0 ||
             state.TombstoneIds.Count != 0 ||

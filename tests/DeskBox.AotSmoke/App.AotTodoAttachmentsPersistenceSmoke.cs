@@ -190,7 +190,7 @@ public partial class App
             item.Attachments.Single();
         string expectedRelativeSuffix =
             $"{item.Id}/{AotTodoAttachmentsExpectedDisplayName}";
-        if (state.StoreVersion != 3 ||
+        if (state.StoreVersion != 4 ||
             !state.StoreFileExists ||
             state.TombstoneIdCount != 0 ||
             state.TombstoneIds.Count != 0 ||
@@ -288,7 +288,7 @@ public partial class App
         string expectedItemId)
     {
         AotManagedUiTodoItemEvidence item = state.Items.Single();
-        if (state.StoreVersion != 3 ||
+        if (state.StoreVersion != 4 ||
             !state.StoreFileExists ||
             state.TombstoneIdCount != 0 ||
             state.TombstoneIds.Count != 0 ||

@@ -176,7 +176,8 @@ public sealed partial class FileSurfaceContent
             activeView.Items.Count,
             realizedContainerCount,
             projectedItemCount,
-            EmptyState.Visibility == Visibility.Visible,
+            // x:Load is false until an empty folder actually needs the label.
+            EmptyState is { Visibility: Visibility.Visible, IsLoaded: true },
             activeView.Visibility == Visibility.Visible,
             ViewModel.ViewMode.ToString(),
             items);

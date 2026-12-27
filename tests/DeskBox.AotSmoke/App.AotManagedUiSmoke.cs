@@ -761,10 +761,9 @@ public partial class App
                     NormalShutdownRequested = true
                 }
         };
-        WriteAotManagedUiResult(resultPath, result);
-
         try
         {
+            await WriteAotManagedUiResultAsync(resultPath, result);
             RequireAotManagedUi(
                 result,
                 !result.IsDynamicCodeSupported,
@@ -885,7 +884,13 @@ public partial class App
         }
         finally
         {
-            WriteAotManagedUiResult(resultPath, result);
+            try { await WriteAotManagedUiResultAsync(resultPath, result); }
+            catch (Exception ex)
+            {
+                // A missing final result is a failed run, but the preview
+                // must still take its normal shutdown path.
+                Log($"[AotManagedUiSmoke] Final result publication failed: {ex}");
+            }
             if (scenario is AotManagedUiSettingsWidgetPersistenceScenario or
                 AotManagedUiQuickCapturePersistenceScenario or
                 AotManagedUiTodoPersistenceScenario or
@@ -1639,7 +1644,7 @@ public partial class App
         result.Steps.Add(step);
     }
 
-    private static void WriteAotManagedUiResult(
+    private static async Task WriteAotManagedUiResultAsync(
         string resultPath,
         AotManagedUiSmokeResult result)
     {
@@ -1647,8 +1652,20 @@ public partial class App
         string json = JsonSerializer.Serialize(
             result,
             AotManagedUiSmokeJsonContext.Default.AotManagedUiSmokeResult);
-        File.WriteAllText(temporaryPath, json);
-        File.Move(temporaryPath, resultPath, overwrite: true);
+        await File.WriteAllTextAsync(temporaryPath, json);
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                File.Move(temporaryPath, resultPath, overwrite: true);
+                return;
+            }
+            catch (Exception ex) when (attempt < 4 && (ex is IOException or UnauthorizedAccessException) &&
+                (ex.HResult & 0xffff) is 5 or 32 or 33)
+            {
+                await Task.Delay(20 << attempt);
+            }
+        }
     }
 
     private static bool IsAotManagedUiPathEqual(string left, string right)
