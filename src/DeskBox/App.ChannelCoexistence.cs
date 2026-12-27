@@ -14,6 +14,16 @@ public partial class App
     private static RegisteredWaitHandle? _gracefulExitRegistration;
     private ChannelMigrationOutcome _startupChannelMigrationOutcome = ChannelMigrationOutcome.None;
 
+    // IPC starts early so desktop restore and docs generation can overlap.
+    // The handoff digest must observe the final files, never a writer in flight.
+    internal static async Task CompleteStartupProfileAsync(ProfileSession profile, SettingsService settings,
+        ChannelMigrationOutcome migration, Task workspaceDocs)
+    {
+        await workspaceDocs;
+        if (IsShuttingDown) return;
+        await Task.Run(() => profile.Complete(settings, migration));
+    }
+
     /// <summary>
     /// Handles a single-instance mutex collision when the active primary
     /// process belongs to the other distribution channel (Direct vs. Microsoft

@@ -2052,7 +2052,7 @@ public partial class App : Application
             await EnsureStartupProducedUsableSurfaceAsync();
             if (IsShuttingDown) return;
             if (_profileSession is { } profile)
-                await Task.Run(() => profile.Complete(SettingsService, _startupChannelMigrationOutcome));
+                await CompleteStartupProfileAsync(profile, SettingsService, _startupChannelMigrationOutcome, _startupWorkspaceDocs);
             if (IsShuttingDown) return;
             RunOptionalStartupStep(
                 "post-channel-migration-notice",

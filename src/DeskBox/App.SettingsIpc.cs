@@ -17,6 +17,7 @@ public partial class App
     private SettingsIpcServer? _settingsIpcServer;
     private SettingsIpcMethodRouter? _settingsIpcRouter;
     private DeskBoxAgentBridgeServer? _agentBridgeServer;
+    private Task _startupWorkspaceDocs = Task.CompletedTask;
     private readonly SemaphoreSlim _agentApprovalDialogGate = new(1, 1);
 
     private void StartSettingsIpcServer()
@@ -155,7 +156,7 @@ public partial class App
                 request => ShowAgentCommitApprovalAsync(request),
                 openNote: (id, top) => OpenQuickCapturePopoutWindow(id, startAlwaysOnTop: top));
             _agentBridgeServer.Start();
-            _ = SyncAgentWorkspaceDocsOnStartupAsync();
+            _startupWorkspaceDocs = SyncAgentWorkspaceDocsOnStartupAsync();
         }
 
         Log("[SettingsIpc] Server started");

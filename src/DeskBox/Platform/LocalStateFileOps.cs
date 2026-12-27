@@ -35,6 +35,21 @@ internal static class LocalStateFileOps
         }
     }
 
+    internal static async Task WriteTextAtomicallyAsync(string path, string content, System.Text.Encoding encoding)
+    {
+        string temp = TemporaryPath(path);
+        try
+        {
+            await File.WriteAllTextAsync(temp, content, encoding).ConfigureAwait(false);
+            File.Move(temp, path, overwrite: true);
+        }
+        catch
+        {
+            TryDelete(temp);
+            throw;
+        }
+    }
+
     private static string TemporaryPath(string path)
     {
         if (Path.GetDirectoryName(path) is { Length: > 0 } directory)

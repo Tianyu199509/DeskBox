@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using DeskBox.Models;
+using DeskBox.Platform;
 
 namespace DeskBox.Services;
 
@@ -1524,12 +1525,12 @@ public static class CustomWidgetTemplates
             }
         }
 
-        await File.WriteAllTextAsync(skillPath, effectiveSkillMarkdown, AgentSkillPackage.Utf8NoBom);
-        await File.WriteAllTextAsync(
+        await LocalStateFileOps.WriteTextAtomicallyAsync(skillPath, effectiveSkillMarkdown, AgentSkillPackage.Utf8NoBom);
+        await LocalStateFileOps.WriteTextAtomicallyAsync(
             apiRefPath,
             CustomWidgetCapabilityRegistry.GenerateApiReferenceMarkdown(activeCulture),
             Encoding.UTF8);
-        await File.WriteAllTextAsync(schemaPath, ManifestJsonSchema, AgentSkillPackage.Utf8NoBom);
+        await LocalStateFileOps.WriteTextAtomicallyAsync(schemaPath, ManifestJsonSchema, AgentSkillPackage.Utf8NoBom);
 
         if (includeWorkspaceAgentGuides)
         {
@@ -1560,8 +1561,10 @@ public static class CustomWidgetTemplates
             rootGuide.AppendLine(stampMarker);
 
             string rootMarkdown = rootGuide.ToString();
-            await File.WriteAllTextAsync(agentsMdPath, rootMarkdown, Encoding.UTF8);
-            await File.WriteAllTextAsync(claudeMdPath, rootMarkdown, Encoding.UTF8);
+            // The fast path reads the generation stamp from AGENTS.md.
+            // Publish it only once all companion files have been replaced.
+            await LocalStateFileOps.WriteTextAtomicallyAsync(claudeMdPath, rootMarkdown, Encoding.UTF8);
+            await LocalStateFileOps.WriteTextAtomicallyAsync(agentsMdPath, rootMarkdown, Encoding.UTF8);
         }
 
         return workspaceDir;
@@ -1598,8 +1601,8 @@ public static class CustomWidgetTemplates
         }
 
         string markdownContent = agentInstructions.ToString();
-        await File.WriteAllTextAsync(Path.Combine(widgetDirectory, "AGENTS.md"), markdownContent, Encoding.UTF8);
-        await File.WriteAllTextAsync(Path.Combine(widgetDirectory, "CLAUDE.md"), markdownContent, Encoding.UTF8);
+        await LocalStateFileOps.WriteTextAtomicallyAsync(Path.Combine(widgetDirectory, "AGENTS.md"), markdownContent, Encoding.UTF8);
+        await LocalStateFileOps.WriteTextAtomicallyAsync(Path.Combine(widgetDirectory, "CLAUDE.md"), markdownContent, Encoding.UTF8);
         return widgetDirectory;
     }
 

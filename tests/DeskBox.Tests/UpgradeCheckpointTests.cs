@@ -402,6 +402,80 @@ public sealed class UpgradeCheckpointTests : IDisposable
     }
 
     [Fact]
+    public async Task StartupWaitsForWorkspaceDocsAndFingerprintsTheirCompletedContents()
+    {
+        Seed();
+        var registry = new ChannelRegistry(Path.Combine(_root, "control"));
+        using var session = new ProfileSession(registry, Home, AppDistributionChannel.Direct, "new");
+        session.Prepare(Recovery);
+        var settings = new SettingsService(Data);
+        await settings.LoadAsync();
+        string doc = Put("custom-widgets/API_REFERENCE.md", "partial");
+        var publishing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task completion;
+        using (var writer = new FileStream(doc, FileMode.Append, FileAccess.Write, FileShare.Read))
+        {
+            // Match the share mode of the in-place writer in the Win10 failure.
+            var busy = Assert.ThrowsAny<IOException>(() => ProfileFingerprint.Compute(Data));
+            Assert.Equal(32, busy.HResult & 0xffff);
+            completion = App.CompleteStartupProfileAsync(session, settings, ChannelMigrationOutcome.None, publishing.Task);
+            Assert.False(completion.IsCompleted);
+            Assert.False(session.Ready);
+            Assert.Null(ProfileDocuments.Stamp(Home));
+            writer.Write(" and final"u8);
+        }
+        publishing.SetResult();
+        await completion.WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.True(session.Ready);
+        var stamp = ProfileDocuments.Stamp(Home)!;
+        Assert.Equal(ProfileFingerprint.Compute(Data), stamp.Digest);
+        File.AppendAllText(doc, " changed");
+        Assert.NotEqual(stamp.Digest, ProfileFingerprint.Compute(Data));
+    }
+
+    [Fact]
+    public async Task StartupStillRejectsAUserAttachmentLockedAfterTheDocsFinish()
+    {
+        string file = Seed();
+        var registry = new ChannelRegistry(Path.Combine(_root, "control"));
+        using var session = new ProfileSession(registry, Home, AppDistributionChannel.Direct, "new");
+        session.Prepare(Recovery);
+        var settings = new SettingsService(Data);
+        await settings.LoadAsync();
+        using var locked = File.Open(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        await Assert.ThrowsAnyAsync<IOException>(() =>
+            App.CompleteStartupProfileAsync(session, settings, ChannelMigrationOutcome.None, Task.CompletedTask));
+        Assert.False(session.Ready);
+        Assert.Null(ProfileDocuments.Stamp(Home));
+        Assert.True(File.Exists(session.SafetySnapshot));
+    }
+
+    [Fact]
+    public async Task FailedGuideReplacementKeepsOldBytesAndDoesNotPublishTheNewStamp()
+    {
+        string root = Path.Combine(Data, "custom-widgets");
+        string agents = Put("custom-widgets/AGENTS.md", "previous agent guide");
+        string claude = Put("custom-widgets/CLAUDE.md", "previous companion");
+        using (File.Open(claude, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            // Replacing an open target can report ERROR_ACCESS_DENIED or
+            // ERROR_SHARING_VIOLATION depending on the file system.
+            var blocked = await Record.ExceptionAsync(() => CustomWidgetTemplates.EnsureAiAgentWorkspaceDocsAsync(root));
+            Assert.True(blocked is UnauthorizedAccessException or IOException);
+            Assert.Contains(blocked.HResult & 0xffff, new[] { 5, 32 });
+            Assert.Equal("previous companion", File.ReadAllText(claude));
+            Assert.Equal("previous agent guide", File.ReadAllText(agents));
+            Assert.Empty(Directory.EnumerateFiles(root, "*.tmp"));
+        }
+        await CustomWidgetTemplates.EnsureAiAgentWorkspaceDocsAsync(root);
+        Assert.Contains("deskbox-docs-stamp:", File.ReadAllText(agents));
+        Assert.Equal(File.ReadAllBytes(agents), File.ReadAllBytes(claude));
+        Assert.True(File.ReadAllBytes(Path.Combine(root, "API_REFERENCE.md")).AsSpan().StartsWith(Encoding.UTF8.Preamble));
+        Assert.False(File.ReadAllBytes(Path.Combine(root, "SKILL.md")).AsSpan().StartsWith(Encoding.UTF8.Preamble));
+        Assert.Empty(Directory.EnumerateFiles(root, "*.tmp"));
+    }
+
+    [Fact]
     public async Task CompletedSessionFingerprintsTheFinalStateAndDoesNotBackUpAgainOnRestart()
     {
         string payload = Seed();
