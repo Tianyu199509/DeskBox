@@ -1345,7 +1345,8 @@ public partial class App : Application
                     if (!DistributionService.IsPackaged &&
                         Environment.ProcessPath is { Length: > 0 } currentExePath)
                     {
-                        DeskBox.Platform.CustomWidgetStorageFileOps.TryEnsureDeskBoxProtocolRegistered(currentExePath);
+                        DeskBox.Platform.CustomWidgetStorageFileOps.TryEnsureDeskBoxProtocolRegistered(
+                            currentExePath, DeskBoxDataPathService.Current.IsDevelopmentRoot);
                     }
                 }
                 catch (Exception ex)

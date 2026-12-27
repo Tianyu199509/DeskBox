@@ -79,9 +79,12 @@ internal static partial class CustomWidgetStorageFileOps
 
     internal static bool ShouldSkipPerUserProtocolRegistration(
         string executablePath,
-        string? machineRegisteredCommand)
+        string? machineRegisteredCommand,
+        bool isDevelopmentRoot = false)
     {
-        if (string.IsNullOrWhiteSpace(executablePath))
+        // An isolated preview can be an unpacked retail binary in an arbitrary
+        // directory. It must never become the user's URL handler.
+        if (isDevelopmentRoot || string.IsNullOrWhiteSpace(executablePath))
         {
             return true;
         }
@@ -89,11 +92,17 @@ internal static partial class CustomWidgetStorageFileOps
         // Never allow repository Debug/Release build outputs to shadow an installed
         // DeskBox build under HKCU\Software\Classes\deskbox.
         string normalized = executablePath.Replace('/', '\\');
-        if (normalized.Contains(@"\bin\Debug\", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains(@"\bin\Release\", StringComparison.OrdinalIgnoreCase))
+        if (IsBuildOutput(normalized, @"\bin\") ||
+            IsBuildOutput(normalized, @"\bin\x64\") ||
+            IsBuildOutput(normalized, @"\bin\ARM64\") ||
+            IsBuildOutput(normalized, @"\bin\x86\"))
         {
             return true;
         }
+
+        static bool IsBuildOutput(string path, string prefix) =>
+            path.Contains(prefix + @"Debug\", StringComparison.OrdinalIgnoreCase) ||
+            path.Contains(prefix + @"Release\", StringComparison.OrdinalIgnoreCase);
 
         // When HKLM\Software\Classes\deskbox\shell\open\command is already registered by the
         // installer, skip writing HKCU so per-user overrides do not outlive or shadow upgrades.
@@ -110,7 +119,7 @@ internal static partial class CustomWidgetStorageFileOps
     /// <c>HKCU\Software\Classes\deskbox</c> for unpackaged installations when not already
     /// registered at machine scope or pointing to the current executable.
     /// </summary>
-    internal static void TryEnsureDeskBoxProtocolRegistered(string executablePath)
+    internal static void TryEnsureDeskBoxProtocolRegistered(string executablePath, bool isDevelopmentRoot)
     {
         if (string.IsNullOrWhiteSpace(executablePath) || !File.Exists(executablePath))
         {
@@ -131,7 +140,7 @@ internal static partial class CustomWidgetStorageFileOps
             {
             }
 
-            if (ShouldSkipPerUserProtocolRegistration(executablePath, machineCmd))
+            if (ShouldSkipPerUserProtocolRegistration(executablePath, machineCmd, isDevelopmentRoot))
             {
                 return;
             }

@@ -26,6 +26,22 @@ namespace DeskBox.Tests;
 /// </summary>
 public sealed class CustomWidgetCatalogSyncAndSandboxTests
 {
+    [Theory]
+    [InlineData(@"D:\Preview\app\DeskBox.exe", true, true)]
+    [InlineData(@"D:\Preview\app\DeskBox.exe", false, false)]
+    [InlineData(@"C:\Test\bin\x64\Release\net10\DeskBox.exe", false, true)]
+    [InlineData("D:/Test/bin/arm64/Debug/net10/DeskBox.exe", false, true)]
+    [InlineData(@"D:\Test\bin\x86\debug\net10\DeskBox.exe", false, true)]
+    [InlineData(@"D:\Portable\bin\x64\ReleaseNotes\DeskBox.exe", false, false)]
+    public void IsolatedProfilesAndBuildTreesDoNotReplaceTheProtocolHandler(
+        string executable, bool isolated, bool expected)
+    {
+        Assert.Equal(expected, CustomWidgetStorageFileOps.ShouldSkipPerUserProtocolRegistration(
+            executable, machineRegisteredCommand: null, isDevelopmentRoot: isolated));
+        Assert.True(CustomWidgetStorageFileOps.ShouldSkipPerUserProtocolRegistration(
+            executable, machineRegisteredCommand: "existing edition", isDevelopmentRoot: isolated));
+    }
+
     [Fact]
     public async Task MusicLiveMetrics_IdleStatus_ConcurrentInit_AndTrailingRefreshReplay_WorkEndToEnd()
     {
