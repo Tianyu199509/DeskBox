@@ -136,7 +136,6 @@ public sealed partial class FileSurfaceContent :
     // global latest entry, which may belong to another widget or batch.
     private string? _lastImportUndoHistoryId;
     private bool _suppressNextDropInsertionIndex;
-    internal int LastImportCompletedItemCount => _lastImportCompletedItemCount;
     private Border? _stackMemberDropTarget;
     private WidgetStackItem? _pressedStack;
     private bool _stackPointerDragStarted;
@@ -4429,9 +4428,10 @@ public sealed partial class FileSurfaceContent :
                         preferredManualIndex: preferredRawIndex,
                         activateManualSortOnSuccess: activateManualSortOnSuccess,
                         preferredStackAnchor: preferredStackAnchor);
+                int importedCount = _lastImportCompletedItemCount;
                 App.Log(
                     $"[DropOperation] operation={dropOperationId} widget={WidgetId} " +
-                    $"stage=ImportCompleted count={completedSourcePaths.Count}");
+                    $"stage=ImportCompleted count={importedCount} moved={completedSourcePaths.Count}");
                 if (moveWhenMapped == true &&
                     sourceWidgetId is { Length: > 0 } &&
                     App.Current?.WidgetManager is { } manager)
@@ -4443,18 +4443,20 @@ public sealed partial class FileSurfaceContent :
 
                 int requestedMoveCount = droppedFiles.Count(file =>
                     !file.ForceManagedCopy);
-                e.AcceptedOperation = ResolveSafeDropCompletionOperation(
-                    accepted,
-                    payload.IsDeskBoxFileDrag,
-                    requestedMoveCount,
-                    completedSourcePaths.Count,
-                    e.AllowedOperations.HasFlag(DataPackageOperation.Copy));
+                e.AcceptedOperation = importedCount > 0
+                    ? ResolveSafeDropCompletionOperation(
+                        accepted,
+                        payload.IsDeskBoxFileDrag,
+                        requestedMoveCount,
+                        completedSourcePaths.Count,
+                        drop.Allowed.HasFlag(DataPackageOperation.Copy))
+                    : DataPackageOperation.None;
                 e.AcceptedOperation = DeskBoxDragData.ResolveFileDropCompletionFeedbackOperation(
-                    e.DataView, e.AcceptedOperation, e.AllowedOperations);
+                    e.DataView, e.AcceptedOperation, drop.Allowed);
 
                 int completedCount = moveWhenMapped == true
                     ? completedSourcePaths.Count
-                    : _lastImportCompletedItemCount;
+                    : importedCount;
                 // When the ViewModel refused undisplayable entries or showed a
                 // dedicated partial-cleanup warning, ImportDroppedFilesAsync
                 // already explained the outcome; a count/empty toast here
@@ -5582,7 +5584,8 @@ public sealed partial class FileSurfaceContent :
         FileDropIntent? intentOverride = null,
         int? preferredManualIndex = null,
         bool activateManualSortOnSuccess = false,
-        WidgetVisibleInsertionAnchor? preferredStackAnchor = null)
+        WidgetVisibleInsertionAnchor? preferredStackAnchor = null,
+        HostFileDrop? handoff = null)
     {
         EnsureTrackedImportStarted();
         _lastImportSkippedUndisplayableCount = 0;
@@ -5599,6 +5602,7 @@ public sealed partial class FileSurfaceContent :
         try
         {
             var capturedSources = await FileTransferSources.ForImportAsync(droppedFiles, ActiveImportCancellationToken);
+            if (handoff?.CanCommit == false) throw new OperationCanceledException();
             string[] regularPaths = droppedFiles
                 .Where(file => !file.ForceManagedCopy)
                 .Select(file => file.Path)
@@ -5826,9 +5830,11 @@ public sealed partial class FileSurfaceContent :
         int? preferredStackMemberIndex = null,
         string? sourceWidgetIdOverride = null,
         int preMaterializationSkippedCount = 0,
-        ActiveDeskBoxDragRegistry.MatchedDragEntry? capturedSelfDrag = null)
+        ActiveDeskBoxDragRegistry.MatchedDragEntry? capturedSelfDrag = null,
+        HostFileDrop? handoff = null)
     {
-        if (_isDisposed || _isImportBusy || !AllowsNavigationDrop(targetItem))
+        if (_isDisposed || _isImportBusy || !AllowsNavigationDrop(targetItem) ||
+            (handoff != null && (targetItem != null || !handoff.CanCommit)))
         {
             return false;
         }
@@ -5925,7 +5931,9 @@ public sealed partial class FileSurfaceContent :
         ClearDragSessionVisualState();
 
         using var batch = await Task.Run(() =>
+            handoff?.Borrow(paths, itemOrigins) ??
             DeskBoxDragData.ResolveDropPaths(paths, containsTemporaryFiles, itemOrigins));
+        if (_isDisposed || handoff?.CanCommit == false) return false;
         if (batch.Files.Count == 0)
         {
             if (batch.SkippedCount > 0) ShowUnavailableDropFeedback();
@@ -6117,7 +6125,10 @@ public sealed partial class FileSurfaceContent :
                 intentOverride: ResolveShortcutIntentOverride(intent),
                 preferredManualIndex: preferredRawIndex,
                 activateManualSortOnSuccess: activateManualSortOnSuccess,
-                preferredStackAnchor: preferredStackAnchor);
+                preferredStackAnchor: preferredStackAnchor,
+                handoff: handoff);
+            int completed = _lastImportCompletedItemCount;
+            handoff?.Record(intent, completed, movedSourcePaths.Count);
             if (movedSourcePaths.Count > 0 &&
                 !string.IsNullOrWhiteSpace(effectiveSourceWidgetId) &&
                 !string.Equals(effectiveSourceWidgetId, WidgetId, StringComparison.OrdinalIgnoreCase) &&
@@ -6129,21 +6140,21 @@ public sealed partial class FileSurfaceContent :
             }
             App.Log(
                 $"[Import] Native import completed id={importId} widget={WidgetId} " +
-                $"count={_lastImportCompletedItemCount}/{droppedFiles.Count} elapsedMs={stopwatch.ElapsedMilliseconds}");
-            if (preMaterializationSkippedCount > 0 && _lastImportCompletedItemCount > 0)
+                $"count={completed}/{droppedFiles.Count} elapsedMs={stopwatch.ElapsedMilliseconds}");
+            if (preMaterializationSkippedCount > 0 && completed > 0)
             {
                 ShowMaterializationSkippedWarning(preMaterializationSkippedCount);
             }
             else if (_lastImportSkippedUndisplayableCount == 0 &&
                 !_lastImportShowedDedicatedWarning &&
-                _lastImportCompletedItemCount > 0)
+                completed > 0)
             {
                 TryShowInboundDropHudReceipt(
                     droppedPaths,
                     isDeskBoxOwnedSource,
                     moveWhenMapped,
                     intent,
-                    _lastImportCompletedItemCount,
+                    completed,
                     autoProtectedExternalCopy,
                     destinationFolderPath: destinationPath,
                     containsTemporaryFiles: containsTemporaryFiles,
@@ -6152,10 +6163,7 @@ public sealed partial class FileSurfaceContent :
                     sourceWidgetId: effectiveSourceWidgetId);
             }
 
-            // When entries were refused as undisplayable, the skip feedback
-            // shown by ImportDroppedFilesAsync is the outcome the user needs;
-            // a success toast here would replace it with a wrong count.
-            return true;
+            return completed > 0;
         }
         catch (OperationCanceledException)
         {

@@ -1,3 +1,4 @@
+using DeskBox.Controls.WidgetContents;
 using DeskBox.Services;
 
 namespace DeskBox.Tests;
@@ -52,6 +53,33 @@ public sealed class FileTransferSelectionTests : IDisposable
             [file, Path.Combine(_root, "lost.txt")], dest, true));
         Assert.False(Directory.Exists(dest));
         Assert.True(File.Exists(file));
+    }
+
+    [Fact]
+    public async Task ForwardedDropKeepsOriginalFileIdentityAndOrder()
+    {
+        string a = Path.Combine(_root, "A.txt"), b = Path.Combine(_root, "B.txt");
+        await File.WriteAllTextAsync(a, "A0");
+        await File.WriteAllTextAsync(b, "B0");
+        using var batch = DeskBoxDragData.ResolveDropPaths([a, b]);
+        bool current = true;
+        var handoff = new HostFileDrop(batch, () => current);
+        var origins = batch.Files.Select(static file => file.OriginKind).ToArray();
+        Assert.True(handoff.CanCommit);
+        using var swapped = handoff.Borrow([b, a], origins);
+        using var incomplete = handoff.Borrow([a, b], origins[..1]);
+        Assert.Empty(swapped.Files);
+        Assert.Empty(incomplete.Files);
+        string saved = Path.Combine(_root, "Original.txt");
+        File.Move(b, saved);
+        await File.WriteAllTextAsync(b, "BX");
+        File.SetLastWriteTimeUtc(b, File.GetLastWriteTimeUtc(saved));
+        using var original = handoff.Borrow([a, b], origins);
+        Assert.Same(batch.Files[1], original.Files[1]);
+        await Assert.ThrowsAsync<FileTransferSources.ChangedException>(
+            () => FileTransferSources.ForImportAsync(original.Files));
+        current = false;
+        Assert.False(handoff.CanCommit);
     }
 
     public void Dispose() => Directory.Delete(_root, recursive: true);

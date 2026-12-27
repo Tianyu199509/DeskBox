@@ -1105,14 +1105,16 @@ public sealed partial class FileSurfaceContent
                     sourceWidgetId,
                     payload.IsStackPopoverMemberDrag);
 
-                e.AcceptedOperation = ResolveSafeDropCompletionOperation(
-                    operation,
-                    payload.IsDeskBoxFileDrag,
-                    regularPaths.Length,
-                    movedSourcePaths.Length,
-                    e.AllowedOperations.HasFlag(DataPackageOperation.Copy));
+                e.AcceptedOperation = results.Count > 0
+                    ? ResolveSafeDropCompletionOperation(
+                        operation,
+                        payload.IsDeskBoxFileDrag,
+                        regularPaths.Length,
+                        movedSourcePaths.Length,
+                        drop.Allowed.HasFlag(DataPackageOperation.Copy))
+                    : DataPackageOperation.None;
                 e.AcceptedOperation = DeskBoxDragData.ResolveFileDropCompletionFeedbackOperation(
-                    e.DataView, e.AcceptedOperation, e.AllowedOperations);
+                    e.DataView, e.AcceptedOperation, drop.Allowed);
 
                 if (move)
                 {

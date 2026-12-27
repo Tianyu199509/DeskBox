@@ -569,15 +569,8 @@ public sealed partial class ContentWidgetWindow
         bool shiftDown = Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Shift);
         bool altDown = Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Menu);
         string? sourceWidgetId = DeskBoxDragData.TryGetSourceWidgetId(e.DataView);
-        DataPackageOperation preSwitchPendingOp = ResolvePendingGroupTabDragOperation(
-            targetMemberId,
-            e.DataView,
-            allowedOperations,
-            out _,
-            ctrlDown,
-            shiftDown,
-            altDown);
         e.Handled = true;
+        e.AcceptedOperation = DataPackageOperation.None;
         MarkXamlDropClaimed(e.DataView);
         var deferral = e.GetDeferral();
         try
@@ -591,10 +584,18 @@ public sealed partial class ContentWidgetWindow
                 return;
             }
 
+            if (IsClosing || !string.Equals(CurrentContent?.WidgetId, targetMemberId, StringComparison.Ordinal))
+                return;
+
             if (CurrentContent is FileWidgetContentAdapter file)
             {
+                long generation = WindowInteractionGeneration;
+                var sameFolder = file.CaptureHostDropTarget();
+                bool StillCurrent() => !IsClosing && IsCurrentWindowInteraction(generation) &&
+                    ReferenceEquals(CurrentContent, file) && sameFolder();
                 using DroppedFileBatch batch = await DeskBoxDragData.TryGetDroppedFilesAsync(e.DataView);
-                if (batch.Files.Count == 0)
+                if (!StillCurrent()) return;
+                if (batch.Files.Count == 0 || batch.SkippedCount != 0)
                 {
                     if (batch.SkippedCount > 0) file.NotifyUnavailableDrop();
                     e.AcceptedOperation = DataPackageOperation.None;
@@ -613,7 +614,6 @@ public sealed partial class ContentWidgetWindow
                     e.DataView,
                     allowedOperations);
                 uint effects = ToNativeAllowedEffects(supported);
-                bool allTemp = batch.Files.All(static f => f.IsProviderTemporary);
                 bool anyTemp = batch.Files.Any(static f => f.IsProviderTemporary);
                 string[] paths = batch.Files.Select(static f => f.Path).ToArray();
                 DroppedItemOriginKind[] origins = batch.Files.Select(static f => f.OriginKind).ToArray();
@@ -622,8 +622,9 @@ public sealed partial class ContentWidgetWindow
                     shiftDown,
                     altDown,
                     effects,
-                    allTemp,
+                    anyTemp,
                     paths);
+                var handoff = new HostFileDrop(batch, StillCurrent);
                 bool imported = await file.ImportNativeDroppedFilesAsync(
                     paths,
                     anyTemp,
@@ -632,29 +633,9 @@ public sealed partial class ContentWidgetWindow
                     forcedIntent: forcedIntent,
                     allowedEffects: effects,
                     itemOrigins: origins,
-                    sourceWidgetIdOverride: sourceWidgetId);
-                bool isInternalDrag = DeskBoxDragData.IsInternalFileDrag(e.DataView);
-                int nonTempCount = batch.Files.Count(static f => !f.IsProviderTemporary);
-                DataPackageOperation pendingOp = forcedIntent switch
-                {
-                    FileDropIntent.Copy => DataPackageOperation.Copy,
-                    FileDropIntent.Move => DataPackageOperation.Move,
-                    FileDropIntent.Shortcut or FileDropIntent.Reference => DataPackageOperation.Link,
-                    _ => preSwitchPendingOp,
-                };
-                int completedMoveCount = Math.Min(nonTempCount, file.LastImportCompletedItemCount);
-                e.AcceptedOperation = imported
-                    ? FileSurfaceContent.ResolveSafeDropCompletionOperation(
-                        pendingOp,
-                        isInternalDrag,
-                        requestedMoveCount: nonTempCount,
-                        completedMoveCount: completedMoveCount,
-                        canReportCopy: allowedOperations.HasFlag(DataPackageOperation.Copy))
-                    : DataPackageOperation.None;
-                e.AcceptedOperation = DeskBoxDragData.ResolveFileDropCompletionFeedbackOperation(
-                    e.DataView,
-                    e.AcceptedOperation,
-                    allowedOperations);
+                    sourceWidgetIdOverride: sourceWidgetId,
+                    handoff: handoff);
+                e.AcceptedOperation = handoff.Completion(imported, e.DataView, allowedOperations);
                 return;
             }
 
