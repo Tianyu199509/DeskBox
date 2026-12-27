@@ -240,7 +240,7 @@ public partial class WidgetViewModel
         }
         // A previously visible selection can now lie beyond the rendered
         // prefix. Use the settled order (including stack and filter changes).
-        if (SelectedRowsForSort != null && CanGrowRenderWindow)
+        if (SelectedRowsForSort != null)
         {
             _trackSelectionOnSort = true;
             QueueRenderWindowReconcile();

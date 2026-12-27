@@ -38,6 +38,7 @@ public partial class WidgetViewModel
     internal Func<IDisposable?>? BeginRenderWindowReorder { get; set; }
     internal Func<WidgetItem[]>? SelectedRowsForSort { get; set; }
     private bool _trackSelectionOnSort;
+    internal bool IsApplyingFileSort { get; private set; }
 
     internal void InstallRenderWindow(ObservableCollection<WidgetItem> rows)
     {
@@ -730,13 +731,19 @@ public partial class WidgetViewModel
                 _renderWindowBudget = Math.Max(_renderWindowBudget,
                     SortedSelectionMinimum(indexed, selected, EffectiveRenderTarget));
             }
-            ReconcileRenderWindowPrefix(
-                source,
-                RenderedItems,
-                EffectiveRenderTarget,
-                VisibleItemCount,
-                _progressiveRematerializationCap is null ? PublishLargeProjection : null,
-                _progressiveRematerializationCap is null ? BeginRenderWindowReorder : null);
+            bool previousSort = IsApplyingFileSort;
+            IsApplyingFileSort = sorted;
+            try
+            {
+                ReconcileRenderWindowPrefix(
+                    source,
+                    RenderedItems,
+                    EffectiveRenderTarget,
+                    VisibleItemCount,
+                    _progressiveRematerializationCap is null ? PublishLargeProjection : null,
+                    _progressiveRematerializationCap is null ? BeginRenderWindowReorder : null);
+            }
+            finally { IsApplyingFileSort = previousSort; }
         }
         if (GroupBy != FileGrouping.None) OnPropertyChanged(nameof(Sections));
         if (VisibleItemCount > RenderWindowActivationThreshold)

@@ -50,6 +50,10 @@ public sealed partial class FileSurfaceContent
         return ReferenceEquals(view.ItemsSource, ViewModel.RenderedItems) ? view : null;
     }
 
+    // A repeated sort can change the selector's first selected index. Keep a
+    // weak reference so leaving a directory cannot retain the old item.
+    private WeakReference<WidgetItem>? _lastVisibleSortSelection;
+
     private IDisposable? CaptureProjectionState(bool replacing)
     {
         var view = SelectableViewForProjection();
@@ -70,8 +74,12 @@ public sealed partial class FileSurfaceContent
         var selection = new HashSet<WidgetItem>(view.SelectedItems.OfType<WidgetItem>(), ReferenceEqualityComparer.Instance);
         var viewer = GetRenderWindowScrollViewer(view);
         double offset = viewer?.VerticalOffset ?? 0;
+        bool sorting = ViewModel.IsApplyingFileSort;
         var (anchor, top) = CaptureBatchAnchor(view, viewer, focusedIndex,
-            focusedItem is not null && selection.Contains(focusedItem));
+            focusedItem is not null && selection.Contains(focusedItem), sorting ? selection : null);
+        bool followSelection = sorting && anchor is not null && selection.Contains(anchor);
+        if (sorting)
+            _lastVisibleSortSelection = followSelection && selection.Count > 1 ? new(anchor!) : null;
 
         var edit = new ProjectionEdit(() =>
         {
@@ -108,7 +116,7 @@ public sealed partial class FileSurfaceContent
                 bool restoreFocus = focusedItem is not null && focusState != FocusState.Unfocused &&
                     selection.Contains(focusedItem) && rows.Contains(focusedItem);
                 if (restoreFocus && anchor is null) anchor = focusedItem;
-                if ((offset > 0 || restoreFocus) && viewer is not null && rows.Count != 0 &&
+                if ((offset > 0 || restoreFocus || followSelection) && viewer is not null && rows.Count != 0 &&
                     (_isWindowVisible || !_hasBeenWindowVisible))
                 {
                     RestoreBatchViewport(view, viewer, rows, anchor, top, offset,
@@ -130,7 +138,8 @@ public sealed partial class FileSurfaceContent
     }
 
     private (WidgetItem? Item, double Top) CaptureBatchAnchor(
-        ListViewBase view, ScrollViewer? viewer, int focusIndex, bool selectedFocus)
+        ListViewBase view, ScrollViewer? viewer, int focusIndex, bool selectedFocus,
+        HashSet<WidgetItem>? sortedSelection)
     {
         if (viewer is null || viewer.ViewportHeight <= 0) return default;
         bool VisibleCenter(int i, out double y)
@@ -148,6 +157,26 @@ public sealed partial class FileSurfaceContent
         // row can otherwise become the new anchor on the return sort.
         if (selectedFocus && VisibleCenter(focusIndex, out double focusY))
             return (ViewModel.RenderedItems[focusIndex], focusY);
+        // Clicking a column header leaves keyboard focus outside the rows.
+        // A selected row may share the first grid line with an unselected
+        // sibling, or be one row below the top at the scroll boundary.
+        // Do not pull an off-screen selection back into a scrolled view.
+        if (sortedSelection is { Count: > 0 })
+        {
+            var rows = ViewModel.RenderedItems;
+            if (sortedSelection.Count > 1 && _lastVisibleSortSelection is { } remembered &&
+                remembered.TryGetTarget(out var previous) && sortedSelection.Contains(previous) &&
+                VisibleCenter(rows.IndexOf(previous), out double priorY))
+                return (previous, priorY);
+            int current = view.SelectedIndex;
+            if ((uint)current < (uint)rows.Count && sortedSelection.Contains(rows[current]) &&
+                VisibleCenter(current, out double primaryY))
+                return (rows[current], primaryY);
+            var (start, end) = VisibleItemRange(view, viewer);
+            for (int i = start; i >= 0 && i <= end && i < rows.Count; i++)
+                if (sortedSelection.Contains(rows[i]) && VisibleCenter(i, out double y))
+                    return (rows[i], y);
+        }
         if (viewer.VerticalOffset <= 0) return default;
         var (first, last) = VisibleItemRange(view, viewer);
         for (int i = first; i >= 0 && i <= last; i++)
