@@ -3297,7 +3297,8 @@ public sealed partial class FileSurfaceContent :
                     !string.IsNullOrWhiteSpace(payload.StackReorderKey) ? e.DataView.RequestedOperation : DataPackageOperation.None)
                 : DataPackageOperation.None;
             TraceInternalDragDecision("stack-detach", payload, e);
-            e.DragUIOverride.IsGlyphVisible = canDetach;
+            // Detaching changes stack membership only.
+            e.DragUIOverride.IsGlyphVisible = false;
             e.DragUIOverride.IsCaptionVisible = canDetach;
             if (canDetach)
             {
@@ -3385,7 +3386,7 @@ public sealed partial class FileSurfaceContent :
                 {
                     ApplyDeskBoxFileDragFeedback(
                         e,
-                        e.AcceptedOperation,
+                        ToDataPackageOperation(resolvedIntent),
                         caption);
                 }
                 else
@@ -3463,15 +3464,16 @@ public sealed partial class FileSurfaceContent :
     private static void ApplyDeskBoxFileDragFeedback(
         DragEventArgs e,
         DataPackageOperation operation,
-        string caption)
+        string caption,
+        bool fileTransfer = true)
     {
         e.AcceptedOperation = DeskBoxDragData.ResolveFileDragFeedbackOperation(
             e.DataView,
             operation,
             e.AllowedOperations);
-        bool canDrop = operation != DataPackageOperation.None;
         e.DragUIOverride.IsContentVisible = true;
-        e.DragUIOverride.IsGlyphVisible = canDrop;
+        e.DragUIOverride.IsGlyphVisible =
+            DeskBoxDragData.ShouldShowFileDragGlyph(operation, e.AcceptedOperation, fileTransfer);
         e.DragUIOverride.IsCaptionVisible = !string.IsNullOrWhiteSpace(caption);
         e.DragUIOverride.Caption = caption;
     }

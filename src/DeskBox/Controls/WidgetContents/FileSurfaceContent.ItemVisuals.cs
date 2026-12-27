@@ -2036,7 +2036,7 @@ public sealed partial class FileSurfaceContent
         {
             ApplyDeskBoxFileDragFeedback(
                 e,
-                e.AcceptedOperation,
+                DataPackageOperation.Move,
                 T("Widget.DropOnRecycleBinHint"));
         }
     }
@@ -2209,7 +2209,8 @@ public sealed partial class FileSurfaceContent
                 e.AcceptedOperation,
                 _localizationService.Format(
                     "Widget.DropOnShortcutOpenWith",
-                    launchTile.Name));
+                    launchTile.Name),
+                fileTransfer: false);
             // WinUI will not deliver this gesture's Drop to the tile, so the
             // release is resolved from DragItemsCompleted: remember what this
             // DragOver accepted and which container it armed, so the release
@@ -2923,7 +2924,8 @@ public sealed partial class FileSurfaceContent
                     internalOperation,
                     _localizationService.Format(
                         "Widget.Stack.DragCaption.Add",
-                        stack.Name));
+                        stack.Name),
+                    fileTransfer: false);
             }
             return;
         }
@@ -2992,7 +2994,7 @@ public sealed partial class FileSurfaceContent
         {
             ApplyDeskBoxFileDragFeedback(
                 e,
-                e.AcceptedOperation,
+                ToDataPackageOperation(resolvedIntent),
                 stackDropCaption);
         }
         else if (ReferenceEquals(border, _stackPopoverSurface)

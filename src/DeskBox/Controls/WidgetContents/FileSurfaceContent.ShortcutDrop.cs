@@ -142,7 +142,7 @@ public sealed partial class FileSurfaceContent
             : null;
     }
 
-    private static DataPackageOperation ToDataPackageOperation(
+    internal static DataPackageOperation ToDataPackageOperation(
         FileDropIntent intent)
     {
         return intent switch
@@ -157,16 +157,22 @@ public sealed partial class FileSurfaceContent
 
     private string FormatDropCaption(
         FileDropIntent intent,
+        string targetName) =>
+        FormatDropCaption(_localizationService, intent, targetName);
+
+    internal static string FormatDropCaption(
+        LocalizationService localization,
+        FileDropIntent intent,
         string targetName)
     {
         return intent switch
         {
             FileDropIntent.Shortcut =>
-                $"{T("Widget.CreateShortcut")} \"{targetName}\"",
-            FileDropIntent.Copy => _localizationService.Format(
+                $"{localization.T("Widget.CreateShortcut")} \"{targetName}\"",
+            FileDropIntent.Copy => localization.Format(
                 "Widget.CopyToFolder",
                 targetName),
-            FileDropIntent.Move => _localizationService.Format(
+            FileDropIntent.Move => localization.Format(
                 "Widget.MoveToFolder",
                 targetName),
             _ => string.Empty

@@ -494,6 +494,17 @@ public static class DeskBoxDragData
                         : DataPackageOperation.Copy
             : operation;
 
+    // The WinUI glyph follows AcceptedOperation. An in-app transfer can
+    // deliberately acknowledge Copy while moving the file (or vice versa on
+    // Win10). Keep routing and completion independent of what the user sees.
+    internal static bool ShouldShowFileDragGlyph(
+        DataPackageOperation intended,
+        DataPackageOperation feedback,
+        bool fileTransfer = true) =>
+        fileTransfer &&
+        intended is DataPackageOperation.Copy or DataPackageOperation.Move or DataPackageOperation.Link &&
+        intended == feedback;
+
     // Drop completion must never report Move for an internal DeskBox file drag
     // (which could trigger OLE source deletion on StorageItems fallback), while
     // still preserving Link when the source offered Link without Copy (such as

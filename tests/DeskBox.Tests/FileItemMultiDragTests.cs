@@ -341,6 +341,49 @@ public sealed class FileItemMultiDragTests
                 DataPackageOperation.Move));
     }
 
+    [Theory]
+    [InlineData(DataPackageOperation.Move, DataPackageOperation.Copy, false)]
+    [InlineData(DataPackageOperation.Move, DataPackageOperation.Move, true)]
+    [InlineData(DataPackageOperation.Move, DataPackageOperation.Copy | DataPackageOperation.Move, false)]
+    [InlineData(DataPackageOperation.Copy, DataPackageOperation.Move, false)]
+    [InlineData(DataPackageOperation.Copy, DataPackageOperation.Copy, true)]
+    [InlineData(DataPackageOperation.Copy, DataPackageOperation.Copy | DataPackageOperation.Move, true)]
+    [InlineData(DataPackageOperation.Link, DataPackageOperation.Copy, false)]
+    [InlineData(DataPackageOperation.Link, DataPackageOperation.Move, false)]
+    [InlineData(DataPackageOperation.Link, DataPackageOperation.Link, true)]
+    [InlineData(DataPackageOperation.None, DataPackageOperation.Copy, false)]
+    public void InternalFileHover_GlyphMustAgreeWithTheIntendedAction(
+        DataPackageOperation intended,
+        DataPackageOperation offered,
+        bool visible)
+    {
+        var package = new DataPackage();
+        package.Properties[DeskBoxDragData.InternalFileDragTokenProperty] =
+            DeskBoxDragData.InternalFileDragToken;
+        package.Properties[DeskBoxDragData.SourcePathsProperty] =
+            new[] { @"E:\DeskBox\one.txt" };
+        DataPackageView view = package.GetView();
+        DataPackageOperation transport =
+            DeskBoxDragData.ResolveFileDragFeedbackOperation(view, intended, offered);
+
+        Assert.Equal(visible, DeskBoxDragData.ShouldShowFileDragGlyph(intended, transport));
+        Assert.True(transport == DataPackageOperation.None || offered.HasFlag(transport));
+        if (intended != DataPackageOperation.None && offered.HasFlag(DataPackageOperation.Copy))
+        {
+            Assert.Equal(DataPackageOperation.Copy, transport);
+        }
+    }
+
+    [Theory]
+    [InlineData(DataPackageOperation.Move)]
+    [InlineData(DataPackageOperation.Copy)]
+    [InlineData(DataPackageOperation.Link)]
+    public void OpeningOrOrganizing_DoesNotSuggestAFileTransfer(DataPackageOperation offered)
+    {
+        Assert.False(DeskBoxDragData.ShouldShowFileDragGlyph(offered, offered, fileTransfer: false));
+        Assert.False(DeskBoxDragData.ShouldShowFileDragGlyph(offered, DataPackageOperation.None));
+    }
+
     [Fact]
     public void FileDragFeedbackOperation_FallsBackToMoveWhenCopyIsNotAdvertised()
     {

@@ -60,7 +60,18 @@ public sealed partial class ContentWidgetWindow
                 e.AcceptedOperation = ResolvePendingGroupTabDragOperation(
                     tabId,
                     e.DataView,
-                    e.AllowedOperations);
+                    e.AllowedOperations,
+                    out var pending);
+                if (pending is { } transfer)
+                {
+                    e.DragUIOverride.IsGlyphVisible = DeskBoxDragData.ShouldShowFileDragGlyph(
+                        FileSurfaceContent.ToDataPackageOperation(transfer.Intent),
+                        e.AcceptedOperation);
+                    string caption = FileSurfaceContent.FormatDropCaption(
+                        App.Current.LocalizationService, transfer.Intent, transfer.Name);
+                    e.DragUIOverride.Caption = caption;
+                    e.DragUIOverride.IsCaptionVisible = caption.Length > 0;
+                }
                 e.Handled = true;
                 return;
             }
@@ -442,10 +453,12 @@ public sealed partial class ContentWidgetWindow
         string memberWidgetId,
         DataPackageView dataView,
         DataPackageOperation allowedOperations,
+        out (FileDropIntent Intent, string Name)? internalTransfer,
         bool? controlDownOverride = null,
         bool? shiftDownOverride = null,
         bool? altDownOverride = null)
     {
+        internalTransfer = null;
         if (!DeskBoxDragData.HasDroppedFiles(dataView))
         {
             return allowedOperations.HasFlag(DataPackageOperation.Copy)
@@ -529,6 +542,10 @@ public sealed partial class ContentWidgetWindow
                                 : DataPackageOperation.None,
                 _ => DataPackageOperation.None,
             };
+            if (isInternal)
+            {
+                internalTransfer = (intent, memberConfig.Name);
+            }
             return DeskBoxDragData.ResolveFileDragFeedbackOperation(
                 dataView,
                 resolvedOperation,
@@ -556,6 +573,7 @@ public sealed partial class ContentWidgetWindow
             targetMemberId,
             e.DataView,
             allowedOperations,
+            out _,
             ctrlDown,
             shiftDown,
             altDown);

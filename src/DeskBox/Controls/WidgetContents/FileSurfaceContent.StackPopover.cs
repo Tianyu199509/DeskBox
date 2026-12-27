@@ -3216,9 +3216,10 @@ public sealed partial class FileSurfaceContent
                     payload.DataView,
                     e.AllowedOperations,
                     destinationFolderPath: ViewModel.CurrentFolderPath);
+                DataPackageOperation intended = ToDataPackageOperation(resolvedIntent);
                 e.AcceptedOperation = DeskBoxDragData.ResolveFileDragFeedbackOperation(
                     e.DataView,
-                    ToDataPackageOperation(resolvedIntent),
+                    intended,
                     e.AllowedOperations);
                 string popoverTargetName = _stackPopoverKey is { } key &&
                     ViewModel.FindStackByKey(key) is { } targetStack
@@ -3232,9 +3233,7 @@ public sealed partial class FileSurfaceContent
                 if (payload.IsDeskBoxFileDrag)
                 {
                     e.DragUIOverride.IsGlyphVisible =
-                        e.AcceptedOperation !=
-                        Windows.ApplicationModel.DataTransfer
-                            .DataPackageOperation.None;
+                        DeskBoxDragData.ShouldShowFileDragGlyph(intended, e.AcceptedOperation);
                     e.DragUIOverride.IsCaptionVisible = true;
                     e.DragUIOverride.Caption = popoverCaption;
                 }
@@ -3275,7 +3274,7 @@ public sealed partial class FileSurfaceContent
             e.AllowedOperations,
             DataPackageOperation.None);
         TraceInternalDragDecision("stack-reorder", payload, e);
-        e.DragUIOverride.IsGlyphVisible = true;
+        e.DragUIOverride.IsGlyphVisible = false;
         e.DragUIOverride.IsCaptionVisible = true;
         e.DragUIOverride.Caption = T("Widget.DragCaption.Reorder");
         Windows.Foundation.Point position = e.GetPosition(view);

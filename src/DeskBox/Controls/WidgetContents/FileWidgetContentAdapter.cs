@@ -1090,21 +1090,23 @@ public sealed class FileWidgetContentAdapter :
             ctrlDown: Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Control),
             shiftDown: Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Shift),
             altDown: Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Menu));
-        DataPackageOperation resolved = intent switch
-        {
-            FileDropIntent.Copy => DataPackageOperation.Copy,
-            FileDropIntent.Move => DataPackageOperation.Move,
-            FileDropIntent.Shortcut or FileDropIntent.Reference => DataPackageOperation.Link,
-            _ => DataPackageOperation.None,
-        };
+        DataPackageOperation resolved = FileSurfaceContent.ToDataPackageOperation(intent);
         e.AcceptedOperation = DeskBoxDragData.ResolveFileDragFeedbackOperation(
             e.DataView,
             resolved,
             e.AllowedOperations);
         bool showXamlVisual = isInternal || HostHasActiveShellDragWindowProbe?.Invoke() != true;
         e.DragUIOverride.IsContentVisible = showXamlVisual;
-        e.DragUIOverride.IsGlyphVisible = showXamlVisual && e.AcceptedOperation != DataPackageOperation.None;
+        e.DragUIOverride.IsGlyphVisible =
+            showXamlVisual && DeskBoxDragData.ShouldShowFileDragGlyph(resolved, e.AcceptedOperation);
         e.DragUIOverride.IsCaptionVisible = showXamlVisual && e.AcceptedOperation != DataPackageOperation.None;
+        if (isInternal && e.AcceptedOperation != DataPackageOperation.None)
+        {
+            string target = string.IsNullOrWhiteSpace(ViewModel.Name)
+                ? ViewModel.CurrentFolderDisplayName
+                : ViewModel.Name;
+            e.DragUIOverride.Caption = FileSurfaceContent.FormatDropCaption(_localizationService, intent, target);
+        }
         e.Handled = true;
     }
 
