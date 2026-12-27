@@ -7,6 +7,27 @@ public sealed class FileItemPointerFeedbackTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void DragHandoff_ClearsOnlyPressedPaintAndKeepsTheNextHover(bool isDark)
+    {
+        var feedback = new FileItemPointerFeedback();
+        feedback.RecordPointerPosition(12, 9);
+        feedback.OnPointerPressed();
+
+        var state = feedback.OnInputHandedOff();
+        Assert.Equal(FileItemSurfaceVisualState.Normal, state);
+        // A late release and a repeated stationary pointer sample can follow
+        // a canceled system drag without any intervening pointer exit.
+        state = feedback.OnPointerReleased(inside: true);
+        state = feedback.OnPointerMoved(state, false, 12, 9);
+        Assert.Equal((byte)0, FileItemSurfaceStyleCache.GetNeutralStateLayer(isDark, state, isSelected: false).A);
+        Assert.NotEqual((byte)0, FileItemSurfaceStyleCache.GetNeutralStateLayer(isDark, state, isSelected: true).A);
+        Assert.Equal(FileItemSurfaceVisualState.Hover, feedback.OnPointerMoved(state, false, 13, 9));
+        Assert.Equal(FileItemSurfaceVisualState.Pressed, feedback.OnPointerPressed());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void SuccessfulOpen_ClearsPressedLayerEvenWithoutPointerRelease(bool isDark)
     {
         var feedback = new FileItemPointerFeedback();
@@ -18,7 +39,7 @@ public sealed class FileItemPointerFeedbackTests
         Assert.NotEqual((byte)0,
             FileItemSurfaceStyleCache.GetNeutralStateLayer(isDark, state, isSelected: false).A);
 
-        state = feedback.OnOpenDispatched();
+        state = feedback.OnInputHandedOff();
 
         Assert.Equal(FileItemSurfaceVisualState.Normal, state);
         Assert.Equal((byte)0,
@@ -34,7 +55,7 @@ public sealed class FileItemPointerFeedbackTests
         feedback.OnPointerPressed();
         Assert.Equal(FileItemSurfaceVisualState.Hover, feedback.OnPointerReleased(inside: true));
 
-        FileItemSurfaceVisualState state = feedback.OnOpenDispatched();
+        FileItemSurfaceVisualState state = feedback.OnInputHandedOff();
 
         Assert.Equal((byte)0,
             FileItemSurfaceStyleCache.GetNeutralStateLayer(isDark, state, isSelected: false).A);
@@ -47,7 +68,7 @@ public sealed class FileItemPointerFeedbackTests
     {
         var feedback = new FileItemPointerFeedback();
         feedback.OnPointerPressed();
-        feedback.OnOpenDispatched();
+        feedback.OnInputHandedOff();
 
         Assert.Equal(FileItemSurfaceVisualState.Normal, feedback.OnPointerReleased(inside));
         Assert.Equal(FileItemSurfaceVisualState.Normal, feedback.OnPointerReleased(inside));
@@ -57,7 +78,7 @@ public sealed class FileItemPointerFeedbackTests
     public void NewPointerEntry_RestoresNormalHoverFeedback()
     {
         var feedback = new FileItemPointerFeedback();
-        feedback.OnOpenDispatched();
+        feedback.OnInputHandedOff();
 
         Assert.Equal(FileItemSurfaceVisualState.Hover, feedback.OnPointerEntered());
         Assert.Equal(FileItemSurfaceVisualState.Hover, feedback.OnPointerReleased(inside: true));
@@ -67,7 +88,7 @@ public sealed class FileItemPointerFeedbackTests
     public void NewPointerPress_WithoutLeavingItem_RestoresNormalClickFeedback()
     {
         var feedback = new FileItemPointerFeedback();
-        feedback.OnOpenDispatched();
+        feedback.OnInputHandedOff();
 
         Assert.Equal(FileItemSurfaceVisualState.Pressed, feedback.OnPointerPressed());
         Assert.Equal(FileItemSurfaceVisualState.Hover, feedback.OnPointerReleased(inside: true));
@@ -77,7 +98,7 @@ public sealed class FileItemPointerFeedbackTests
     public void ResetForReuse_DoesNotSuppressFeedbackForNextItem()
     {
         var feedback = new FileItemPointerFeedback();
-        feedback.OnOpenDispatched();
+        feedback.OnInputHandedOff();
         feedback.ResetForReuse();
 
         Assert.Equal(FileItemSurfaceVisualState.Hover, feedback.OnPointerReleased(inside: true));
@@ -102,7 +123,7 @@ public sealed class FileItemPointerFeedbackTests
         openedItem.OnPointerPressed();
         otherItem.OnPointerPressed();
 
-        Assert.Equal(FileItemSurfaceVisualState.Normal, openedItem.OnOpenDispatched());
+        Assert.Equal(FileItemSurfaceVisualState.Normal, openedItem.OnInputHandedOff());
         Assert.Equal(FileItemSurfaceVisualState.Hover, otherItem.OnPointerReleased(inside: true));
     }
 
@@ -114,7 +135,7 @@ public sealed class FileItemPointerFeedbackTests
         var feedback = new FileItemPointerFeedback();
         if (recycled)
         {
-            feedback.OnOpenDispatched();
+            feedback.OnInputHandedOff();
             feedback.ResetForReuse();
         }
 
@@ -127,7 +148,7 @@ public sealed class FileItemPointerFeedbackTests
     {
         var feedback = new FileItemPointerFeedback();
         feedback.RecordPointerPosition(10, 10);
-        FileItemSurfaceVisualState state = feedback.OnOpenDispatched();
+        FileItemSurfaceVisualState state = feedback.OnInputHandedOff();
         Assert.Equal(FileItemSurfaceVisualState.Normal, feedback.OnPointerReleased(inside: true));
 
         state = feedback.OnPointerMoved(state, isInContact: false, x: 20, y: 10);
@@ -143,7 +164,7 @@ public sealed class FileItemPointerFeedbackTests
     public void MovementInContact_DoesNotChangeDragOrPressedFeedback(FileItemSurfaceVisualState state)
     {
         var feedback = new FileItemPointerFeedback();
-        feedback.OnOpenDispatched();
+        feedback.OnInputHandedOff();
 
         Assert.Equal(state, feedback.OnPointerMoved(state, isInContact: true, x: 20, y: 10));
         Assert.Equal(FileItemSurfaceVisualState.Normal, feedback.OnPointerReleased(inside: true));
@@ -154,7 +175,7 @@ public sealed class FileItemPointerFeedbackTests
     {
         var feedback = new FileItemPointerFeedback();
         feedback.RecordPointerPosition(10, 10);
-        FileItemSurfaceVisualState state = feedback.OnOpenDispatched();
+        FileItemSurfaceVisualState state = feedback.OnInputHandedOff();
 
         Assert.Equal(FileItemSurfaceVisualState.Normal,
             feedback.OnPointerMoved(state, isInContact: false, x: 10, y: 10));

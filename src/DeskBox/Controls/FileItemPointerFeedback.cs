@@ -1,8 +1,8 @@
 namespace DeskBox.Controls;
 
 /// <summary>
-/// Pointer feedback for one realized file surface. A successful Shell open
-/// ends the current highlight even if focus changes before PointerReleased.
+/// Pointer feedback for one realized file surface. A successful Shell open or a
+/// drag can take control without sending PointerReleased or PointerExited.
 /// This only controls painting; it never consumes input or changes selection.
 /// </summary>
 internal struct FileItemPointerFeedback
@@ -10,7 +10,7 @@ internal struct FileItemPointerFeedback
     private bool _suppressReleaseHover;
     private (double X, double Y)? _lastPointerPosition;
 
-    internal FileItemSurfaceVisualState OnOpenDispatched()
+    internal FileItemSurfaceVisualState OnInputHandedOff()
     {
         _suppressReleaseHover = true;
         return FileItemSurfaceVisualState.Normal;
@@ -37,7 +37,7 @@ internal struct FileItemPointerFeedback
         bool positionChanged = _lastPointerPosition != (x, y);
         RecordPointerPosition(x, y);
         // Layout/focus changes can repeat the same pointer sample. They must
-        // not undo open-success cleanup while the mouse remains stationary.
+        // not undo handoff cleanup while the mouse remains stationary.
         return isInContact || (_suppressReleaseHover && !positionChanged)
             ? currentState
             : OnPointerEntered();

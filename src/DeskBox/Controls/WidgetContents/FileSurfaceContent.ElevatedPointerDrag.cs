@@ -782,6 +782,7 @@ public sealed partial class FileSurfaceContent
         }
 
         ActiveDeskBoxDragRegistry.BeginPointerDragSession();
+        ClearItemPointerFeedback(candidate.OriginView.ContainerFromItem(candidate.PressedItem), candidate.PressedItem);
         _elevatedDragSession = new ElevatedPointerDragSession
         {
             SessionId = sessionId,

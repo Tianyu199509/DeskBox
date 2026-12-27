@@ -200,6 +200,7 @@ public sealed partial class FileSurfaceContent
             finally { _isSynchronizingSelection = false; }
             RefreshItemSelectionVisuals();
             HideAllNameExpansions();
+            ClearItemPointerFeedback(press.Container, press.Anchor);
             _activeDragHandledAsStackMembership = false;
             ClearInternalLaunchHover();
             ResetSurfaceGestureForDrag();

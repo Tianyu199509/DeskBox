@@ -471,8 +471,8 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
         UpdateActivityPresentation();
     }
 
-    internal void ClearPointerFeedbackAfterOpen() =>
-        SetVisualState(_pointerFeedback.OnOpenDispatched());
+    internal void ClearPointerFeedbackForHandoff() =>
+        SetVisualState(_pointerFeedback.OnInputHandedOff());
 
     private void UpdateActivityPresentation()
     {

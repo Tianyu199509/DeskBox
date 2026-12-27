@@ -294,11 +294,11 @@ public sealed class FileOpenInteractionContractTests
         // popover, and the pointer feedback without a blanket selection reset.
         Assert.Contains("ItemsGrid.SelectedItems.Remove(item)", opening, StringComparison.Ordinal);
         Assert.Contains("ItemsList.SelectedItems.Remove(item)", opening, StringComparison.Ordinal);
-        Assert.Contains("ClearOpenedItemPointerFeedback(ItemsGrid, item)", opening, StringComparison.Ordinal);
-        Assert.Contains("ClearOpenedItemPointerFeedback(ItemsList, item)", opening, StringComparison.Ordinal);
+        Assert.Contains("ClearItemPointerFeedback(ItemsGrid.ContainerFromItem(item), item)", opening, StringComparison.Ordinal);
+        Assert.Contains("ClearItemPointerFeedback(ItemsList.ContainerFromItem(item), item)", opening, StringComparison.Ordinal);
         Assert.Contains("_stackPopoverItemsView?.SelectedItems.Remove(item)", opening, StringComparison.Ordinal);
         Assert.Contains("stackPopoverGeneration == _stackPopoverShowGeneration", opening, StringComparison.Ordinal);
-        Assert.Contains("surface.ClearPointerFeedbackAfterOpen()", opening, StringComparison.Ordinal);
+        Assert.Contains("surface.ClearPointerFeedbackForHandoff()", opening, StringComparison.Ordinal);
         Assert.Contains("UpdateSelectionCommandBar()", opening, StringComparison.Ordinal);
         Assert.Contains("RefreshItemSelectionVisuals()", opening, StringComparison.Ordinal);
         Assert.DoesNotContain("SelectedItems.Clear()", opening, StringComparison.Ordinal);
@@ -368,7 +368,7 @@ public sealed class FileOpenInteractionContractTests
         string source = File.ReadAllText(TestPaths.FromRepository(
             "src/DeskBox/Controls/FileItemSurface.xaml.cs"));
 
-        Assert.Contains("SetVisualState(_pointerFeedback.OnOpenDispatched())", source, StringComparison.Ordinal);
+        Assert.Contains("SetVisualState(_pointerFeedback.OnInputHandedOff())", source, StringComparison.Ordinal);
         Assert.Contains("SetVisualState(_pointerFeedback.OnPointerEntered())", source, StringComparison.Ordinal);
         Assert.Contains("SetVisualState(_pointerFeedback.OnPointerPressed())", source, StringComparison.Ordinal);
         Assert.Contains("SetVisualState(_pointerFeedback.OnPointerReleased(inside))", source, StringComparison.Ordinal);

@@ -1911,6 +1911,10 @@ public sealed partial class FileSurfaceContent :
             NotifyOutboundDragCompletedIfIdle();
         }
 
+        // WinUI takes the pointer from the container. Its file surface can
+        // miss both exit and release even when the platform cancels at once.
+        // Clear just this binding before any deferral or container recycling.
+        ClearItemPointerFeedback(sender, draggedItem);
         if (draggedItem is null ||
             _isImportBusy ||
             IsCurrentProcessElevatedCached() ||

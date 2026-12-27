@@ -251,14 +251,14 @@ public sealed partial class FileSurfaceContent
         // selected while Shell was busy. Do not clear a newly opened popover.
         ItemsGrid.SelectedItems.Remove(item);
         ItemsList.SelectedItems.Remove(item);
-        ClearOpenedItemPointerFeedback(ItemsGrid, item);
-        ClearOpenedItemPointerFeedback(ItemsList, item);
+        ClearItemPointerFeedback(ItemsGrid.ContainerFromItem(item), item);
+        ClearItemPointerFeedback(ItemsList.ContainerFromItem(item), item);
         if (stackPopoverGeneration == _stackPopoverShowGeneration)
         {
             _stackPopoverItemsView?.SelectedItems.Remove(item);
             if (_stackPopoverItemsView is { } popover)
             {
-                ClearOpenedItemPointerFeedback(popover, item);
+                ClearItemPointerFeedback(popover.ContainerFromItem(item), item);
             }
         }
 
@@ -266,11 +266,11 @@ public sealed partial class FileSurfaceContent
         RefreshItemSelectionVisuals();
     }
 
-    private void ClearOpenedItemPointerFeedback(ListViewBase view, WidgetItem item)
+    private void ClearItemPointerFeedback(DependencyObject? container, WidgetItem? item)
     {
         // Resolve through the owning view, not the shared surface registry:
         // an old completion must not reset a later popover or recycled item.
-        if (view.ContainerFromItem(item) is not SelectorItem container ||
+        if (item is null || container is not SelectorItem ||
             FindDescendantByTag(container, "InteractiveSurface") is not Border border ||
             FileItemSurface.FindOwner(border) is not { } surface ||
             !ReferenceEquals(surface.DataContext, item))
@@ -278,8 +278,8 @@ public sealed partial class FileSurfaceContent
             return;
         }
 
-        surface.ClearPointerFeedbackAfterOpen();
-        // Commit the final unselected state even when pointer feedback was
+        surface.ClearPointerFeedbackForHandoff();
+        // Preserve the current selection even when pointer feedback was
         // already Normal and therefore raises no VisualStateChanged event.
         ApplyItemSurfaceVisual(border, surface.VisualState);
     }
