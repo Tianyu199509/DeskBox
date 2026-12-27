@@ -64,8 +64,11 @@ public sealed class FileWidgetRevealRefreshContractTests
         Assert.Contains("finally { Resume(); }", source);
         Assert.Contains("finally { if (!pending) Resume(); }", source);
         int align = deferred.IndexOf("settled = Align()", StringComparison.Ordinal);
-        Assert.InRange(deferred.IndexOf("if (!OwnsFocus(restored)) return;", StringComparison.Ordinal), check + 1, align - 1);
-        Assert.InRange(deferred.IndexOf("Math.Abs(y - top + scroll)", StringComparison.Ordinal), check + 1, align - 1);
+        Assert.InRange(deferred.IndexOf("if (scrolled || (restored is not null && !OwnsFocus(restored))) return;", StringComparison.Ordinal),
+            check + 1, align - 1);
+        Assert.Contains("Math.Abs(y - top + scroll)", source);
+        Assert.Contains("viewer.ViewChanged += Scrolling;", source);
+        Assert.Contains("viewer.ViewChanged -= Scrolling;", deferred);
         Assert.Contains("!OwnsFocus(target)", deferred);
         Assert.Contains("target.EffectiveViewportChanged += PositionChanged;", deferred);
         Assert.Contains("target.EffectiveViewportChanged -= PositionChanged;", deferred);

@@ -285,31 +285,51 @@ public sealed partial class FileSurfaceContent
         // Only count stable frames after the focus request has settled.
         App.SafeFireAndForget(async () =>
         {
-            int settled = 0;
-            int frameLimit = focusedItem is null ? 5 : 10;
-            for (int frame = 0; frame < frameLimit; frame++)
+            // Several ViewChanged notifications can precede one frame.
+            // Capture a scroll while its displacement is still observable.
+            // Later extent estimates must not bring the old row back.
+            bool scrolled = false;
+            bool watch = focusedItem is not null && ReferenceEquals(anchor, focusedItem);
+            void Scrolling(object? sender, ScrollViewerViewChangedEventArgs args)
             {
-                await WidgetTrayAnimationPreparation.WaitForColdFrameAsync();
-                if (!Current()) return;
-                if (restored is not null)
+                if (scrolled || restored is null) return;
+                if (!Current() || !OwnsFocus(restored))
                 {
-                    if (!OwnsFocus(restored)) return;
-                    // An explicit ChangeView can run before the second
-                    // stable frame without changing the system input tick.
-                    // A remeasure shifts the row's content coordinate.
-                    // Scrolling just shifts its position inside the viewport.
-                    double y = restored.TransformToVisual(viewer).TransformPoint(default).Y;
-                    double scroll = viewer.VerticalOffset - expectedOffset;
-                    if (Math.Abs(scroll) >= 0.5 && Math.Abs(y - top + scroll) < 0.5) return;
-                    expectedOffset = viewer.VerticalOffset;
+                    scrolled = true;
+                    return;
                 }
-                settled = Align() ? settled + 1 : 0;
-                if (!focusSettled && settled > 0)
+
+                double scroll = viewer.VerticalOffset - expectedOffset;
+                expectedOffset = viewer.VerticalOffset;
+                if (Math.Abs(scroll) < 0.5) return;
+                double y = restored.TransformToVisual(viewer).TransformPoint(default).Y;
+                // Pure scrolling changes the offset and visual position
+                // by opposite amounts without moving the row in the content.
+                scrolled = args.IsIntermediate || Math.Abs(y - top + scroll) < 0.5;
+            }
+
+            if (watch) viewer.ViewChanged += Scrolling;
+            try
+            {
+                int settled = 0;
+                int frameLimit = focusedItem is null ? 5 : 10;
+                for (int frame = 0; frame < frameLimit; frame++)
                 {
-                    focusSettled = RestoreRowFocus();
-                    settled = 0;
+                    await WidgetTrayAnimationPreparation.WaitForColdFrameAsync();
+                    if (!Current()) return;
+                    if (scrolled || (restored is not null && !OwnsFocus(restored))) return;
+                    settled = Align() ? settled + 1 : 0;
+                    if (!focusSettled && settled > 0)
+                    {
+                        focusSettled = RestoreRowFocus();
+                        settled = 0;
+                    }
+                    if (settled >= 2 && focusSettled) break;
                 }
-                if (settled >= 2 && focusSettled) break;
+            }
+            finally
+            {
+                if (watch) viewer.ViewChanged -= Scrolling;
             }
 
             if (restored is not { } target || !ReferenceEquals(anchor, focusedItem) ||
