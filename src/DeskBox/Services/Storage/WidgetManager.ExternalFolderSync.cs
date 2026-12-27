@@ -1057,7 +1057,7 @@ public sealed partial class WidgetManager
 
         ApplyNewWidgetPlacement(config);
         _ = WidgetFolderIdentityService.RefreshPersistedIdentityIfPresent(config);
-        _settingsService.Settings.WidgetLayout.Widgets.Add(config);
+        AddPlacedWidget(config);
         ManagedStorageOwnershipFileOps.RegisterManagedFolders(
             GetManagedStorageRootPath(),
             [folderName],

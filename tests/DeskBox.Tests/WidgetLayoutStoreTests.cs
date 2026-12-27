@@ -35,6 +35,51 @@ public sealed class WidgetLayoutStoreTests : IDisposable
     private string LayoutPath => Path.Combine(_tempRoot, "widget-layout.json");
     private string SettingsPath => Path.Combine(_tempRoot, "settings.json");
 
+    [Theory]
+    [InlineData("legacy", true)]
+    [InlineData("edited", false)]
+    [InlineData("explicit-off", false)]
+    [InlineData("damaged", false)]
+    [InlineData("future", false)]
+    public async Task OnlyAnUnchangedLegacyRewriteCanRecoverLayering(string scenario, bool shouldRestore)
+    {
+        Directory.CreateDirectory(_tempRoot);
+        var layout = new WidgetLayoutSettingsSlice
+        {
+            AdaptiveDisplayLayout = true, ActiveWidgetTopologyKey = "home",
+            Widgets = [new() { Id = "one", Name = "Excluded from backup" }, new() { Id = "two" }]
+        };
+        var profile = new WidgetTopologyLayoutProfile
+        {
+            Monitors = [new() { StableId = "panel" }],
+            Surfaces = new() { ["one"] = new() { AuthoredAtUtc = DateTimeOffset.UtcNow }, ["two"] = new() },
+            Arrangements = [new("panel", "mode", 1920, 1040, 5, new()
+            {
+                ["one"] = new(100,100,280,400,false,0),
+                ["two"] = new(160,120,280,400,false,0)
+            })]
+        };
+        layout.WidgetTopologyLayouts["home"] = profile;
+        var store = new WidgetLayoutStore(LayoutPath);
+        store.StageLayeredPlacements(layout);
+        Assert.False(File.Exists(LayoutPath + ".placements"));
+        await store.CommitLayeredPlacementsAsync();
+        Assert.DoesNotContain("Excluded from backup", await File.ReadAllTextAsync(LayoutPath + ".placements"));
+        profile.Arrangements = null;
+        layout.AdaptiveDisplayLayout = false;
+        if (scenario == "edited") profile.Surfaces["one"].AuthoredAtUtc = DateTimeOffset.UtcNow.AddMinutes(5);
+        if (scenario == "damaged") await File.WriteAllTextAsync(LayoutPath + ".placements","{");
+        await WriterFor(layout)(LayoutPath);
+        var document = await ReadObjectAsync(LayoutPath);
+        if (scenario != "explicit-off") document["layout"]!.AsObject().Remove("adaptiveDisplayLayout");
+        if (scenario == "future") document["schemaVersion"] = WidgetLayoutStore.CurrentSchemaVersion + 1;
+        await File.WriteAllTextAsync(LayoutPath, document.ToJsonString());
+        var loaded = await new WidgetLayoutStore(LayoutPath).LoadAsync(new());
+        Assert.Equal(shouldRestore, loaded.Data.AdaptiveDisplayLayout);
+        Assert.Equal(shouldRestore, loaded.Data.WidgetTopologyLayouts["home"].Arrangements?.Count == 1);
+        Assert.Equal(2, loaded.Data.Widgets.Count);
+    }
+
     private static WidgetLayoutSettingsSlice CreateSeed(string widgetId, int groupCount = 0) =>
         new()
         {

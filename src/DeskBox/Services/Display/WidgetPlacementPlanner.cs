@@ -88,7 +88,7 @@ internal static class WidgetPlacementPlanner
                 int tier = overlap > 0 ? 4 : (tight ? 2 : 0) + (blocksExpansion ? 1 : 0);
                 long distance = restore || overlap > 0
                     ? Math.Abs((long)x - origin.X) + Math.Abs((long)y - origin.Y) : 0;
-                var candidate = (tier, overlap, coveredTitle, distance);
+                var candidate = (tier, coveredTitle, overlap, distance);
                 if (candidate.CompareTo(score) >= 0) continue;
                 score = candidate;
                 best = new RectInt32(x, y, w, h);

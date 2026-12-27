@@ -134,12 +134,57 @@ public sealed class WorkspaceLayoutTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void WholeMoveRemainsRigidWhenOneMemberWouldHitStationaryWindow()
+    public void WholeMovePreservesOverlapsAndStopsOnlyAtScreenBoundary()
     {
         var area = new RectInt32(-1200, -90, 1200, 860);
-        var scene = new WorkspaceLayout(area, [new(new(-450, 0, 200, 300))], 5, 32);
         RectInt32[] original = [new(-1100, 0, 200, 100), new(-895, 0, 200, 100)];
-        Assert.Equal(new PointInt32(245, 0), scene.SettleFormation(original, new PointInt32(315, 0)));
-        Assert.Equal(new PointInt32(50, 50), scene.SettleFormation(original, new PointInt32(50, 50)));
+        Assert.Equal(new PointInt32(315, 0), WorkspaceLayout.SettleFormation(area, original, new(315, 0)));
+        Assert.Equal(new PointInt32(695, 0), WorkspaceLayout.SettleFormation(area, original, new(800, 0)));
+        original[1] = new(-1040, 5, 200, 100);
+        Assert.Equal(new PointInt32(50, 50), WorkspaceLayout.SettleFormation(area, original, new(50, 50)));
+    }
+
+    [Fact]
+    public void GesturesAllowExactCoincidenceButCreationRequiresFreeSpace()
+    {
+        var area = new RectInt32(-1200, -90, 1200, 860);
+        var position = new RectInt32(-1040, 5, 200, 100);
+        Assert.True(WorkspaceLayout.TryPlaceGesture(area, position, false, 140, 96, out var actual));
+        Assert.Equal(position, actual);
+        var local = new RectInt32(160, 95, 200, 100);
+        Assert.True(WorkspaceLayout.InBounds([local, local], 1200, 860));
+        Assert.False(WorkspaceLayout.Valid([local, local], 1200, 860));
+        Assert.True(new WorkspaceLayout(area, [new(position)], 5, 32).TryCreate(1, position, out var next));
+        Assert.False(WorkspaceLayout.Intersects(position, next[0]));
+        Assert.True(WorkspaceLayout.TryPlaceGesture(area, new(-500,600,300,300),false,140,96,out var clipped));
+        Assert.Equal(new RectInt32(-500,600,300,170), clipped);
+        Assert.False(WorkspaceLayout.TryPlaceGesture(default, position, false, 140, 96, out _));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    [InlineData(7)]
+    public void FullDesktopRetainsUsableNewWindows(int count)
+    {
+        var area = new RectInt32(-900, -100, 900, 620);
+        var scene = new WorkspaceLayout(area, [new(area)], 5, 32);
+        Assert.True(scene.TryCreate(count, new(-316,-84,300,400), out var placed));
+        Assert.Equal(count, placed.Distinct().Count());
+        Assert.All(placed, r =>
+        {
+            Assert.True(r.Width >= 150 && r.Height >= 200);
+            Assert.True(WorkspaceLayout.Inside(new(r.X + 900, r.Y + 100, r.Width, r.Height),900,620));
+        });
+    }
+
+    [Fact]
+    public void OverlapIsPreferredToAThinUnusableStrip()
+    {
+        var area = new RectInt32(0,0,1000,800);
+        var scene = new WorkspaceLayout(area, [new(new(0,0,1000,690))], 5,32);
+        Assert.True(scene.TryCreate(1, new(700,0,300,400), out var placed));
+        Assert.Equal(400,placed[0].Height);
+        Assert.Equal(300,placed[0].Width);
     }
 }

@@ -472,7 +472,7 @@ public abstract partial class WidgetWindowBase
         RectInt32 snappedBounds =
             App.Current?.ResizeGuideOverlay.UpdateGuidesAndSnapForDrag(
                 crossDpiBounds,
-                suspendSnap: groupTargetEngaged)
+                suspendSnap: groupTargetEngaged || Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Menu))
             ?? crossDpiBounds;
         ApplyWindowBounds(
             snappedBounds.X,
@@ -814,7 +814,8 @@ public abstract partial class WidgetWindowBase
                 compactProposed,
                 ResizeDirection,
                 limits.MinWidth,
-                limits.MaxWidth);
+                limits.MaxWidth,
+                bypass: Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Menu));
             return compactSnapped;
         }
 
@@ -857,7 +858,7 @@ public abstract partial class WidgetWindowBase
         }
 
         var proposed = new RectInt32(newX, newY, newWidth, newHeight);
-        bool bypass = _gridResize.HasValue && Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Menu);
+        bool bypass = Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Menu);
         var snapped = overlay.UpdateGuidesAndSnap(proposed, ResizeDirection, minimumWidth: minSize.Width,
             minimumHeight: minSize.Height, bypass: bypass);
         if (_gridResize is { } grid)

@@ -159,11 +159,9 @@ public sealed partial class WidgetManager
             try
             {
                 var screens = WidgetScreenCatalog.Capture();
-                var members = session.Entries.Select(e => e.Window.Config.Id).ToHashSet(StringComparer.Ordinal);
-                var reserved = CollectPlacementObstacles(screens, exclude: members);
-                var scene = new Display.WorkspaceLayout(session.WorkArea, reserved, 0, 1);
                 var adjusted = screens.Any(s => s.WorkArea.Equals(session.WorkArea))
-                    ? scene.SettleFormation(session.Entries.Select(e => e.StartBounds).ToArray(), session.LastAppliedDelta)
+                    ? Display.WorkspaceLayout.SettleFormation(session.WorkArea,
+                        session.Entries.Select(e => e.StartBounds).ToArray(), session.LastAppliedDelta)
                     : default;
                 if (!adjusted.Equals(session.LastAppliedDelta))
                     UpdateCoordinatedMove(sourceWindowHandle, adjusted.X, adjusted.Y);

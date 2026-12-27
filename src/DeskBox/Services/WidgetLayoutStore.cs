@@ -10,6 +10,7 @@ namespace DeskBox.Core.Persistence;
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     UseStringEnumConverter = true,
     WriteIndented = true)]
+[JsonSerializable(typeof(LayeredPlacementBackup[]), TypeInfoPropertyName = "LayeredPlacements")]
 [JsonSerializable(
     typeof(WidgetLayoutDocument),
     TypeInfoPropertyName = "WidgetLayoutDocument")]
@@ -29,6 +30,9 @@ internal sealed partial class WidgetLayoutJsonContext : JsonSerializerContext
 /// </summary>
 internal sealed class WidgetLayoutDocument
 {
+    [JsonIgnore]
+    internal bool PredatesAdaptiveLayout { get; set; }
+
     public int SchemaVersion { get; set; } = WidgetLayoutStore.CurrentSchemaVersion;
 
     // required, not defaulted: a document without a `layout` key must fail
@@ -66,7 +70,7 @@ public sealed class WidgetLayoutLoadResult
 /// reports <see cref="IsAuthoritative"/>, so an interrupted migration loses
 /// nothing and the next launch retries.
 /// </summary>
-public sealed class WidgetLayoutStore
+public sealed partial class WidgetLayoutStore
 {
     internal const int CurrentSchemaVersion = 3;
 
@@ -117,6 +121,10 @@ public sealed class WidgetLayoutStore
                 WidgetLayoutJsonContext.Default.WidgetLayoutDocument);
             if (document?.Layout is { })
             {
+                // Older writers omit the preference entirely. An explicit false
+                // in a modern document must never be interpreted as a rollback.
+                document.PredatesAdaptiveLayout = !document.Layout.AdaptiveDisplayLayout &&
+                    !json.Contains("\"adaptiveDisplayLayout\"", StringComparison.OrdinalIgnoreCase);
                 return document;
             }
 
@@ -220,13 +228,17 @@ public sealed class WidgetLayoutStore
 
             _loadedSchemaVersion = result.Value.SchemaVersion;
             IsAuthoritative = true;
+            bool normalizedLayout = NormalizeStructure(layout);
+            if (result.Source == ResilientJsonLoadSource.Primary && CanWrite &&
+                result.Value.PredatesAdaptiveLayout && _loadedSchemaVersion == CurrentSchemaVersion)
+                normalizedLayout |= await TryRestoreLayeredPlacementsAsync(layout);
             return new WidgetLayoutLoadResult
             {
                 Data = layout,
                 Authoritative = true,
                 // An older stamp is lifted to current on the next save; a
                 // NEWER one is left alone entirely (see CanWrite).
-                NeedsPersist = NormalizeStructure(layout) ||
+                NeedsPersist = normalizedLayout ||
                                result.Value.SchemaVersion < CurrentSchemaVersion
             };
         }

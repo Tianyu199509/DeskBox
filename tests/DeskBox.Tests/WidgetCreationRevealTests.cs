@@ -99,20 +99,47 @@ public sealed class WidgetCreationRevealTests : IDisposable
     }
 
     [Fact]
-    public void Reenable_OnlyDisplacesCollidingUnlockedTargets()
+    public void Reenable_PreservesOverlappingAndLockedPositionsWithoutStampingAnEdit()
     {
         var peer = Add("peer", Main, 100, 100);
         var free = Add("free", Main, 900, 200);
         var locked = Add("locked", Main, 100, 100);
         locked.IsPositionLocked = true;
         var target = Add("target", Main, 100, 100);
-        _manager.PlaceReenabledWidgets([target, free, locked], _screens);
-        Assert.Equal((385d, 100d), (target.X, target.Y));
+        Assert.Equal([target, free, locked], _manager.PrepareCreationParticipants([target, free, locked], true));
+        Assert.Equal((100d, 100d), (target.X, target.Y));
         Assert.Equal((100d, 100d), (peer.X, peer.Y));
         Assert.Equal((100d, 100d), (locked.X, locked.Y));
         Assert.Equal((900d, 200d), (free.X, free.Y));
         Assert.Null(free.LastUserPlacementUtc);
-        Assert.NotNull(target.LastUserPlacementUtc);
+        Assert.Null(target.LastUserPlacementUtc);
+    }
+
+    [Fact]
+    public void IconCellsAreAdvisoryOnlyOnCreation()
+    {
+        _settings.WidgetLayout.WidgetNewPlacementTarget = SettingsService.WidgetNewPlacementMainDisplay;
+        var widget = new WidgetConfig { Width = 280, Height = 400 };
+        var icon = new RectInt32(1616,72,76,100);
+        _manager.ApplyNewWidgetPlacementCore(widget, _screens, new() { IconCells = [icon] });
+        Assert.False(DeskBox.Services.Display.WorkspaceLayout.Intersects(icon,
+            new RectInt32((int)widget.X, (int)widget.Y, 280, 400)));
+        Assert.Equal((280d,400d), (widget.Width,widget.Height));
+        _manager.ApplyNewWidgetPlacementCore(widget, _screens, new() { IconCells = [Main.WorkArea] });
+        Assert.Equal((280d,400d), (widget.Width,widget.Height));
+        var columns = DesktopIconPositionInterop.MergeIconColumns(
+            [new(-200,100,76,100),new(-200,0,76,100),new(-200,300,76,100)]);
+        Assert.Equal(new RectInt32(-200,0,76,200), columns[0]);
+        Assert.Equal(2,columns.Length);
+    }
+
+    [Fact]
+    public void IconLabelAndSpacingAreClippedBeforeDesktopDpiConversion()
+    {
+        Assert.Equal(new RectInt32(0,2,90,100),
+            DesktopIconPositionInterop.IconCell(new(14,2), new(76,100), 1920,1080));
+        Assert.Equal(new RectInt32(1855,1002,65,78),
+            DesktopIconPositionInterop.IconCell(new(1880,1002), new(76,100), 1920,1080));
     }
 
     [Fact]
@@ -163,17 +190,17 @@ public sealed class WidgetCreationRevealTests : IDisposable
     }
 
     [Fact]
-    public void Reenable_CompactCollisionMovesOnlyReturningCapsule()
+    public void Reenable_CompactCollisionPreservesBothPlacements()
     {
         var peer = Add("peer", Main, 100, 100);
         var returning = Add("back", Main, 1200, 100);
         WidgetCollapseBehaviorNames.SetOverride(returning, WidgetCollapseBehavior.Smart);
         WidgetCompactBoundsCalculator.CapturePlacementCore(returning, new(100,100,280,52), Main.WorkArea, Main);
-        _manager.PlaceReenabledWidgets([returning], _screens);
+        Assert.Single(_manager.PrepareCreationParticipants([returning], true));
         Assert.Equal((1200d,100d), (returning.X, returning.Y));
         Assert.Equal((100d,100d), (peer.X, peer.Y));
         var capsule = Assert.IsType<WidgetCompactPlacement>(returning.CompactPlacement);
-        Assert.NotEqual((100d,100d), (capsule.X,capsule.Y));
+        Assert.Equal((100d,100d), (capsule.X,capsule.Y));
         Assert.Null(peer.CompactPlacement);
     }
 

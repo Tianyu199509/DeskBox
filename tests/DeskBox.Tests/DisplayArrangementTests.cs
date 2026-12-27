@@ -203,6 +203,48 @@ public sealed class DisplayArrangementTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void AuthoredOverlapRoundTripsAcrossRestartResolutionAndDisable()
+    {
+        var settings = Desktop(false);
+        var service = new WidgetTopologyLayoutService();
+        var source = Sequence().First();
+        var screen = Frame(source.W,source.H);
+        Arrange(settings, source.Rects);
+        service.Activate(settings, screen);
+        var first = source.Rects[Files];
+        var front = source.Rects.Keys.First(k => !GroupIds.Contains(k) && k != Capsule);
+        var second = new RectInt32(first.X - 60, first.Y + 30, 240, 160);
+        Arrange(settings, new() { [front] = second });
+        var target = settings.Widgets.Single(w => w.Id == front);
+        Assert.True(service.CaptureSurface(settings, target, screen));
+        var profile = settings.WidgetTopologyLayouts[settings.ActiveWidgetTopologyKey!];
+        Assert.True(ArrangementPlanner.HasOverlap(Assert.Single(profile.Arrangements!).Members.Values));
+        var context = SettingsJsonContext.Default.AppSettings;
+        settings = JsonSerializer.Deserialize(JsonSerializer.Serialize(settings, context), context)!;
+        service = new WidgetTopologyLayoutService();
+        service.Activate(settings, screen);
+        service.Recalibrate(settings, screen);
+        var live = Windows(settings, source.W, source.H);
+        Assert.Equal(second, live[front]);
+        Assert.Equal(first, live[Files]);
+        target = settings.Widgets.Single(w => w.Id == front);
+        target.IsDisabled = true;
+        service.CaptureSurface(settings, settings.Widgets.Single(w => w.Id == Files), screen);
+        target.IsDisabled = false;
+        service.Recalibrate(settings, screen);
+        Assert.Equal(second, Windows(settings, source.W, source.H)[front]);
+        var smaller = Frame(source.W - 160, source.H - 80);
+        service.Activate(settings, smaller);
+        var reduced = Windows(settings, source.W - 160, source.H - 80);
+        Assert.True(WorkspaceLayout.Intersects(reduced[front], reduced[Files]));
+        Assert.True(WorkspaceLayout.InBounds(reduced.Values.ToArray(),source.W - 160, source.H - 80));
+        service.Activate(settings, screen);
+        live = Windows(settings, source.W, source.H);
+        Assert.Equal(first,live[Files]);
+        Assert.Equal(second,live[front]);
+    }
+
+    [Fact]
     public void NewAndDisabledSurfacesDoNotChangeRememberedCoordinates()
     {
         var s = Desktop(false);

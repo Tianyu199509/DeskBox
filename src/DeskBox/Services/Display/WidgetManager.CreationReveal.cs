@@ -5,8 +5,20 @@ namespace DeskBox.Services;
 
 public sealed partial class WidgetManager
 {
-    internal Task RevealCreatedBatchAsync(IReadOnlyList<WidgetConfig> configs) =>
-        configs.Count == 0 ? Task.CompletedTask : RevealCreatedOrEnabledAsync(configs[0], batch: configs);
+    internal async Task RevealCreatedBatchAsync(IReadOnlyList<WidgetConfig> configs)
+    {
+        if (configs.Count == 0) return;
+        if (!HasUiThreadAccess())
+        {
+            await RunOnUiThreadAsync(() => RevealCreatedBatchAsync(configs));
+            return;
+        }
+        // The organizer has committed the files and receipt. Earlier capture
+        // would leave phantom entries if the transaction were rolled back.
+        RecordCreatedBatch(configs);
+        _settingsService.SaveDebounced(notifySubscribers: false);
+        await RevealCreatedOrEnabledAsync(configs[0], batch: configs);
+    }
 
     private Task<ContentWidgetWindow> PresentNewWidgetAsync(WidgetConfig config, bool revealPeers) =>
         revealPeers ? RevealCreatedOrEnabledAsync(config)
@@ -29,6 +41,14 @@ public sealed partial class WidgetManager
         public bool Raise(string id) => !RaiseOnlyRequested || Requested.Contains(id);
     }
 
+    internal List<WidgetConfig> PrepareCreationParticipants(IReadOnlyList<WidgetConfig> targets, bool reenable)
+    {
+        // Retry failed hosts without re-planning their saved panels or capsules.
+        if (reenable)
+            foreach (var w in targets) LayoutParticipation.Retry(w);
+        return targets.Where(IsSessionCandidate).ToList();
+    }
+
     // Deliberately separate from ShowWidgetAsync: locate, reminders, startup,
     // background reconciliation and manifest edits are not create/enable commands.
     private async Task<ContentWidgetWindow> RevealCreatedOrEnabledAsync(
@@ -47,13 +67,8 @@ public sealed partial class WidgetManager
                 group.ActiveMemberId != config.Id && !await SwitchWidgetGroupMemberAsync(config.Id))
                 return;
 
-            if (reenable)
-                foreach (var w in batch ?? [config]) LayoutParticipation.Retry(w);
-            var requested = (batch ?? [config]).Where(IsSessionCandidate).ToList();
+            var requested = PrepareCreationParticipants(batch ?? [config], reenable);
             if (requested.Count == 0) return;
-            var screens = WidgetScreenCatalog.Capture();
-            if (reenable && screens.Count > 0)
-                PlaceReenabledWidgets(requested, screens);
 
             // Create the requested host hidden, with its content ready. This
             // preserves creation failure semantics and avoids presenting the
@@ -95,23 +110,6 @@ public sealed partial class WidgetManager
             if (WidgetAnimationSettings.NormalizeEffect(_settingsService.Settings.WidgetShell.WidgetAnimationEffect)
                 != SettingsService.WidgetAnimationEffectNone)
                 target.EmphasizeNewPlacement();
-        }
-    }
-
-    internal void PlaceReenabledWidgets(IReadOnlyList<WidgetConfig> targets, IReadOnlyList<WidgetScreenInfo> screens)
-    {
-        // Only an actual re-enable can move a saved placement. A visible
-        // singleton, a locked surface or an existing group keeps its geometry.
-        var movable = targets.Where(w => !w.IsPositionLocked && !w.NeedsInitialPlacement &&
-            GetLoadedWindow(w.Id) is null && WidgetGroupSettings.FindByMember(_settingsService.Settings, w.Id) is null)
-            .ToList();
-        var pending = movable.Select(w => w.Id).ToHashSet(StringComparer.Ordinal);
-        foreach (var target in movable)
-        {
-            pending.Remove(target.Id);
-            var display = ResolvePlacementDisplay(target, screens);
-            var surface = GetPlacementSurface(target, screens);
-            PlaceOnDisplay(target, display, screens, surface.Expanded ?? surface.Bounds, pending);
         }
     }
 

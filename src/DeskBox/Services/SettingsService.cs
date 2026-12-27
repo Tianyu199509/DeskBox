@@ -1882,6 +1882,7 @@ settings.FocusClickedWidgetOnRaise = false;
                     return false;
                 }
 
+                if (layoutCommitted) await owner.Layout.CommitLayeredPlacementsAsync();
                 owner.LastPersistenceFailure = null;
                 return true;
             }
@@ -2130,6 +2131,7 @@ settings.FocusClickedWidgetOnRaise = false;
                 stream,
                 new WidgetLayoutDocument { Layout = _settings.WidgetLayout },
                 WidgetLayoutJsonContext.Default.WidgetLayoutDocument);
+            Layout.StageLayeredPlacements(_settings.WidgetLayout);
         }
 
         stream.Flush();

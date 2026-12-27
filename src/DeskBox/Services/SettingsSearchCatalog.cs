@@ -101,6 +101,7 @@ internal static class SettingsSearchCatalog
         new("AppearanceDetail", "Settings.FilePathTooltips.Title", "Settings.FilePathTooltips.Description"),
         new("AppearanceDetail", "Settings.FileScrollBar.Title", "Settings.FileScrollBar.Description"),
         new("Displays", "Settings.Displays.NewWidgets.Header", "Settings.Displays.NewWidgets.Description"),
+        new("Displays", "DisplayScope.Locate", null),
         new("FileStackSettings", "Settings.FileStacks.Auto.Title", "Settings.FileStacks.Auto.Description"),
         new("FileStackSettings", "Settings.FileStacks.OpenMode.Title", "Settings.FileStacks.OpenMode.Description"),
         new("FileStackSettings", "Settings.FileStacks.PopoverLayout.Title", "Settings.FileStacks.PopoverLayout.Description"),

@@ -22,10 +22,8 @@ public sealed partial class WidgetManager
         if (screens.Count == 0) return false;
         var display = FindDisplayByMaxIntersection(screens, requested);
         double scale = display.EffectiveDpiScale;
-        var scene = new WorkspaceLayout(display.WorkArea, CollectPlacementObstacles(screens, config.Id),
-            (int)Math.Round(SettingsService.NormalizeWidgetSnapSpacing(shell.WidgetSnapSpacing) * scale),
-            WidgetPositioningService.ToPhysicalPixels(32, scale));
-        bool found = scene.TryCommit(requested, compact || locked,
+        // The pointer owns the final rectangle. Only workspace limits apply to a gesture.
+        bool found = WorkspaceLayout.TryPlaceGesture(display.WorkArea, requested, compact || locked,
             Math.Max(minimum.Width, WidgetPositioningService.ToPhysicalPixels(140, scale)),
             Math.Max(minimum.Height, WidgetPositioningService.ToPhysicalPixels(96, scale)), out accepted);
         DisplayLayoutTrace.Write($"stage=gesture widget={DisplayLayoutTrace.Id(config.Id)} requestedPx={DisplayLayoutTrace.Rect(requested)} acceptedPx={DisplayLayoutTrace.Rect(accepted)} valid={found}");
@@ -38,7 +36,6 @@ public sealed partial class WidgetManager
         AppSettings settings, long generation)
     {
         if (!settings.WidgetLayout.AdaptiveDisplayLayout) return true;
-        var occupied = new List<RectInt32>();
         var screens = WidgetScreenCatalog.Capture();
         if (screens.Count == 0) return false;
         foreach (var window in windows)
@@ -55,13 +52,11 @@ public sealed partial class WidgetManager
             var r = new RectInt32((int)Math.Round(resting.X), (int)Math.Round(resting.Y),
                 (int)Math.Round(resting.Width), (int)Math.Round(resting.Height));
             var area = FindDisplayByMaxIntersection(screens, r).WorkArea;
-            if (!WorkspaceLayout.Inside(new(r.X - area.X, r.Y - area.Y, r.Width, r.Height), area.Width, area.Height) ||
-                occupied.Any(b => WorkspaceLayout.Intersects(r, b)))
+            if (!WorkspaceLayout.Inside(new(r.X - area.X, r.Y - area.Y, r.Width, r.Height), area.Width, area.Height))
             {
                 DisplayLayoutTrace.Write($"stage=invalidReadback gen={generation} unit={DisplayLayoutTrace.Id(window.Identity.SurfaceId)} actualPx={DisplayLayoutTrace.Rect(r)}");
                 return false;
             }
-            occupied.Add(r);
         }
         return true;
     }
