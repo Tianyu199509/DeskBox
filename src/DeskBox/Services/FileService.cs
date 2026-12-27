@@ -3102,7 +3102,7 @@ public sealed partial class FileService
     internal static FileTransferSourceIdentity? TryCaptureSourceIdentity(string path) =>
         TryCaptureSourceInfo(path, out _);
 
-    internal static FileTransferSourceIdentity? TryCaptureSourceInfo(string path, out FileAttributes attributes)
+    internal static FileTransferSourceIdentity? TryCaptureSourceInfo(string path, out System.IO.FileAttributes attributes)
     {
         attributes = default;
         try
@@ -3410,7 +3410,7 @@ public sealed partial class FileService
     internal static FileTransferSourceIdentity? IdentityFromHandle(SafeFileHandle handle) =>
         ReadSourceInfo(handle, out _);
 
-    private static FileTransferSourceIdentity? ReadSourceInfo(SafeFileHandle handle, out FileAttributes attributes)
+    private static FileTransferSourceIdentity? ReadSourceInfo(SafeFileHandle handle, out System.IO.FileAttributes attributes)
     {
         if (!FileTransferNativeMethods.GetFileInformationByHandle(handle, out FileTransferNativeMethods.ByHandleFileInformation information))
         {
@@ -3418,7 +3418,7 @@ public sealed partial class FileService
             return null;
         }
 
-        attributes = (FileAttributes)information.FileAttributes;
+        attributes = (System.IO.FileAttributes)information.FileAttributes;
         long length = ((long)information.FileSizeHigh << 32) | information.FileSizeLow;
         long lastWrite =
             ((long)information.LastWriteTimeHigh << 32) | information.LastWriteTimeLow;
