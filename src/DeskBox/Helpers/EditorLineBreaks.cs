@@ -9,6 +9,29 @@ namespace DeskBox.Helpers;
 /// </summary>
 internal static class EditorLineBreaks
 {
+    internal static bool MatchesProjection(string displayed, string? assigned)
+    {
+        if (string.Equals(displayed, assigned, StringComparison.Ordinal)) return true;
+        if (string.IsNullOrEmpty(assigned) || displayed.Length == 0 ||
+            !displayed.AsSpan().ContainsAny('\r', '\n') || !assigned.AsSpan().ContainsAny('\r', '\n')) return false;
+        // TextBox can expose LF and CRLF as CR. Compare without allocating
+        // normalized copies of a long Markdown note on every key press.
+        int a = 0, b = 0;
+        while (a < displayed.Length && b < assigned.Length)
+        {
+            if (Next(displayed, ref a) != Next(assigned, ref b)) return false;
+        }
+        return a == displayed.Length && b == assigned.Length;
+
+        static char Next(string text, ref int index)
+        {
+            char ch = text[index++];
+            if (ch != '\r') return ch;
+            if (index < text.Length && text[index] == '\n') index++;
+            return '\n';
+        }
+    }
+
     internal static string Restore(string value, string? baseline = null)
     {
         if (string.Equals(value, baseline, StringComparison.Ordinal)) return value;

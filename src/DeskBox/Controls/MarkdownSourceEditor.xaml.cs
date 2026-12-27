@@ -555,15 +555,18 @@ public sealed partial class MarkdownSourceEditor : UserControl
 
     private void EditorTextBox_TextChanged(object sender, TextChangedEventArgs e)
     {
-        UpdateLargeDocumentBehavior(EditorTextBox.Text.Length);
+        string current = EditorTextBox.Text;
+        UpdateLargeDocumentBehavior(current.Length);
         HideSelectionBubble();
-        if (_isSynchronizingText)
+        // WinUI can deliver TextChanged after the property setter and the
+        // surrounding editor load have returned. That echo is not a new edit.
+        if (_isSynchronizingText || EditorLineBreaks.MatchesProjection(current, Text))
         {
             return;
         }
 
         _textRevision++;
-        SetValue(TextProperty, EditorTextBox.Text);
+        SetValue(TextProperty, current);
         EditorTextChanged?.Invoke(this, EventArgs.Empty);
         QueueEditorViewportCapture();
     }

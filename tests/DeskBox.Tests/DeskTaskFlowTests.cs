@@ -719,6 +719,20 @@ public sealed class DeskTaskFlowTests : IDisposable
         Assert.Equal(original.Replace("Tail", "End"), EditorLineBreaks.Restore(exposed.Replace("Tail", "End"), original));
     }
 
+    [Theory]
+    [InlineData("Saved", "Saved", true)]
+    [InlineData("A\rB\r\rC", "A\r\nB\n\r\nC", true)]
+    [InlineData("第一段\r第二段", "第一段\n第二段", true)]
+    [InlineData("A ", "A", false)]
+    [InlineData("A\r", "A", false)]
+    [InlineData("A\rB", "A\nC", false)]
+    [InlineData("A\r\rB", "A\r\nB", false)]
+    [InlineData("", "Saved", false)]
+    [InlineData("Typed", "", false)]
+    public void DeferredEditorNotificationsOnlyIgnoreTheAssignedText(
+        string displayed, string assigned, bool echo) =>
+        Assert.Equal(echo, EditorLineBreaks.MatchesProjection(displayed, assigned));
+
     [Fact]
     public void NativeEditorNewTextUsesPortableBreaksWithoutTrimmingMarkdown()
     {
