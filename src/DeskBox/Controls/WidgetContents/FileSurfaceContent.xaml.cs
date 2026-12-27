@@ -1132,6 +1132,10 @@ public sealed partial class FileSurfaceContent :
     private void ReconcileCutStateAfterItemsChanged(
         NotifyCollectionChangedEventArgs e)
     {
+        // A move keeps the very same object in the same directory. Its
+        // cut marker and clipboard membership survive sorting and dragging.
+        if (e.Action == NotifyCollectionChangedAction.Move) return;
+
         WidgetItem[] removedItems = e.OldItems?
             .OfType<WidgetItem>()
             .ToArray() ?? [];

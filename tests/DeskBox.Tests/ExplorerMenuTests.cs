@@ -409,6 +409,57 @@ public sealed partial class ExplorerMenuTests : IDisposable
         Assert.Equal("not mine", File.ReadAllText(destination));
     }
 
+    [Theory]
+    [InlineData(WidgetSortMode.Name)]
+    [InlineData(WidgetSortMode.Manual)]
+    public async Task RefreshKeepsSelectionAndHydratedIconUntilFileVersionChanges(WidgetSortMode sort)
+    {
+        using var vm = await CreateAsync();
+        if (vm.EffectiveSortMode != sort) vm.SetSortMode(sort);
+        var file = vm.Items.Single(item => item.Name == "test.txt");
+        var bitmap = (Microsoft.UI.Xaml.Media.Imaging.BitmapImage)
+            System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(
+                typeof(Microsoft.UI.Xaml.Media.Imaging.BitmapImage));
+        file.Icon = bitmap;
+        file.IsSelected = true;
+        file.IsCut = true;
+        file.HydratedIconFileSize = file.FileSize;
+        file.HydratedIconStamp = file.LastModified;
+        int signature = vm.ComputeCurrentIconRequestSignature();
+        file.HydratedIconRequestSignature = signature;
+        File.Delete(Path.Combine(_temp, "Work", "a.csv"));
+        await vm.RefreshFolderContentsAsync();
+        Assert.Same(file, vm.Items.Single(item => item.Name == "test.txt"));
+        Assert.Same(bitmap, file.Icon);
+        Assert.Equal(signature, file.HydratedIconRequestSignature);
+        Assert.False(file.IsProvisionalIcon);
+        Assert.True(file.IsSelected);
+        Assert.True(file.IsCut);
+
+        File.AppendAllText(file.Path, "different length");
+        await vm.RefreshFolderContentsAsync();
+        Assert.Same(file, vm.Items.Single(item => item.Name == "test.txt"));
+        Assert.Null(file.Icon);
+        Assert.Equal(0, file.HydratedIconRequestSignature);
+    }
+
+    [Fact]
+    public async Task EqualLengthButReplacedProjectionStillReleasesDepartedIcon()
+    {
+        using var vm = await CreateAsync();
+        var file = vm.Items.Single(item => item.Name == "test.txt");
+        int index = vm.RenderedItems.IndexOf(file);
+        Assert.True(index >= 0);
+        file.Icon = (Microsoft.UI.Xaml.Media.Imaging.BitmapImage)
+            System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(
+                typeof(Microsoft.UI.Xaml.Media.Imaging.BitmapImage));
+        Assert.Equal(0, vm.ReleaseUnrenderedItemIcons());
+        Assert.NotNull(file.Icon);
+        vm.RenderedItems[index] = new WidgetItem { Path = file.Path };
+        Assert.Equal(1, vm.ReleaseUnrenderedItemIcons());
+        Assert.Null(file.Icon);
+    }
+
     private async Task<WidgetViewModel> CreateAsync(SettingsService? settings = null)
     {
         string folder = Path.Combine(_temp, "Work");

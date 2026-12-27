@@ -1,0 +1,220 @@
+using System.Collections.ObjectModel;
+using DeskBox.Helpers;
+using DeskBox.Models;
+using DeskBox.Platform;
+using DeskBox.Services;
+using DeskBox.ViewModels;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
+
+namespace DeskBox.Controls.WidgetContents;
+
+public sealed partial class FileSurfaceContent
+{
+    // Only called when the diff proves that hundreds of notifications
+    // would be real changes. Ordinary edits, moves, and page growth keep
+    // their original source and native container pool.
+    private bool TryPublishLargeProjection(IReadOnlyList<WidgetItem> source, int count)
+    {
+        if (_isDisposed || !DispatcherQueue.HasThreadAccess || _isSynchronizingSelection ||
+            _isFolderNavigationOperationActive || HasActiveOutboundDrag || _isSurfaceReorderDragActive ||
+            _isBoxSelecting || _pendingPointerDragItems.Length > 0 || HasActiveSystemContextMenu ||
+            IsStackPopoverInteractionActive || HasBlockingInlineEditorOpen() ||
+            ImeCompositionGuard.IsComposingOrWithinGrace())
+            return false;
+
+        var view = GetMainItemsView();
+        if (!ReferenceEquals(view.ItemsSource, ViewModel.RenderedItems)) return false;
+        var focused = view.XamlRoot is { } root
+            ? FocusManager.GetFocusedElement(root) as DependencyObject : null;
+        if (focused is not null && focused is not SelectorItem &&
+            FileItemSelectionGeometry.HasAncestor<SelectorItem>(focused))
+            return false; // a control inside a row owns the interaction
+
+        var focusedRow = focused as SelectorItem;
+        int focusedIndex = focusedRow is null ? -1 : view.IndexFromContainer(focusedRow);
+        var focusedItem = (uint)focusedIndex < (uint)ViewModel.RenderedItems.Count
+            ? ViewModel.RenderedItems[focusedIndex] : null;
+        var focusState = focusedRow?.FocusState ?? FocusState.Unfocused;
+
+        var selection = new HashSet<WidgetItem>(view.SelectedItems.OfType<WidgetItem>(), ReferenceEqualityComparer.Instance);
+        var viewer = GetRenderWindowScrollViewer(view);
+        double offset = viewer?.VerticalOffset ?? 0;
+        var (anchor, top) = CaptureBatchAnchor(view, viewer, focusedIndex,
+            focusedItem is not null && selection.Contains(focusedItem));
+
+        // Keep the stock collection type: the AOT WinRT projection of a
+        // derived managed collection cannot be assumed to support selection.
+        var rows = new ObservableCollection<WidgetItem>(source.Count == count ? source : source.Take(count));
+        _isSynchronizingSelection = true;
+        try
+        {
+            ViewModel.InstallRenderWindow(rows);
+            SyncActiveItemsViewSource();
+            // Restore consecutive ranges together. A large multi-selection
+            // must not trigger a second storm of per-row WinRT calls.
+            if (selection.Count > 0)
+            {
+                int start = -1;
+                for (int i = 0; i <= rows.Count; i++)
+                {
+                    bool selected = i < rows.Count && selection.Contains(rows[i]) &&
+                        rows[i] is not WidgetStackItem { IsExpanded: true } &&
+                        !IsOpenSelectionSuppressed(rows[i]);
+                    if (selected)
+                    {
+                        if (start < 0) start = i;
+                    }
+                    else if (start >= 0)
+                    {
+                        view.SelectRange(new Microsoft.UI.Xaml.Data.ItemIndexRange(start, (uint)(i - start)));
+                        start = -1;
+                    }
+                }
+            }
+
+            bool restoreFocus = focusedItem is not null && focusState != FocusState.Unfocused &&
+                selection.Contains(focusedItem) && rows.Contains(focusedItem);
+            if (restoreFocus && anchor is null) anchor = focusedItem;
+            if ((offset > 0 || restoreFocus) && viewer is not null && rows.Count != 0 &&
+                (_isWindowVisible || !_hasBeenWindowVisible))
+            {
+                RestoreBatchViewport(view, viewer, rows, anchor, top, offset,
+                    restoreFocus ? focusedItem : null, focusState);
+            }
+        }
+        finally
+        {
+            _isSynchronizingSelection = false;
+        }
+
+        RefreshItemSelectionVisuals();
+        UpdateSelectionCommandBar();
+        UpdateSoleSelectionSettlement(view);
+        QueueRenderWindowViewportCoverage();
+        return true;
+    }
+
+    private (WidgetItem? Item, double Top) CaptureBatchAnchor(
+        ListViewBase view, ScrollViewer? viewer, int focusIndex, bool selectedFocus)
+    {
+        if (viewer is null || viewer.ViewportHeight <= 0) return default;
+        bool VisibleCenter(int i, out double y)
+        {
+            y = 0;
+            if ((uint)i >= (uint)ViewModel.RenderedItems.Count ||
+                view.ContainerFromIndex(i) is not FrameworkElement { IsLoaded: true, ActualHeight: > 0 } row)
+                return false;
+            y = row.TransformToVisual(viewer).TransformPoint(default).Y;
+            double center = y + row.ActualHeight / 2;
+            return center >= 0 && center < viewer.ViewportHeight;
+        }
+
+        // Prefer the selected keyboard row. A fractional pixel of a previous
+        // row can otherwise become the new anchor on the return sort.
+        if (selectedFocus && VisibleCenter(focusIndex, out double focusY))
+            return (ViewModel.RenderedItems[focusIndex], focusY);
+        if (viewer.VerticalOffset <= 0) return default;
+        var (first, last) = VisibleItemRange(view, viewer);
+        for (int i = first; i >= 0 && i <= last; i++)
+            if (VisibleCenter(i, out double y)) return (ViewModel.RenderedItems[i], y);
+        return default;
+    }
+
+    private void RestoreBatchViewport(ListViewBase view, ScrollViewer viewer,
+        ObservableCollection<WidgetItem> rows, WidgetItem? anchor, double top, double offset,
+        WidgetItem? focusedItem, FocusState focusState)
+    {
+        int revision = ++_viewportRevision;
+        bool observedInput = Win32Helper.TryGetLastInputTickCount(out uint input);
+        if (anchor is not null && !rows.Contains(anchor)) anchor = null;
+
+        // WinUI first arranges the new source, then can bring the old
+        // keyboard index into view. Correct by identity after that commit.
+        // Any intervening gesture, navigation or host swap owns the viewport.
+        bool Current() => !_isDisposed && IsLoaded && (_isWindowVisible || !_hasBeenWindowVisible) &&
+            revision == _viewportRevision && !_isFolderNavigationOperationActive &&
+            !HasActiveOutboundDrag && !_isSurfaceReorderDragActive && !IsStackPopoverInteractionActive &&
+            !HasActiveSystemContextMenu && !HasBlockingInlineEditorOpen() && !_isBoxSelecting &&
+            ReferenceEquals(view, GetMainItemsView()) && ReferenceEquals(view.ItemsSource, rows) &&
+            ReferenceEquals(viewer, GetRenderWindowScrollViewer(view)) &&
+            (!observedInput || (Win32Helper.TryGetLastInputTickCount(out uint now) && now == input));
+
+        bool Align()
+        {
+            if (anchor is not null)
+            {
+                if (!rows.Contains(anchor)) return true;
+                if (view.ContainerFromItem(anchor) is not FrameworkElement { IsLoaded: true })
+                {
+                    view.ScrollIntoView(anchor, ScrollIntoViewAlignment.Leading);
+                    view.UpdateLayout();
+                }
+
+                if (view.ContainerFromItem(anchor) is FrameworkElement { IsLoaded: true } current)
+                {
+                    double delta = current.TransformToVisual(viewer).TransformPoint(default).Y - top;
+                    double target = Math.Clamp(viewer.VerticalOffset + delta, 0, viewer.ScrollableHeight);
+                    if (Math.Abs(target - viewer.VerticalOffset) < 0.5) return true;
+                    viewer.ChangeView(null, target, null, true);
+                }
+            }
+            else
+            {
+                double target = Math.Clamp(offset, 0, viewer.ScrollableHeight);
+                if (Math.Abs(target - viewer.VerticalOffset) < 0.5) return true;
+                viewer.ChangeView(null, target, null, true);
+            }
+            return false;
+        }
+
+        // Replacing the source may temporarily give an ancestor keyboard
+        // focus before WinUI realizes the new container. Only return that
+        // exact focus to the same selected row. Never take it back from a
+        // header, editor, other window or a subsequent input gesture.
+        var displacedFocus = focusedItem is not null && view.XamlRoot is { } root
+            ? FocusManager.GetFocusedElement(root) as DependencyObject : null;
+        IntPtr foreground = focusedItem is not null ? Win32Helper.GetForegroundWindow() : IntPtr.Zero;
+        bool RestoreRowFocus()
+        {
+            if (focusedItem is null || view.XamlRoot is not { } currentRoot ||
+                Win32Helper.GetForegroundWindow() != foreground ||
+                !ReferenceEquals(FocusManager.GetFocusedElement(currentRoot), displacedFocus) ||
+                (displacedFocus is not null &&
+                 !TransientInputFocusGuard.IsVisualDescendantOf(view, displacedFocus)))
+                return true;
+
+            if (view.ContainerFromItem(focusedItem) is not SelectorItem
+                { IsLoaded: true, ActualHeight: > 0, IsSelected: true } row ||
+                !ReferenceEquals(row.Content, focusedItem))
+                return false;
+
+            double center = row.TransformToVisual(viewer).TransformPoint(default).Y + row.ActualHeight / 2;
+            if (center < 0 || center >= viewer.ViewportHeight) return false;
+            return row.Focus(focusState);
+        }
+
+        if (anchor is not null) view.ScrollIntoView(anchor, ScrollIntoViewAlignment.Leading);
+        view.UpdateLayout();
+        Align();
+        bool focusSettled = RestoreRowFocus();
+
+        // A pair of dispatcher posts can both run before the virtualizing
+        // panel commits its new extent. Use bounded frame boundaries instead.
+        // The helper also detaches the rendering handler on timeout.
+        App.SafeFireAndForget(async () =>
+        {
+            int settled = 0;
+            for (int frame = 0; frame < 5; frame++)
+            {
+                await WidgetTrayAnimationPreparation.WaitForColdFrameAsync();
+                if (!Current()) return;
+                settled = Align() ? settled + 1 : 0;
+                if (!focusSettled && settled > 0) focusSettled = RestoreRowFocus();
+                if (settled >= 2 && focusSettled) return;
+            }
+        });
+    }
+}

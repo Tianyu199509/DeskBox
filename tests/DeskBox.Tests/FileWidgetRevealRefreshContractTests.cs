@@ -17,7 +17,9 @@ public sealed class FileWidgetRevealRefreshContractTests
         int end = hydration.IndexOf("internal int ComputeCurrentIconRequestSignature()", start, StringComparison.Ordinal);
         string sync = hydration[start..end];
         Assert.Contains("OrderFolderSnapshot(refreshedItems)", sync);
-        Assert.Contains("existingByPath.TryGetValue(refreshedItem.Path", sync);
+        Assert.Contains("existingByPath.Remove(refreshedItem.Path", sync);
+        Assert.Contains("desired[index] = existingItem;", sync);
+        Assert.Contains("FileItemReconciler.Apply(Items, desired);", sync);
         Assert.DoesNotContain("WidgetSortMode.Manual", sync);
         Assert.Equal(1, CountOccurrences(sync, "ApplyRuntimeItemData("));
         Assert.Equal(1, CountOccurrences(sync, "preserveExistingIconWhenMissing: true"));
@@ -26,6 +28,30 @@ public sealed class FileWidgetRevealRefreshContractTests
             merge,
             StringComparison.Ordinal);
         Assert.Contains("target.Icon = source.Icon;", merge, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void VirtualizedReorder_RestoresFocusOnlyToTheOriginalSelectedRowAfterLayout()
+    {
+        string source = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Controls/WidgetContents/FileSurfaceContent.Projection.cs"));
+
+        // A selector container may first become available several WinUI
+        // frames after the new source is attached. Retrying cannot override a
+        // gesture, another control's focus, or a recycled row's new identity.
+        Assert.Contains("revision == _viewportRevision", source);
+        Assert.Contains("now == input", source);
+        Assert.Contains("Win32Helper.GetForegroundWindow() != foreground", source);
+        Assert.Contains("FocusManager.GetFocusedElement(currentRoot), displacedFocus", source);
+        Assert.Contains("!ReferenceEquals(row.Content, focusedItem)", source);
+        Assert.Contains("IsSelected: true", source);
+        Assert.Contains("center >= viewer.ViewportHeight", source);
+        int nextFrame = source.IndexOf("await WidgetTrayAnimationPreparation.WaitForColdFrameAsync()", StringComparison.Ordinal);
+        Assert.True(nextFrame >= 0);
+        string deferred = source[nextFrame..];
+        int check = deferred.IndexOf("if (!Current()) return;", StringComparison.Ordinal);
+        int restore = deferred.IndexOf("RestoreRowFocus()", StringComparison.Ordinal);
+        Assert.True(check >= 0 && restore > check);
     }
 
     private static int CountOccurrences(string source, string value)

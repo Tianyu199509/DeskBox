@@ -266,42 +266,25 @@ public partial class WidgetViewModel
         // refresh. A Reset here would discard selection and pending cut state.
         var existingByPath = new Dictionary<string, WidgetItem>(Items.Count, StringComparer.OrdinalIgnoreCase);
         foreach (var item in Items) existingByPath.TryAdd(item.Path, item);
-        var refreshedPaths = new HashSet<string>(orderedItems.Count, StringComparer.OrdinalIgnoreCase);
-        foreach (var item in orderedItems) refreshedPaths.Add(item.Path);
-
-        for (int index = Items.Count - 1; index >= 0; index--)
+        var desired = new WidgetItem[orderedItems.Count];
+        for (int index = 0; index < orderedItems.Count; index++)
         {
-            if (!refreshedPaths.Contains(Items[index].Path))
+            var refreshedItem = orderedItems[index];
+            if (existingByPath.Remove(refreshedItem.Path, out var existingItem))
             {
-                Items.RemoveAt(index);
+                ApplyRuntimeItemData(
+                    existingItem,
+                    refreshedItem,
+                    preserveExistingIconWhenMissing: true);
+                desired[index] = existingItem;
+            }
+            else
+            {
+                desired[index] = refreshedItem;
             }
         }
 
-        for (int targetIndex = 0; targetIndex < orderedItems.Count; targetIndex++)
-        {
-            var refreshedItem = orderedItems[targetIndex];
-            if (!existingByPath.TryGetValue(refreshedItem.Path, out var existingItem))
-            {
-                Items.Insert(targetIndex, refreshedItem);
-                continue;
-            }
-
-            ApplyRuntimeItemData(
-                existingItem,
-                refreshedItem,
-                preserveExistingIconWhenMissing: true);
-            if (targetIndex < Items.Count && ReferenceEquals(Items[targetIndex], existingItem)) continue;
-            int currentIndex = Items.IndexOf(existingItem);
-            if (currentIndex < 0)
-            {
-                Items.Insert(targetIndex, existingItem);
-            }
-            else if (currentIndex != targetIndex)
-            {
-                Items.Move(currentIndex, targetIndex);
-            }
-        }
-
+        FileItemReconciler.Apply(Items, desired);
         NormalizeSortOrder();
     }
 
@@ -657,6 +640,16 @@ public partial class WidgetViewModel
             return 0;
         }
 
+        // A fully grown flat folder commonly goes idle after a deep scroll.
+        // Verify identity, not just count: a queued filter/stack refresh may
+        // expose a different set of rows of exactly the same length.
+        if (Items.Count == RenderedItems.Count)
+        {
+            int i = 0;
+            while (i < Items.Count && ReferenceEquals(Items[i], RenderedItems[i])) i++;
+            if (i == Items.Count) return 0;
+        }
+
         var displayed = ComputeDisplayedIconKeepSet(RenderedItems);
         int released = 0;
         foreach (var item in Items)
@@ -733,9 +726,11 @@ public partial class WidgetViewModel
     internal static HashSet<WidgetItem> ComputeDisplayedIconKeepSet(
         IEnumerable<WidgetItem> renderedItems)
     {
-        var displayed = new HashSet<WidgetItem>(renderedItems);
-        foreach (WidgetItem renderedUnit in displayed.ToArray())
+        int capacity = renderedItems.TryGetNonEnumeratedCount(out int count) ? count : 0;
+        var displayed = new HashSet<WidgetItem>(capacity, ReferenceEqualityComparer.Instance);
+        foreach (WidgetItem renderedUnit in renderedItems)
         {
+            displayed.Add(renderedUnit);
             if (renderedUnit is not WidgetStackItem stack)
             {
                 continue;

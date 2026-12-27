@@ -20,6 +20,7 @@ public sealed partial class FileSurfaceContent
     /// </summary>
     private void RegisterRenderWindowScrollTracking()
     {
+        ViewModel.PublishLargeProjection = TryPublishLargeProjection;
         ItemsGrid.ContainerContentChanging += OnViewportContainerChanging;
         ItemsList.ContainerContentChanging += OnViewportContainerChanging;
         ItemsGrid.Loaded += ItemsView_LoadedForRenderWindow;
@@ -69,6 +70,8 @@ public sealed partial class FileSurfaceContent
     /// </summary>
     internal void UnregisterRenderWindowTracking()
     {
+        if (ViewModel.PublishLargeProjection == TryPublishLargeProjection)
+            ViewModel.PublishLargeProjection = null;
         ItemsGrid.ContainerContentChanging -= OnViewportContainerChanging;
         ItemsList.ContainerContentChanging -= OnViewportContainerChanging;
         ItemsGrid.Loaded -= ItemsView_LoadedForRenderWindow;
@@ -337,6 +340,7 @@ public sealed partial class FileSurfaceContent
             return;
         }
 
+        App.NoteMemorySensitiveInput();
         QueueIconViewport(popover: false);
         // The expanded-label overlay is positioned against the viewport;
         // scrolling invalidates that position, so collapse it rather than

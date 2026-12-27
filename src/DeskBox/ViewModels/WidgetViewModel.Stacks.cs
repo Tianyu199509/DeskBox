@@ -2689,16 +2689,7 @@ public partial class WidgetViewModel
         _isSynchronizingItemsFromStackProjection = true;
         try
         {
-            for (int targetIndex = 0; targetIndex < desired.Count; targetIndex++)
-            {
-                if (ReferenceEquals(Items[targetIndex], desired[targetIndex])) continue;
-                int currentIndex = Items.IndexOf(desired[targetIndex]);
-                if (currentIndex >= 0 && currentIndex != targetIndex)
-                {
-                    Items.Move(currentIndex, targetIndex);
-                }
-            }
-
+            FileItemReconciler.Apply(Items, desired);
             NormalizeSortOrder();
         }
         finally
