@@ -579,7 +579,7 @@ try {
         runId = $runId
         scenario = $scenario
         auditProfileVersion = 59
-        auditSummarySchemaVersion = 51
+        auditSummarySchemaVersion = [int]$auditSummary.schemaVersion
         dataRoot = $DataRoot
         previewRootCleaned = $previewRootCleaned
         archiveRoot = $archiveRoot

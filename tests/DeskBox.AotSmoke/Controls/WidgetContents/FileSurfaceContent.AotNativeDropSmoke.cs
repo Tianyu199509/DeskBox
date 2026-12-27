@@ -74,14 +74,26 @@ public sealed partial class FileSurfaceContent
 
     internal AotNativeDropProgressSnapshot CaptureAotNativeDropProgress()
     {
-        Brush? background = ImportProgressCard.Background;
+        // x:Load keeps this subtree absent until an import needs it.
+        // Reading the OLE callback boundary must not force card creation.
+        if (ImportProgressCard is not { } card)
+        {
+            return new AotNativeDropProgressSnapshot(
+                IsImportBusy, ImportBusyElapsedMilliseconds, CardVisible: false,
+                CardVisibility: "NotLoaded", CanvasZIndex: 0, TranslationZ: 0,
+                BackgroundType: string.Empty, BackgroundIsAcrylicBrush: false,
+                ProgressIndeterminate: false, ProgressValue: 0, PercentText: string.Empty,
+                TitleText: string.Empty, DescriptionText: string.Empty);
+        }
+
+        Brush? background = card.Background;
         return new AotNativeDropProgressSnapshot(
             IsImportBusy,
             ImportBusyElapsedMilliseconds,
-            ImportProgressCard.Visibility == Visibility.Visible,
-            ImportProgressCard.Visibility.ToString(),
-            Canvas.GetZIndex(ImportProgressCard),
-            ImportProgressCard.Translation.Z,
+            card.IsLoaded && card.Visibility == Visibility.Visible,
+            card.Visibility.ToString(),
+            Canvas.GetZIndex(card),
+            card.Translation.Z,
             background?.GetType().FullName ?? string.Empty,
             background is AcrylicBrush,
             ImportProgressBar.IsIndeterminate,
