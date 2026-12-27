@@ -381,46 +381,44 @@ public sealed partial class FileSurfaceContent
                     }
                     if (settled >= 2 && focusSettled) break;
                 }
+                if (ReferenceEquals(_pendingProjectionFocus, request)) _pendingProjectionFocus = null;
+                if (request is not null && restored is { } target && OwnsFocus(target))
+                    await WatchFocusedRowAsync(target);
             }
             finally
             {
+                positionReleased = true;
                 if (ReferenceEquals(_pendingProjectionFocus, request)) _pendingProjectionFocus = null;
                 if (request is not null) viewer.ViewChanged -= Scrolling;
             }
 
-            if (restored is not { } target || !ReferenceEquals(anchor, focusedItem) ||
-                !OwnsFocus(target))
-                return;
-
-            // Observe just the focused container through the remaining
-            // layout transition. A real scroll, focus change, or recycling
-            // of this container ends ownership of the viewport.
-            expectedOffset = viewer.VerticalOffset;
-            bool active = true;
-            int corrections = 0;
-            void PositionChanged(FrameworkElement sender, EffectiveViewportChangedEventArgs args)
+            // A new extent can change the offset while keeping the same row
+            // in place. Keep measuring offset changes through the last layout
+            // pass. Coalesce row notifications until the next frame so the
+            // scroll and the corresponding layout are considered together.
+            async Task WatchFocusedRowAsync(SelectorItem target)
             {
-                if (!active || !Current() || !OwnsFocus(target) ||
-                    Math.Abs(viewer.VerticalOffset - expectedOffset) >= 0.5)
+                expectedOffset = viewer.VerticalOffset;
+                int corrections = 0;
+                TaskCompletionSource changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                void PositionChanged(FrameworkElement sender, EffectiveViewportChangedEventArgs args) =>
+                    changed.TrySetResult();
+
+                target.EffectiveViewportChanged += PositionChanged;
+                try
                 {
-                    active = false;
-                    return;
+                    Task deadline = Task.Delay(380);
+                    while (corrections < 3 && !positionReleased)
+                    {
+                        if (await Task.WhenAny(deadline, changed.Task) == deadline) return;
+                        await WidgetTrayAnimationPreparation.WaitForColdFrameAsync();
+                        if (deadline.IsCompleted || positionReleased || !Current() || !OwnsFocus(target)) return;
+                        changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                        if (Math.Abs(viewer.VerticalOffset - expectedOffset) >= 0.5) continue;
+                        if (!Align()) corrections++;
+                    }
                 }
-
-                double delta = target.TransformToVisual(viewer).TransformPoint(default).Y - top;
-                double adjusted = Math.Clamp(expectedOffset + delta, 0, viewer.ScrollableHeight);
-                if (Math.Abs(adjusted - expectedOffset) < 0.5) return;
-                if (++corrections >= 3) active = false;
-                expectedOffset = adjusted;
-                viewer.ChangeView(null, adjusted, null, true);
-            }
-
-            target.EffectiveViewportChanged += PositionChanged;
-            try { await Task.Delay(380); }
-            finally
-            {
-                active = false;
-                target.EffectiveViewportChanged -= PositionChanged;
+                finally { target.EffectiveViewportChanged -= PositionChanged; }
             }
         });
     }

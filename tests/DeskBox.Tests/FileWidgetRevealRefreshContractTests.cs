@@ -78,6 +78,11 @@ public sealed class FileWidgetRevealRefreshContractTests
         Assert.Contains("top = y;", source);
         Assert.Contains("viewer.ViewChanged += Scrolling;", source);
         Assert.Contains("viewer.ViewChanged -= Scrolling;", deferred);
+        int watch = deferred.IndexOf("await WatchFocusedRowAsync(target);", StringComparison.Ordinal);
+        int detach = deferred.IndexOf("viewer.ViewChanged -= Scrolling;", StringComparison.Ordinal);
+        Assert.InRange(watch, align + 1, detach - 1);
+        Assert.Contains("Task.WhenAny(deadline, changed.Task)", deferred);
+        Assert.Contains("deadline.IsCompleted || positionReleased || !Current() || !OwnsFocus(target)", deferred);
         Assert.Contains("!OwnsFocus(target)", deferred);
         Assert.Contains("target.EffectiveViewportChanged += PositionChanged;", deferred);
         Assert.Contains("target.EffectiveViewportChanged -= PositionChanged;", deferred);
