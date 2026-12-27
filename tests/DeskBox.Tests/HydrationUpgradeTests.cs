@@ -33,6 +33,57 @@ public sealed class HydrationUpgradeTests
         Assert.Equal(3, water.Logs.Count);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(12)]
+    [InlineData(20)]
+    public void UndoAfterAddingInPreviewPreservesEveryDemoEntry(int hour)
+    {
+        var water = new Tracker { Preview = true };
+        water.Clock = water.Clock.AddHours(hour - water.Clock.Hour);
+        water.Run("onInit");
+        var original = water.Logs.Select(row => row.Id).ToArray();
+        Assert.Equal("1250", water.State["todayMl"]);
+        water.Run("logPresetVessel", ("vessel", "smallWater"));
+        var added = water.Logs[0].Id;
+        Assert.Equal("1500", water.State["todayMl"]);
+
+        water.Run("undoLastToday");
+        Assert.Equal("1250", water.State["todayMl"]);
+        Assert.Equal(original, water.Logs.Select(row => row.Id));
+        water.Run("undoLastToday");
+        Assert.Equal(added, water.Logs[0].Id);
+        Assert.Equal("1500", water.State["todayMl"]);
+    }
+
+    [Fact]
+    public void UndoUsesEntryOrderEvenWhenBackfilledTimePrecedesAnotherDrinkAndYesterdayWasAddedLast()
+    {
+        var water = new Tracker();
+        water.Run("onInit");
+        water.Run("logPresetVessel", ("vessel", "smallWater"));
+        var noon = Assert.Single(water.Logs).Id;
+        water.Run("prepareCustom", ("scope", "today"));
+        water.State["customTime"] = "08:00";
+        water.State["customMl"] = "425";
+        var backfill = water.Run("logCustomCup");
+        var morning = water.Logs[0].Id;
+        Assert.Equal(noon, backfill.Computed["todayLogs"][0].GetProperty("id").GetString());
+        water.Run("shiftHistoryDay", ("by", "-1"));
+        water.Run("prepareCustom", ("scope", "history"));
+        water.State["customMl"] = "325";
+        water.Run("logCustomCup");
+        var yesterday = water.Logs[0].Id;
+        Assert.Equal("675", water.State["todayMl"]);
+
+        water.Run("undoLastToday");
+        Assert.Equal("250", water.State["todayMl"]);
+        Assert.Equal(new[] { yesterday, noon }, water.Logs.Select(row => row.Id));
+        water.Run("restoreDrink");
+        Assert.Equal(morning, water.Logs[0].Id);
+        Assert.Equal("675", water.State["todayMl"]);
+    }
+
     [Fact]
     public void HistoryBackfillAndEditingPreserveTodaysGoalAndDisallowFutureEntries()
     {

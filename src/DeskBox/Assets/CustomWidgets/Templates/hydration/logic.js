@@ -439,10 +439,11 @@ export function undoLastToday(ctx) {
     return;
   }
   const today = resolveTodayIso(ctx);
-  const logs = ctx.collections.get('logs');
-  const latest = collect(ctx, logs, today, today, now(ctx)).todayLogs[0];
-  if (!latest) return;
-  removeDrink(ctx, logs.find(r => r.id === latest.id), true);
+  // New entries are prepended. A backfill or a preview row can have a
+  // different drinking time from its entry order. Only the display is sorted.
+  const lastEntry = ctx.collections.get('logs').find(row =>
+    row.id && resolveRecordDay(row) === today && parseIntSafe(row.amountMl, 0) > 0);
+  removeDrink(ctx, lastEntry, true);
 }
 
 export function deleteLog(ctx) {
