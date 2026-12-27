@@ -95,10 +95,8 @@ public sealed partial class FileService
         DateTime? CreatedAt,
         DateTime? LastModified,
         int? FolderItemCount,
-        bool IsFiltered = false,
         long LastWriteTimeUtcTicks = 0,
-        bool IsCloudUnhydrated = false,
-        bool IsReparsePoint = false);
+        bool IsCloudUnhydrated = false);
 
     /// <summary>
     /// A source file that a directory move copied to the destination, with
@@ -437,191 +435,6 @@ public sealed partial class FileService
         return items;
     }
 
-    internal async Task<FolderEnumerationResult> EnumerateDirectoryForRefreshAsync(
-        string directoryPath,
-        bool hideShortcutArrowOverlay = false,
-        bool showImageFilesAsIcons = false,
-        bool showFileExtensions = false,
-        bool hideShortcutExtensionWhenShowingFileExtensions = true,
-        bool loadIcons = false,
-        bool loadFolderItemCounts = false)
-    {
-        if (!TryResolveExistingPathForTraversal(directoryPath, out string normalizedRoot))
-        {
-            return new FolderEnumerationResult(FolderSnapshotStatus.Unavailable, []);
-        }
-
-        // One directory-stream pass returns names, attributes, sizes, and
-        // timestamps together on NTFS. The previous implementation listed
-        // bare paths first and then re-stat'ed every entry five to six times,
-        // which dominated large-folder load time (measured ~226 ms for 2088
-        // items, roughly 0.1 ms per item).
-        (List<FileSystemEntrySnapshot> Entries, FolderSnapshotStatus Status) enumeration =
-            await Task.Run(() => EnumerateSnapshotsFromDirectoryStream(
-                normalizedRoot,
-                loadFolderItemCounts));
-        if (!FolderSnapshotStatusPolicy.IsSuccessful(enumeration.Status))
-        {
-            return new FolderEnumerationResult(enumeration.Status, []);
-        }
-
-        // Stability pass, same contract as before: entries that changed
-        // between the two passes mark the view partial instead of silently
-        // showing a torn snapshot. Both sets are unfiltered; hidden entries
-        // participate in the comparison and are dropped when items build.
-        FolderPathSnapshot after = await CaptureDirectChildSnapshotAsync(directoryPath);
-        bool partial = !FolderSnapshotStatusPolicy.IsSuccessful(after.Status) ||
-            !after.Paths.SetEquals(enumeration.Entries.Select(static entry => entry.Path));
-
-        var items = new List<WidgetItem>(enumeration.Entries.Count);
-        var entries = enumeration.Entries;
-        entries.RemoveAll(static entry => entry.IsFiltered);
-        // NTFS often supplies a naturally sorted stream. Check it in linear
-        // time; keep stable ordering of ties when the provider did not.
-        IEnumerable<FileSystemEntrySnapshot> ordered = entries;
-        for (int i = 1; i < entries.Count; i++)
-        {
-            var left = entries[i - 1];
-            var right = entries[i];
-            if (left.IsFolder != right.IsFolder ? left.IsFolder :
-                NaturalStringComparer.CurrentCultureIgnoreCase.Compare(left.Name, right.Name) <= 0) continue;
-            ordered = entries.OrderBy(static entry => !entry.IsFolder)
-                .ThenBy(static entry => entry.Name, NaturalStringComparer.CurrentCultureIgnoreCase);
-            break;
-        }
-
-        foreach (var entry in ordered)
-        {
-            // Browsing never needs a state machine or a log message per
-            // entry. The caller schedules icons once the viewport is known.
-            var item = loadIcons
-                ? await CreateWidgetItemAsync(entry, hideShortcutArrowOverlay, showImageFilesAsIcons,
-                    showFileExtensions, hideShortcutExtensionWhenShowingFileExtensions,
-                    loadIcon: true, loadShortcutTarget: false)
-                : CreateSnapshotItem(entry, showFileExtensions, hideShortcutExtensionWhenShowingFileExtensions);
-            item.SortOrder = items.Count;
-            items.Add(item);
-        }
-
-        FolderSnapshotStatus status = partial
-            ? FolderSnapshotStatus.Partial
-            : items.Count == 0
-                ? FolderSnapshotStatus.SuccessEmpty
-                : FolderSnapshotStatus.SuccessWithItems;
-        return new FolderEnumerationResult(
-            status,
-            items);
-    }
-
-    /// <summary>
-    /// Materializes direct-child snapshots from a single NTFS directory
-    /// stream. The stream already carries attributes, sizes, and timestamps,
-    /// including ordinary folders. A junction needs the timestamps of its
-    /// target. Do not walk and re-stat every sibling to find those junctions.
-    /// </summary>
-    private static (List<FileSystemEntrySnapshot> Entries, FolderSnapshotStatus Status)
-        EnumerateSnapshotsFromDirectoryStream(
-            string normalizedRoot,
-            bool loadFolderItemCounts)
-    {
-        var entries = new List<FileSystemEntrySnapshot>();
-        try
-        {
-            var enumerable = new FileSystemEnumerable<FileSystemEntrySnapshot>(
-                normalizedRoot,
-                (ref FileSystemEntry entry) =>
-                {
-                    bool isFolder = entry.IsDirectory;
-                    string fullPath = entry.ToFullPath();
-                    string fileName = entry.FileName.ToString();
-                    // Hidden entries and desktop.ini stay in the snapshot so
-                    // the stability pass compares like-for-like path sets
-                    // (the plain re-enumeration does not filter); they are
-                    // dropped when the visible item list is built.
-                    // Stale Steam game shortcuts (.url whose game is
-                    // uninstalled) are deliberately NOT filtered: opening
-                    // them launches Steam's install flow, so they remain
-                    // useful and must stay visible in the box.
-                    bool isFiltered = !IsVisibleEntry(entry.FileName, entry.Attributes);
-                    return new FileSystemEntrySnapshot(
-                        fullPath,
-                        isFolder
-                            ? fileName
-                            : Path.GetFileNameWithoutExtension(fileName),
-                        isFolder,
-                        ShortcutHelper.IsShortcutPath(fullPath),
-                        isFolder ? null : entry.Length,
-                        entry.CreationTimeUtc.LocalDateTime,
-                        entry.LastWriteTimeUtc.LocalDateTime,
-                        null,
-                        isFiltered,
-                        LastWriteTimeUtcTicks: isFolder ? 0 : entry.LastWriteTimeUtc.UtcTicks,
-                        IsCloudUnhydrated: !isFolder &&
-                            DriveMediaInterop.HasUnhydratedCloudFileAttributes((uint)entry.Attributes),
-                        IsReparsePoint: (entry.Attributes & System.IO.FileAttributes.ReparsePoint) != 0);
-                },
-                new EnumerationOptions
-                {
-                    RecurseSubdirectories = false,
-                    // An unreadable entry is tolerated; the stability pass
-                    // still reports it as reduced visibility via Partial.
-                    IgnoreInaccessible = true,
-                    AttributesToSkip = System.IO.FileAttributes.None,
-                    ReturnSpecialDirectories = false,
-                });
-
-            foreach (FileSystemEntrySnapshot entry in enumerable)
-            {
-                entries.Add(entry);
-            }
-
-            for (int index = 0; index < entries.Count; index++)
-            {
-                FileSystemEntrySnapshot entry = entries[index];
-                if (!entry.IsFolder || entry.IsFiltered || (!loadFolderItemCounts && !entry.IsReparsePoint))
-                {
-                    continue;
-                }
-
-                string folderAccessPath = entry.Path;
-                _ = TryResolveExistingPathForTraversal(entry.Path, out folderAccessPath);
-                try
-                {
-                    int? folderItemCount = loadFolderItemCounts
-                        ? CountVisibleChildren(folderAccessPath)
-                        : null;
-                    entries[index] = entry with
-                    {
-                        FolderItemCount = folderItemCount,
-                        CreatedAt = Directory.GetCreationTime(folderAccessPath),
-                        LastModified = Directory.GetLastWriteTime(folderAccessPath),
-                    };
-                }
-                catch
-                {
-                    entries[index] = entry with
-                    {
-                        FolderItemCount = loadFolderItemCounts ? 0 : null,
-                    };
-                }
-            }
-
-            return (entries, FolderSnapshotStatus.SuccessWithItems);
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return (entries, FolderSnapshotStatus.AccessDenied);
-        }
-        catch (System.Security.SecurityException)
-        {
-            return (entries, FolderSnapshotStatus.AccessDenied);
-        }
-        catch (Exception ex) when (ex is IOException or ArgumentException or NotSupportedException)
-        {
-            return (entries, FolderSnapshotStatus.Unavailable);
-        }
-    }
-
     internal static Task<FolderPathSnapshot> CaptureDirectChildSnapshotAsync(string directoryPath)
     {
         return Task.Run(() =>
@@ -864,22 +677,22 @@ public sealed partial class FileService
         }
 
         if (loadIcon)
-        {
-            IconHelper.ResolvedWidgetIconResult resolvedIcon = await GetIconDetailedAsync(
-                entry.Path,
-                hideShortcutArrowOverlay,
-                showImageFilesAsIcons);
-            item.Icon = resolvedIcon.Icon;
-            item.IsSharedTypeIcon = resolvedIcon.IsSharedTypeIcon;
-            item.IsProvisionalIcon = resolvedIcon.Retryable;
-            if (item.Icon is not null && !resolvedIcon.Retryable)
-            {
-                item.HydratedIconFileSize = item.FileSize;
-                item.HydratedIconStamp = item.LastModified;
-            }
-        }
+            await LoadSnapshotIconAsync(item, hideShortcutArrowOverlay, showImageFilesAsIcons);
 
         return item;
+    }
+
+    private async Task LoadSnapshotIconAsync(WidgetItem item, bool hideArrow, bool showAsIcons)
+    {
+        var resolved = await GetIconDetailedAsync(item.Path, hideArrow, showAsIcons);
+        item.Icon = resolved.Icon;
+        item.IsSharedTypeIcon = resolved.IsSharedTypeIcon;
+        item.IsProvisionalIcon = resolved.Retryable;
+        if (item.Icon is not null && !resolved.Retryable)
+        {
+            item.HydratedIconFileSize = item.FileSize;
+            item.HydratedIconStamp = item.LastModified;
+        }
     }
 
     public async Task<WidgetItem?> TryCreateWidgetItemAsync(

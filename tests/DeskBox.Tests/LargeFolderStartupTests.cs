@@ -85,4 +85,47 @@ public sealed class LargeFolderStartupTests
         }
         finally { directory.Delete(recursive: true); }
     }
+
+    [Fact]
+    public async Task SnapshotKeepsHiddenEntriesInStabilityCheckAndDefersShortcutTargets()
+    {
+        var directory = Directory.CreateTempSubdirectory("DeskBox-Reader-");
+        try
+        {
+            var service = new FileService();
+            string empty = Directory.CreateDirectory(Path.Combine(directory.FullName, "folder.pdf")).FullName;
+            string hidden = Path.Combine(directory.FullName, "hidden.txt");
+            File.WriteAllText(hidden, "ignored");
+            File.SetAttributes(hidden, FileAttributes.Hidden);
+            foreach (var name in new[] { ".profile", "test.LNK", "hello.url", "file.one.txt", "desktop.ini" })
+                File.WriteAllText(Path.Combine(directory.FullName, name), "abc");
+
+            foreach (bool extensions in new[] { false, true })
+            foreach (bool hideLinks in new[] { false, true })
+            {
+                var result = await service.EnumerateDirectoryForRefreshAsync(directory.FullName,
+                    showFileExtensions: extensions, hideShortcutExtensionWhenShowingFileExtensions: hideLinks,
+                    loadFolderItemCounts: true);
+                Assert.Equal(FolderSnapshotStatus.SuccessWithItems, result.Status);
+                Assert.Equal(5, result.Items.Count);
+                Assert.Equal(empty, result.Items[0].Path);
+                Assert.True(result.Items[0].IsFolderItemCountLoaded);
+                Assert.Equal(0, result.Items[0].FolderItemCount);
+                Assert.Equal(2, result.Items.Count(item => item.IsShortcut));
+                foreach (var item in result.Items)
+                {
+                    Assert.Equal(FileService.GetDisplayName(item.Path, item.IsFolder, extensions, hideLinks), item.Name);
+                    Assert.Equal(item.IsShortcut ? "" : item.Path, item.TargetPath);
+                    Assert.Equal(item.IsFolder ? 0 : 3, item.FileSize);
+                    Assert.False(item.IsShortcutTargetLoaded);
+                    Assert.Null(item.Icon);
+                }
+            }
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                service.EnumerateDirectoryForRefreshAsync(directory.FullName, cancellationToken: cancelled.Token));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
 }

@@ -50,11 +50,33 @@ internal sealed class WidgetIconService
         lock (_gate) { _recent.Clear(); _types.Clear(); }
     }
 
+    internal const string FolderKey = "<folder>";
+    internal const string ApplicationKey = "<application>";
+    internal const string DocumentKey = "<document>";
+
+    internal static string PreviewKey(WidgetItem item)
+    {
+        if (item.IsFolder) return FolderKey;
+        if (item.IsShortcut) return DocumentKey;
+        if (item.Path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return ApplicationKey;
+        return TypeKey(item) ?? DocumentKey;
+    }
+
+    internal void DiscardFailedPreview(WidgetItem item, BitmapImage failed)
+    {
+        string key = PreviewKey(item);
+        lock (_gate)
+        {
+            if (_types.TryGetValue(key, out var task) && task.IsCompletedSuccessfully &&
+                ReferenceEquals(task.Result, failed)) _types.Remove(key);
+        }
+    }
+
     // These are never promoted to final artwork or put into the thumbnail
     // cache. In particular, a shortcut cannot share another app's picture.
     public static string? TypeKey(WidgetItem item)
     {
-        if (item.IsFolder) return "<folder>";
+        if (item.IsFolder) return FolderKey;
         if (IconHelper.RequiresInstanceIcon(item.Path)) return null;
         var extension = Path.GetExtension(item.Path);
         return extension.Length is > 0 and <= 32 ? extension : null;
@@ -62,7 +84,7 @@ internal sealed class WidgetIconService
 
     public void PrimeTypes(IReadOnlyList<WidgetItem> snapshot)
     {
-        foreach (var key in snapshot.Take(32).Select(TypeKey).OfType<string>()
+        foreach (var key in snapshot.Take(32).Select(PreviewKey)
                      .Distinct(StringComparer.OrdinalIgnoreCase).Take(8))
             _ = GetTypeAsync(key);
     }
@@ -80,7 +102,7 @@ internal sealed class WidgetIconService
                 if (victim is null) return Task.FromResult<BitmapImage?>(null);
                 _types.Remove(victim);
             }
-            return _types[key] = Task.Run(() => IconHelper.CreateTypePreviewAsync(key, key == "<folder>"));
+            return _types[key] = Task.Run(() => IconHelper.CreateTypePreviewAsync(key));
         }
     }
 }

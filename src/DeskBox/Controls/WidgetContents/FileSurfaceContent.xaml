@@ -57,29 +57,6 @@
                 </Setter.Value>
             </Setter>
         </Style>
-        <Style x:Key="FileIconLoadingPlaceholderStyle" TargetType="ContentControl">
-            <Setter Property="HorizontalAlignment" Value="Center" />
-            <Setter Property="VerticalAlignment" Value="Center" />
-            <Setter Property="IsHitTestVisible" Value="False" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="ContentControl">
-                        <Viewbox Stretch="Uniform">
-                            <Grid Width="36" Height="36">
-                                <ContentPresenter
-                                    Content="{TemplateBinding Content}"
-                                    HorizontalAlignment="Center"
-                                    VerticalAlignment="Center"
-                                    FontFamily="{ThemeResource SymbolThemeFontFamily}"
-                                    FontSize="27"
-                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            </Grid>
-                        </Viewbox>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
         <Style x:Key="SurfaceGridViewItemStyle" TargetType="GridViewItem">
             <Setter Property="Padding" Value="0" />
             <Setter Property="Margin" Value="0" />
@@ -301,8 +278,7 @@
                                 VerticalAlignment="Center"
                                 Opacity="0"
                                 Visibility="{Binding FourthPreviewVisibility}">
-                                <Image Source="{Binding PreviewFour.Icon}" Stretch="Uniform" Visibility="{Binding PreviewFour.IconVisibility}" />
-                                <ContentControl Style="{StaticResource FileIconLoadingPlaceholderStyle}" Width="{Binding PreviewItemSize}" Height="{Binding PreviewItemSize}" Content="{x:Bind PreviewFour.FallbackGlyph, Mode=OneWay}" Visibility="{x:Bind PreviewFour.FallbackIconVisibility, Mode=OneWay}" />
+                                <Image Source="{Binding PreviewFour.DisplayIcon}" ImageFailed="StackIcon_ImageFailed" Stretch="Uniform" IsHitTestVisible="False" />
                             </Grid>
                             <Grid
                                 Tag="StackPreviewThree"
@@ -316,8 +292,7 @@
                                 <Grid.RenderTransform>
                                     <CompositeTransform Rotation="-7" ScaleX="0.70" ScaleY="0.70" TranslateX="-5" TranslateY="3" />
                                 </Grid.RenderTransform>
-                                <Image Source="{Binding PreviewThree.Icon}" Stretch="Uniform" Visibility="{Binding PreviewThree.IconVisibility}" />
-                                <ContentControl Style="{StaticResource FileIconLoadingPlaceholderStyle}" Width="{Binding PreviewItemSize}" Height="{Binding PreviewItemSize}" Content="{x:Bind PreviewThree.FallbackGlyph, Mode=OneWay}" Visibility="{x:Bind PreviewThree.FallbackIconVisibility, Mode=OneWay}" />
+                                <Image Source="{Binding PreviewThree.DisplayIcon}" ImageFailed="StackIcon_ImageFailed" Stretch="Uniform" IsHitTestVisible="False" />
                             </Grid>
                             <Grid
                                 Tag="StackPreviewTwo"
@@ -330,8 +305,7 @@
                                 <Grid.RenderTransform>
                                     <CompositeTransform Rotation="6" ScaleX="0.80" ScaleY="0.80" TranslateX="5" TranslateY="2" />
                                 </Grid.RenderTransform>
-                                <Image Source="{Binding PreviewTwo.Icon}" Stretch="Uniform" Visibility="{Binding PreviewTwo.IconVisibility}" />
-                                <ContentControl Style="{StaticResource FileIconLoadingPlaceholderStyle}" Width="{Binding PreviewItemSize}" Height="{Binding PreviewItemSize}" Content="{x:Bind PreviewTwo.FallbackGlyph, Mode=OneWay}" Visibility="{x:Bind PreviewTwo.FallbackIconVisibility, Mode=OneWay}" />
+                                <Image Source="{Binding PreviewTwo.DisplayIcon}" ImageFailed="StackIcon_ImageFailed" Stretch="Uniform" IsHitTestVisible="False" />
                             </Grid>
                             <Grid
                                 Tag="StackPreviewOne"
@@ -343,8 +317,7 @@
                                 <Grid.RenderTransform>
                                     <CompositeTransform ScaleX="0.90" ScaleY="0.90" TranslateY="-2" />
                                 </Grid.RenderTransform>
-                                <Image Source="{Binding PreviewOne.Icon}" Stretch="Uniform" Visibility="{Binding PreviewOne.IconVisibility}" />
-                                <ContentControl Style="{StaticResource FileIconLoadingPlaceholderStyle}" Width="{Binding PreviewItemSize}" Height="{Binding PreviewItemSize}" Content="{x:Bind PreviewOne.FallbackGlyph, Mode=OneWay}" Visibility="{x:Bind PreviewOne.FallbackIconVisibility, Mode=OneWay}" />
+                                <Image Source="{Binding PreviewOne.DisplayIcon}" ImageFailed="StackIcon_ImageFailed" Stretch="Uniform" IsHitTestVisible="False" />
                             </Grid>
                             <Border
                                 Tag="StackPreviewCountBadge"
@@ -500,20 +473,16 @@
                                 IsHitTestVisible="False"
                                 Visibility="Collapsed" />
                             <Grid Tag="StackPreviewFour" Opacity="0" Visibility="{Binding FourthPreviewVisibility}">
-                                <Image Source="{Binding PreviewFour.Icon}" Stretch="Uniform" Visibility="{Binding PreviewFour.IconVisibility}" />
-                                <ContentControl Style="{StaticResource FileIconLoadingPlaceholderStyle}" Width="{Binding ListIconSize}" Height="{Binding ListIconSize}" Content="{x:Bind PreviewFour.FallbackGlyph, Mode=OneWay}" Visibility="{x:Bind PreviewFour.FallbackIconVisibility, Mode=OneWay}" />
+                                <Image Source="{Binding PreviewFour.DisplayIcon}" ImageFailed="StackIcon_ImageFailed" Stretch="Uniform" IsHitTestVisible="False" />
                             </Grid>
                             <Grid Tag="StackPreviewThree" Opacity="0.55" Visibility="{Binding ThirdPreviewVisibility}">
-                                <Image Source="{Binding PreviewThree.Icon}" Stretch="Uniform" Visibility="{Binding PreviewThree.IconVisibility}" />
-                                <ContentControl Style="{StaticResource FileIconLoadingPlaceholderStyle}" Width="{Binding ListIconSize}" Height="{Binding ListIconSize}" Content="{x:Bind PreviewThree.FallbackGlyph, Mode=OneWay}" Visibility="{x:Bind PreviewThree.FallbackIconVisibility, Mode=OneWay}" />
+                                <Image Source="{Binding PreviewThree.DisplayIcon}" ImageFailed="StackIcon_ImageFailed" Stretch="Uniform" IsHitTestVisible="False" />
                             </Grid>
                             <Grid Tag="StackPreviewTwo" Margin="4,2,0,0" Opacity="0.76">
-                                <Image Source="{Binding PreviewTwo.Icon}" Stretch="Uniform" Visibility="{Binding PreviewTwo.IconVisibility}" />
-                                <ContentControl Style="{StaticResource FileIconLoadingPlaceholderStyle}" Width="{Binding ListIconSize}" Height="{Binding ListIconSize}" Content="{x:Bind PreviewTwo.FallbackGlyph, Mode=OneWay}" Visibility="{x:Bind PreviewTwo.FallbackIconVisibility, Mode=OneWay}" />
+                                <Image Source="{Binding PreviewTwo.DisplayIcon}" ImageFailed="StackIcon_ImageFailed" Stretch="Uniform" IsHitTestVisible="False" />
                             </Grid>
                             <Grid Tag="StackPreviewOne" Margin="0,0,4,3">
-                                <Image Source="{Binding PreviewOne.Icon}" Stretch="Uniform" Visibility="{Binding PreviewOne.IconVisibility}" />
-                                <ContentControl Style="{StaticResource FileIconLoadingPlaceholderStyle}" Width="{Binding ListIconSize}" Height="{Binding ListIconSize}" Content="{x:Bind PreviewOne.FallbackGlyph, Mode=OneWay}" Visibility="{x:Bind PreviewOne.FallbackIconVisibility, Mode=OneWay}" />
+                                <Image Source="{Binding PreviewOne.DisplayIcon}" ImageFailed="StackIcon_ImageFailed" Stretch="Uniform" IsHitTestVisible="False" />
                             </Grid>
                             <Border
                                 Tag="StackPreviewCountBadge"

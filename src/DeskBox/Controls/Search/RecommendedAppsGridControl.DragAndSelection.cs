@@ -320,23 +320,9 @@ public sealed partial class RecommendedAppsGridControl
             SetDraggedRecommendedTilesOpacity(0.36);
 
             RecDragGhostTitle.Text = _recPressedEntry.Label;
-            if (_recPressedEntry.IsFolder)
-            {
-                RecDragGhostImage.Source = null;
-                RecDragGhostImage.Visibility = Visibility.Collapsed;
-                RecDragGhostFolderGlyph.Visibility = Visibility.Visible;
-            }
-            else
-            {
-                ImageSource? ghostIcon = _recPressedEntry.AppItem?.Icon;
-                RecDragGhostImage.Source = ghostIcon;
-                RecDragGhostImage.Visibility = ghostIcon is not null
-                    ? Visibility.Visible
-                    : Visibility.Collapsed;
-                RecDragGhostFolderGlyph.Visibility = ghostIcon is null
-                    ? Visibility.Visible
-                    : Visibility.Collapsed;
-            }
+            RecDragGhostImage.Source = _recPressedEntry.IsFolder
+                ? FileIconArtwork.Current[FileIconArtwork.Kind.Folder]
+                : _recPressedEntry.AppItem?.Icon ?? FileIconArtwork.Current[FileIconArtwork.Kind.Application];
 
             if (_recDraggedEntryKeys.Count > 1)
             {

@@ -44,9 +44,7 @@ public static class ShortcutHelper
 
     public static bool IsShortcutPath(string? path)
     {
-        string extension = string.IsNullOrWhiteSpace(path)
-            ? string.Empty
-            : Path.GetExtension(path);
+        var extension = Path.GetExtension(path.AsSpan());
         return extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase) ||
                extension.Equals(".url", StringComparison.OrdinalIgnoreCase);
     }

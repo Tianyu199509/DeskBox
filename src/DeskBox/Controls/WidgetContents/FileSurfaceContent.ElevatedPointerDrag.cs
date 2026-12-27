@@ -590,8 +590,7 @@ public sealed partial class FileSurfaceContent
         WidgetItem[] draggedDisplayUnits;
         string[] sourcePaths;
         string? stackReorderKey = null;
-        ImageSource? previewIcon;
-        string fallbackGlyph;
+        ImageSource previewIcon;
         string previewTitle;
         int previewCount;
 
@@ -646,8 +645,7 @@ public sealed partial class FileSurfaceContent
             _stackInputActivation.CancelPointer();
             draggedDisplayUnits = [stack];
             stackReorderKey = stack.StackKey;
-            previewIcon = stack.Members.FirstOrDefault()?.Icon ?? stack.Icon;
-            fallbackGlyph = "\uE8F1";
+            previewIcon = stack.Members.FirstOrDefault()?.DisplayIcon ?? stack.DisplayIcon;
             previewTitle = stack.Name;
             previewCount = Math.Max(1, stack.Members.Count);
         }
@@ -724,15 +722,13 @@ public sealed partial class FileSurfaceContent
             if (draggedDisplayUnits.Length == 1 &&
                 draggedDisplayUnits[0] is WidgetStackItem singleRightStack)
             {
-                previewIcon = singleRightStack.Members.FirstOrDefault()?.Icon ?? singleRightStack.Icon;
-                fallbackGlyph = "\uE8F1";
+                previewIcon = singleRightStack.Members.FirstOrDefault()?.DisplayIcon ?? singleRightStack.DisplayIcon;
                 previewTitle = singleRightStack.Name;
                 previewCount = Math.Max(1, singleRightStack.Members.Count);
             }
             else
             {
-                previewIcon = draggedItems[0].Icon;
-                fallbackGlyph = draggedItems[0].FallbackGlyph;
+                previewIcon = draggedItems[0].DisplayIcon;
                 previewTitle = draggedItems.Length == 1
                     ? draggedItems[0].Name
                     : _localizationService.Format(
@@ -814,7 +810,6 @@ public sealed partial class FileSurfaceContent
 
         EnsureElevatedDragGhostWindow().BeginSession(
             previewIcon,
-            fallbackGlyph,
             previewTitle,
             previewCount);
         StartElevatedDragWatchTimer();

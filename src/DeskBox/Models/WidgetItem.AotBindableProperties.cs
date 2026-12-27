@@ -5,11 +5,9 @@ namespace DeskBox.Models;
 // bindings for the concrete item type. Keep this provider to the properties
 // consumed by FileItemSurface.
 [WinRT.GeneratedBindableCustomProperty([
-    nameof(FallbackGlyph),
-    nameof(FallbackIconVisibility),
+    nameof(DisplayIcon),
     nameof(FullPath),
     nameof(Icon),
-    nameof(IconVisibility),
     nameof(Name),
     nameof(SizeText),
     nameof(DateText),

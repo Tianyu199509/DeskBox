@@ -854,7 +854,7 @@ public sealed class FileSurfaceParityContractTests
             StringComparison.Ordinal);
         Assert.Contains(
             "ApplyStackFolderPreviewMode(border)",
-            itemVisuals,
+            File.ReadAllText(Path.Combine(root, "src/DeskBox/Controls/WidgetContents/FileSurfaceContent.StackPreview.cs")),
             StringComparison.Ordinal);
         Assert.Contains(
             "StackFolderPreviewMetricsCalculator.Calculate(",

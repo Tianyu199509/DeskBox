@@ -98,6 +98,8 @@ public sealed class StackPopoverFirstFrameContractTests
             "src/DeskBox/Controls/WidgetContents/FileSurfaceContent.xaml.cs");
         string itemVisuals = ReadRepositoryFile(
             "src/DeskBox/Controls/WidgetContents/FileSurfaceContent.ItemVisuals.cs");
+        string stackPreview = ReadRepositoryFile(
+            "src/DeskBox/Controls/WidgetContents/FileSurfaceContent.StackPreview.cs");
         string popoverSource = ReadRepositoryFile(
             "src/DeskBox/Controls/WidgetContents/FileSurfaceContent.StackPopover.cs");
         string elevatedDragSource = ReadRepositoryFile(
@@ -105,11 +107,14 @@ public sealed class StackPopoverFirstFrameContractTests
 
         Assert.DoesNotContain("_stackSurfaces", mainSource, StringComparison.Ordinal);
         Assert.DoesNotContain("_stackSurfaces", itemVisuals, StringComparison.Ordinal);
+        Assert.DoesNotContain("_stackSurfaces", stackPreview, StringComparison.Ordinal);
         Assert.DoesNotContain("_stackSurfaces", popoverSource, StringComparison.Ordinal);
         Assert.DoesNotContain("_stackSurfaces", elevatedDragSource, StringComparison.Ordinal);
 
-        Assert.Contains("_stackSurfaceDataContextSubscriptions", itemVisuals, StringComparison.Ordinal);
-        Assert.Contains("border.DataContextChanged += StackSurface_DataContextChanged;", itemVisuals, StringComparison.Ordinal);
+        Assert.Contains("_stackSurfaceDataContextSubscriptions", stackPreview, StringComparison.Ordinal);
+        Assert.Contains("border.DataContextChanged += StackSurface_DataContextChanged;", stackPreview, StringComparison.Ordinal);
+        Assert.Contains("border.DataContextChanged -= StackSurface_DataContextChanged;", stackPreview, StringComparison.Ordinal);
+        Assert.Contains("subscription.Stack.PropertyChanged -= subscription.Handler;", stackPreview, StringComparison.Ordinal);
 
         string findMethod = SliceBetween(
             mainSource,

@@ -4,8 +4,6 @@ namespace DeskBox.ViewModels;
 
 public partial class WidgetViewModel
 {
-    private string[]? _activeAddedAtDirectories;
-
     private static string NormalizeAddedAtDirectoryKey(string? directoryPath)
     {
         if (string.IsNullOrWhiteSpace(directoryPath))
@@ -23,21 +21,21 @@ public partial class WidgetViewModel
         }
     }
 
-    private void ApplyPersistedAddedTimes(IReadOnlyList<WidgetItem> items)
+    private void ApplyPersistedAddedTimes(IReadOnlyList<WidgetItem> items, string[] confirmedRoots)
     {
-        HashSet<string>? scopedDirectories = _activeAddedAtDirectories is { Length: > 0 } dirs
-            ? dirs.Where(static dir => dir.Length > 0)
-                  .ToHashSet(StringComparer.OrdinalIgnoreCase)
-            : null;
-        _activeAddedAtDirectories = null;
-
         EnsureAddedAtDictionaryComparer();
         bool isLegacySeed = !Config.FileAddedAtTrackingInitialized;
         bool changed = false;
-        // Capture only the previous ledger. A first reveal has no stale
-        // paths and needs neither a second path set nor a pruning sweep.
-        var stale = Config.FileAddedAtByPath.Count == 0 ? null :
-            new HashSet<string>(Config.FileAddedAtByPath.Keys, StringComparer.OrdinalIgnoreCase);
+        // Only direct children of a successfully read root can be pruned. Test
+        // the parent as a span: leaving a large child must not allocate a new
+        // string or populate a second dictionary for every descendant.
+        var roots = Array.ConvertAll(confirmedRoots, NormalizeAddedAtDirectoryKey);
+        HashSet<string>? stale = null;
+        foreach (string existing in Config.FileAddedAtByPath.Keys)
+        {
+            if (!IsInAddedAtScope(existing, roots)) continue;
+            (stale ??= new(StringComparer.OrdinalIgnoreCase)).Add(existing);
+        }
         Config.FileAddedAtByPath.EnsureCapacity(items.Count);
         foreach (var item in items)
         {
@@ -60,8 +58,6 @@ public partial class WidgetViewModel
         {
             foreach (string path in stale)
             {
-                if (scopedDirectories is not null &&
-                    !scopedDirectories.Contains(NormalizeAddedAtDirectoryKey(Path.GetDirectoryName(path)))) continue;
                 Config.FileAddedAtByPath.Remove(path);
                 changed = true;
             }
@@ -77,6 +73,17 @@ public partial class WidgetViewModel
         {
             PersistAddedAtTracking();
         }
+    }
+
+    internal static bool IsInAddedAtScope(string path, ReadOnlySpan<string> roots)
+    {
+        ReadOnlySpan<char> parent = Path.GetDirectoryName(path.AsSpan());
+        // Preserve old layouts with relative paths or noncanonical separators.
+        if (!Path.IsPathFullyQualified(path) || parent.Contains('/') || parent.Contains(@"\.", StringComparison.Ordinal))
+            parent = NormalizeAddedAtDirectoryKey(Path.GetDirectoryName(path));
+        foreach (string root in roots)
+            if (root.Length != 0 && parent.Equals(root, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
     }
 
     private void AssignAddedAt(WidgetItem item, DateTimeOffset? preferred = null)

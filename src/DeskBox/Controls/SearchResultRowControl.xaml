@@ -41,7 +41,7 @@
                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
-            <Image x:Name="FileIcon" Source="{x:Bind Item.Icon, Mode=OneTime}" Width="24" Height="24"
+            <Image x:Name="FileIcon" Width="24" Height="24"
                    Stretch="Uniform" Visibility="Collapsed"
                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
         </Grid>

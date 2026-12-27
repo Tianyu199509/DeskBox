@@ -10,6 +10,30 @@ namespace DeskBox.Platform;
 /// </summary>
 internal static partial class ShellIconNativeMethods
 {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private unsafe struct SHSTOCKICONINFO
+    {
+        public uint cbSize;
+        public IntPtr hIcon;
+        public int iSysImageIndex;
+        public int iIcon;
+        public fixed char szPath[260];
+    }
+
+    [LibraryImport("shell32.dll", EntryPoint = "SHGetStockIconInfo")]
+    private static partial int SHGetStockIconInfo(
+        uint siid,
+        uint uFlags,
+        ref SHSTOCKICONINFO psii);
+
+    // SHGSI_ICONLOCATION returns the system module and index, not an owned HICON.
+    internal static unsafe (string Module, int Index)? StockIconLocation(uint id)
+    {
+        var info = new SHSTOCKICONINFO { cbSize = (uint)sizeof(SHSTOCKICONINFO) };
+        if (SHGetStockIconInfo(id, 0, ref info) < 0 || info.szPath[0] == 0) return null;
+        return (new string(info.szPath), info.iIcon);
+    }
+
     internal static unsafe uint ShFileInfoSize => (uint)sizeof(SHFILEINFO);
 
     [StructLayout(LayoutKind.Sequential)]

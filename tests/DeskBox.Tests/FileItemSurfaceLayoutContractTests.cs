@@ -1,4 +1,5 @@
 using System.Xml.Linq;
+using DeskBox.Helpers;
 
 namespace DeskBox.Tests;
 
@@ -56,8 +57,8 @@ public sealed class FileItemSurfaceLayoutContractTests
         // A presentation must never replace it with a layout wrapper or owner.
         Assert.DoesNotContain(layout.DescendantsAndSelf(), element => element.Attribute("DataContext") is not null);
         XElement image = layout.Descendants(Presentation + "Image").Single();
-        Assert.Equal("{Binding Icon}", (string?)image.Attribute("Source"));
-        Assert.Equal("{Binding IconVisibility}", (string?)image.Attribute("Visibility"));
+        Assert.Equal("{Binding DisplayIcon}", (string?)image.Attribute("Source"));
+        Assert.Null(image.Attribute("Visibility"));
         XElement name = layout.Descendants(Presentation + "TextBlock").Single(element =>
             (string?)element.Attribute(Xaml + "Name") == nameElement);
         Assert.Equal("{Binding Name}", (string?)name.Attribute("Text"));
@@ -103,6 +104,42 @@ public sealed class FileItemSurfaceLayoutContractTests
         string source = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Controls/FileItemSurface.xaml.cs"));
         Assert.Contains("if (!_presentationBound) BindPresentation(current.Root);", source);
         Assert.Contains("SuspendPresentation();", source[source.IndexOf("internal void PrepareForContainerDetach()", StringComparison.Ordinal)..]);
+    }
+
+    [Fact]
+    public void ColdStartArtworkIsSelfContainedAndVisible()
+    {
+        var fallback = FileIconArtwork.ReadPixels(null);
+        var fingerprints = new HashSet<string>();
+        foreach (var name in new[] { "document", "folder", "application", "picture" })
+        {
+            using var asset = typeof(FileIconArtwork).Assembly.GetManifestResourceStream(
+                $"DeskBox.FilePlaceholders.{name}.bgra.gz");
+            Assert.NotNull(asset);
+            var pixels = FileIconArtwork.ReadPixels(asset);
+            Assert.False(fallback.AsSpan().SequenceEqual(pixels));
+            Assert.True(fingerprints.Add(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(pixels))));
+            Assert.Equal(FileIconArtwork.Size * FileIconArtwork.Size * 4, pixels.Length);
+            Assert.Equal(0, pixels[3]);
+            Assert.Equal(255, pixels[pixels.Length / 2 + FileIconArtwork.Size * 2 + 3]);
+            for (int i = 0; i < pixels.Length; i += 4)
+                Assert.True(Math.Max(pixels[i], Math.Max(pixels[i + 1], pixels[i + 2])) <= pixels[i + 3]);
+        }
+    }
+
+    [Fact]
+    public void AbsentCorruptOrPartialResourcesStillDrawAnOpaqueSheet()
+    {
+        var fallback = FileIconArtwork.ReadPixels(null);
+        Assert.Equal(0, fallback[3]);
+        Assert.Equal(255, fallback[fallback.Length / 2 + FileIconArtwork.Size * 2 + 3]);
+        using var invalid = new MemoryStream("not a gzip stream"u8.ToArray());
+        Assert.Equal(fallback, FileIconArtwork.ReadPixels(invalid));
+        using var partial = new MemoryStream();
+        using (var gzip = new System.IO.Compression.GZipStream(partial, System.IO.Compression.CompressionMode.Compress, true))
+            gzip.Write([255, 255, 255, 255]);
+        partial.Position = 0;
+        Assert.Equal(fallback, FileIconArtwork.ReadPixels(partial));
     }
 
     private static XDocument LoadSurface() => XDocument.Load(TestPaths.FromRepository(

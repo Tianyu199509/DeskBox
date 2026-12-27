@@ -19,21 +19,9 @@
                     Height="{x:Bind LayoutContext.IconImageSize, Mode=OneWay}"
                     HorizontalAlignment="Center" VerticalAlignment="Center">
                     <Image
-                        Source="{Binding Icon}"
+                        Source="{Binding DisplayIcon}"
                         ImageFailed="FileIcon_ImageFailed"
-                        Stretch="Uniform"
-                        Visibility="{Binding IconVisibility}" />
-                    <Viewbox
-                        IsHitTestVisible="False"
-                        Visibility="{Binding FallbackIconVisibility}">
-                        <FontIcon
-                            Width="36" Height="36"
-                            FontFamily="{ThemeResource SymbolThemeFontFamily}"
-                            FontSize="27"
-                            IsTextScaleFactorEnabled="False"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                            Glyph="{Binding FallbackGlyph}" />
-                    </Viewbox>
+                        Stretch="Uniform" />
                     <Border
                         x:Name="IconActivityBadge"
                         x:Load="{x:Bind IsActivityActive, Mode=OneWay}"
@@ -91,21 +79,9 @@
                     Height="{x:Bind LayoutContext.ListIconSize, Mode=OneWay}"
                     HorizontalAlignment="Center" VerticalAlignment="Center">
                     <Image
-                        Source="{Binding Icon}"
+                        Source="{Binding DisplayIcon}"
                         ImageFailed="FileIcon_ImageFailed"
-                        Stretch="Uniform"
-                        Visibility="{Binding IconVisibility}" />
-                    <Viewbox
-                        IsHitTestVisible="False"
-                        Visibility="{Binding FallbackIconVisibility}">
-                        <FontIcon
-                            Width="36" Height="36"
-                            FontFamily="{ThemeResource SymbolThemeFontFamily}"
-                            FontSize="27"
-                            IsTextScaleFactorEnabled="False"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                            Glyph="{Binding FallbackGlyph}" />
-                    </Viewbox>
+                        Stretch="Uniform" />
                     <Border
                         x:Name="ListActivityBadge"
                         x:Load="{x:Bind IsActivityActive, Mode=OneWay}"

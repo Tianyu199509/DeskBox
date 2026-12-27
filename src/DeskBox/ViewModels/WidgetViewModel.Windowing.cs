@@ -30,7 +30,9 @@ public partial class WidgetViewModel
     private const int ProgressiveRematerializationInitialSlice = 24;
     private const int ProgressiveRematerializationSliceChunk = 24;
 
-    public ObservableCollection<WidgetItem> RenderedItems { get; } = [];
+    public ObservableCollection<WidgetItem> RenderedItems { get; private set; } = [];
+    private int _viewportMinimum = RenderWindowInitialSize;
+    private bool _publishingDirectory;
 
     private int _renderWindowBudget = RenderWindowInitialSize;
     private int? _progressiveRematerializationCap;
@@ -295,6 +297,8 @@ public partial class WidgetViewModel
             return;
         }
 
+        // A directory commit publishes its own complete prefix synchronously.
+        if (_publishingDirectory) return;
         if (_renderWindowReconcileQueued)
         {
             return;
@@ -372,25 +376,27 @@ public partial class WidgetViewModel
     /// of a folder) so a window grown in a previous folder does not carry
     /// over. Folder refreshes intentionally keep the grown window.
     /// </summary>
-    internal void ResetRenderWindow() => ResetRenderWindow(leavingDirectory: false);
+    internal void ResetRenderWindow()
+    {
+        ResetViewportState();
+        ReconcileRenderWindow();
+    }
 
-    private void ResetRenderWindow(bool leavingDirectory)
+    private void ResetViewportState()
     {
         CancelProgressiveRematerialization();
         _firstIconIndex = 0;
-        _lastIconIndex = RenderWindowInitialSize - 1;
+        _lastIconIndex = _viewportMinimum - 1;
         _recentIconItems.Clear();
         _visibleIconItems.Clear();
-        _renderWindowBudget = RenderWindowInitialSize;
-        if (leavingDirectory && RenderedItems.Count > RenderWindowActivationThreshold)
-        {
-            // The directory commit will supply a new source. Do not rebind the
-            // old first page and then marshal a removal for each departed row.
-            // Same-directory changes still keep selection via the prefix diff.
-            RenderedItems.Clear();
-            return;
-        }
-        ReconcileRenderWindow();
+        _renderWindowBudget = _viewportMinimum;
+    }
+
+    internal void SetViewportMinimum(int count)
+    {
+        // Only a measured viewport survives navigation, never the expanded scroll range.
+        _viewportMinimum = Math.Max(RenderWindowInitialSize, count);
+        if (!_publishingDirectory) EnsureRenderWindowCoversViewport(_viewportMinimum);
     }
 
     /// <summary>
@@ -647,15 +653,49 @@ public partial class WidgetViewModel
 
     private bool _filterSourceChanged;
 
-    private void ReconcileRenderWindow()
+    // The old page stays bound during I/O. On a directory switch none of its
+    // identities are reusable. Build the new projection before notifying XAML.
+    private void PublishDirectory(IReadOnlyList<WidgetItem> snapshot, Action? beforeItemsReplaced)
+    {
+        bool leavingRoot = IsAtMappedRoot;
+        _publishingDirectory = true;
+        try
+        {
+            beforeItemsReplaced?.Invoke();
+            ResetViewportState();
+            EnterStackScope(leavingRoot);
+            var ordered = OrderFolderSnapshot(snapshot, entering: true);
+            for (int i = 0; i < ordered.Count; i++) ordered[i].SortOrder = i;
+            _items.ReplaceDirectory(ordered);
+            RebuildStackDisplayItems();
+            _renderWindowReconcileQueued = false;
+            ReconcileRenderWindow(replaceDirectory: true);
+        }
+        finally
+        {
+            _publishingDirectory = false;
+        }
+        RenderWindowSourceChanged?.Invoke();
+    }
+
+    private void ReconcileRenderWindow(bool replaceDirectory = false)
     {
         _filterSourceChanged = false;
         var source = ProjectSections();
-        ReconcileRenderWindowPrefix(
-            source,
-            RenderedItems,
-            EffectiveRenderTarget,
-            VisibleItemCount);
+        if (replaceDirectory)
+        {
+            var page = source as IReadOnlyList<WidgetItem> ?? source.ToArray();
+            if (CurrentFolderPath is { } path && FolderSession.Position(path) is { } saved)
+                _renderWindowBudget = Math.Max(_viewportMinimum, saved.RequiredPrefix(page, _viewportMinimum));
+            // Native AOT projects the exact ObservableCollection<T> type to
+            // WinUI. Populate off the binding, then switch the source once.
+            RenderedItems = new ObservableCollection<WidgetItem>(page.Take(EffectiveRenderTarget));
+            OnPropertyChanged(nameof(RenderedItems));
+        }
+        else
+        {
+            ReconcileRenderWindowPrefix(source, RenderedItems, EffectiveRenderTarget, VisibleItemCount);
+        }
         if (GroupBy != FileGrouping.None) OnPropertyChanged(nameof(Sections));
         if (VisibleItemCount > RenderWindowActivationThreshold)
         {

@@ -1,6 +1,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
+using DeskBox.Helpers;
 using DeskBox.Services;
-using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace DeskBox.Models;
@@ -19,7 +20,7 @@ public partial class WidgetItem : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(TypeText), nameof(ContentText))]
     [NotifyPropertyChangedFor(nameof(FullPath))]
-    [NotifyPropertyChangedFor(nameof(FallbackGlyph))]
+    [NotifyPropertyChangedFor(nameof(DisplayIcon))]
     public partial string Path { get; set; } = string.Empty;
 
     public string FullPath => Path;
@@ -33,8 +34,7 @@ public partial class WidgetItem : ObservableObject
 
     /// <summary>Thumbnail / icon image for display in the widget.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IconVisibility))]
-    [NotifyPropertyChangedFor(nameof(FallbackIconVisibility))]
+    [NotifyPropertyChangedFor(nameof(DisplayIcon))]
     public partial BitmapImage? Icon { get; set; }
     internal int? LastFailedIconVersion { get; set; }
 
@@ -77,13 +77,13 @@ public partial class WidgetItem : ObservableObject
 
     /// <summary>Whether this item is a .lnk shortcut file.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(FallbackGlyph))]
+    [NotifyPropertyChangedFor(nameof(DisplayIcon))]
     public partial bool IsShortcut { get; set; }
 
     /// <summary>Whether this item represents a directory.</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(SecondaryInfo))]
-    [NotifyPropertyChangedFor(nameof(FallbackGlyph))]
+    [NotifyPropertyChangedFor(nameof(DisplayIcon))]
     public partial bool IsFolder { get; set; }
 
     /// <summary>Display order within the parent widget.</summary>
@@ -180,17 +180,10 @@ public partial class WidgetItem : ObservableObject
         }
     }
 
-    public Visibility IconVisibility => Icon is null ? Visibility.Collapsed : Visibility.Visible;
-
-    public Visibility FallbackIconVisibility => Icon is null ? Visibility.Visible : Visibility.Collapsed;
-
-    public string FallbackGlyph => IsFolder
-        ? "\uE8B7"
-        : IsShortcut
-            ? "\uE71B"
-            : string.Equals(System.IO.Path.GetExtension(Path), ".exe", StringComparison.OrdinalIgnoreCase)
-                ? "\uECAA"
-                : Helpers.IconHelper.IsImageFile(Path) ? "\uE91B" : "\uE7C3";
+    // Display-only. The delivery pipeline still sees Icon == null until
+    // an actual preview or resolved bitmap arrives.
+    public ImageSource DisplayIcon => (ImageSource?)Icon ??
+        FileIconArtwork.Current[FileIconArtwork.ForFile(Path, IsFolder, IsShortcut)];
 
     private static string FormatFileSize(long bytes)
     {

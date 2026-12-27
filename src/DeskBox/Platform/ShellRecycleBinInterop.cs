@@ -34,7 +34,6 @@ internal static class ShellRecycleBinInterop
 
     private const uint SiidRecycler = 31;
     private const uint SiidRecyclerFull = 32;
-    private const uint ShgsiIconLocation = 0;
 
     private const int ShcnrfInterruptLevel = 0x0001;
     private const int ShcnrfShellLevel = 0x0002;
@@ -47,16 +46,6 @@ internal static class ShellRecycleBinInterop
         public uint cbSize;
         public long totalSize;
         public long totalItems;
-    }
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private unsafe struct SHSTOCKICONINFO
-    {
-        public uint cbSize;
-        public IntPtr hIcon;
-        public int iSysImageIndex;
-        public int iIcon;
-        public fixed char szPath[260];
     }
 
     [StructLayout(LayoutKind.Sequential, Pack = 1)]
@@ -80,12 +69,6 @@ internal static class ShellRecycleBinInterop
         IntPtr ownerWindow,
         string? rootPath,
         uint flags);
-
-    [DllImport("shell32.dll", ExactSpelling = true, EntryPoint = "SHGetStockIconInfo")]
-    private static extern int SHGetStockIconInfo(
-        uint siid,
-        uint uFlags,
-        ref SHSTOCKICONINFO psii);
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true,
         EntryPoint = "SHParseDisplayName")]
@@ -354,30 +337,13 @@ internal static class ShellRecycleBinInterop
     /// Extracts the Windows stock Recycle Bin artwork (empty or full) via
     /// SHDefExtractIcon without binding third-party shell extensions in-process.
     /// </summary>
-    internal static unsafe byte[]? ExtractRecycleBinStockIconPngBytes(bool isEmpty, int pixelSize = 32)
+    internal static byte[]? ExtractRecycleBinStockIconPngBytes(bool isEmpty, int pixelSize = 32)
     {
         try
         {
-            var sii = new SHSTOCKICONINFO
-            {
-                cbSize = (uint)sizeof(SHSTOCKICONINFO)
-            };
             uint stockId = isEmpty ? SiidRecycler : SiidRecyclerFull;
-            if (SHGetStockIconInfo(stockId, ShgsiIconLocation, ref sii) >= 0)
-            {
-                string iconModulePath = new(sii.szPath);
-                if (!string.IsNullOrWhiteSpace(iconModulePath))
-                {
-                    byte[]? stockBytes = Helpers.IconHelper.GetIndexedIconPngBytes(
-                        iconModulePath,
-                        sii.iIcon,
-                        pixelSize);
-                    if (stockBytes is { Length: > 0 })
-                    {
-                        return stockBytes;
-                    }
-                }
-            }
+            if (Helpers.IconHelper.GetStockIconPngBytes(stockId, pixelSize) is { Length: > 0 } bytes)
+                return bytes;
         }
         catch
         {

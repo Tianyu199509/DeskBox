@@ -7,7 +7,48 @@ internal enum FolderVisit { New, Back, Forward, Recovery, Reset }
 internal sealed record FolderLocation(string Path, string Name);
 
 internal sealed record FolderViewport(
-    string? Anchor, int Index, double Top, double Offset, double Width, bool List, int Rendered);
+    string? Anchor, int Index, double Top, double Offset, double Width, bool List, bool AtEnd = false)
+{
+    internal static bool IsAtEnd(double offset, double scrollableHeight, bool canGrow) =>
+        !canGrow && scrollableHeight > 0.5 && offset >= scrollableHeight - 1;
+
+    internal bool RestoreEnd(int index, int count) => AtEnd && count > 0 && index == count - 1;
+
+    internal static FolderViewport? ResolveReturn(FolderViewport? saved,
+        IReadOnlyList<WidgetItem> entries, string? exitedFolder)
+    {
+        // Invoking the last row can scroll it to focus just before Save runs.
+        // Prefer that exact folder to a provisional first-visible row.
+        if (entries.Count == 0 || string.IsNullOrEmpty(exitedFolder) ||
+            !StringComparer.OrdinalIgnoreCase.Equals(entries[^1].Path, exitedFolder))
+            return saved;
+        return new(exitedFolder, entries.Count - 1, 0, 0, 0, false, AtEnd: true);
+    }
+
+    // The file may have moved after a sort or a change on disk. A missing
+    // anchor falls back to its previous position within the remaining range.
+    internal (WidgetItem? Item, int Index) Locate(IReadOnlyList<WidgetItem> items)
+    {
+        if (items.Count == 0) return (null, 0);
+        int index = Math.Clamp(Index, 0, items.Count - 1);
+        if (!string.IsNullOrEmpty(Anchor))
+        {
+            if (StringComparer.OrdinalIgnoreCase.Equals(items[index].Path, Anchor))
+                return (items[index], index);
+            for (int i = 0; i < items.Count; i++)
+                if (StringComparer.OrdinalIgnoreCase.Equals(items[i].Path, Anchor))
+                    return (items[i], i);
+        }
+        return (null, index);
+    }
+
+    internal int RequiredPrefix(IReadOnlyList<WidgetItem> items, int viewportSize)
+    {
+        if (Index == 0 && Offset <= 0 && items.Count != 0 &&
+            StringComparer.OrdinalIgnoreCase.Equals(items[0].Path, Anchor)) return viewportSize;
+        return Math.Min(items.Count, Locate(items).Index + viewportSize);
+    }
+}
 
 /// <summary>Owned by one widget view model, independent of its XAML view and never persisted.</summary>
 internal sealed class FolderNavigationSession

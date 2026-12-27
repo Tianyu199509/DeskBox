@@ -1832,12 +1832,27 @@ public static partial class IconHelper
         }
     }
 
-    internal static async Task<BitmapImage?> CreateTypePreviewAsync(string extension, bool folder)
+    internal static byte[]? GetStockIconPngBytes(uint id, int pixelSize) =>
+        ShellIconNativeMethods.StockIconLocation(id) is { } location
+            ? GetIndexedIconPngBytes(location.Module, location.Index, pixelSize)
+            : null;
+
+    internal static async Task<BitmapImage?> CreateTypePreviewAsync(string key)
     {
         try
         {
-            var bytes = LoadIconBytesFromShGetFileInfo(folder ? "Folder" : "item" + extension, isExistingDirectory: folder);
-            return await CreateBitmapImageAsync(App.UiDispatcherQueue, bytes, 32);
+            // Only stock IDs and synthetic filenames are used here. Never open
+            // the real item or invoke its icon handler to draw a placeholder.
+            byte[]? bytes = key switch
+            {
+                WidgetIconService.DocumentKey => GetStockIconPngBytes(0, 64), // SIID_DOCNOASSOC
+                WidgetIconService.ApplicationKey => GetStockIconPngBytes(2, 64), // SIID_APPLICATION
+                WidgetIconService.FolderKey => GetStockIconPngBytes(3, 64), // SIID_FOLDER
+                _ => LoadIconBytesFromShGetFileInfo("item" + key)
+            };
+            // Keep the original size of the shell image (32 for associations,
+            // up to 64 for stock icons). Do not upscale the cached bitmap.
+            return await CreateBitmapImageAsync(App.UiDispatcherQueue, bytes);
         }
         catch (Exception) { return null; }
     }

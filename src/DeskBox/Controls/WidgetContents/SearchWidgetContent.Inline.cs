@@ -1,3 +1,4 @@
+using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.ViewModels;
 using Microsoft.UI.Xaml;
@@ -142,10 +143,21 @@ public sealed partial class SearchWidgetContent
 
     private void SetInlineIcon(ContentControl host, SearchResultItem item)
     {
-        var source = item.Icon ?? SearchResultRowControl.ResolveNativeWidgetSvgIcon(item);
-        host.Content = source is not null
-            ? new Image { Source = source, Width = 22, Height = 22, Stretch = Stretch.Uniform }
-            : new FontIcon { Glyph = item.DisplayGlyph, FontFamily = ResolveSymbolFontFamily(), FontSize = 17 };
+        var source = SearchResultRowControl.ResolveDisplayIcon(item);
+        if (source is not null)
+        {
+            if (host.Content is not Image image)
+            {
+                image = new Image { Width = 22, Height = 22, Stretch = Stretch.Uniform };
+                image.ImageFailed += FileIconArtwork.OnImageFailed;
+                host.Content = image;
+            }
+            if (!ReferenceEquals(image.Source, source)) image.Source = source;
+        }
+        else if (host.Content is not FontIcon)
+        {
+            host.Content = new FontIcon { Glyph = item.DisplayGlyph, FontFamily = ResolveSymbolFontFamily(), FontSize = 17 };
+        }
     }
 
     private void InlineList_SelectionChanged(object sender, SelectionChangedEventArgs e)

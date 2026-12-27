@@ -2513,6 +2513,7 @@ public partial class WidgetViewModel
     private void QueueStackDisplayRebuild()
     {
         _hasBuiltStackDisplay = false;
+        if (_publishingDirectory) return;
         if (_deferredStackRebuildDepth > 0)
         {
             _deferredStackRebuildPending = true;

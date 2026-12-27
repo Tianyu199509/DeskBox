@@ -3,7 +3,6 @@ using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.Platform;
 using DeskBox.Services;
-using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -21,8 +20,6 @@ public sealed partial class FileSurfaceContent
     private DispatcherTimer? _folderNavigationSpringBackTimer;
     private ContentControl? _highlightedFolderNavigationButton;
     private bool _isFolderNavigationOperationActive;
-    private bool _folderNavigationVisualPrepared;
-    private Visual? _folderNavigationAnimatedVisual;
 
     private void InitializeFolderNavigationPresentation()
     {
@@ -96,7 +93,6 @@ public sealed partial class FileSurfaceContent
             navigatingUp: false);
         if (!navigated)
         {
-            RestoreFolderNavigationVisuals();
             if (isFolderShortcut)
             {
                 // Broken, non-filesystem, external-root and unverifiable
@@ -116,7 +112,6 @@ public sealed partial class FileSurfaceContent
                 previousFolderPath,
                 ViewModel.CurrentFolderPath))
         {
-            RestoreFolderNavigationVisuals();
             if (isFolderShortcut)
             {
                 // A shortcut back to the directory already displayed cannot
@@ -127,9 +122,6 @@ public sealed partial class FileSurfaceContent
 
             return;
         }
-
-        CompleteFolderNavigationVisuals(navigatingUp: false);
-        QueueFolderViewportRestore();
     }
 
     private Task NavigateUpFromSurfaceAsync() =>
@@ -159,30 +151,21 @@ public sealed partial class FileSurfaceContent
             return;
         }
 
-        string? exitedFolderPath = ViewModel.CurrentFolderPath;
         if (!await RunFolderNavigationOperationAsync(operation, navigatingUp))
         {
             if (!_isDisposed)
             {
-                RestoreFolderNavigationVisuals();
                 ShowFeedback(new WidgetFeedbackRequest(
                     T("Widget.FolderNavigation.Unavailable"),
                     WidgetFeedbackSeverity.Warning,
                     "folder-navigation-unavailable"));
             }
-            return;
-        }
-        if (!_isDisposed)
-        {
-            CompleteFolderNavigationVisuals(navigatingUp);
-            QueueFolderViewportRestore(exitedFolderPath);
         }
     }
 
     internal async Task ApplyFolderOpenBehaviorChangeAsync()
     {
         ViewModel.EndTemporaryBrowse();
-        string? previousPath = ViewModel.CurrentFolderPath;
         bool switched = await RunFolderNavigationOperationAsync(
             ViewModel.RefreshFolderOpenBehaviorAsync, navigatingUp: true);
         if (_isDisposed)
@@ -194,17 +177,7 @@ public sealed partial class FileSurfaceContent
             ShowFeedback(new(T("Widget.FolderNavigation.RetryRoot"),
                 WidgetFeedbackSeverity.Warning, "folder-navigation-retry-root"));
         }
-        UpdateEmptyState();
-        if (!string.Equals(
-                previousPath,
-                ViewModel.CurrentFolderPath,
-                StringComparison.OrdinalIgnoreCase))
-        {
-            CompleteFolderNavigationVisuals(navigatingUp: true);
-            return;
-        }
-
-        RestoreFolderNavigationVisuals();
+        if (!switched) UpdateEmptyState();
     }
 
     private async Task<bool> RunFolderNavigationOperationAsync(
@@ -216,6 +189,7 @@ public sealed partial class FileSurfaceContent
             return false;
         }
 
+        string? previousPath = ViewModel.CurrentFolderPath;
         bool wasDeep = ViewModel.RenderedItems.Count >= 4096;
         SaveFolderViewport();
         _viewportRevision++;
@@ -234,12 +208,13 @@ public sealed partial class FileSurfaceContent
 
         try
         {
-            bool committed = await operation(
-                () => PrepareFolderNavigationVisuals(navigatingUp));
-            // Only an actual departure can release a large render window.
-            // Reuse the app's debounced, idle-only, cooldown-limited maintenance.
-            if (committed && wasDeep && !_isDisposed)
-                App.ScheduleLightMemoryCleanup(completedHeavyOperation: true);
+            bool committed = await operation(() => _cutClipboardPaths = []);
+            if (committed && !_isDisposed &&
+                !FolderNavigationPathPolicy.ArePathsEqual(previousPath, ViewModel.CurrentFolderPath))
+            {
+                CompleteFolderNavigationVisuals(navigatingUp, navigatingUp ? previousPath : null);
+                if (wasDeep) App.ScheduleLightMemoryCleanup(completedHeavyOperation: true);
+            }
             return committed;
         }
         finally
@@ -296,12 +271,12 @@ public sealed partial class FileSurfaceContent
             : Visibility.Collapsed;
     }
 
-    private void CompleteFolderNavigationVisuals(bool navigatingUp)
+    private void CompleteFolderNavigationVisuals(bool navigatingUp, string? exitedFolderPath)
     {
+        // New items already start uncut. A second cut-state sweep over the
+        // whole directory would also refresh every realized tile again.
         ClearSelection();
-        _cutClipboardPaths = [];
-        ApplyCutState();
-        UpdateEmptyState();
+        QueueFolderViewportRestore(exitedFolderPath, directoryChanged: true);
         AnimateFolderNavigation(navigatingUp);
     }
 
@@ -338,116 +313,18 @@ public sealed partial class FileSurfaceContent
 
     private void AnimateFolderNavigation(bool navigatingUp)
     {
-        if (!AreSystemAnimationsEnabled())
-        {
-            RestoreFolderNavigationVisuals();
-            return;
-        }
+        // Direct the motion cue at the path, keeping every file readable
+        // and stationary throughout keyboard, history and pointer navigation.
+        if (!WindowsCompatibilityService.AreAnimationsEnabled || !_folderStrip.IsLoaded ||
+            _lastSpring is not null) return;
 
-        FrameworkElement activeView = GetActiveItemsView();
-        ElementCompositionPreview.SetIsTranslationEnabled(
-            activeView,
-            true);
-        Visual contentVisual =
-            ElementCompositionPreview.GetElementVisual(activeView);
-        StopPreviousFolderNavigationVisual(contentVisual);
-        _folderNavigationAnimatedVisual = contentVisual;
-        Compositor compositor = contentVisual.Compositor;
-        if (!_folderNavigationVisualPrepared)
-        {
-            SetFolderNavigationStartState(contentVisual, navigatingUp);
-        }
-
-        var slide = compositor.CreateVector3KeyFrameAnimation();
-        slide.Duration = TimeSpan.FromMilliseconds(WidgetMotion.SpatialMilliseconds);
-        slide.InsertKeyFrame(
-            1,
-            Vector3.Zero,
-            compositor.CreateCubicBezierEasingFunction(
-                new Vector2(0.2f, 0.8f),
-                new Vector2(0.2f, 1f)));
-        contentVisual.StartAnimation("Translation", slide);
-
-        var fade = compositor.CreateScalarKeyFrameAnimation();
-        fade.Duration = TimeSpan.FromMilliseconds(WidgetMotion.TransitionMilliseconds);
-        fade.InsertKeyFrame(1, 1);
-        contentVisual.StartAnimation("Opacity", fade);
-        _folderNavigationVisualPrepared = false;
-    }
-
-    private void PrepareFolderNavigationVisuals(bool navigatingUp)
-    {
-        if (!AreSystemAnimationsEnabled())
-        {
-            return;
-        }
-
-        FrameworkElement activeView = GetActiveItemsView();
-        ElementCompositionPreview.SetIsTranslationEnabled(activeView, true);
-        Visual contentVisual =
-            ElementCompositionPreview.GetElementVisual(activeView);
-        StopPreviousFolderNavigationVisual(contentVisual);
-        _folderNavigationAnimatedVisual = contentVisual;
-        contentVisual.StopAnimation("Translation");
-        contentVisual.StopAnimation("Opacity");
-        SetFolderNavigationStartState(contentVisual, navigatingUp);
-        _folderNavigationVisualPrepared = true;
-    }
-
-    private static void SetFolderNavigationStartState(
-        Visual contentVisual,
-        bool navigatingUp)
-    {
-        contentVisual.Properties.InsertVector3(
-            "Translation",
-            new Vector3(0, navigatingUp ? -16 : 16, 0));
-        contentVisual.Opacity = 0;
-    }
-
-    private void RestoreFolderNavigationVisuals()
-    {
-        FrameworkElement activeView = GetActiveItemsView();
-        ElementCompositionPreview.SetIsTranslationEnabled(activeView, true);
-        Visual contentVisual =
-            ElementCompositionPreview.GetElementVisual(activeView);
-        Visual? previousVisual = _folderNavigationAnimatedVisual;
-        if (previousVisual is not null &&
-            !ReferenceEquals(previousVisual, contentVisual))
-        {
-            ResetFolderNavigationVisual(previousVisual);
-        }
-        _folderNavigationAnimatedVisual = contentVisual;
-        contentVisual.StopAnimation("Translation");
-        contentVisual.StopAnimation("Opacity");
-        contentVisual.Properties.InsertVector3("Translation", Vector3.Zero);
-        contentVisual.Opacity = 1;
-        _folderNavigationVisualPrepared = false;
-    }
-
-    private void StopPreviousFolderNavigationVisual(Visual currentVisual)
-    {
-        if (_folderNavigationAnimatedVisual is { } previousVisual &&
-            !ReferenceEquals(previousVisual, currentVisual))
-        {
-            ResetFolderNavigationVisual(previousVisual);
-        }
-    }
-
-    private static void ResetFolderNavigationVisual(Visual visual)
-    {
-        try
-        {
-            visual.StopAnimation("Translation");
-            visual.StopAnimation("Opacity");
-            visual.Properties.InsertVector3("Translation", Vector3.Zero);
-            visual.Opacity = 1;
-        }
-        catch (Exception)
-        {
-            // The visual can be torn down between Unloaded and the lifecycle
-            // callback. There is no retained managed state to clean in that
-            // case, so leaving the native visual alone is safe.
-        }
+        ElementCompositionPreview.SetIsTranslationEnabled(_folderStrip, true);
+        var visual = ElementCompositionPreview.GetElementVisual(_folderStrip);
+        using var slide = visual.Compositor.CreateVector3KeyFrameAnimation();
+        slide.Duration = TimeSpan.FromMilliseconds(80);
+        slide.InsertKeyFrame(0, new Vector3(navigatingUp ? -3 : 3, 0, 0));
+        slide.InsertKeyFrame(1, Vector3.Zero);
+        visual.StartAnimation("Translation", slide);
     }
 
     private (Win32Helper.POINT Point, FolderLocation Target)? _lastSpring;
@@ -854,16 +731,5 @@ public sealed partial class FileSurfaceContent
             _folderNavigationSpringBackTimer.Tick -= FolderNavigationSpringBackTimer_Tick;
             _folderNavigationSpringBackTimer = null;
         }
-
-        if (_folderNavigationAnimatedVisual is { } visual)
-        {
-            ResetFolderNavigationVisual(visual);
-        }
-
-        _folderNavigationAnimatedVisual = null;
-        _folderNavigationVisualPrepared = false;
     }
-
-    private static bool AreSystemAnimationsEnabled() =>
-        WindowsCompatibilityService.AreAnimationsEnabled;
 }
