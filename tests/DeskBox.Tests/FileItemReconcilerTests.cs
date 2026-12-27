@@ -273,6 +273,21 @@ public sealed class FileItemReconcilerTests
         Assert.Equal(source, items);
     }
 
+    [Fact]
+    public void ExplicitSortRetainsTheLastSelectedSurvivorWithoutGrowingPastIt()
+    {
+        var page = Items(1500);
+        WidgetItem[] selection = [page[7], page[10], page[19]];
+        Assert.Equal(30, WidgetViewModel.SortedSelectionMinimum(page, selection, 30));
+        page.Reverse();
+        Assert.Equal(1493, WidgetViewModel.SortedSelectionMinimum(page, selection, 30));
+        page[1492] = new WidgetItem { Path = selection[0].Path };
+        Assert.Equal(1490, WidgetViewModel.SortedSelectionMinimum(page, selection, 30));
+        Assert.Equal(30, WidgetViewModel.SortedSelectionMinimum(page, [selection[0]], 30));
+        Assert.Equal(30, WidgetViewModel.SortedSelectionMinimum(page, [], 30));
+        Assert.Equal(1500, WidgetViewModel.SortedSelectionMinimum(page, selection, 1500));
+    }
+
     private static List<WidgetItem> Items(int count) =>
         Enumerable.Range(0, count).Select(i => new WidgetItem { Path = $"C:\\fixture\\item{i}.txt" }).ToList();
 

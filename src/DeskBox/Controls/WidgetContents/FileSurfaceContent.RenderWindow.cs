@@ -22,6 +22,7 @@ public sealed partial class FileSurfaceContent
     {
         ViewModel.PublishLargeProjection = TryPublishLargeProjection;
         ViewModel.BeginRenderWindowReorder = BeginRenderWindowReorder;
+        ViewModel.SelectedRowsForSort = GetRowsForExplicitSort;
         ItemsGrid.ContainerContentChanging += OnViewportContainerChanging;
         ItemsList.ContainerContentChanging += OnViewportContainerChanging;
         ItemsGrid.Loaded += ItemsView_LoadedForRenderWindow;
@@ -75,6 +76,8 @@ public sealed partial class FileSurfaceContent
             ViewModel.PublishLargeProjection = null;
         if (ViewModel.BeginRenderWindowReorder == BeginRenderWindowReorder)
             ViewModel.BeginRenderWindowReorder = null;
+        if (ViewModel.SelectedRowsForSort == GetRowsForExplicitSort)
+            ViewModel.SelectedRowsForSort = null;
         ItemsGrid.ContainerContentChanging -= OnViewportContainerChanging;
         ItemsList.ContainerContentChanging -= OnViewportContainerChanging;
         ItemsGrid.Loaded -= ItemsView_LoadedForRenderWindow;

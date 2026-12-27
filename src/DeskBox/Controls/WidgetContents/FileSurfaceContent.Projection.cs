@@ -34,7 +34,10 @@ public sealed partial class FileSurfaceContent
         return true;
     }
 
-    private IDisposable? CaptureProjectionState(bool replacing)
+    private WidgetItem[] GetRowsForExplicitSort() =>
+        SelectableViewForProjection()?.SelectedItems.OfType<WidgetItem>().ToArray() ?? [];
+
+    private ListViewBase? SelectableViewForProjection()
     {
         if (_isDisposed || !DispatcherQueue.HasThreadAccess || _isSynchronizingSelection ||
             _isFolderNavigationOperationActive || HasActiveOutboundDrag || _isSurfaceReorderDragActive ||
@@ -44,8 +47,13 @@ public sealed partial class FileSurfaceContent
             return null;
 
         var view = GetMainItemsView();
-        if (!ReferenceEquals(view.ItemsSource, ViewModel.RenderedItems)) return null;
-        if (!replacing && view.SelectedItems.Count == 0) return null;
+        return ReferenceEquals(view.ItemsSource, ViewModel.RenderedItems) ? view : null;
+    }
+
+    private IDisposable? CaptureProjectionState(bool replacing)
+    {
+        var view = SelectableViewForProjection();
+        if (view == null || (!replacing && view.SelectedItems.Count == 0)) return null;
         var originalRows = ViewModel.RenderedItems;
         var focused = view.XamlRoot is { } root
             ? FocusManager.GetFocusedElement(root) as DependencyObject : null;

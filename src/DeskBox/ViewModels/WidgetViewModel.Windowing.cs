@@ -36,6 +36,8 @@ public partial class WidgetViewModel
 
     internal Func<IReadOnlyList<WidgetItem>, int, bool>? PublishLargeProjection { get; set; }
     internal Func<IDisposable?>? BeginRenderWindowReorder { get; set; }
+    internal Func<WidgetItem[]>? SelectedRowsForSort { get; set; }
+    private bool _trackSelectionOnSort;
 
     internal void InstallRenderWindow(ObservableCollection<WidgetItem> rows)
     {
@@ -393,6 +395,7 @@ public partial class WidgetViewModel
 
     private void ResetViewportState()
     {
+        _trackSelectionOnSort = false;
         CancelProgressiveRematerialization();
         _firstIconIndex = 0;
         _lastIconIndex = _viewportMinimum - 1;
@@ -687,8 +690,26 @@ public partial class WidgetViewModel
         RenderWindowSourceChanged?.Invoke();
     }
 
+    // Only a deliberate sort may grow the prefix to follow the selection.
+    // Do not retain removed items, hidden stack members or a replacement
+    // instance with the same path. The XAML panel virtualizes the new list.
+    internal static int SortedSelectionMinimum(IReadOnlyList<WidgetItem> page,
+        IReadOnlyList<WidgetItem> selected, int prefix)
+    {
+        if (selected.Count == 0 || prefix >= page.Count) return prefix;
+        var missing = new HashSet<WidgetItem>(selected, ReferenceEqualityComparer.Instance);
+        int last = prefix - 1;
+        for (int i = 0; i < page.Count && missing.Count != 0; i++)
+        {
+            if (missing.Remove(page[i])) last = Math.Max(last, i);
+        }
+        return last + 1;
+    }
+
     private void ReconcileRenderWindow(bool replaceDirectory = false)
     {
+        bool sorted = _trackSelectionOnSort;
+        _trackSelectionOnSort = false;
         _filterSourceChanged = false;
         var source = ProjectSections();
         if (replaceDirectory)
@@ -702,6 +723,13 @@ public partial class WidgetViewModel
         }
         else
         {
+            if (sorted && _progressiveRematerializationCap is null && CanGrowRenderWindow &&
+                source is IReadOnlyList<WidgetItem> indexed &&
+                SelectedRowsForSort?.Invoke() is { Length: > 0 } selected)
+            {
+                _renderWindowBudget = Math.Max(_renderWindowBudget,
+                    SortedSelectionMinimum(indexed, selected, EffectiveRenderTarget));
+            }
             ReconcileRenderWindowPrefix(
                 source,
                 RenderedItems,

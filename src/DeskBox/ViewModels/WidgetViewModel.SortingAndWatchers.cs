@@ -238,6 +238,13 @@ public partial class WidgetViewModel
             FileItemReconciler.Apply(Items, sorted);
             NormalizeSortOrder();
         }
+        // A previously visible selection can now lie beyond the rendered
+        // prefix. Use the settled order (including stack and filter changes).
+        if (SelectedRowsForSort != null && CanGrowRenderWindow)
+        {
+            _trackSelectionOnSort = true;
+            QueueRenderWindowReconcile();
+        }
         _settingsService.UpdateWidget(Config, notifySubscribers: false);
         NotifyFolderSortPropertiesChanged();
     }
