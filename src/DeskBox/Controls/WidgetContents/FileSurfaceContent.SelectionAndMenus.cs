@@ -145,7 +145,7 @@ public sealed partial class FileSurfaceContent
         if (!_isBoxSelecting)
         {
             _isBoxSelecting = true;
-            pointerSurface.CapturePointer(e.Pointer);
+            if (_rowPress == null) pointerSurface.CapturePointer(e.Pointer);
             CacheSelectionHits(listView, selectionOverlay);
             BeginMarqueeAutoScroll(listView);
         }
@@ -175,6 +175,8 @@ public sealed partial class FileSurfaceContent
             return;
         }
 
+        var row = _rowPress;
+        if (row != null && (!ReferenceEquals(listView, ItemsList) || row.Pointer.PointerId != e.Pointer.PointerId)) return;
         bool wasBoxSelecting = _isBoxSelecting;
         bool completedRightMarquee =
             wasBoxSelecting && _selectionStartedWithRightButton;
@@ -182,6 +184,15 @@ public sealed partial class FileSurfaceContent
         _pendingPointerDragItems = [];
         _selectionStartedWithRightButton = false;
         _selectionPressOnRowBlank = false;
+        if (row != null)
+        {
+            if (!wasBoxSelecting)
+            {
+                ReleaseRowClick(row, e);
+                return;
+            }
+            App.Log($"[DragC] stage=RowMarquee right={row.Right} selected={listView.SelectedItems.Count}");
+        }
         if (wasBoxSelecting)
         {
             pointerSurface.ReleasePointerCapture(e.Pointer);
@@ -457,6 +468,7 @@ public sealed partial class FileSurfaceContent
     private void ResetBoxSelectionState()
     {
         StopInteractiveAutoScroll(InteractiveAutoScrollMode.MarqueeSelection);
+        _rowPress = null;
         _selectionPointerPressed = false;
         _isBoxSelecting = false;
         _selectionSnapshot = [];

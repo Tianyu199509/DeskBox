@@ -549,7 +549,8 @@ public sealed partial class FileSurfaceContent
             pointerPoint.PointerDeviceType is
                 PointerDeviceType.Mouse or PointerDeviceType.Touchpad &&
             pointerPoint.Properties.IsRightButtonPressed;
-        if (!isPrimaryContact && !isSecondaryMouseContact)
+        if ((!isPrimaryContact && !isSecondaryMouseContact) ||
+            CaptureRowBackground(sender, item, e))
         {
             return;
         }
@@ -897,6 +898,7 @@ public sealed partial class FileSurfaceContent
         }
 
         var drop = CaptureSurfaceDrop(e, targetFolderPath);
+        if (RouteLocalFileDrop(e, payload, drop, targetFolder)) return;
         var deferral = e.GetDeferral();
         bool move = false;
         string? sourceWidgetId = null;
@@ -2074,6 +2076,7 @@ public sealed partial class FileSurfaceContent
         string? sourceWidgetId = TryGetString(
             e.DataView.Properties,
             DeskBoxDragData.SourceWidgetIdProperty);
+        if (RejectUnsupportedLocalDrop(e)) return;
         var deferral = e.GetDeferral();
         try
         {
@@ -2503,6 +2506,7 @@ public sealed partial class FileSurfaceContent
         RestoreDropContentOpacity();
         // Reading StorageItems yields past the synchronous handler body; the
         // deferral keeps the drag transaction (and the DataView) alive.
+        if (RejectUnsupportedLocalDrop(e)) return;
         var deferral = e.GetDeferral();
         try
         {
@@ -3152,6 +3156,7 @@ public sealed partial class FileSurfaceContent
             bool closeAfterAsyncSpringDrop = ReferenceEquals(sender, _stackPopoverSurface) &&
                 ConsumeSpringLoadedPopoverDrop();
             var drop = CaptureSurfaceDrop(e);
+            if (RejectUnsupportedLocalDrop(e)) return;
             var deferral = e.GetDeferral();
             HashSet<string> existingPaths = ViewModel.Items
                 .Select(item => Path.GetFullPath(item.Path))

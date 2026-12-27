@@ -342,6 +342,13 @@ public sealed partial class FileSurfaceContent
         // scrolling invalidates that position, so collapse it rather than
         // chase the item.
         HideNameExpansion(isPopoverView: false);
+        if (_observeLayout && ReferenceEquals(scrollViewer, GetRenderWindowScrollViewer(GetMainItemsView())))
+        {
+            // A scroll animation can move all the hit regions every frame.
+            // Keep them out of the way until the stable viewport is known.
+            _scrollingGestureView = e.IsIntermediate;
+            if (!e.IsIntermediate || _currentCells.Count != 0) CheckTrialLayout(null, null);
+        }
 
         // Grow while unrendered content remains and the user is within two
         // viewports of the rendered end, so scrolling never hits a wall.
