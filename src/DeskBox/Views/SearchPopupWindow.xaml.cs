@@ -246,7 +246,6 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
     public IntPtr WindowHandle => _hwnd;
     public bool IsPopupVisible { get; private set; }
-    private bool AutoHideEnabled => _settingsService.Settings.Search.SearchPopupAutoHide;
 
     /// <summary>
     /// True only while the popup is actively focused, hovered, or mid-gesture.
@@ -557,12 +556,6 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
         _pendingInitialSearchBoxFocus = !focused;
         return focused;
-    }
-
-    // Completed commands respect the preference. Explicit dismissal and session lock always hide.
-    internal void AutoHidePopup()
-    {
-        if (AutoHideEnabled) HidePopup();
     }
 
     /// <summary>
@@ -1708,16 +1701,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
         if (IsQuickCreating) return;
 
-        // In manual mode a single Escape dismisses even a populated search box.
-        // Nested editors and menus retain their own Escape handling.
-        if (e.Key == Windows.System.VirtualKey.Escape && !AutoHideEnabled &&
-            !IsCategoryWindowOpen && !_commandPalette.IsOpen && !RecommendationOverlays.IsAnyOverlayOpen &&
-            !RecommendedAppsGrid.IsEditMode && _multiSelectedItems.Count == 0)
-        {
-            HidePopup();
-            e.Handled = true;
-            return;
-        }
+        if (TryDismissManualPopup(e)) return;
 
         if (e.Key == Windows.System.VirtualKey.Tab && TryResumeWithTab())
         {
