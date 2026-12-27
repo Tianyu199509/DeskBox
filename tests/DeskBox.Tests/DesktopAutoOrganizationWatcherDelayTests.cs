@@ -20,20 +20,18 @@ public sealed class DesktopAutoOrganizationWatcherDelayTests : IDisposable
     {
         using var harness = WatcherHarness.Create(_root, delaySeconds: 10);
         string desktopFile = Path.Combine(harness.DesktopPath, "note.txt");
-        File.WriteAllText(desktopFile, "content");
+        ArriveOnDesktop(desktopFile, "content");
 
         await WaitUntilAsync(
-            () => harness.RequestedDelays.Any(d => d >= TimeSpan.FromSeconds(10)));
-        await Task.Delay(300);
+            () => harness.Clock.HasPendingDelay(TimeSpan.FromSeconds(10)));
+        harness.Clock.Advance(TimeSpan.FromSeconds(9));
         Assert.True(File.Exists(desktopFile));
 
-        // The advance clears the due time plus the directory-quiet and
-        // stability gates, which also run on the manual clock.
-        harness.Clock.Advance(TimeSpan.FromSeconds(40));
+        // Cross the configured interval, then drive each stability probe.
+        harness.Clock.Advance(TimeSpan.FromSeconds(1));
         await WaitUntilFileMovedAsync(harness, desktopFile);
         Assert.True(File.Exists(Path.Combine(harness.TargetStoragePath, "note.txt")));
-        await WaitUntilAsync(() => !harness.Completed.IsEmpty);
-        Assert.All(harness.Completed, e => Assert.Equal("note.txt", e.FileName));
+        Assert.Equal("note.txt", Assert.Single(harness.Completed).FileName);
     }
 
     [Theory]
@@ -44,14 +42,12 @@ public sealed class DesktopAutoOrganizationWatcherDelayTests : IDisposable
     {
         using var harness = WatcherHarness.Create(_root, delaySeconds);
         string desktopFile = Path.Combine(harness.DesktopPath, "note.txt");
-        File.WriteAllText(desktopFile, "content");
+        ArriveOnDesktop(desktopFile, "content");
 
         var interval = TimeSpan.FromSeconds(delaySeconds);
-        await WaitUntilAsync(() => harness.RequestedDelays.Any(d => d >= interval));
-        // Let any synchronous OS FileSystemWatcher Changed follow-up settle at T0 before advancing virtual clock.
-        await Task.Delay(80);
+        await WaitUntilAsync(() => harness.Clock.HasPendingDelay(interval));
         harness.Clock.Advance(interval - TimeSpan.FromSeconds(1));
-        await Task.Delay(120);
+        await WaitUntilAsync(() => harness.Clock.HasPendingDelay(TimeSpan.FromSeconds(1)));
         Assert.True(File.Exists(desktopFile));
 
         harness.Clock.Advance(TimeSpan.FromSeconds(30));
@@ -64,34 +60,41 @@ public sealed class DesktopAutoOrganizationWatcherDelayTests : IDisposable
     {
         using var harness = WatcherHarness.Create(_root, delaySeconds: 60);
         string desktopFile = Path.Combine(harness.DesktopPath, "note.txt");
-        File.WriteAllText(desktopFile, "v1");
+        ArriveOnDesktop(desktopFile, "v1");
 
         var interval = TimeSpan.FromSeconds(60);
-        await WaitUntilAsync(() => harness.RequestedDelays.Any(d => d >= interval));
+        await WaitUntilAsync(() => harness.Clock.HasPendingDelay(interval));
 
         harness.Clock.Advance(TimeSpan.FromSeconds(30));
         File.WriteAllText(desktopFile, "v2");
-        await WaitUntilAsync(
-            () => harness.RequestedDelays.Count(d => d >= interval) >= 2);
+        // A Created event can have its own Changed follow-up at T0. At
+        // T+30 only a newly armed timer has the full interval remaining.
+        await WaitUntilAsync(() => harness.Clock.HasPendingDelay(interval));
 
         // Past the original due time: the re-armed wait must still hold.
         harness.Clock.Advance(TimeSpan.FromSeconds(31));
-        await Task.Delay(300);
+        await WaitUntilAsync(() => harness.Clock.HasPendingDelay(TimeSpan.FromSeconds(29)));
         Assert.True(File.Exists(desktopFile));
 
         harness.Clock.Advance(TimeSpan.FromSeconds(40));
         await WaitUntilFileMovedAsync(harness, desktopFile);
-        Assert.True(File.Exists(Path.Combine(harness.TargetStoragePath, "note.txt")));
+        Assert.Equal("v2", File.ReadAllText(Path.Combine(harness.TargetStoragePath, "note.txt")));
     }
 
     [Fact]
     public async Task DesktopInlineRenameActive_DefersNewZeroByteFileUntilRenameFinishes()
     {
         int renameActiveFlag = 1;
+        int renameChecks = 0;
         using var harness = WatcherHarness.Create(
             _root,
             delaySeconds: 10,
-            isDesktopRenameActive: () => Volatile.Read(ref renameActiveFlag) != 0);
+            isDesktopRenameActive: () =>
+            {
+                bool active = Volatile.Read(ref renameActiveFlag) != 0;
+                Interlocked.Increment(ref renameChecks);
+                return active;
+            });
 
         Assert.False(
             DeskBox.Platform.DesktopIconPositionInterop.IsRealDesktopInlineRenameActive(harness.DesktopPath));
@@ -101,9 +104,9 @@ public sealed class DesktopAutoOrganizationWatcherDelayTests : IDisposable
         File.WriteAllBytes(desktopFile, []);
 
         await WaitUntilAsync(
-            () => harness.RequestedDelays.Any(d => d >= TimeSpan.FromSeconds(10)));
+            () => harness.Clock.HasPendingDelay(TimeSpan.FromSeconds(10)));
         harness.Clock.Advance(TimeSpan.FromSeconds(45));
-        await Task.Delay(300);
+        await AdvanceUntilAsync(harness.Clock, () => Volatile.Read(ref renameChecks) > 0);
 
         // Must remain untouched on the desktop while Explorer's inline rename is active.
         Assert.True(File.Exists(desktopFile));
@@ -114,7 +117,17 @@ public sealed class DesktopAutoOrganizationWatcherDelayTests : IDisposable
         harness.Clock.Advance(TimeSpan.FromSeconds(30));
         await WaitUntilFileMovedAsync(harness, desktopFile);
         Assert.True(File.Exists(Path.Combine(harness.TargetStoragePath, "新建 文本文档.txt")));
-        await WaitUntilAsync(() => !harness.Completed.IsEmpty);
+        Assert.Equal("新建 文本文档.txt", Assert.Single(harness.Completed).FileName);
+    }
+
+    // Write outside the watched folder first. A Create plus trailing
+    // Changed from a single initial write would otherwise race the fake
+    // clock jump, especially for the twelve-hour preset.
+    private void ArriveOnDesktop(string desktopFile, string content)
+    {
+        string staging = Path.Combine(_root, "incoming.txt");
+        File.WriteAllText(staging, content);
+        File.Move(staging, desktopFile);
     }
 
     public void Dispose()
@@ -131,36 +144,32 @@ public sealed class DesktopAutoOrganizationWatcherDelayTests : IDisposable
         }
     }
 
-    /// <summary>
-    /// Waits for the file to move while nudging the manual clock past the
-    /// watcher's deferred-retry window: a transient failure at move time
-    /// schedules a retry two fake minutes out, which a frozen clock would
-    /// never reach within a real-time-only wait.
-    /// </summary>
     private static async Task WaitUntilFileMovedAsync(
         WatcherHarness harness,
         string desktopFile)
     {
-        TimeSpan advanced = TimeSpan.Zero;
-        TimeSpan budget = TimeSpan.FromMinutes(6);
-        TimeSpan step = TimeSpan.FromMinutes(2.5);
-        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
-        while (File.Exists(desktopFile))
+        await AdvanceUntilAsync(harness.Clock, () => !File.Exists(desktopFile));
+        // Moving precedes the persistent history, settings and completion
+        // event. Keep this fixture alive until the transaction has finished.
+        await WaitUntilAsync(() => !harness.Completed.IsEmpty);
+    }
+
+    // Advance only to registered timers. The serial stability probes each
+    // register their own delay from an asynchronous continuation, which can
+    // run later than several arbitrary wall-clock polling intervals.
+    private static async Task AdvanceUntilAsync(ManualClock clock, Func<bool> condition)
+    {
+        DateTimeOffset end = clock.Now.AddMinutes(6);
+        await WaitUntilAsync(() =>
         {
-            if (DateTime.UtcNow >= deadline)
+            if (condition())
             {
-                Assert.Fail(
-                    $"File was not moved before the timeout " +
-                    $"(clock advanced {advanced} beyond the scripted steps).");
+                return true;
             }
 
-            await Task.Delay(100);
-            if (advanced < budget)
-            {
-                harness.Clock.Advance(step);
-                advanced += step;
-            }
-        }
+            clock.AdvanceToNextWait(end);
+            return false;
+        });
     }
 
     private static async Task WaitUntilAsync(
@@ -187,7 +196,6 @@ public sealed class DesktopAutoOrganizationWatcherDelayTests : IDisposable
         public string DesktopPath { get; }
         public string TargetStoragePath { get; }
         public ManualClock Clock { get; }
-        public ConcurrentQueue<TimeSpan> RequestedDelays { get; }
         public ConcurrentQueue<DesktopAutoOrganizationCompleted> Completed { get; }
 
         private readonly DesktopAutoOrganizationWatcher _watcher;
@@ -197,14 +205,12 @@ public sealed class DesktopAutoOrganizationWatcherDelayTests : IDisposable
             string targetStoragePath,
             DesktopAutoOrganizationWatcher watcher,
             ManualClock clock,
-            ConcurrentQueue<TimeSpan> requestedDelays,
             ConcurrentQueue<DesktopAutoOrganizationCompleted> completed)
         {
             DesktopPath = desktopPath;
             TargetStoragePath = targetStoragePath;
             _watcher = watcher;
             Clock = clock;
-            RequestedDelays = requestedDelays;
             Completed = completed;
         }
 
@@ -239,7 +245,6 @@ public sealed class DesktopAutoOrganizationWatcherDelayTests : IDisposable
 
             var clock = new ManualClock(
                 new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero));
-            var requestedDelays = new ConcurrentQueue<TimeSpan>();
             var completed = new ConcurrentQueue<DesktopAutoOrganizationCompleted>();
             var fileService = new FileService();
             var organizer = TestOrganizerServices.Create(settingsService, fileService);
@@ -258,11 +263,7 @@ public sealed class DesktopAutoOrganizationWatcherDelayTests : IDisposable
                 widgetManager,
                 () => desktopPath,
                 () => clock.Now,
-                (delay, cancellationToken) =>
-                {
-                    requestedDelays.Enqueue(delay);
-                    return clock.WaitAsync(delay, cancellationToken);
-                },
+                clock.WaitAsync,
                 isDesktopRenameActive);
             watcher.ItemOrganized += completed.Enqueue;
             watcher.Start();
@@ -272,7 +273,6 @@ public sealed class DesktopAutoOrganizationWatcherDelayTests : IDisposable
                 targetStorage,
                 watcher,
                 clock,
-                requestedDelays,
                 completed);
         }
 
@@ -329,6 +329,31 @@ public sealed class DesktopAutoOrganizationWatcherDelayTests : IDisposable
             _ = tcs.Task.ContinueWith(static (_, state) => ((CancellationTokenRegistration)state!).Dispose(), reg,
                 CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             return tcs.Task;
+        }
+
+        public bool HasPendingDelay(TimeSpan remaining)
+        {
+            lock (_gate)
+            {
+                return _waiters.Any(w => !w.Tcs.Task.IsCompleted && w.DueTime - _now >= remaining);
+            }
+        }
+
+        public void AdvanceToNextWait(DateTimeOffset limit)
+        {
+            TimeSpan step;
+            lock (_gate)
+            {
+                DateTimeOffset? next = _waiters
+                    .Where(w => !w.Tcs.Task.IsCompleted && w.DueTime <= limit)
+                    .Min(w => (DateTimeOffset?)w.DueTime);
+                if (next is null)
+                {
+                    return;
+                }
+                step = next.Value - _now;
+            }
+            Advance(step);
         }
 
         public void Advance(TimeSpan span)
