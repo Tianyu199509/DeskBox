@@ -453,6 +453,13 @@ internal sealed class NativeFileOleSession
             int marker = Put(guard, Marker, Guid.Parse(Id).ToByteArray());
             Marshal.ThrowExceptionForHR(marker);
             bool preview = ShellFileDragImage.TryAttach(guard, Paths, Win32Helper.GetDpiScaleForWindow(owner, null));
+            if (preview)
+            {
+                // Shell drag image state belongs to this data object only.
+                // No operation is inferred from the image or its description.
+                _ = Put(guard, "IsShowingText", BitConverter.GetBytes(1));
+                _ = Put(guard, "UsingDefaultDragImage", BitConverter.GetBytes(0));
+            }
             using var watch = new FileDragWatch(lifetime);
             source = new FileOleSource(lifetime, watch, () =>
             {

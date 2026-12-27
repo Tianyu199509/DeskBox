@@ -38,8 +38,13 @@ internal static partial class ShellFileDragImage
         try
         {
             Guid clsid = new("4657278A-411B-11D2-839A-00C04FD918D0");
-            Guid iid = new("DE5BF786-477A-11D2-839D-00C04FD918D0");
+            Guid iid = new("83E07D0D-0C5F-4163-BF1A-60B274051E40");
             if (!ComVtable.TryCreateInProcessInstance(ref clsid, ref iid, out helper)) return false;
+            // IDragSourceHelper2::SetFlags follows the two base methods.
+            // Let the receiving Shell view supply its own localized action.
+            const uint allowDropDescriptionText = 1;
+            var setFlags = (delegate* unmanaged[Stdcall]<nint, uint, int>)ComVtable.SlotPointer(helper, 5);
+            if (setFlags(helper, allowDropDescriptionText) < 0) return false;
             image = Draw(Caption(paths), Math.Clamp(scale, 1, 4));
             if (image.Bitmap == 0) return false;
 
