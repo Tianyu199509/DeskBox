@@ -600,7 +600,9 @@ internal static partial class PathOriginClassifier
                 busProbe,
                 appExecProbe,
                 skipCacheAndCloudChecks: true);
-            if (itemProtection == InboundSourceProtectionKind.SystemOrSharedProtected)
+            if (itemProtection == InboundSourceProtectionKind.SystemOrSharedProtected ||
+                (driveTypeProbe is null && busProbe is null &&
+                 Services.DragDrop.StoreVirtualizedPathPolicy.IsWriteBlockedDestination(substResolved)))
             {
                 protection = InboundSourceProtectionKind.SystemOrSharedProtected;
                 hasMoveProtectedRoot = true;

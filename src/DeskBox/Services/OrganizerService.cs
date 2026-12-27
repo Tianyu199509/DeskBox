@@ -54,7 +54,8 @@ public sealed class OrganizerService
 
     private sealed record DropPreparation(
         string RootPath,
-        IReadOnlyList<string> SourcePaths);
+        IReadOnlyList<string> SourcePaths,
+        FileTransferSources Sources);
 
     public OrganizerService(
         SettingsService settingsService,
@@ -144,7 +145,8 @@ public sealed class OrganizerService
         IntPtr ownerWindowHandle = default,
         IProgress<FileService.FileTransferProgress>? progress = null,
         CancellationToken cancellationToken = default,
-        string? destinationFolderPath = null)
+        string? destinationFolderPath = null,
+        FileTransferSources? capturedSources = null)
     {
         _settingsService.RequireWritableProfile();
         if (string.IsNullOrWhiteSpace(widget.MappedFolderPath))
@@ -159,7 +161,7 @@ public sealed class OrganizerService
             () => PrepareDrop(
                 widget.MappedFolderPath,
                 destinationFolderPath,
-                sourcePathSnapshot),
+                sourcePathSnapshot, capturedSources, cancellationToken),
             cancellationToken);
         string rootPath = preparation.RootPath;
         IReadOnlyList<string> normalizedSourcePaths = preparation.SourcePaths;
@@ -176,7 +178,8 @@ public sealed class OrganizerService
         {
             IReadOnlyList<FileService.FileTransferPlan> plans = await Task.Run(
                 () => CreateTransferPlans(rootPath, normalizedSourcePaths,
-                    useShellProgress ? FileService.FileTransferConflictPolicy.AskUser : FileService.FileTransferConflictPolicy.KeepBoth),
+                    useShellProgress ? FileService.FileTransferConflictPolicy.AskUser : FileService.FileTransferConflictPolicy.KeepBoth,
+                    preparation.Sources),
                 cancellationToken);
 
             if (plans.Count == 0)
@@ -377,7 +380,9 @@ public sealed class OrganizerService
     private static DropPreparation PrepareDrop(
         string mappedFolderPath,
         string? destinationFolderPath,
-        IReadOnlyList<string> sourcePaths)
+        IReadOnlyList<string> sourcePaths,
+        FileTransferSources? capturedSources,
+        CancellationToken cancellationToken)
     {
         string mappedRootPath = Path.GetFullPath(mappedFolderPath);
         string rootPath = string.IsNullOrWhiteSpace(destinationFolderPath)
@@ -400,16 +405,18 @@ public sealed class OrganizerService
         string[] normalizedSourcePaths = sourcePaths
             .Select(Path.GetFullPath)
             .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Where(path => File.Exists(path) || Directory.Exists(path))
             .ToArray();
-        return new DropPreparation(rootPath, normalizedSourcePaths);
+        return new DropPreparation(rootPath, normalizedSourcePaths,
+            capturedSources ?? FileTransferSources.Capture(normalizedSourcePaths, cancellationToken));
     }
 
     internal static IReadOnlyList<FileService.FileTransferPlan> CreateTransferPlans(
         string rootPath,
         IReadOnlyList<string> sourcePaths,
-        FileService.FileTransferConflictPolicy conflictPolicy = FileService.FileTransferConflictPolicy.KeepBoth)
+        FileService.FileTransferConflictPolicy conflictPolicy = FileService.FileTransferConflictPolicy.KeepBoth,
+        FileTransferSources? capturedSources = null)
     {
+        var sources = capturedSources ?? FileTransferSources.Capture(sourcePaths);
         var reservedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var reservedFilePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         return sourcePaths
@@ -424,7 +431,7 @@ public sealed class OrganizerService
                     reservedPaths,
                     reservedFilePaths,
                     conflictPolicy);
-                return new FileService.FileTransferPlan(path, destinationPath);
+                return new FileService.FileTransferPlan(path, destinationPath) { OriginalSource = sources.Get(path) };
             })
             .ToArray();
     }

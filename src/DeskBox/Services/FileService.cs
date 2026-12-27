@@ -77,10 +77,19 @@ public sealed partial class FileService
         string DestinationPath,
         bool SourceIsDirectory = false)
     {
+        internal FileTransferSources.Entry? OriginalSource { get; init; }
         internal Func<bool>? VerifyBeforeMove { get; init; }
+
+        internal void ValidateSource(bool move)
+        {
+            if (move)
+                DragDrop.StoreVirtualizedPathPolicy.ThrowIfWriteBlockedDestination(SourcePath);
+            OriginalSource?.Verify(SourcePath, move);
+        }
 
         internal void ValidateReplay()
         {
+            ValidateSource(move: true);
             if (VerifyBeforeMove?.Invoke() == false)
                 throw new IOException("The recorded source or destination has changed.");
         }
@@ -125,6 +134,7 @@ public sealed partial class FileService
 
     public sealed record FileTransferPlan(string SourcePath, string DestinationPath)
     {
+        internal FileTransferSources.Entry? OriginalSource { get; init; }
         internal Func<bool>? VerifyBeforeMove { get; init; }
     }
 
@@ -1259,7 +1269,8 @@ public sealed partial class FileService
         bool useShellProgress = false,
         IntPtr ownerWindowHandle = default,
         Func<FileTransferItemError, Task<FileTransferItemAction>>? onItemError = null,
-        ICollection<FileTransferSkippedItem>? skippedItems = null)
+        ICollection<FileTransferSkippedItem>? skippedItems = null,
+        FileTransferSources? capturedSources = null)
     {
         // Directory.Exists/File.Exists can block for a disconnected UNC or
         // network provider. Keep all planning and probing off the UI thread.
@@ -1274,10 +1285,11 @@ public sealed partial class FileService
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
+            var sources = capturedSources ?? FileTransferSources.Capture(normalizedSourcePaths, cancellationToken);
+            if (capturedSources is not null)
+                sources.Verify(normalizedSourcePaths, move, cancellationToken);
             List<string> transferableSourcePaths = normalizedSourcePaths
-                .Where(path =>
-                    (File.Exists(path) || Directory.Exists(path)) &&
-                    !IsEntryDirectlyInDirectoryResolved(
+                .Where(path => !IsEntryDirectlyInDirectoryResolved(
                         path,
                         normalizedDestinationFolder))
                 .ToList();
@@ -1305,7 +1317,8 @@ public sealed partial class FileService
                         reservedFilePaths,
                         useShellProgress && onItemError is null
                             ? FileTransferConflictPolicy.AskUser
-                            : FileTransferConflictPolicy.KeepBoth)))
+                            : FileTransferConflictPolicy.KeepBoth))
+                    { OriginalSource = sources.Get(path) })
                 .ToList();
         }, cancellationToken);
 
@@ -1343,20 +1356,25 @@ public sealed partial class FileService
                 .Select(plan =>
                 {
                     string sourcePath = Path.GetFullPath(plan.SourcePath);
-                    if (plan.VerifyBeforeMove is not null && !File.Exists(sourcePath) && !Directory.Exists(sourcePath))
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!File.Exists(sourcePath) && !Directory.Exists(sourcePath))
                         throw new FileNotFoundException("A recorded move source no longer exists.", sourcePath);
                     return new TransferOperation(
                         sourcePath,
                         Path.GetFullPath(plan.DestinationPath),
-                        Directory.Exists(sourcePath)) { VerifyBeforeMove = plan.VerifyBeforeMove };
+                        plan.OriginalSource?.IsDirectory ?? Directory.Exists(sourcePath))
+                    {
+                        OriginalSource = plan.OriginalSource,
+                        VerifyBeforeMove = plan.VerifyBeforeMove
+                    };
                 })
-                .Where(operation =>
-                    (File.Exists(operation.SourcePath) || Directory.Exists(operation.SourcePath)) &&
-                    !string.Equals(operation.SourcePath, operation.DestinationPath, StringComparison.OrdinalIgnoreCase))
+                .Where(operation => !string.Equals(operation.SourcePath, operation.DestinationPath, StringComparison.OrdinalIgnoreCase))
                 .ToList();
 
             foreach (TransferOperation operation in plannedOperations)
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                operation.ValidateSource(move);
                 DragDrop.StoreVirtualizedPathPolicy.ThrowIfWriteBlockedDestination(
                     Path.GetDirectoryName(operation.DestinationPath));
             }
@@ -1483,6 +1501,7 @@ public sealed partial class FileService
                     {
                         var copy = await Task.Run(async () =>
                         {
+                        operation.ValidateSource(move: false);
                             await CopyEntryAsync(operation.SourcePath, operation.DestinationPath);
                             return new FileTransferResult(operation.SourcePath, operation.DestinationPath)
                                 .WithCopyReceipt();

@@ -1011,6 +1011,7 @@ public sealed partial class FileSurfaceContent
             {
                 var results = new List<FileService.FileTransferResult>();
                 int userSkippedCount = 0;
+                var capturedSources = await FileTransferSources.ForImportAsync(droppedFiles, ActiveImportCancellationToken);
                 string[] regularPaths = droppedFiles
                     .Where(file => !file.ForceManagedCopy)
                     .Select(file => file.Path)
@@ -1018,7 +1019,7 @@ public sealed partial class FileSurfaceContent
                 if (!createShortcuts)
                 {
                     regularPaths = await RemoveUndisplayableFolderDropPathsAsync(
-                        regularPaths);
+                        regularPaths, capturedSources);
                 }
 
                 if (regularPaths.Length > 0)
@@ -1053,7 +1054,8 @@ public sealed partial class FileSurfaceContent
                             progress,
                             ActiveImportCancellationToken,
                             useShellProgress: true,
-                            ownerWindowHandle: _hostWindowHandle));
+                            ownerWindowHandle: _hostWindowHandle,
+                            capturedSources: capturedSources));
                     }
                 }
 
@@ -1062,7 +1064,7 @@ public sealed partial class FileSurfaceContent
                     .Select(file => file.Path)
                     .ToArray();
                 forcedCopyPaths = await RemoveUndisplayableFolderDropPathsAsync(
-                    forcedCopyPaths);
+                    forcedCopyPaths, capturedSources);
                 if (forcedCopyPaths.Length > 0)
                 {
                     userSkippedCount += AppendTransferResults(results, await _fileService.TransferItemsWithResultAsync(
@@ -1070,7 +1072,8 @@ public sealed partial class FileSurfaceContent
                         targetFolderPath,
                         move: false,
                         progress: progress,
-                        cancellationToken: ActiveImportCancellationToken, useShellProgress: true, ownerWindowHandle: _hostWindowHandle));
+                        cancellationToken: ActiveImportCancellationToken, useShellProgress: true, ownerWindowHandle: _hostWindowHandle,
+                        capturedSources: capturedSources));
                 }
 
                 if (!string.IsNullOrWhiteSpace(ViewModel.MappedFolderPath))
@@ -1292,7 +1295,7 @@ public sealed partial class FileSurfaceContent
     /// source instead of landing invisible inside the folder.
     /// </summary>
     private async Task<string[]> RemoveUndisplayableFolderDropPathsAsync(
-        IReadOnlyList<string> paths)
+        IReadOnlyList<string> paths, FileTransferSources capturedSources)
     {
         string[] materialized = paths.ToArray();
         if (materialized.Length == 0)
@@ -1306,6 +1309,7 @@ public sealed partial class FileSurfaceContent
         int skippedCount = materialized.Length - displayable.Length;
         if (skippedCount > 0)
         {
+            await Task.Run(() => capturedSources.Verify(materialized, move: false), ActiveImportCancellationToken);
             App.Log(
                 $"[Import] Refused undisplayable folder drop widget={WidgetId} " +
                 $"skipped={skippedCount} requested={materialized.Length}");
@@ -1418,6 +1422,7 @@ public sealed partial class FileSurfaceContent
             var results = new List<FileService.FileTransferResult>();
             int userSkippedCount = 0;
             bool createShortcuts = intentOverride == FileDropIntent.Shortcut;
+            var capturedSources = await FileTransferSources.ForImportAsync(droppedFiles, ActiveImportCancellationToken);
             string[] regularPaths = droppedFiles
                 .Where(file => !file.ForceManagedCopy)
                 .Select(file => file.Path)
@@ -1426,7 +1431,7 @@ public sealed partial class FileSurfaceContent
             if (!createShortcuts)
             {
                 regularPaths = await RemoveUndisplayableFolderDropPathsAsync(
-                    regularPaths);
+                    regularPaths, capturedSources);
             }
 
             if (regularPaths.Length > 0)
@@ -1461,7 +1466,8 @@ public sealed partial class FileSurfaceContent
                         progress,
                         ActiveImportCancellationToken,
                         useShellProgress: true,
-                        ownerWindowHandle: _hostWindowHandle));
+                        ownerWindowHandle: _hostWindowHandle,
+                        capturedSources: capturedSources));
                 }
             }
 
@@ -1471,7 +1477,7 @@ public sealed partial class FileSurfaceContent
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
             forcedCopyPaths = await RemoveUndisplayableFolderDropPathsAsync(
-                forcedCopyPaths);
+                forcedCopyPaths, capturedSources);
             if (forcedCopyPaths.Length > 0)
             {
                 userSkippedCount += AppendTransferResults(results, await _fileService.TransferItemsWithResultAsync(
@@ -1479,7 +1485,8 @@ public sealed partial class FileSurfaceContent
                     targetFolderPath,
                     move: false,
                     progress: progress,
-                    cancellationToken: ActiveImportCancellationToken, useShellProgress: true, ownerWindowHandle: _hostWindowHandle));
+                    cancellationToken: ActiveImportCancellationToken, useShellProgress: true, ownerWindowHandle: _hostWindowHandle,
+                    capturedSources: capturedSources));
             }
 
             if (!string.IsNullOrWhiteSpace(ViewModel.MappedFolderPath))

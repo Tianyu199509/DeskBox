@@ -708,6 +708,7 @@ public sealed partial class FileService
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (move) operation.ValidateReplay();
+                else operation.ValidateSource(move: false);
                 IntPtr sourceItem = CreateShellItem(
                     operation.SourcePath,
                     cancellationToken);
@@ -1254,7 +1255,7 @@ public sealed partial class FileService
         private readonly StaOperationWatchdog? _watchdog;
         private int _receiptError;
         private readonly bool _move;
-        private readonly bool _hasMoveGuards;
+        private readonly bool _hasSourceGuards;
         private readonly Dictionary<string, OperationSinkState> _states =
             new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _skippedSourcePaths = new(StringComparer.OrdinalIgnoreCase);
@@ -1289,7 +1290,7 @@ public sealed partial class FileService
             _watchdog = watchdog;
             foreach (TransferOperation operation in operations)
             {
-                _hasMoveGuards |= operation.VerifyBeforeMove is not null;
+                _hasSourceGuards |= operation.VerifyBeforeMove is not null || operation.OriginalSource.HasValue;
                 _states[operation.SourcePath] = new OperationSinkState(operation);
             }
         }
@@ -1525,20 +1526,28 @@ public sealed partial class FileService
             IntPtr item,
             IntPtr destinationFolder,
             IntPtr newName)
+            => ValidateTransferItem(item);
+
+        private int ValidateTransferItem(IntPtr item)
         {
             Pulse();
-            if (!_hasMoveGuards) return CancellationResult();
+            if (!_hasSourceGuards) return CancellationResult();
             try
             {
-                // Shell may have waited on elevation or an earlier item.
-                // Guard the original top-level object again at handoff.
-                if (TryGetNormalizedItemPath(item) is { } path &&
-                    _states.TryGetValue(path, out var state))
-                    state.Operation.ValidateReplay();
+                // A conflict prompt can separate queuing from the actual copy.
+                // The Shell also reports children of a selected folder, whose
+                // timestamps can change while the merge is in progress.
+                var state = FindOwningOperationState(TryGetNormalizedItemPath(item), null, out bool nested);
+                if (state is null) return ErrorCancelledHResult;
+                if (!nested)
+                {
+                    if (_move) state.Operation.ValidateReplay();
+                    else state.Operation.ValidateSource(move: false);
+                }
             }
             catch (Exception ex)
             {
-                App.Log($"[ShellTransfer] Move revalidation failed: {ex.Message}");
+                App.Log($"[ShellTransfer] Source revalidation failed: {ex.GetType().Name}");
                 return ErrorCancelledHResult;
             }
             return CancellationResult();
@@ -1562,10 +1571,7 @@ public sealed partial class FileService
             IntPtr item,
             IntPtr destinationFolder,
             IntPtr newName)
-        {
-            Pulse();
-            return CancellationResult();
-        }
+            => ValidateTransferItem(item);
 
         public int PostCopyItem(
             uint flags,

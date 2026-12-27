@@ -766,6 +766,8 @@ public static class DeskBoxDragData
             }
         }
 
+        if (files.Count > 0 && !await Task.Run(() => FileTransferSources.TryBind(files)).ConfigureAwait(false))
+            return new DroppedFileBatch([], temporaryDirectory, skippedCount + files.Count);
         return new DroppedFileBatch(files, temporaryDirectory, skippedCount);
     }
 
@@ -790,7 +792,7 @@ public static class DeskBoxDragData
 
     public static IReadOnlyList<DroppedFilePath> GetInternalDroppedFiles(
         DataPackageView dataView) =>
-        ResolveDropPaths(GetRawInternalSourcePaths(dataView).ToArray()).Files;
+        ResolveDropPaths(GetRawInternalSourcePaths(dataView).ToArray(), captureSources: false).Files;
 
     // Paths supplied as a batch are a single selection. Validate before
     // transferring anything. Virtual streams record their own materialization
@@ -798,7 +800,8 @@ public static class DeskBoxDragData
     internal static DroppedFileBatch ResolveDropPaths(
         IReadOnlyList<string> paths,
         bool containsTemporaryFiles = false,
-        IReadOnlyList<DroppedItemOriginKind>? itemOrigins = null)
+        IReadOnlyList<DroppedItemOriginKind>? itemOrigins = null,
+        bool captureSources = true)
     {
         var files = new List<DroppedFilePath>(paths.Count);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -836,7 +839,7 @@ public static class DeskBoxDragData
         }
 
         int requested = seen.Count + invalid;
-        return files.Count == requested
+        return files.Count == requested && (!captureSources || FileTransferSources.TryBind(files))
             ? new DroppedFileBatch(files, null, 0)
             : new DroppedFileBatch([], null, requested);
     }
@@ -1163,6 +1166,8 @@ public sealed record DroppedFilePath(
     bool ForceManagedCopy,
     DroppedItemOriginKind OriginKind = DroppedItemOriginKind.RealFileSystemPath)
 {
+    internal FileTransferSources.Entry? OriginalSource { get; init; }
+
     public bool IsProviderTemporary =>
         ForceManagedCopy || OriginKind != DroppedItemOriginKind.RealFileSystemPath;
 }

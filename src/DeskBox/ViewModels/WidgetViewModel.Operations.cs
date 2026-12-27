@@ -109,7 +109,8 @@ public partial class WidgetViewModel
         CancellationToken cancellationToken = default,
         int? preferredManualIndex = null,
         bool activateManualSortOnSuccess = false,
-        WidgetVisibleInsertionAnchor? preferredStackAnchor = null)
+        WidgetVisibleInsertionAnchor? preferredStackAnchor = null,
+        FileTransferSources? capturedSources = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var requested = new FileImportTarget(Config.Id, CurrentFolderPath, Config.MappedFolderPath);
@@ -131,9 +132,16 @@ public partial class WidgetViewModel
         // must not be moved into managed storage: the folder would hold an
         // invisible file no tile can show. The probe does filesystem I/O, so
         // partition off the dispatcher thread.
-        (List<string> displayablePaths, int skippedUndisplayableCount) =
-            await Task.Run(() => FileImportPolicy.PartitionDisplayableImportPaths(normalizedPaths, cancellationToken),
-                cancellationToken).WaitAsync(cancellationToken);
+        var (displayablePaths, skippedUndisplayableCount, sources) = await Task.Run(() =>
+        {
+            var originals = capturedSources ?? FileTransferSources.Capture(normalizedPaths, cancellationToken);
+            var (visible, skipped) = FileImportPolicy.PartitionDisplayableImportPaths(normalizedPaths, cancellationToken);
+            // A missing path is also "not displayable". Don't let that silently
+            // turn an explicit selection into a smaller transfer.
+            if (skipped > 0)
+                originals.Verify(normalizedPaths, move: false, cancellationToken);
+            return (visible, skipped, originals);
+        }, cancellationToken).WaitAsync(cancellationToken);
         if (_isDisposed || !requested.Matches(Config.Id, CurrentFolderPath, Config.MappedFolderPath))
             throw new OperationCanceledException(cancellationToken);
         LastImportSkippedUndisplayableCount = skippedUndisplayableCount;
@@ -203,7 +211,8 @@ public partial class WidgetViewModel
                 ownerWindowHandle,
                 progress,
                 cancellationToken,
-                destinationFolderPath);
+                destinationFolderPath,
+                capturedSources: sources);
         }
         catch (Exception ex) when (
             ex is FileService.IFileTransferWithCompletedResults partial)

@@ -129,6 +129,7 @@ public sealed partial class FileService
                         }
                         else
                         {
+                            operation.ValidateSource(move: false);
                             await CopyEntryWithProgressAsync(
                                 operation.SourcePath,
                                 operation.DestinationPath,
@@ -155,6 +156,7 @@ public sealed partial class FileService
                             OperationCanceledException or
                             FileTransferSourceCleanupException or
                             FileTransferSourceChangedException or
+                            FileTransferSources.ChangedException or
                             FileTransferDestinationCleanupException))
                     {
                         // The destination of a failed copy was already removed

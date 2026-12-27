@@ -5598,6 +5598,7 @@ public sealed partial class FileSurfaceContent :
         int? nextPreferredManualIndex = preferredManualIndex;
         try
         {
+            var capturedSources = await FileTransferSources.ForImportAsync(droppedFiles, ActiveImportCancellationToken);
             string[] regularPaths = droppedFiles
                 .Where(file => !file.ForceManagedCopy)
                 .Select(file => file.Path)
@@ -5643,7 +5644,8 @@ public sealed partial class FileSurfaceContent :
                         cancellationToken: ActiveImportCancellationToken,
                         preferredManualIndex: nextPreferredManualIndex,
                         activateManualSortOnSuccess: activateManualSortOnSuccess,
-                        preferredStackAnchor: preferredStackAnchor);
+                        preferredStackAnchor: preferredStackAnchor,
+                        capturedSources: capturedSources);
                     _lastImportSkippedUndisplayableCount +=
                         ViewModel.LastImportSkippedUndisplayableCount;
                     userSkippedCount += ViewModel.LastImportSkippedConflictCount;
@@ -5683,7 +5685,8 @@ public sealed partial class FileSurfaceContent :
                     cancellationToken: ActiveImportCancellationToken,
                     preferredManualIndex: nextPreferredManualIndex,
                     activateManualSortOnSuccess: activateManualSortOnSuccess,
-                    preferredStackAnchor: preferredStackAnchor);
+                    preferredStackAnchor: preferredStackAnchor,
+                    capturedSources: capturedSources);
                 _lastImportSkippedUndisplayableCount +=
                     ViewModel.LastImportSkippedUndisplayableCount;
                 userSkippedCount += ViewModel.LastImportSkippedConflictCount;

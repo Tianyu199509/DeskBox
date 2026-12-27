@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Hosting;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.ApplicationModel.DataTransfer.DragDrop;
 
 namespace DeskBox.Controls.WidgetContents;
 
@@ -620,10 +621,12 @@ public sealed partial class FileSurfaceContent
         _activeDragHandledAsStackMembership = payload.IsInternalReorder;
         var targetFolder = new FolderNavigationDrop(target, ViewModel.MappedFolderPath);
         if (RejectUnsupportedLocalDrop(e)) return;
+        var drop = CaptureSurfaceDrop(e, targetPath);
+        var dataView = e.DataView;
         var deferral = e.GetDeferral();
         try
         {
-            using DroppedFileBatch batch = await GetSurfaceDropFilesAsync(e.DataView);
+            using DroppedFileBatch batch = await GetSurfaceDropFilesAsync(dataView);
             if (batch.Files.Count == 0)
             {
                 return;
@@ -633,15 +636,19 @@ public sealed partial class FileSurfaceContent
             string[] batchPaths = batch.Files.Select(static f => f.Path).ToArray();
             try
             {
-                FileDropIntent intent = payload.IsInternalReorder
-                    ? ResolveElevatedInternalFolderIntent(batchPaths, targetPath)
+                FileDropIntent intent = payload.IsInternalReorder && !containsTemp
+                    ? ResolveElevatedInternalFolderIntent(batchPaths, targetPath,
+                        controlDown: drop.Keys.HasFlag(DragDropModifiers.Control),
+                        shiftDown: drop.Keys.HasFlag(DragDropModifiers.Shift),
+                        altDown: drop.Keys.HasFlag(DragDropModifiers.Alt))
                     : ResolveSurfaceDropIntent(
-                        e.DataView,
-                        e.AllowedOperations,
+                        dataView,
+                        drop.Allowed,
                         forceCopy: containsTemp,
                         destinationFolderPath: targetPath,
                         sourcePathsOverride: batchPaths,
-                        probeBudget: PathOriginClassifier.DefaultDropProbeBudget);
+                        probeBudget: PathOriginClassifier.DefaultDropProbeBudget,
+                        drop: drop);
                 if (intent == FileDropIntent.None)
                 {
                     return;
@@ -649,7 +656,7 @@ public sealed partial class FileSurfaceContent
 
                 bool move = intent == FileDropIntent.Move;
                 string? sourceWidgetId = TryGetString(
-                    e.DataView.Properties,
+                    dataView.Properties,
                     DeskBoxDragData.SourceWidgetIdProperty);
                 FolderImportOutcome folderOutcome = await ImportNativeDroppedFilesIntoFolderAsync(
                     batch.Files,
@@ -666,21 +673,19 @@ public sealed partial class FileSurfaceContent
                         payload.IsDeskBoxFileDrag,
                         reqCount,
                         folderOutcome.CompletedCount,
-                        e.AllowedOperations.HasFlag(DataPackageOperation.Copy));
+                        drop.Allowed.HasFlag(DataPackageOperation.Copy));
                     e.AcceptedOperation = DeskBoxDragData.ResolveFileDropCompletionFeedbackOperation(
-                        e.DataView,
+                        dataView,
                         e.AcceptedOperation,
-                        e.AllowedOperations);
+                        drop.Allowed);
                 }
 
                 if (folderOutcome.CompletedCount > 0 &&
                     !folderOutcome.ShowedDedicatedWarning &&
                     intent is FileDropIntent.Move or FileDropIntent.Copy)
                 {
-                    // Receipt-only for navigation drops: no modifier-key context is
-                    // available here to justify the educational hints, and the
-                    // deterministic flags keep this path from consuming any
-                    // persisted once-only hint quota.
+                        // Navigation drops only display a receipt. Keep the one-time
+                        // educational hints for ordinary surface drops.
                     TryShowSubfolderDropHudReceipt(
                         intent,
                         batchPaths,

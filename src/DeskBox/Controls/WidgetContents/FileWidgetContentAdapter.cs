@@ -852,6 +852,7 @@ public sealed class FileWidgetContentAdapter :
 
             moveWhenMapped = FileSurfaceContent.ResolveMoveWhenMapped(hasProspectiveFolder, intent);
 
+            var capturedSources = await FileTransferSources.ForImportAsync(droppedFiles);
             string[] regularPaths = droppedFiles
                 .Where(static f => !f.ForceManagedCopy)
                 .Select(static f => f.Path)
@@ -887,7 +888,8 @@ public sealed class FileWidgetContentAdapter :
                         regularPaths,
                         moveWhenMapped,
                         useShellProgress: true,
-                        ownerWindowHandle: _hostWindowHandle);
+                        ownerWindowHandle: _hostWindowHandle,
+                        capturedSources: capturedSources);
                     importedCount += completed.Count;
                     if (moveWhenMapped == true)
                     {
@@ -907,7 +909,8 @@ public sealed class FileWidgetContentAdapter :
                     managedCopyPaths,
                     moveWhenMapped: false,
                     useShellProgress: false,
-                    ownerWindowHandle: _hostWindowHandle);
+                    ownerWindowHandle: _hostWindowHandle,
+                    capturedSources: capturedSources);
                 importedCount += completed.Count;
             }
 
