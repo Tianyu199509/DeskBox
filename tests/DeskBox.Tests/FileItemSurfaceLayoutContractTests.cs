@@ -9,6 +9,32 @@ public sealed class FileItemSurfaceLayoutContractTests
     private static readonly XNamespace Presentation = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
 
     [Fact]
+    public void StaleFileSurfaceEvents_CannotRemoveALiveRowOrRegisterADetachedOne()
+    {
+        string text = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Controls/WidgetContents/FileSurfaceContent.ItemVisuals.cs"));
+        int start = text.IndexOf("private void ItemSurface_Loaded(", StringComparison.Ordinal);
+        int leave = text.IndexOf("private void ItemSurface_Unloaded(", StringComparison.Ordinal);
+        int next = text.IndexOf("private void ItemSurface_VisualStateChanged(", StringComparison.Ordinal);
+        Assert.True(0 <= start && start < leave && leave < next);
+
+        string loaded = text[start..leave];
+        string unloaded = text[leave..next];
+        AssertBeforeMutation(loaded, "IsLoaded: false", "_itemSurfaces.Add(border)");
+        AssertBeforeMutation(unloaded, "IsLoaded: true", "_itemSurfaces.Remove(border)");
+        AssertBeforeMutation(unloaded, "IsLoaded: true", "RestoreStackAnimationElement(border)");
+        AssertBeforeMutation(unloaded, "IsLoaded: true", "_folderDropTarget = null");
+
+        static void AssertBeforeMutation(string body, string guard, string mutation)
+        {
+            int condition = body.IndexOf(guard, StringComparison.Ordinal);
+            int stop = body.IndexOf("return;", StringComparison.Ordinal);
+            int change = body.IndexOf(mutation, StringComparison.Ordinal);
+            Assert.True(condition >= 0 && condition < stop && stop < change, mutation);
+        }
+    }
+
+    [Fact]
     public void InteractionShell_RemainsEagerAndKeepsItsHitTestAndPointerContract()
     {
         XElement surface = LoadSurface().Root!;

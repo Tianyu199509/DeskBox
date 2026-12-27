@@ -472,6 +472,11 @@ public sealed partial class FileSurfaceContent
         object sender,
         RoutedEventArgs e)
     {
+        if (_isDisposed || sender is FrameworkElement { IsLoaded: false })
+        {
+            return;
+        }
+
         if (sender is FileItemSurface surface)
         {
             // Popover templates are created lazily and avoid runtime bindings
@@ -500,6 +505,14 @@ public sealed partial class FileSurfaceContent
         object sender,
         RoutedEventArgs e)
     {
+        // WinUI can recycle and reload a row before its old Unloaded arrives.
+        // Keep the current registration and hover, just as SurfaceBorder_Unloaded
+        // keeps the new presentation. There may be no further Loaded on rebind.
+        if (sender is FrameworkElement { IsLoaded: true })
+        {
+            return;
+        }
+
         if (FileItemSurface.TryGetInteractiveBorder(sender) is { } border)
         {
             RestoreStackAnimationElement(border);
