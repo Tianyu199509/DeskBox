@@ -1812,10 +1812,6 @@ public sealed partial class FileSurfaceContent
             return addedExisting;
         }
 
-        HashSet<string> existingPaths = ViewModel.Items
-            .Select(item => Path.GetFullPath(item.Path))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
         BeginTrackedImport();
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         App.Log(
@@ -1842,7 +1838,7 @@ public sealed partial class FileSurfaceContent
                 }
             }
 
-            WidgetItem[] importedItems = SelectImportedStackItems(existingPaths);
+            WidgetItem[] importedItems = SelectImportedStackItems();
             ViewModel.BeginInteractiveLayoutUndoBatch();
             added = importedItems.Length > 0 &&
                 ViewModel.AddItemsToStack(targetStackKey, importedItems);
@@ -3186,9 +3182,6 @@ public sealed partial class FileSurfaceContent
             var drop = CaptureSurfaceDrop(e);
             if (RejectUnsupportedLocalDrop(e)) return;
             var deferral = e.GetDeferral();
-            HashSet<string> existingPaths = ViewModel.Items
-                .Select(item => Path.GetFullPath(item.Path))
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
             BeginTrackedImport();
             try
             {
@@ -3258,7 +3251,7 @@ public sealed partial class FileSurfaceContent
                             moveWhenMapped,
                             intentOverride: ResolveShortcutIntentOverride(
                                 resolvedIntent));
-                    importedItems = SelectImportedStackItems(existingPaths);
+                    importedItems = SelectImportedStackItems();
                     importedIntoStack = importedItems.Length > 0 &&
                         ViewModel.AddItemsToStack(
                             stack.StackKey,

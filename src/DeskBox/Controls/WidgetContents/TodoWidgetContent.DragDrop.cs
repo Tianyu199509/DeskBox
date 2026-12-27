@@ -378,6 +378,11 @@ public sealed partial class TodoWidgetContent
         try
         {
             using DroppedFileBatch batch = await DeskBoxDragData.TryGetDroppedFilesAsync(e.DataView);
+            if (batch.SkippedCount != 0 || !CanAttachAll(batch.Files))
+            {
+                e.AcceptedOperation = DataPackageOperation.None;
+                return;
+            }
             int addedCount = await ViewModel.AddDroppedAttachmentsAsync(item.Id, batch.Files);
             e.AcceptedOperation = addedCount > 0
                 ? DeskBoxDragData.GetFileAssociationDropCompletionOperation(e.DataView, allowedOperations, ViewModel.WidgetId)
@@ -1249,6 +1254,7 @@ public sealed partial class TodoWidgetContent
             if (DeskBoxDragData.HasDroppedFiles(dataView))
             {
                 using DroppedFileBatch batch = await DeskBoxDragData.TryGetDroppedFilesAsync(dataView);
+            if (batch.SkippedCount != 0) return false;
                 if (batch.Files.Count == 0 || ViewModel is null)
                 {
                     string? fallbackText = await TryGetDroppedTodoTextAsync(dataView);
@@ -1261,10 +1267,8 @@ public sealed partial class TodoWidgetContent
                     return true;
                 }
 
-                DroppedFilePath[] attachableFiles = batch.Files
-                    .Where(static f => !string.IsNullOrWhiteSpace(f.Path) && File.Exists(f.Path))
-                    .ToArray();
-                if (attachableFiles.Length == 0)
+            var attachableFiles = batch.Files;
+            if (!CanAttachAll(attachableFiles))
                 {
                     return false;
                 }
@@ -1347,10 +1351,8 @@ public sealed partial class TodoWidgetContent
 
         try
         {
-            DroppedFilePath[] attachableFiles = files
-                .Where(static f => !string.IsNullOrWhiteSpace(f.Path) && File.Exists(f.Path))
-                .ToArray();
-            if (attachableFiles.Length == 0)
+            var attachableFiles = files;
+            if (!CanAttachAll(attachableFiles))
             {
                 return false;
             }
@@ -1406,6 +1408,11 @@ public sealed partial class TodoWidgetContent
             ? text
             : text[..maxDroppedTodoTextCharacters].Trim();
     }
+
+    internal static bool CanAttachAll(IReadOnlyList<DroppedFilePath> files) =>
+        files.Count != 0 && files.All(static file =>
+            !string.IsNullOrWhiteSpace(file.Path) && (file.OriginalSource is { } entry
+                ? !entry.IsDirectory : File.Exists(file.Path)));
 
     internal static string BuildDroppedTodoTitle(IReadOnlyList<DroppedFilePath> files)
     {

@@ -38,7 +38,7 @@ public sealed partial class ContentWidgetWindow
     private string? _nativeHoveredGroupTitleDropMemberId;
     private long _lastNativeClaimedGestureId;
     private long _lastNativeDropCompletedTick64;
-    private string? _lastNativeDropFirstPath;
+    private IReadOnlyList<string>? _lastNativeDropPaths;
     private const uint WmParentNotify = 0x0210;
     private const uint WmCreateChildEvent = 0x0001;
 
@@ -746,7 +746,7 @@ public sealed partial class ContentWidgetWindow
                 $"count={paths.Count}");
             bool duplicateOfNativeDrop = NativeDropHostBridge.IsDuplicateOfRecentNativeDrop(
                 paths,
-                _lastNativeDropFirstPath,
+                _lastNativeDropPaths,
                 _lastNativeDropCompletedTick64,
                 Environment.TickCount64);
             if (!duplicateOfNativeDrop && !TryConsumeLegacyDropFilesAsLaunch(paths))
@@ -1406,7 +1406,7 @@ public sealed partial class ContentWidgetWindow
         _nativeFileDropItemTarget = null;
         _nativeFileDropLaunchTarget = null;
         _lastNativeDropCompletedTick64 = Environment.TickCount64;
-        _lastNativeDropFirstPath = droppedPaths.Count > 0 ? droppedPaths[0] : null;
+        _lastNativeDropPaths = droppedPaths.ToArray();
         foreach (NativeDropTarget target in _nativeFileDropTargets.Values)
         {
             if (target.ActiveGestureId > _lastNativeClaimedGestureId)
@@ -2352,7 +2352,7 @@ public sealed partial class ContentWidgetWindow
         }
 
         _lastNativeDropCompletedTick64 = Environment.TickCount64;
-        _lastNativeDropFirstPath = ownedPaths[0];
+            _lastNativeDropPaths = ownedPaths;
 
         if (!_isXamlRoutedDragActive)
         {
@@ -2527,6 +2527,29 @@ public sealed partial class ContentWidgetWindow
                 return false;
             }
 
+            IReadOnlyList<DroppedFilePath> attachments = [];
+            QuickCaptureItemViewModel? captureItem = null;
+            TodoItemViewModel? taskItem = null;
+            if (dropSurface is QuickCaptureWidgetContentAdapter or TodoWidgetContentAdapter or ClipboardWidgetContentAdapter)
+            {
+                if (dropSurface is ClipboardWidgetContentAdapter && isSameWidgetInternalDrop) return false;
+                if (dropSurface is QuickCaptureWidgetContentAdapter)
+                    captureItem = FindNativeDropDataContext<QuickCaptureItemViewModel>(screenX, screenY);
+                if (dropSurface is TodoWidgetContentAdapter)
+                    taskItem = FindNativeDropDataContext<TodoItemViewModel>(screenX, screenY);
+
+                if (materializationSkippedCount == 0)
+                    attachments = await Task.Run(() =>
+                        CreateNativeDroppedFilePaths(paths, containsTemporaryFiles, itemOrigins));
+                if (IsClosing || !IsCurrentWindowInteraction(generation) || !ReferenceEquals(CurrentContent, dropSurface))
+                    return false;
+                if (attachments.Count == 0)
+                {
+                    NativeFileDropTarget_ZeroResultDropBlocked();
+                    return false;
+                }
+            }
+
             switch (CurrentContent)
             {
                 case FileWidgetContentAdapter file:
@@ -2561,41 +2584,24 @@ public sealed partial class ContentWidgetWindow
                     break;
 
                 case QuickCaptureWidgetContentAdapter quickCapture:
+                    if (!ReferenceEquals(captureItem, FindNativeDropDataContext<QuickCaptureItemViewModel>(screenX, screenY)))
+                        return false;
                     accepted = await quickCapture.ImportNativeDroppedFilesAsync(
-                        CreateNativeDroppedFilePaths(
-                            paths,
-                            containsTemporaryFiles,
-                            itemOrigins),
-                        FindNativeDropDataContext<QuickCaptureItemViewModel>(
-                            screenX,
-                            screenY),
+                        attachments,
+                        captureItem,
                         screenX,
                         screenY,
                         HWnd);
                     break;
 
                 case TodoWidgetContentAdapter todo:
-                    accepted = await todo.ImportNativeDroppedFilesAsync(
-                        CreateNativeDroppedFilePaths(
-                            paths,
-                            containsTemporaryFiles,
-                            itemOrigins),
-                        FindNativeDropDataContext<TodoItemViewModel>(
-                            screenX,
-                            screenY));
+                    if (!ReferenceEquals(taskItem, FindNativeDropDataContext<TodoItemViewModel>(screenX, screenY)))
+                        return false;
+                    accepted = await todo.ImportNativeDroppedFilesAsync(attachments, taskItem);
                     break;
 
                 case ClipboardWidgetContentAdapter clipboard:
-                    if (isSameWidgetInternalDrop)
-                    {
-                        break;
-                    }
-
-                    accepted = await clipboard.ImportNativeDroppedFilesAsync(
-                        CreateNativeDroppedFilePaths(
-                            paths,
-                            containsTemporaryFiles,
-                            itemOrigins));
+                    accepted = await clipboard.ImportNativeDroppedFilesAsync(attachments);
                     break;
 
                 case CustomWidgetContentAdapter custom:
@@ -2798,51 +2804,11 @@ public sealed partial class ContentWidgetWindow
         bool forceManagedCopy,
         IReadOnlyList<DroppedItemOriginKind>? itemOrigins = null)
     {
-        var results = new List<DroppedFilePath>(paths.Count);
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        for (int index = 0; index < paths.Count; index++)
-        {
-            string rawPath = paths[index];
-            if (string.IsNullOrWhiteSpace(rawPath))
-            {
-                continue;
-            }
-
-            string fullPath;
-            try
-            {
-                fullPath = Path.GetFullPath(rawPath);
-            }
-            catch
-            {
-                continue;
-            }
-
-            if ((!File.Exists(fullPath) && !Directory.Exists(fullPath)) ||
-                !seen.Add(fullPath))
-            {
-                continue;
-            }
-
-            DroppedItemOriginKind originKind = itemOrigins is not null && index < itemOrigins.Count
-                ? itemOrigins[index]
-                : (forceManagedCopy || NativeDropTarget.ContainsVirtualDropStagedPaths([fullPath])
-                    ? DroppedItemOriginKind.MaterializedVirtualStream
-                    : DroppedItemOriginKind.RealFileSystemPath);
-            bool itemForceCopy = itemOrigins is not null && index < itemOrigins.Count
-                ? originKind != DroppedItemOriginKind.RealFileSystemPath
-                : forceManagedCopy;
-            results.Add(new DroppedFilePath(
-                fullPath,
-                Path.GetFileName(
-                    fullPath.TrimEnd(
-                        Path.DirectorySeparatorChar,
-                        Path.AltDirectorySeparatorChar)),
-                itemForceCopy,
-                originKind));
-        }
-
-        return results;
+        // This path-only resolver never owns the staging directory. Its
+        // caller releases staged items after the attachment handler returns.
+        if (itemOrigins is { Count: > 0 } && itemOrigins.Count != paths.Count) return [];
+        using var batch = DeskBoxDragData.ResolveDropPaths(paths, forceManagedCopy, itemOrigins);
+        return batch.Files;
     }
 
     private T? FindNativeDropDataContext<T>(

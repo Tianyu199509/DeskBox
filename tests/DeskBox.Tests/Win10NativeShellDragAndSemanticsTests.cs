@@ -586,20 +586,25 @@ public sealed class Win10NativeShellDragAndSemanticsTests : IDisposable
 
         Assert.True(NativeDropHostBridge.IsDuplicateOfRecentNativeDrop(
             [originalTempPath],
-            stagedPath,
+            [stagedPath],
             lastNativeDropTick64: 1000,
             nowTick64: 1120));
         Assert.False(NativeDropHostBridge.IsDuplicateOfRecentNativeDrop(
             [differentNameTempPath],
-            stagedPath,
+            [stagedPath],
             lastNativeDropTick64: 1000,
             nowTick64: 1120));
         Assert.False(NativeDropHostBridge.IsDuplicateOfRecentNativeDrop(
             [originalTempPath],
-            stagedPath,
+            [stagedPath],
             lastNativeDropTick64: 1000,
             nowTick64: 1300));
 
+        string a = Path.Combine(_tempRoot, "A"), b = Path.Combine(_tempRoot, "B"), c = Path.Combine(_tempRoot, "C");
+        Assert.False(NativeDropHostBridge.IsDuplicateOfRecentNativeDrop([a, c], [a, b], 1000, 1120));
+        Assert.False(NativeDropHostBridge.IsDuplicateOfRecentNativeDrop([a, a], [a, b], 1000, 1120));
+        Assert.False(NativeDropHostBridge.IsDuplicateOfRecentNativeDrop([a], [a, b], 1000, 1120));
+        Assert.True(NativeDropHostBridge.IsDuplicateOfRecentNativeDrop([b, a], [a, b], 1000, 1120));
         var tracker = new StackPopoverDropClaimTracker();
         Assert.True(tracker.TryBeginNativeDropIntent([stagedPath], gestureId: 7, nowTick64: 2000, out _));
         Assert.True(tracker.ShouldSkipLegacyDropFiles([originalTempPath], nowTick64: 2100));
@@ -763,19 +768,16 @@ public sealed class Win10NativeShellDragAndSemanticsTests : IDisposable
             new WidgetItem { Name = "untouched.txt", Path = untouched },
             new WidgetItem { Name = "report.pdf", Path = overwritten },
             new WidgetItem { Name = "notes.md", Path = newlyCreated },
-        };
-        var preExisting = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            Path.GetFullPath(untouched),
-            Path.GetFullPath(overwritten),
+            new WidgetItem { Name = "other.zip", Path = Path.Combine(_tempRoot, "other.zip") },
         };
 
         // Dropping a replacement report.pdf + new notes.md onto a stack must commit BOTH
-        // items into the stack without pulling in the untouched pre-existing file.
+        // without pulling in untouched files or a concurrent download.
         WidgetItem[] selected = StackDropCommitHelper.SelectImportedItemsForStack(
             currentItems,
-            preExisting,
             importedDestinationPaths: [overwritten, newlyCreated]);
+        Assert.Empty(StackDropCommitHelper.SelectImportedItemsForStack(currentItems, []));
+        Assert.Empty(StackDropCommitHelper.SelectImportedItemsForStack(currentItems, null));
 
         Assert.Equal(2, selected.Length);
         Assert.Contains(selected, item => string.Equals(item.Path, overwritten, StringComparison.OrdinalIgnoreCase));

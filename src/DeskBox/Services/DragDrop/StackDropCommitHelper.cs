@@ -11,23 +11,16 @@ internal static class StackDropCommitHelper
 {
     internal static WidgetItem[] SelectImportedItemsForStack(
         IEnumerable<WidgetItem> currentItems,
-        IReadOnlySet<string> preExistingNormalizedPaths,
         IEnumerable<string>? importedDestinationPaths)
     {
-        HashSet<string>? destinationSet = null;
-        if (importedDestinationPaths is not null)
-        {
-            foreach (string rawPath in importedDestinationPaths)
-            {
-                if (string.IsNullOrWhiteSpace(rawPath))
-                {
-                    continue;
-                }
-
-                destinationSet ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                destinationSet.Add(NormalizePath(rawPath));
-            }
-        }
+        // A watcher may report unrelated new items during the import. Only
+        // completed destinations belong to this gesture, including overwrites.
+        if (importedDestinationPaths is null) return [];
+        var destinationSet = importedDestinationPaths
+            .Where(static path => !string.IsNullOrWhiteSpace(path))
+            .Select(NormalizePath)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (destinationSet.Count == 0) return [];
 
         var selected = new List<WidgetItem>();
         foreach (WidgetItem item in currentItems)
@@ -38,8 +31,7 @@ internal static class StackDropCommitHelper
             }
 
             string normalized = NormalizePath(item.Path);
-            if (!preExistingNormalizedPaths.Contains(normalized) ||
-                (destinationSet is not null && destinationSet.Contains(normalized)))
+            if (destinationSet.Remove(normalized))
             {
                 selected.Add(item);
             }

@@ -40,7 +40,7 @@ internal sealed class StackPopoverDropClaimTracker
     private string? _lastObservedXamlSessionId;
     private long _lastNativeClaimedGestureId;
     private long _lastNativeCompletedTick64;
-    private string? _lastNativeFirstPath;
+    private IReadOnlyList<string>? _lastNativePaths;
     private int _pendingDropCount;
 
     public int PendingDropCount
@@ -138,7 +138,7 @@ internal sealed class StackPopoverDropClaimTracker
             }
 
             _lastNativeCompletedTick64 = nowTick64;
-            _lastNativeFirstPath = ownedPaths[0];
+            _lastNativePaths = ownedPaths.ToArray();
             _pendingDropCount++;
             pendingDrop = new PendingStackPopoverNativeDrop(
                 gestureId,
@@ -202,36 +202,12 @@ internal sealed class StackPopoverDropClaimTracker
 
     public bool ShouldSkipLegacyDropFiles(IReadOnlyList<string> paths, long nowTick64)
     {
-        if (paths.Count == 0)
-        {
-            return true;
-        }
-
+        if (paths.Count == 0) return true;
         lock (_gate)
         {
-            if (string.IsNullOrWhiteSpace(_lastNativeFirstPath) ||
-                nowTick64 - _lastNativeCompletedTick64 >= LegacyDropFilesDeduplicationWindowMs)
-            {
-                return false;
-            }
-
-            if (string.Equals(paths[0], _lastNativeFirstPath, StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-
-            // Transient archive/temp drops get staged under VirtualDrops/DroppedFiles
-            // on the OLE path while WM_DROPFILES delivers the original %TEMP% path.
-            if (Platform.DropStagingFileOps.IsAnyDeskBoxStagingPath(_lastNativeFirstPath) &&
-                string.Equals(
-                    Path.GetFileName(paths[0]),
-                    Path.GetFileName(_lastNativeFirstPath),
-                    StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-
-            return false;
+            return Helpers.NativeDropHostBridge.IsDuplicateOfRecentNativeDrop(
+                paths, _lastNativePaths, _lastNativeCompletedTick64, nowTick64,
+                LegacyDropFilesDeduplicationWindowMs);
         }
     }
 

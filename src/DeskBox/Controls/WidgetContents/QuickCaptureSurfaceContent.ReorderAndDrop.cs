@@ -417,6 +417,11 @@ public sealed partial class QuickCaptureSurfaceContent
         DroppedFilePath file)
     {
         DroppedFilePath staged = await StageDropFileForPendingAttachmentAsync(file);
+        // The fallback entry still belongs to the drop batch. The pending
+        // draft must never keep it beyond the batch's lifetime.
+        if (string.IsNullOrWhiteSpace(staged.Path) ||
+            (file.IsProviderTemporary && string.Equals(file.Path, staged.Path, StringComparison.OrdinalIgnoreCase)))
+            return false;
         if (pending.Any(existing =>
                 string.Equals(existing.Path, staged.Path, StringComparison.OrdinalIgnoreCase)))
         {

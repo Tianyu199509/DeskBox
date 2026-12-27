@@ -276,10 +276,9 @@ public sealed partial class FileSurfaceContent
 
     private readonly List<string> _lastImportDestinationPaths = [];
 
-    private WidgetItem[] SelectImportedStackItems(IReadOnlySet<string> preExistingNormalizedPaths) =>
+    private WidgetItem[] SelectImportedStackItems() =>
         StackDropCommitHelper.SelectImportedItemsForStack(
             ViewModel.Items,
-            preExistingNormalizedPaths,
             _lastImportDestinationPaths);
 
     private string SynchronizeResolvedStackKeyAndInsertMembers(
