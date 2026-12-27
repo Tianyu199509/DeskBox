@@ -18,6 +18,12 @@ public sealed partial class FileSurfaceContent
         public void Dispose() => finish();
     }
 
+    // A following sort can arrive while WinUI temporarily parks keyboard
+    // focus on the view. Carry the selected identity through that gap only.
+    private sealed record PendingProjectionFocus(
+        WidgetItem Item, double Top, FocusState State, Func<bool> IsCurrent);
+    private PendingProjectionFocus? _pendingProjectionFocus;
+
     // Small reorders keep the native container pool. A large diff may install
     // a fresh collection. WinUI can clear the selection in either case.
     private IDisposable? BeginRenderWindowReorder() =>
@@ -77,6 +83,14 @@ public sealed partial class FileSurfaceContent
         bool sorting = ViewModel.IsApplyingFileSort;
         var (anchor, top) = CaptureBatchAnchor(view, viewer, focusedIndex,
             focusedItem is not null && selection.Contains(focusedItem), sorting ? selection : null);
+        if (_pendingProjectionFocus is { } pending && selection.Contains(pending.Item) &&
+            (focusedItem is null || ReferenceEquals(focusedItem, pending.Item)) && pending.IsCurrent())
+        {
+            anchor = focusedItem = pending.Item;
+            top = pending.Top;
+            focusState = pending.State;
+        }
+        _pendingProjectionFocus = null;
         bool followSelection = sorting && anchor is not null && selection.Contains(anchor);
         if (sorting)
             _lastVisibleSortSelection = followSelection && selection.Count > 1 ? new(anchor!) : null;
@@ -243,14 +257,38 @@ public sealed partial class FileSurfaceContent
         IntPtr foreground = focusedItem is not null ? Win32Helper.GetForegroundWindow() : IntPtr.Zero;
         SelectorItem? restored = null;
         double expectedOffset = 0;
+        bool positionReleased = false;
+
+        bool IsFocusOwner(SelectorItem row)
+        {
+            // A virtualized row may still be waiting for its Content.
+            // Require both selector mappings, even with a placeholder.
+            if (row.Content is { } content && !ReferenceEquals(content, focusedItem)) return false;
+            int index = view.IndexFromContainer(row);
+            return (uint)index < (uint)rows.Count && ReferenceEquals(rows[index], focusedItem) &&
+                ReferenceEquals(view.ItemFromContainer(row), focusedItem);
+        }
 
         bool OwnsFocus(SelectorItem target) =>
             target.IsLoaded && viewer.IsLoaded && target.IsSelected &&
-            ReferenceEquals(target.Content, focusedItem) &&
+            IsFocusOwner(target) &&
             Win32Helper.GetForegroundWindow() == foreground &&
             view.XamlRoot is { } xamlRoot && ReferenceEquals(target.XamlRoot, xamlRoot) &&
             ReferenceEquals(viewer.XamlRoot, xamlRoot) &&
             ReferenceEquals(FocusManager.GetFocusedElement(xamlRoot), target);
+
+        bool CanCarryFocus()
+        {
+            if (positionReleased || !Current() || focusedItem is null) return false;
+            if (restored is not null) return OwnsFocus(restored);
+            if (Win32Helper.GetForegroundWindow() != foreground || view.XamlRoot is not { } currentRoot)
+                return false;
+            var owner = FocusManager.GetFocusedElement(currentRoot);
+            if (owner is SelectorItem { IsLoaded: true, IsSelected: true } row)
+                return IsFocusOwner(row);
+            return ReferenceEquals(owner, displacedFocus) && (displacedFocus is null ||
+                TransientInputFocusGuard.IsVisualDescendantOf(view, displacedFocus));
+        }
 
         bool RestoreRowFocus()
         {
@@ -263,7 +301,7 @@ public sealed partial class FileSurfaceContent
 
             if (view.ContainerFromItem(focusedItem) is not SelectorItem
                 { IsLoaded: true, ActualHeight: > 0, IsSelected: true } row ||
-                !ReferenceEquals(row.Content, focusedItem))
+                !IsFocusOwner(row))
                 return false;
 
             double center = row.TransformToVisual(viewer).TransformPoint(default).Y + row.ActualHeight / 2;
@@ -288,14 +326,14 @@ public sealed partial class FileSurfaceContent
             // Several ViewChanged notifications can precede one frame.
             // Capture a scroll while its displacement is still observable.
             // Later extent estimates must not bring the old row back.
-            bool scrolled = false;
-            bool watch = focusedItem is not null && ReferenceEquals(anchor, focusedItem);
+            var request = focusedItem is not null && ReferenceEquals(anchor, focusedItem)
+                ? new PendingProjectionFocus(focusedItem, top, focusState, CanCarryFocus) : null;
             void Scrolling(object? sender, ScrollViewerViewChangedEventArgs args)
             {
-                if (scrolled || restored is null) return;
-                if (!Current() || !OwnsFocus(restored))
+                if (positionReleased || restored is null) return;
+                if (args.IsIntermediate || !Current() || !OwnsFocus(restored))
                 {
-                    scrolled = true;
+                    positionReleased = true;
                     return;
                 }
 
@@ -305,10 +343,23 @@ public sealed partial class FileSurfaceContent
                 double y = restored.TransformToVisual(viewer).TransformPoint(default).Y;
                 // Pure scrolling changes the offset and visual position
                 // by opposite amounts without moving the row in the content.
-                scrolled = args.IsIntermediate || Math.Abs(y - top + scroll) < 0.5;
+                if (Math.Abs(y - top + scroll) >= 0.5) return;
+                if (y < 0 || y + restored.ActualHeight > viewer.ViewportHeight)
+                {
+                    positionReleased = true;
+                    return;
+                }
+
+                // A synchronous scroll can be followed by another estimate
+                // of the panel extent in the same frame. Keep the requested
+                // position while this row is still fully visible. Input and
+                // animated or off-screen scrolls end restoration altogether.
+                top = y;
+                if (ReferenceEquals(_pendingProjectionFocus, request)) _pendingProjectionFocus = null;
             }
 
-            if (watch) viewer.ViewChanged += Scrolling;
+            if (request is not null) viewer.ViewChanged += Scrolling;
+            _pendingProjectionFocus = request;
             try
             {
                 int settled = 0;
@@ -317,7 +368,7 @@ public sealed partial class FileSurfaceContent
                 {
                     await WidgetTrayAnimationPreparation.WaitForColdFrameAsync();
                     if (!Current()) return;
-                    if (scrolled || (restored is not null && !OwnsFocus(restored))) return;
+                    if (positionReleased || (restored is not null && !OwnsFocus(restored))) return;
                     settled = Align() ? settled + 1 : 0;
                     if (!focusSettled && settled > 0)
                     {
@@ -329,7 +380,8 @@ public sealed partial class FileSurfaceContent
             }
             finally
             {
-                if (watch) viewer.ViewChanged -= Scrolling;
+                if (ReferenceEquals(_pendingProjectionFocus, request)) _pendingProjectionFocus = null;
+                if (request is not null) viewer.ViewChanged -= Scrolling;
             }
 
             if (restored is not { } target || !ReferenceEquals(anchor, focusedItem) ||
