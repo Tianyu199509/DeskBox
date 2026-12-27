@@ -426,7 +426,10 @@ public sealed partial class TodoWidgetContent
             return;
         }
 
+        _taskPositions.Leave((int)ViewModel.SelectedFilter, TodoListView, ViewModel.VisibleItems);
         ViewModel.SetFilter(filter);
+        _taskPositions.Enter((int)filter);
+        _taskPositions.Restore(TodoListView, ViewModel.VisibleItems);
         RefreshFilterButtons();
     }
 
@@ -438,7 +441,7 @@ public sealed partial class TodoWidgetContent
         }
 
         int selectedIndex = GetFilterSegmentIndex(ViewModel.SelectedFilter);
-        if (TodoFilterSegmented.SelectedIndex != selectedIndex)
+        if (TaskActionHost?.Visibility != Visibility.Visible && TodoFilterSegmented.SelectedIndex != selectedIndex)
         {
             TodoFilterSegmented.SelectedIndex = selectedIndex;
         }
@@ -572,7 +575,7 @@ public sealed partial class TodoWidgetContent
         if (draggedItem is not null)
         {
             _draggedTodoItemIds.Add(draggedItem.Id);
-            // VisibleItemsSource is object[] in Native AOT. Keep WinUI's
+            // The list is a sorted projection. Keep WinUI's
             // native reordering disabled and persist the row-drop position in
             // TodoItem_Drop instead.
             TodoListView.CanReorderItems = false;
@@ -664,9 +667,25 @@ public sealed partial class TodoWidgetContent
     private void ClearSubscribedTodoRows() =>
         _rowVisuals.ClearSubscribedRows(TodoItem_PropertyChanged);
 
+    private void TodoItem_Loaded(object sender, RoutedEventArgs args)
+    {
+        if (sender is FrameworkElement row) InitializeTaskRow(row);
+    }
+
+    private void TodoItem_Unloaded(object sender, RoutedEventArgs args)
+    {
+        if (sender is FrameworkElement row)
+            _rowVisuals.DetachRow(row, TodoItem_PropertyChanged);
+    }
+
     private void TodoItem_DataContextChanged(FrameworkElement sender, DataContextChangedEventArgs args)
     {
-        if (!_rowVisuals.AttachRow(sender, TodoItem_PropertyChanged, out TodoItemViewModel? item) ||
+        if (sender.IsLoaded) InitializeTaskRow(sender);
+    }
+
+    private void InitializeTaskRow(FrameworkElement sender)
+    {
+        if (_isDisposed || !_rowVisuals.AttachRow(sender, TodoItem_PropertyChanged, out TodoItemViewModel? item) ||
             item is null)
         {
             return;
@@ -727,10 +746,18 @@ public sealed partial class TodoWidgetContent
         if (ViewModel is null ||
             string.IsNullOrWhiteSpace(draggedItemId) ||
             ViewModel.FindItem(draggedItemId) is not { } draggedTodoItem ||
-            !ViewModel.CanReorderItemsTogether(draggedTodoItem, targetItem))
+            !ViewModel.CanDropOnTask(draggedTodoItem, targetItem))
         {
             e.AcceptedOperation = DataPackageOperation.None;
             ClearTodoReorderDropState();
+            return;
+        }
+
+        if (ViewModel.IsCalendarOrder)
+        {
+            e.AcceptedOperation = DeskBoxDragData.ResolveInternalMetadataOperation(e.AllowedOperations);
+            ClearTodoReorderDropState();
+            ReviewTaskMove(draggedTodoItem, targetItem);
             return;
         }
 
@@ -796,7 +823,7 @@ public sealed partial class TodoWidgetContent
             TodoListView,
             "TodoItemRoot",
             listPosition.Y,
-            candidate => ViewModel.CanReorderItemsTogether(draggedTodoItem, candidate),
+            candidate => ViewModel.CanDropOnTask(draggedTodoItem, candidate),
             out targetBorder,
             out targetItem,
             out insertAfter,
@@ -856,7 +883,7 @@ public sealed partial class TodoWidgetContent
     private bool CanReorderTodoItemsInElevatedSession(
         TodoItemViewModel draggedItem,
         TodoItemViewModel candidate) =>
-        ViewModel?.CanReorderItemsTogether(draggedItem, candidate) == true;
+        ViewModel?.CanDropOnTask(draggedItem, candidate) == true;
 
     private void OnElevatedTodoDragStarted(TodoItemViewModel draggedItem)
     {
@@ -874,8 +901,14 @@ public sealed partial class TodoWidgetContent
         bool insertAfter)
     {
         if (ViewModel is null ||
-            !ViewModel.CanReorderItemsTogether(draggedItem, targetItem))
+            !ViewModel.CanDropOnTask(draggedItem, targetItem))
         {
+            return;
+        }
+
+        if (ViewModel.IsCalendarOrder)
+        {
+            ReviewTaskMove(draggedItem, targetItem);
             return;
         }
 
@@ -1202,18 +1235,15 @@ public sealed partial class TodoWidgetContent
                     return false;
                 }
 
-                int importedCount = await ViewModel.ImportQuickCaptureItemsAsync(qcItems);
-                if (importedCount > 0)
-                {
-                    if (!ViewModel.CanUndoLastAction)
-                    {
-                        ShowUndoToast(
-                            App.Current.LocalizationService.T("Todo.Dropped"),
-                            clearUndoOnHide: false);
-                    }
-
-                    return true;
-                }
+                // A content drag also advertises plain text and files. It is
+                // one gesture: never import the fallback after deduplication.
+                if (LinkManager is not { } manager || !IsLoaded) return false;
+                var notes = qcItems.Where(n => !n.IsDeleted).Select(n => n.CloneForStorage()).ToArray();
+                if (notes.Length == 0) return false;
+                await TaskLinkPicker.ShowAsync(RootGrid, manager, ViewModel.Localization, notes,
+                    ShowDroppedTaskResult, message => TaskResult.Show(message),
+                    initialDate: ViewModel.ContextDate);
+                return true;
             }
 
             if (DeskBoxDragData.HasDroppedFiles(dataView))

@@ -68,6 +68,7 @@ public sealed class LrclibLyricsProvider
 
             (LrclibTrackDto[]? stage2Results, bool stage2Ok) = await FetchCandidatesAsync(stage2Url, cancellationToken)
                 .ConfigureAwait(false);
+            if (!stage2Ok && best is null) return (null, false);
             if (stage2Ok && stage2Results is { Length: > 0 })
             {
                 LrclibTrackDto? stage2Best = LyricTrackMatcher.SelectBestCandidate(
@@ -90,9 +91,11 @@ public sealed class LrclibLyricsProvider
     {
         try
         {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(5));
             using var request = new HttpRequestMessage(HttpMethod.Get, requestUrl);
             using HttpResponseMessage response = await _httpClient
-                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token)
                 .ConfigureAwait(false);
 
             if (response.StatusCode == HttpStatusCode.NotFound)
@@ -105,11 +108,12 @@ public sealed class LrclibLyricsProvider
                 return (null, false);
             }
 
-            await using Stream stream = await response.Content
-                .ReadAsStreamAsync(cancellationToken)
-                .ConfigureAwait(false);
+            const int maxBytes = 2 * 1024 * 1024;
+            if (response.Content.Headers.ContentLength > maxBytes) return (null, false);
+            await response.Content.LoadIntoBufferAsync(maxBytes, deadline.Token).ConfigureAwait(false);
+            await using Stream stream = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
             LrclibTrackDto[]? items = await JsonSerializer.DeserializeAsync(
-                    stream, LyricsJsonContext.Default.LrclibTrackDtoArray, cancellationToken)
+                    stream, LyricsJsonContext.Default.LrclibTrackDtoArray, deadline.Token)
                 .ConfigureAwait(false);
             return (items ?? [], true);
         }

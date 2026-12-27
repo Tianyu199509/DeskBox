@@ -516,7 +516,7 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
                 ? music.ViewModel.StatusText
                 : music.ViewModel.HasSession &&
                   music.ViewModel.ShowLyrics &&
-                  music.ViewModel.ShowCapsuleLyrics &&
+                  music.ViewModel.ShowCapsuleLyrics && !music.ViewModel.IsAnnouncingTrack &&
                   !string.IsNullOrWhiteSpace(music.ViewModel.CurrentLyricLine)
                     ? music.ViewModel.CurrentLyricLine
                     : music.ViewModel.Artist;
@@ -1857,6 +1857,7 @@ IsHideAnimationRunning = true;
                 nameof(MusicWidgetViewModel.Title) or
                 nameof(MusicWidgetViewModel.Artist) or
                 nameof(MusicWidgetViewModel.CurrentLyricLine) or
+                nameof(MusicWidgetViewModel.IsAnnouncingTrack) or
                 nameof(MusicWidgetViewModel.ShowLyrics) or
                 nameof(MusicWidgetViewModel.ShowCapsuleLyrics) or
                 nameof(MusicWidgetViewModel.StatusText) or

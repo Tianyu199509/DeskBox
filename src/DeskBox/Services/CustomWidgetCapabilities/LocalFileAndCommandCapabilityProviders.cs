@@ -276,35 +276,40 @@ internal static class LocalSourcePayloadHelper
             return true;
         }
 
+        return ApplyOnStateThreadAsync(vm, Apply, ct);
+    }
+
+    // Folder, text and command completions share the same state gate as store
+    // snapshots. Await the queued apply before releasing a source refresh.
+    private static Task<bool> ApplyOnStateThreadAsync(
+        CustomWidgetViewModel vm, Func<bool> apply, CancellationToken ct)
+    {
         if (vm.DispatcherQueueInternal is not { HasThreadAccess: false } dispatcher)
         {
             bool applied = false;
-            vm.RunWithHeadlessStateGate(() => applied = Apply());
+            vm.RunWithHeadlessStateGate(() => applied = apply());
             return Task.FromResult(applied);
         }
 
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         if (!dispatcher.TryEnqueue(() =>
         {
-            try { completion.TrySetResult(Apply()); }
+            try { completion.TrySetResult(apply()); }
             catch (Exception ex) { completion.TrySetException(ex); }
         }))
             return Task.FromResult(false);
         return completion.Task.WaitAsync(ct);
     }
 
-    internal static void ApplyLocalFolderSourceOutcomeOnUi(
+    internal static Task<bool> ApplyLocalFolderSourceOutcomeAsync(
         CustomWidgetViewModel vm,
-        
         CustomWidgetSourceSpec spec,
-        CustomWidgetDirectoryListOutcome outcome)
+        CustomWidgetDirectoryListOutcome outcome,
+        CancellationToken ct)
     {
-        void Apply()
+        bool Apply()
         {
-            if (vm.IsDisposedInternal)
-            {
-                return;
-            }
+            if (vm.IsDisposedInternal || ct.IsCancellationRequested) return false;
 
             string targetCol = string.IsNullOrWhiteSpace(spec.TargetCollection) ? "items" : spec.TargetCollection;
             if (!outcome.Succeeded)
@@ -318,7 +323,7 @@ internal static class LocalSourcePayloadHelper
                 vm.StateInternal["sourceStatus"] = "error";
                 vm.StateInternal["sourceError"] = err;
                 vm.NotifyViewRebuildRequested();
-                return;
+                return false;
             }
 
             long nowTicks = DateTimeOffset.UtcNow.UtcTicks;
@@ -355,6 +360,7 @@ internal static class LocalSourcePayloadHelper
             }
 
             vm.CollectionsInternal[targetCol] = records;
+            vm.BumpCollectionsVersion();
             string countStr = records.Count.ToString(CultureInfo.InvariantCulture);
             vm.StateInternal["folderItemCount"] = countStr;
             if (!string.IsNullOrWhiteSpace(spec.Id))
@@ -409,16 +415,10 @@ internal static class LocalSourcePayloadHelper
             {
                 _ = vm.ExecuteActionsAsync(dispatched, isNested: true, depth: 1);
             }
+            return true;
         }
 
-        if (vm.DispatcherQueueInternal is not null && !vm.DispatcherQueueInternal.HasThreadAccess)
-        {
-            vm.DispatcherQueueInternal.TryEnqueue(Apply);
-        }
-        else
-        {
-            Apply();
-        }
+        return ApplyOnStateThreadAsync(vm, Apply, ct);
     }
 
     private static void ApplySourceMappings(CustomWidgetViewModel vm, CustomWidgetSourceSpec spec,
@@ -904,11 +904,8 @@ internal sealed class FileTextCapabilityProvider : ICustomWidgetCapabilityProvid
                         break;
                     }
 
-                    LocalSourcePayloadHelper.ApplyLocalFolderSourceOutcomeOnUi(_vm, spec, dirOutcome);
-                    if (dirOutcome.Succeeded)
-                    {
-                        anyUpdated = true;
-                    }
+                    anyUpdated |= await LocalSourcePayloadHelper.ApplyLocalFolderSourceOutcomeAsync(
+                        _vm, spec, dirOutcome, cts.Token);
                     continue;
                 }
 

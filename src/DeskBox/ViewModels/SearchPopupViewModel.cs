@@ -2281,25 +2281,13 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
     {
         body = input;
         if (QuickCreateKind.HasValue) return false;
-        var kind = Services.SearchQuerySyntaxParser.SplitQuickCreateInput(input, out string remainder);
-        var draft = new Helpers.TodoScheduleDraft();
-        if (!kind.HasValue)
-        {
-            if (SuppressNaturalTodo || !_settingsService.Settings.Todo.TodoRecognizeTime ||
-                !Helpers.TodoNaturalDateParser.HasRequest(input) || !CanBeginQuickCreate(WidgetKind.Todo) ||
-                Services.SearchQuerySyntaxParser.Parse(input).HasScopeFilter) return false;
-            draft.Update(input, DateTimeOffset.Now, _settingsService.Settings.Todo);
-            if (!draft.Current.ShouldLatch) return false;
-            kind = WidgetKind.Todo;
-        }
-        else if (!CanBeginQuickCreate(kind.Value)) return false;
-        else if (kind == WidgetKind.Todo)
-            draft.Update(remainder, DateTimeOffset.Now, _settingsService.Settings.Todo);
+        if (Services.SearchQuickCreate.Begin(input, _settingsService.Settings, SuppressNaturalTodo) is not { } entry)
+            return false;
 
         _completedAction = false;
-        ScheduleDraft = draft;
-        QuickCreateKind = kind;
-        body = remainder;
+        ScheduleDraft = entry.Schedule;
+        QuickCreateKind = entry.Kind;
+        body = entry.Body;
         ClearSearch();
         return true;
     }
@@ -2322,8 +2310,8 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
     internal bool CanSubmitQuickCreate(string? body)
     {
         UpdateSchedule(body);
-        return QuickCreateKind is { } kind && !string.IsNullOrWhiteSpace(body) && CanBeginQuickCreate(kind)
-            && (kind != WidgetKind.Todo || ScheduleDraft.Current.CanSave);
+        return QuickCreateKind is { } kind && CanBeginQuickCreate(kind) &&
+            Services.SearchQuickCreate.CanSave(kind, body, ScheduleDraft);
     }
 
     internal bool TrySubmitQuickCreate(string body, bool openAfterSave)
@@ -2339,9 +2327,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         }
 
         // The body is literal, even if it starts with another command.
-        string command = QuickCreateKind == WidgetKind.Todo ? "quick-todo" : "quick-note";
-        string suffix = openAfterSave ? "-open:" : ":";
-        InvokeAction(command + suffix + body.Trim());
+        InvokeAction(Services.SearchQuickCreate.Command(QuickCreateKind!.Value, body, openAfterSave));
         return true;
     }
 

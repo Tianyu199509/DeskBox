@@ -136,32 +136,14 @@ public sealed class QuickCaptureWidgetContentAdapter :
     {
         try
         {
-            string inlineBody = work.InlineComposerDraft?.Trim() ?? string.Empty;
+            string inlineBody = EditorLineBreaks.Restore(work.InlineComposerDraft ?? string.Empty);
             DroppedFilePath[] inlineAttachments = work.PendingInlineAttachments ?? [];
             if (!string.IsNullOrWhiteSpace(inlineBody) || inlineAttachments.Length > 0)
             {
-                if (inlineAttachments.Length > 0)
-                {
-                    QuickCaptureItemViewModel? createdWithFiles =
-                        await ViewModel.AddItemWithAttachmentsAsync(inlineAttachments);
-                    if (createdWithFiles is not null && !string.IsNullOrWhiteSpace(inlineBody))
-                    {
-                        await ViewModel.EditItemDetailsWithResultAsync(
-                            createdWithFiles,
-                            createdWithFiles.Title,
-                            inlineBody,
-                            QuickCaptureAppearancePreset.Default,
-                            ViewModel.EditorContentFormat);
-                    }
-                }
-                else
-                {
-                    await ViewModel.AddDetailedItemWithResultAsync(
-                        null,
-                        inlineBody,
-                        QuickCaptureAppearancePreset.Default,
-                        ViewModel.EditorContentFormat);
-                }
+                var inlineResult = await ViewModel.SaveComposerAsync(
+                    inlineBody, inlineAttachments, QuickCaptureAppearancePreset.Default,
+                    ViewModel.EditorContentFormat, keepView: true);
+                if (!inlineResult.Saved) throw new IOException("note.unsaved_inline_draft");
 
                 if (HasHibernatedTransientState &&
                     HibernatedTransientState is QuickCaptureSurfaceContent.QuickCaptureSurfaceSwitchState inlineState)
@@ -177,42 +159,9 @@ public sealed class QuickCaptureWidgetContentAdapter :
 
             if (work.IsCreatingDetail)
             {
-                string? createdId = null;
-                if (work.PendingAttachments.Length > 0)
-                {
-                    QuickCaptureItemViewModel? attached =
-                        await ViewModel.AddItemWithAttachmentsAsync(work.PendingAttachments);
-                    if (attached is not null)
-                    {
-                        if (!string.IsNullOrWhiteSpace(work.Body) ||
-                            work.Appearance != QuickCaptureAppearancePreset.Default ||
-                            work.ContentFormat != ViewModel.EditorContentFormat)
-                        {
-                            QuickCaptureWriteResult updateResult =
-                                await ViewModel.EditItemDetailsWithResultAsync(
-                                    attached,
-                                    attached.Title,
-                                    work.Body,
-                                    work.Appearance,
-                                    work.ContentFormat);
-                            createdId = updateResult.Item?.Id ?? attached.Id;
-                        }
-                        else
-                        {
-                            createdId = attached.Id;
-                        }
-                    }
-                }
-                else if (!string.IsNullOrWhiteSpace(work.Body))
-                {
-                    QuickCaptureWriteResult addResult =
-                        await ViewModel.AddDetailedItemWithResultAsync(
-                            null,
-                            work.Body,
-                            work.Appearance,
-                            work.ContentFormat);
-                    createdId = addResult.Item?.Id;
-                }
+                var result = await ViewModel.SaveComposerAsync(work.Body, work.PendingAttachments,
+                    work.Appearance, work.ContentFormat, keepView: true);
+                string? createdId = result.Saved ? result.Item?.Id : null;
 
                 if (!string.IsNullOrWhiteSpace(createdId) && !IsDisposed)
                 {
@@ -264,17 +213,22 @@ public sealed class QuickCaptureWidgetContentAdapter :
 
             if (work.ExistingItem is { } existingItem && !string.IsNullOrWhiteSpace(work.Body))
             {
-                await ViewModel.EditItemDetailsWithResultAsync(
-                    existingItem,
-                    existingItem.Title,
-                    work.Body,
-                    work.Appearance,
-                    work.ContentFormat);
+                var updated = await ViewModel.EditItemDetailsWithResultAsync(
+                    existingItem, existingItem.Title, work.Body, work.Appearance, work.ContentFormat,
+                    work.ExpectedBody);
+                if (!updated.Saved && updated.Conflict && work.Body.Length <= QuickCaptureService.MaxItemBodyCharacters)
+                {
+                    var copy = await ViewModel.AddDetailedItemWithResultAsync(
+                        existingItem.Title, work.Body, work.Appearance, work.ContentFormat);
+                    if (copy.Saved && !IsDisposed)
+                        RaiseHibernatedFeedback(_localizationService.T("Content.ConflictCopy"),
+                            WidgetFeedbackSeverity.Warning, "note-conflict-copy");
+                }
             }
         }
         catch (Exception ex)
         {
-            App.Log($"[WidgetSurface] Quick Capture hibernate save failed id={WidgetId}: {ex}");
+            App.Log($"[WidgetSurface] Quick Capture hibernate save failed hr=0x{ex.HResult:X8}");
         }
     }
 

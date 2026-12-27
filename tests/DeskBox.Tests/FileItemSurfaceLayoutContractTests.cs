@@ -34,25 +34,23 @@ public sealed class FileItemSurfaceLayoutContractTests
         }
 
         // The outer hit target survives independently of either presentation.
-        XElement layoutHost = border.Element(Presentation + "Grid")!;
-        Assert.Null(layoutHost.Attribute("DataContext"));
-        Assert.Null(layoutHost.Attribute(Xaml + "Load"));
-        Assert.Empty(layoutHost.Elements());
+        Assert.Empty(border.Elements());
+        Assert.Contains("SurfaceBorder.Child = root;", codeBehind);
+        Assert.Contains("GetDataTemplateComponent(current.Root)?.Recycle()", codeBehind);
+        Assert.Contains("bindings.ProcessBindings(this, 0, 0, out _)", codeBehind);
     }
 
     [Theory]
-    [InlineData("IconItemLayoutTemplate", "IconItemNameText", "IconLayoutVisibility")]
-    [InlineData("ListItemLayoutTemplate", "ListItemNameText", "ListLayoutVisibility")]
+    [InlineData("IconItemLayoutTemplate", "IconItemNameText")]
+    [InlineData("ListItemLayoutTemplate", "ListItemNameText")]
     public void Presentations_KeepFileIdentitySeparateFromSurfacePresentationBindings(
         string templateKey,
-        string nameElement,
-        string visibilityProperty)
+        string nameElement)
     {
         XElement template = GetTemplate(templateKey);
         Assert.Equal("controls:FileItemSurface", (string?)template.Attribute(Xaml + "DataType"));
         XElement layout = template.Elements().Single();
-        Assert.Equal("{x:Bind " + visibilityProperty + ", Mode=OneWay}",
-            (string?)layout.Attribute("Visibility"));
+        Assert.Null(layout.Attribute("Visibility"));
 
         // File operations resolve WidgetItem through the inherited DataContext.
         // A presentation must never replace it with a layout wrapper or owner.
@@ -82,6 +80,7 @@ public sealed class FileItemSurfaceLayoutContractTests
         XElement badge = layout.Descendants(Presentation + "Border").Single(element =>
             (string?)element.Attribute("Visibility") == "{x:Bind ActivityBadgeVisibility, Mode=OneWay}");
         Assert.Equal("False", (string?)badge.Attribute("IsHitTestVisible"));
+        Assert.Equal("{x:Bind IsActivityActive, Mode=OneWay}", (string?)badge.Attribute(Xaml + "Load"));
         XElement ring = badge.Element(Presentation + "ProgressRing")!;
         Assert.Equal("{x:Bind IsActivityActive, Mode=OneWay}", (string?)ring.Attribute("IsActive"));
     }
@@ -89,6 +88,22 @@ public sealed class FileItemSurfaceLayoutContractTests
     private static XElement GetTemplate(string key) => LoadSurface()
         .Descendants(Presentation + "DataTemplate")
         .Single(element => (string?)element.Attribute(Xaml + "Key") == key);
+
+    [Fact]
+    public void UnusedListColumnsAreDeferredAndGeneratedBindingsCanBeReactivated()
+    {
+        XElement layout = GetTemplate("ListItemLayoutTemplate");
+        foreach (string name in new[] { "DetailDate", "DetailType", "DetailSize", "ContentMetadata" })
+        {
+            var column = layout.Descendants(Presentation + "TextBlock")
+                .Single(x => (string?)x.Attribute(Xaml + "Name") == name);
+            Assert.Equal("{x:Bind LayoutContext.Show" + name + ", Mode=OneWay}",
+                (string?)column.Attribute(Xaml + "Load"));
+        }
+        string source = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Controls/FileItemSurface.xaml.cs"));
+        Assert.Contains("if (!_presentationBound) BindPresentation(current.Root);", source);
+        Assert.Contains("SuspendPresentation();", source[source.IndexOf("internal void PrepareForContainerDetach()", StringComparison.Ordinal)..]);
+    }
 
     private static XDocument LoadSurface() => XDocument.Load(TestPaths.FromRepository(
         "src/DeskBox/Controls/FileItemSurface.xaml"));

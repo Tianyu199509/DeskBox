@@ -21,7 +21,7 @@ public interface ISettingsMigration
 public sealed class SettingsMigrationPipeline
 {
     /// <summary>The current schema version that the application expects.</summary>
-    public const int CurrentSchemaVersion = 22;
+    public const int CurrentSchemaVersion = 24;
 
     private readonly List<ISettingsMigration> _migrations = [];
 
@@ -50,6 +50,8 @@ public sealed class SettingsMigrationPipeline
         _migrations.Add(new Migration_19_To_20());
         _migrations.Add(new Migration_20_To_21());
         _migrations.Add(new Migration_21_To_22());
+        _migrations.Add(new Migration_22_To_23());
+        _migrations.Add(new Migration_23_To_24());
     }
 
     /// <summary>
@@ -113,7 +115,8 @@ public sealed class SettingsMigrationPipeline
                 or Migration_14_To_15
                 or Migration_17_To_18
                 or Migration_18_To_19
-                or Migration_20_To_21;
+                or Migration_20_To_21
+                or Migration_22_To_23;
 
             if (anyApplied && !isVersionAdvanceOnly)
             {
@@ -1053,6 +1056,26 @@ internal sealed class Migration_21_To_22 : ISettingsMigration
         // profile has the hotkey on but recording off), so it counts as hand-set and
         // survives closing the widget later.
         settings.Clipboard.ClipboardRecordingPinnedByUser = !widgetOn && hotkeyOn;
+    }
+}
+
+// Old profiles inherit personal-only defaults at deserialization. Mark the
+// new wire contract so older builds open it read-only and preserve its scopes.
+internal sealed class Migration_22_To_23 : ISettingsMigration
+{
+    public int FromVersion => 22;
+    public void Migrate(AppSettings settings) { }
+}
+
+// The legacy folder list has no provenance. Preserve every prior path as manual.
+internal sealed class Migration_23_To_24 : ISettingsMigration
+{
+    public int FromVersion => 23;
+    public void Migrate(AppSettings settings)
+    {
+        // Missing fields already default to empty. A partially upgraded profile
+        // can carry valid user exclusions even if its schema stamp is still old.
+        settings.Music.NormalizePlaybackPreferences();
     }
 }
 

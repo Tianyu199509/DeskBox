@@ -14,6 +14,16 @@ internal static class DeskBoxMainProgram
     [STAThread]
     private static int Main(string[] args)
     {
+        // Pre-retirement health probe. It must not construct App, register
+        // global services, migrate settings or interfere with a running user.
+        if (args is ["--verify-installed-payload"])
+        {
+            string root = AppContext.BaseDirectory;
+            return new[] { "DeskBox.exe", "DeskBox.Updater.exe", "DeskBox.ThumbnailProxy.exe", "deskbox_native.dll" }
+                .All(file => File.Exists(Path.Combine(root, file))) &&
+                AppUpdateService.GetCurrentAppVersion() != "0.0.0" ? 0 : 12;
+        }
+
         // Store packages do not contain DeskBox.Updater. This role must never
         // activate XAML, signal the tray or take the primary-instance mutex.
         if (CrashRecovery.TryWatch(args, out int watchResult))

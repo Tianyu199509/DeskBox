@@ -79,7 +79,8 @@ internal sealed class DesktopAutoOrganizationBaseline
 internal readonly record struct DesktopAutoOrganizationBaselineEventBatch(
     string[] Changed,
     string[] Forced,
-    string[] Deleted);
+    string[] Deleted,
+    IReadOnlyDictionary<string, DesktopObservation> Observations);
 
 internal sealed class DesktopAutoOrganizationBaselineEventBuffer
 {
@@ -87,6 +88,7 @@ internal sealed class DesktopAutoOrganizationBaselineEventBuffer
     private readonly HashSet<string> _changed = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _forced = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _deleted = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, DesktopObservation> _observations = new(StringComparer.OrdinalIgnoreCase);
     private bool _active;
 
     public void Begin()
@@ -96,11 +98,12 @@ internal sealed class DesktopAutoOrganizationBaselineEventBuffer
             _changed.Clear();
             _forced.Clear();
             _deleted.Clear();
+            _observations.Clear();
             _active = true;
         }
     }
 
-    public bool TryBufferChange(string path, bool bypassBaseline)
+    public bool TryBufferChange(string path, bool bypassBaseline, DesktopObservation observation = default)
     {
         lock (_gate)
         {
@@ -110,6 +113,7 @@ internal sealed class DesktopAutoOrganizationBaselineEventBuffer
             }
 
             (bypassBaseline ? _forced : _changed).Add(path);
+            _observations[path] = observation.Combine(_observations.GetValueOrDefault(path));
             return true;
         }
     }
@@ -124,6 +128,9 @@ internal sealed class DesktopAutoOrganizationBaselineEventBuffer
             }
 
             _deleted.Add(path);
+            _observations.Remove(path);
+            _changed.Remove(path);
+            _forced.Remove(path);
             return true;
         }
     }
@@ -142,10 +149,12 @@ internal sealed class DesktopAutoOrganizationBaselineEventBuffer
             batch = new DesktopAutoOrganizationBaselineEventBatch(
                 _changed.ToArray(),
                 _forced.ToArray(),
-                _deleted.ToArray());
+                _deleted.ToArray(),
+                new Dictionary<string, DesktopObservation>(_observations, StringComparer.OrdinalIgnoreCase));
             _changed.Clear();
             _forced.Clear();
             _deleted.Clear();
+            _observations.Clear();
             return true;
         }
     }

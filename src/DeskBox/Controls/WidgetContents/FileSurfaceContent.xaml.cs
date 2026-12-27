@@ -1295,6 +1295,7 @@ public sealed partial class FileSurfaceContent :
         // double-subscribed.
         args.ItemContainer.DragStarting -= Items_DragStarting;
         args.ItemContainer.DropCompleted -= Items_DropCompleted;
+        if (args.InRecycleQueue) return;
         args.ItemContainer.DragStarting += Items_DragStarting;
         args.ItemContainer.DropCompleted += Items_DropCompleted;
     }

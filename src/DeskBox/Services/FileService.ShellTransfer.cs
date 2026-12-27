@@ -703,6 +703,7 @@ public sealed partial class FileService
             foreach (TransferOperation operation in operations)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (move) operation.ValidateReplay();
                 IntPtr sourceItem = CreateShellItem(
                     operation.SourcePath,
                     cancellationToken);
@@ -1249,6 +1250,7 @@ public sealed partial class FileService
         private readonly StaOperationWatchdog? _watchdog;
         private int _receiptError;
         private readonly bool _move;
+        private readonly bool _hasMoveGuards;
         private readonly Dictionary<string, OperationSinkState> _states =
             new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _skippedSourcePaths = new(StringComparer.OrdinalIgnoreCase);
@@ -1283,6 +1285,7 @@ public sealed partial class FileService
             _watchdog = watchdog;
             foreach (TransferOperation operation in operations)
             {
+                _hasMoveGuards |= operation.VerifyBeforeMove is not null;
                 _states[operation.SourcePath] = new OperationSinkState(operation);
             }
         }
@@ -1520,6 +1523,20 @@ public sealed partial class FileService
             IntPtr newName)
         {
             Pulse();
+            if (!_hasMoveGuards) return CancellationResult();
+            try
+            {
+                // Shell may have waited on elevation or an earlier item.
+                // Guard the original top-level object again at handoff.
+                if (TryGetNormalizedItemPath(item) is { } path &&
+                    _states.TryGetValue(path, out var state))
+                    state.Operation.ValidateReplay();
+            }
+            catch (Exception ex)
+            {
+                App.Log($"[ShellTransfer] Move revalidation failed: {ex.Message}");
+                return ErrorCancelledHResult;
+            }
             return CancellationResult();
         }
 

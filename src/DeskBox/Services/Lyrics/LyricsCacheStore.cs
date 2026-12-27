@@ -23,6 +23,7 @@ public sealed class LyricsCacheStore
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly Lock _memoryGate = new();
     private readonly SemaphoreSlim _offsetsGate = new(1, 1);
+    private readonly SemaphoreSlim _offsetEditGate = new(1, 1);
     private readonly Dictionary<string, LinkedListNode<CachedLyricsEntry>> _memoryIndex = new(StringComparer.Ordinal);
     private readonly LinkedList<CachedLyricsEntry> _memoryLru = new();
     private Dictionary<string, int>? _offsetsCache;
@@ -73,6 +74,43 @@ public sealed class LyricsCacheStore
         byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(identity));
         return Convert.ToHexStringLower(hash)[..32];
     }
+
+    internal static string VersionKey(LyricsQuery query)
+    {
+        string key = $"{LyricTrackMatcher.BuildNormalizedCacheIdentity(query.Title, query.Artist)}\u001f" +
+            $"{LyricTrackMatcher.NormalizeForComparison(query.Title)}\u001f{MusicTrackMetadata.Version(query.Title)}\u001f" +
+            $"{LyricTrackMatcher.NormalizeForComparison(query.Album)}\u001f{(long)Math.Round(query.Duration.TotalSeconds)}";
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..32];
+    }
+
+    // Only adopt a legacy offset once, for a compatible, unqualified recording.
+    // Other versions must not inherit it after a subsequent manual reset.
+    internal async Task<int> TrackOffsetAsync(LyricsQuery query, string key, CancellationToken token)
+    {
+        int offset = await GetSavedUserOffsetMsAsync(key, token).ConfigureAwait(false);
+        if (offset != 0 || query.Duration.TotalSeconds <= 5 || MusicTrackMetadata.Version(query.Title).Length > 0)
+            return offset;
+        string legacy = ComputeCacheKey(query.Title, query.Artist);
+        if (await GetSavedUserOffsetMsAsync(legacy, token).ConfigureAwait(false) == 0) return 0;
+        await _offsetEditGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            int current = await GetSavedUserOffsetMsAsync(key, token).ConfigureAwait(false);
+            if (current != 0) return current;
+            int old = await GetSavedUserOffsetMsAsync(legacy, token).ConfigureAwait(false);
+            if (old == 0) return 0;
+            var cached = await TryGetRawAsync(legacy, token).ConfigureAwait(false);
+            if (cached is not null && MusicTrackMetadata.ConflictingDurations(query.Duration, cached.DurationSeconds))
+                return 0;
+            await PersistSavedUserOffsetAsync(key, old, token).ConfigureAwait(false);
+            await PersistSavedUserOffsetAsync(legacy, 0, token).ConfigureAwait(false);
+            return old;
+        }
+        finally { _offsetEditGate.Release(); }
+    }
+
+    internal string OverridePath(string key) => Path.Combine(
+        Path.GetDirectoryName(_offsetsFilePath) ?? _cacheDirectory, "music-lyrics-files", key + ".path");
 
     public void ClearMemoryCache()
     {
@@ -276,6 +314,16 @@ public sealed class LyricsCacheStore
             return 0;
         }
 
+        await _offsetEditGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await EditOffsetAsync(cacheKey, deltaMs, reset, cancellationToken).ConfigureAwait(false);
+        }
+        finally { _offsetEditGate.Release(); }
+    }
+
+    private async Task<int> EditOffsetAsync(string cacheKey, int deltaMs, bool reset, CancellationToken cancellationToken)
+    {
         int currentOffset = await GetSavedUserOffsetMsAsync(cacheKey, cancellationToken).ConfigureAwait(false);
         int nextOffset = reset
             ? 0
@@ -284,8 +332,8 @@ public sealed class LyricsCacheStore
         await PersistSavedUserOffsetAsync(cacheKey, nextOffset, cancellationToken).ConfigureAwait(false);
 
         CachedLyricsEntry? existing = await TryGetRawAsync(cacheKey, cancellationToken).ConfigureAwait(false);
-        CachedLyricsEntry updated = existing is not null
-            ? new CachedLyricsEntry
+        if (existing is null) return nextOffset;
+        CachedLyricsEntry updated = new CachedLyricsEntry
             {
                 CacheKey = cacheKey,
                 Status = existing.Status,
@@ -293,15 +341,7 @@ public sealed class LyricsCacheStore
                 DurationSeconds = existing.DurationSeconds,
                 UserOffsetMs = nextOffset,
                 UpdatedUtcTicks = existing.UpdatedUtcTicks
-            }
-            : new CachedLyricsEntry
-            {
-                CacheKey = cacheKey,
-                Status = CachedLyricsStatus.NotFound,
-                UserOffsetMs = nextOffset,
-                UpdatedUtcTicks = _utcNow().UtcTicks
             };
-
         await PutAsync(updated, cancellationToken).ConfigureAwait(false);
         return nextOffset;
     }

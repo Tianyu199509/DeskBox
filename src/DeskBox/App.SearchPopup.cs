@@ -18,7 +18,7 @@ public partial class App
 
         if (_searchPopupWindow?.IsPopupVisible == true)
         {
-            _searchPopupWindow.HidePopup();
+            _searchPopupWindow.TogglePopup();
             return Task.CompletedTask;
         }
 
@@ -203,7 +203,7 @@ public partial class App
             NotifyMemoryCleanupActivity();
             ScheduleBackgroundMemoryCleanup("search-popup-closed");
         });
-        viewModel.HidePopupCallback = () => popup.HidePopup();
+        viewModel.HidePopupCallback = popup.AutoHidePopup;
         stopwatch.Stop();
         Log($"[Search] Popup shell created in {stopwatch.ElapsedMilliseconds} ms");
         PerformanceLogger.SampleMemory("search-popup-created");

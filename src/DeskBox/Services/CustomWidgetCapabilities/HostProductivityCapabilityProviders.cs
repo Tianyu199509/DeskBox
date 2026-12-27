@@ -164,7 +164,11 @@ internal sealed class ClipboardCapabilityProvider : ICustomWidgetCapabilityProvi
                 {
                     var content = Platform.ClipboardAccess.TryGetContent();
                     if (content is null) return;
-                    if (Platform.ClipboardAccess.Contains(content, StandardDataFormats.Text))
+                    // A failed format query is not evidence that this is public text.
+                    if (Platform.ClipboardAccess.Inspect(() =>
+                        !content.Contains(Platform.ClipboardAccess.PrivateTextFormat) &&
+                        !content.Contains(Platform.ClipboardAccess.ExcludeFromMonitoring) &&
+                        content.Contains(StandardDataFormats.Text), false))
                     {
                         text = await Platform.ClipboardAccess.ReadTextAsync(content);
                     }

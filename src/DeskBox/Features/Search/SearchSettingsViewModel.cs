@@ -34,7 +34,6 @@ public sealed partial class SearchSettingsViewModel : ObservableObject, IDisposa
 
     public static GlobalHotkeyGesture AltSpaceGesture { get; } = new(HotkeyModifierKeys.Alt, 0x20);
     public static GlobalHotkeyGesture DefaultGesture { get; } = new(HotkeyModifierKeys.Alt, 0x44);
-    public string ReservedHotkeyDisplayText => _settings.FormatHotkey(AltSpaceGesture);
     public bool IsActive => !_disposed && _visit is not null;
     public CancellationToken VisitToken => _visit?.Token ?? new CancellationToken(canceled: true);
     public Task PendingOperation { get; private set; } = Task.CompletedTask;
@@ -93,25 +92,14 @@ public sealed partial class SearchSettingsViewModel : ObservableObject, IDisposa
         catch (Exception ex) { _reportError(ex); }
     }
 
-    public bool RequiresReservedHotkeyConfirmation(GlobalHotkeyGesture gesture) =>
-        gesture == AltSpaceGesture && State.Hotkey.Gesture != gesture;
-
-    public bool IsHotkeyOwnedByMainHotkey(GlobalHotkeyGesture gesture) =>
-        IsActive && _settings.IsGestureOwnedByMainHotkey(gesture);
-
     public bool IsActivationOwnedByMainHotkey(GlobalHotkeyActivation activation) =>
         IsActive && _settings.IsActivationOwnedByMainHotkey(activation);
 
     public bool IsActivationOwnedByClipboardHotkey(GlobalHotkeyActivation activation) =>
         IsActive && _settings.IsActivationOwnedByClipboardHotkey(activation);
 
-    public string FormatHotkeyActivation(GlobalHotkeyActivation activation) =>
-        _settings.FormatHotkeyActivation(activation);
-
     public void SetHotkeyEnabled(bool enabled) => ApplyHotkeyChange(() => _settings.SetHotkeyEnabled(enabled));
-    public void ApplyHotkey(GlobalHotkeyGesture gesture) => ApplyHotkeyChange(() => _settings.ApplyHotkey(gesture));
     public void ApplyHotkeyActivation(GlobalHotkeyActivation activation) => ApplyHotkeyChange(() => _settings.ApplyHotkeyActivation(activation));
-    public void ResetHotkey() => ApplyHotkeyActivation(GlobalHotkeyActivation.FromChord(DefaultGesture));
 
     private void ApplyHotkeyChange(Func<SearchHotkeyUpdateResult> action)
     {

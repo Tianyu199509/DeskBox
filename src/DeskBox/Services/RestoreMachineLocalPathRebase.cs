@@ -165,6 +165,17 @@ internal static class RestoreMachineLocalPathRebase
             settingsCount++;
         }
 
+        if (TryRebaseDelimitedProfilePaths(settings.Music.MusicAutoLyricsFolders, sourceProfile, targetProfile, out string autoLyrics))
+        {
+            settings.Music.MusicAutoLyricsFolders = autoLyrics;
+            settingsCount++;
+        }
+        if (TryRebaseDelimitedProfilePaths(settings.Music.MusicIgnoredLyricsFolders, sourceProfile, targetProfile, out string ignoredLyrics))
+        {
+            settings.Music.MusicIgnoredLyricsFolders = ignoredLyrics;
+            settingsCount++;
+        }
+
         int widgetCount = 0;
         // Null elements (a malformed restored store) are skipped, not fatal:
         // one of them used to abort the whole pass and leave every other path dangling.

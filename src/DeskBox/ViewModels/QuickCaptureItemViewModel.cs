@@ -211,6 +211,8 @@ public sealed partial class QuickCaptureItemViewModel : ObservableObject
     public QuickCaptureItem ToModel() => new()
     {
         Id = _model.Id,
+        ExternalId = _model.ExternalId,
+        ExternalSource = _model.ExternalSource,
         Type = _model.Type,
         Body = _model.Body,
         ContentFormat = _model.ContentFormat,
@@ -239,10 +241,12 @@ public sealed partial class QuickCaptureItemViewModel : ObservableObject
 
     public void Update(QuickCaptureItem model)
     {
+        if (ReferenceEquals(_model, model)) return;
         var old = _model;
         _model = model;
 
-        bool attachmentsChanged = !(old.Attachments ?? []).Select(GetAttachmentSignature)
+        bool attachmentsChanged = (old.Attachments is { Count: > 0 } || model.Attachments is { Count: > 0 }) &&
+            !(old.Attachments ?? []).Select(GetAttachmentSignature)
             .SequenceEqual((model.Attachments ?? []).Select(GetAttachmentSignature), StringComparer.Ordinal);
         if (attachmentsChanged)
         {
@@ -454,19 +458,10 @@ public sealed partial class QuickCaptureItemViewModel : ObservableObject
         var sb = new System.Text.StringBuilder(source.Length);
         bool inFence = false;
         char fenceChar = '\0';
-        int lineStart = 0;
-
-        while (lineStart <= source.Length)
+        // WinUI TextBox may deliver bare CR. Imported notes also contain
+        // LF, CRLF or a mixture. Enumerate spans without altering the source.
+        foreach (ReadOnlySpan<char> rawLine in source.AsSpan().EnumerateLines())
         {
-            int lineEnd = source.IndexOf('\n', lineStart);
-            ReadOnlySpan<char> rawLine = lineEnd >= 0
-                ? source.AsSpan(lineStart, lineEnd - lineStart)
-                : source.AsSpan(lineStart);
-            if (!rawLine.IsEmpty && rawLine[^1] == '\r')
-            {
-                rawLine = rawLine[..^1];
-            }
-
             ReadOnlySpan<char> trimmedStart = rawLine.TrimStart();
             if (trimmedStart.Length >= 3 &&
                 ((trimmedStart[0] == '`' && trimmedStart[1] == '`' && trimmedStart[2] == '`') ||
@@ -498,13 +493,6 @@ public sealed partial class QuickCaptureItemViewModel : ObservableObject
                 AppendMarkdownInlinePlainText(sb, content);
                 AppendSingleNewline(sb);
             }
-
-            if (lineEnd < 0)
-            {
-                break;
-            }
-
-            lineStart = lineEnd + 1;
         }
 
         string result = sb.ToString();

@@ -64,7 +64,7 @@ public enum SettingsChangeKind
 /// <summary>
 /// Manages application settings persistence using JSON files stored in the application directory.
 /// </summary>
-public sealed class SettingsService
+public sealed partial class SettingsService
 {
     public const double DefaultWidgetOpacity = Contracts.WidgetMaterialKinds.DefaultOpacity;
     public const double MinWidgetOpacity = 0.0;
@@ -422,6 +422,9 @@ public const int DefaultSearchMaxResults = 100;
                 [nameof(AppSettings.RecentOrganizationHistory)] = DefaultPreferencePreservationReason.UserData,
                 [nameof(AppSettings.DesktopOrganizationRules)] = DefaultPreferencePreservationReason.UserData,
                 [nameof(AppSettings.DesktopAutoOrganizationEnabled)] = DefaultPreferencePreservationReason.UserChoice,
+                [nameof(AppSettings.DesktopAutoOrganizePersonal)] = DefaultPreferencePreservationReason.UserChoice,
+                [nameof(AppSettings.DesktopAutoOrganizePublicShortcuts)] = DefaultPreferencePreservationReason.UserChoice,
+                [nameof(AppSettings.DesktopPublicShortcutsBaselineUtc)] = DefaultPreferencePreservationReason.RuntimeState,
                 [nameof(AppSettings.DesktopAutoOrganizationDelaySeconds)] = DefaultPreferencePreservationReason.UserChoice,
                 [nameof(AppSettings.DesktopAutoOrganizationBaselineUtc)] = DefaultPreferencePreservationReason.RuntimeState,
                 [nameof(AppSettings.DesktopShortcutAutoUpdateEnabled)] = DefaultPreferencePreservationReason.UserChoice,
@@ -429,6 +432,8 @@ public const int DefaultSearchMaxResults = 100;
                 [nameof(AppSettings.ClipboardExcludedApps)] = DefaultPreferencePreservationReason.UserData,
                 [nameof(AppSettings.DefaultManagedStorageRootPath)] = DefaultPreferencePreservationReason.Storage,
                 [nameof(AppSettings.AutomaticBackupDirectory)] = DefaultPreferencePreservationReason.Storage,
+                [nameof(AppSettings.MusicAutoLyricsFolders)] = DefaultPreferencePreservationReason.Storage,
+                [nameof(AppSettings.MusicIgnoredLyricsFolders)] = DefaultPreferencePreservationReason.Storage,
                 [nameof(AppSettings.MusicLocalLyricsFolder)] = DefaultPreferencePreservationReason.Storage,
                 [nameof(AppSettings.SearchEverythingExecutablePath)] = DefaultPreferencePreservationReason.SystemIntegration,
                 [nameof(AppSettings.CloudBackupProvider)] = DefaultPreferencePreservationReason.UserChoice,
@@ -478,6 +483,7 @@ public const int DefaultSearchMaxResults = 100;
     // Set at load when the on-disk settings.json carries a schema version
     // from a newer build; every save is refused for the session.
     private bool _settingsSchemaNewerThanBuild;
+
     private readonly object _lock = new();
 
     // The settings.json / widget-layout.json commit pair is protected by a
@@ -713,8 +719,7 @@ public const int DefaultSearchMaxResults = 100;
         settings.MusicHideTimelineWhenUnavailable = true;
         settings.Music.MusicShowLyrics = true;
         settings.Music.MusicShowCapsuleLyrics = true;
-        settings.Music.MusicSpectrumStyle = MusicSpectrumStyleAuto;
-        settings.Music.MusicSpectrumLiveAudioCapture = false;
+        settings.Music.ResetPlaybackPreferences();
 settings.Weather.WeatherPlaces = [];
 settings.Weather.WeatherDefaultPlaceId = string.Empty;
 settings.WeatherAutoLocation = true;
@@ -746,6 +751,7 @@ settings.WeatherRefreshIntervalMinutes = 60;
         settings.SearchEverythingAdvancedSyntaxEnabled = false;
         settings.SearchShowRecommendations = true;
         settings.Search.SearchShowResumeBubble = true;
+        settings.Search.SearchPopupAutoHide = true;
         settings.SearchMaxResults = DefaultSearchMaxResults;
         settings.SearchDefaultTab = "all";
         settings.SearchSaveHistory = true;
@@ -895,6 +901,7 @@ settings.FocusClickedWidgetOnRaise = false;
     /// </summary>
     public async Task LoadAsync()
     {
+        LoadCommitFailed = false;
         _lastPersistedSettingsSha256 = null;
         try
         {
@@ -1004,12 +1011,8 @@ settings.FocusClickedWidgetOnRaise = false;
                 if (LastLoadRecoveryState == SettingsLoadRecoveryState.DefaultsForMissingFile)
                 {
                     _settings.WidgetLayout.AdaptiveDisplayLayout = true;
+                    _settings.HasResolvedInitialFileWidgetSetup = false;
                     changed = true;
-                    if (_settings.HasResolvedInitialFileWidgetSetup)
-                    {
-                        _settings.HasResolvedInitialFileWidgetSetup = false;
-                        changed = true;
-                    }
                 }
                 else if (shouldResolveInitialFileWidgetSetup &&
                          !_settings.HasResolvedInitialFileWidgetSetup)
@@ -1118,7 +1121,7 @@ settings.FocusClickedWidgetOnRaise = false;
 
             if (changed)
             {
-                await SaveToFileOnlyAsync();
+                LoadCommitFailed = !await SaveToFileOnlyAsync();
             }
             else if (loadedFromDisk)
             {
@@ -3186,11 +3189,7 @@ settings.FocusClickedWidgetOnRaise = false;
             changed = true;
         }
 
-        if (settings.Music.MusicLocalLyricsFolder is null)
-        {
-            settings.Music.MusicLocalLyricsFolder = string.Empty;
-            changed = true;
-        }
+        changed |= settings.Music.NormalizePlaybackPreferences();
 
         double normalizedWidgetWidth = double.IsFinite(settings.DefaultWidgetWidth)
             ? Math.Clamp(settings.DefaultWidgetWidth, MinWidgetWidth, 1200)
@@ -3255,20 +3254,13 @@ settings.FocusClickedWidgetOnRaise = false;
         };
     }
 
-    public static string NormalizeMusicSpectrumStyle(string? style)
-    {
-        return style switch
-        {
-            MusicSpectrumStyleOff => MusicSpectrumStyleOff,
-            MusicSpectrumStyleSymmetricWave => MusicSpectrumStyleSymmetricWave,
-            MusicSpectrumStyleWaveformScrub => MusicSpectrumStyleWaveformScrub,
-            MusicSpectrumStylePeakHoldBars => MusicSpectrumStylePeakHoldBars,
-            MusicSpectrumStyleAuroraSilk => MusicSpectrumStyleAuroraSilk,
-            MusicSpectrumStyleMatrixLed => MusicSpectrumStyleMatrixLed,
-            MusicSpectrumStyleVinylRadialHalo => MusicSpectrumStyleVinylRadialHalo,
-            _ => MusicSpectrumStyleAuto
-        };
-    }
+    public static string NormalizeMusicSpectrumStyle(string? style) =>
+        style is MusicSpectrumStyleAuto or MusicSpectrumStyleOff or
+            MusicSpectrumStyleSymmetricWave or MusicSpectrumStyleWaveformScrub or
+            MusicSpectrumStylePeakHoldBars or MusicSpectrumStyleAuroraSilk or
+            MusicSpectrumStyleMatrixLed or MusicSpectrumStyleVinylRadialHalo
+            ? style
+            : MusicSettingsSlice.DefaultSpectrumStyle;
 
     public static bool TryGetLayoutDensityPresetValues(
         string? preset,

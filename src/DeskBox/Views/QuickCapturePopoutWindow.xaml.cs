@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using DeskBox.Controls;
+using DeskBox.Controls.WidgetContents;
 using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.Platform;
@@ -78,6 +79,10 @@ public sealed partial class QuickCapturePopoutWindow : Window
     private bool _suppressBoundsTracking = true;
     private bool _appliedSavedBounds;
     private bool _hasUnsavedChanges;
+    private string? _editSourceBody;
+    private long _editorGeneration;
+    private long _loadGeneration;
+    private ContentReceipt? _conflictReceipt;
     private bool _quickJotCommitted;
     private bool _shutdownFlushed;
     private bool _isSubclassInstalled;
@@ -166,6 +171,7 @@ public sealed partial class QuickCapturePopoutWindow : Window
 
         PopoutMarkdownEditor.TextResolver = _localizationService.T;
         PopoutMarkdownEditor.EditorTextChanged += PopoutMarkdownEditor_EditorTextChanged;
+        PopoutMarkdownEditor.TextTruncated += PopoutTextRejected;
         PopoutMarkdownEditor.CommitRequested += PopoutMarkdownEditor_CommitRequested;
         PopoutMarkdownEditor.CancelRequested += PopoutMarkdownEditor_CancelRequested;
         PopoutMarkdownEditor.RichPasteRequested += PopoutMarkdownEditor_RichPasteRequested;
@@ -285,15 +291,15 @@ public sealed partial class QuickCapturePopoutWindow : Window
             return;
         }
 
-        QuickCaptureStoreData data = await _quickCaptureService.GetDataAsync();
-        if (_isClosed)
+        long request = ++_loadGeneration;
+        var notes = await _quickCaptureService.GetLinkedNotesAsync([_itemId]);
+        if (_isClosed || request != _loadGeneration ||
+            (!initialLoad && _hasUnsavedChanges))
         {
             return;
         }
 
-        QuickCaptureItem? found = data.Items.FirstOrDefault(candidate =>
-            !candidate.IsDeleted &&
-            string.Equals(candidate.Id, _itemId, StringComparison.Ordinal));
+        notes.TryGetValue(_itemId, out var found);
         if (found is null)
         {
             Close();
@@ -336,6 +342,7 @@ public sealed partial class QuickCapturePopoutWindow : Window
             _contentFormat = found.ContentFormat;
             if (_isEditing)
             {
+                _editSourceBody = found.Body;
                 SetEditorText(found.Body);
             }
         }
@@ -664,6 +671,7 @@ public sealed partial class QuickCapturePopoutWindow : Window
         }
 
         _contentFormat = _item.ContentFormat;
+        _editSourceBody = _item.Body;
         SetEditorText(_item.Body);
         _isEditing = true;
         RefreshAttachments();
@@ -937,6 +945,7 @@ public sealed partial class QuickCapturePopoutWindow : Window
             return;
         }
 
+        _editorGeneration++;
         _hasUnsavedChanges = true;
         _autoSaveTimer.Stop();
         _autoSaveTimer.Start();
@@ -1040,6 +1049,77 @@ public sealed partial class QuickCapturePopoutWindow : Window
         }
     }
 
+    private void PopoutTextRejected(object? sender, EventArgs e) => PopoutWarning("QuickCapture.BodyTooLong");
+
+    private void PopoutWarning(string key) =>
+        DesktopToastHudService.Shared.TryShow(new DesktopToastRequest("note-edit-error",
+            _localizationService.T(key), DesktopToastSeverity.Warning, DesktopToastPriority.ContextualGuide), _settingsService);
+
+    private void PresentConflict()
+    {
+        if (_isClosed) return;
+        _conflictReceipt ??= new ContentReceipt(PopoutReceiptHost, _localizationService.T("Common.Close"));
+        _conflictReceipt.Show(_localizationService.T("Content.NoteConflict"),
+            _localizationService.T("Content.SaveCopy"), () => _ = SaveConflictCopyAsync());
+    }
+
+    private async Task SaveConflictCopyAsync()
+    {
+        _autoSaveTimer.Stop();
+        await _saveGate.WaitAsync();
+        try
+        {
+            if (_isClosed || _item is null || !_isEditing || !_hasUnsavedChanges) return;
+            string text = PopoutMarkdownEditor.ReadForSave(_editSourceBody);
+            if (text.Length > QuickCaptureService.MaxItemBodyCharacters || string.IsNullOrWhiteSpace(text))
+            {
+                PopoutWarning(text.Length > QuickCaptureService.MaxItemBodyCharacters
+                    ? "QuickCapture.BodyTooLong" : "QuickCapture.EmptyEdit");
+                PresentConflict();
+                return;
+            }
+            long generation = _editorGeneration;
+            var copy = await _quickCaptureService.AddDetailedItemWithResultAsync(
+                _item.Title, text, _appearancePreset, _contentFormat);
+            if (_isClosed) return;
+            if (!copy.Saved || copy.Item is null || generation != _editorGeneration ||
+                text != PopoutMarkdownEditor.ReadForSave(_editSourceBody))
+            {
+                PresentConflict();
+                return;
+            }
+            _hasUnsavedChanges = false;
+            _isEditing = false;
+            SetEditorText(string.Empty);
+            await LoadItemAsync(initialLoad: false);
+            if (!_isClosed) _conflictReceipt?.Show(_localizationService.T("Content.ConflictCopy"));
+        }
+        catch (Exception error)
+        {
+            App.Log($"[QuickCapturePopout] Could not create copy hr=0x{error.HResult:X8}");
+            PresentConflict();
+        }
+        finally { _saveGate.Release(); }
+    }
+
+    private async Task PreserveClosingEditAsync(QuickCaptureItem snapshot, string text,
+        QuickCaptureAppearancePreset appearance, TextContentFormat format)
+    {
+        try
+        {
+            var saved = await _quickCaptureService.UpdateItemDetailsWithResultAsync(
+                snapshot.Id, snapshot.Title, text, appearance, format, _editSourceBody ?? snapshot.Body);
+            if (!saved.Saved && saved.Conflict && text.Length <= QuickCaptureService.MaxItemBodyCharacters)
+            {
+                var copy = await _quickCaptureService.AddDetailedItemWithResultAsync(
+                    snapshot.Title, text, appearance, format);
+                PopoutWarning(copy.Saved ? "Content.ConflictCopy" : "Content.WriteFailed");
+            }
+            else if (!saved.Saved) PopoutWarning("Content.WriteFailed");
+        }
+        catch (Exception e) { App.Log($"[QuickCapturePopout] Closing edit failed hr=0x{e.HResult:X8}"); }
+    }
+
     private async Task<bool> SaveAsync(bool completeEditing)
     {
         if (_isQuickJotMode || _item is null)
@@ -1055,7 +1135,13 @@ public sealed partial class QuickCapturePopoutWindow : Window
         await _saveGate.WaitAsync();
         try
         {
-            string body = _isEditing ? PopoutMarkdownEditor.Text : _item.Body;
+            long version = _editorGeneration;
+            string body = _isEditing ? PopoutMarkdownEditor.ReadForSave(_editSourceBody) : _item.Body;
+            if (_hasUnsavedChanges && string.IsNullOrWhiteSpace(body))
+            {
+                PopoutWarning("QuickCapture.EmptyEdit");
+                return false;
+            }
             if (!string.IsNullOrWhiteSpace(body))
             {
                 QuickCaptureWriteResult result = await _quickCaptureService.UpdateItemDetailsWithResultAsync(
@@ -1063,12 +1149,19 @@ public sealed partial class QuickCapturePopoutWindow : Window
                     _item.Title,
                     body,
                     _appearancePreset,
-                    _contentFormat);
-                if (result.Saved && result.Item is not null)
+                    _contentFormat,
+                    _editSourceBody ?? _item.Body);
+                if (!result.Saved || result.Item is null)
                 {
-                    _item = result.Item;
-                    _hasUnsavedChanges = false;
+                    if (result.Conflict) PresentConflict();
+                    else PopoutWarning(result.WasTruncated ? "QuickCapture.BodyTooLong" : "Content.WriteFailed");
+                    return false;
                 }
+                _conflictReceipt?.Hide();
+                _item = result.Item;
+                _editSourceBody = result.Item.Body;
+                _hasUnsavedChanges = _editorGeneration != version;
+                if (_hasUnsavedChanges) return false;
             }
 
             if (completeEditing)
@@ -1105,7 +1198,7 @@ public sealed partial class QuickCapturePopoutWindow : Window
         // the editor or its temporary attachments underneath that write.
         if (_quickJotCommitted) return;
 
-        string body = PopoutMarkdownEditor.Text?.Trim() ?? string.Empty;
+        string body = PopoutMarkdownEditor.ReadForSave(null);
         DroppedFilePath[] filesSnapshot = _pendingQuickJotAttachments.ToArray();
         if (string.IsNullOrWhiteSpace(body) && filesSnapshot.Length == 0)
         {
@@ -1204,7 +1297,7 @@ public sealed partial class QuickCapturePopoutWindow : Window
             _item.Title,
             updated,
             _appearancePreset,
-            _contentFormat);
+            _contentFormat, _item.Body);
         if (res.Saved && res.Item is not null)
         {
             _item = res.Item;
@@ -1228,6 +1321,36 @@ public sealed partial class QuickCapturePopoutWindow : Window
         if (File.Exists(e.Attachment.FilePath))
         {
             await LaunchAttachmentFileAsync(e.Attachment.FilePath);
+        }
+        else if (!_isQuickJotMode && _item is { } note && !_isClosed)
+        {
+            var expected = e.Attachment.Attachment.Clone();
+            _conflictReceipt ??= new ContentReceipt(PopoutReceiptHost, _localizationService.T("Common.Close"));
+            _conflictReceipt.Show(_localizationService.T("Todo.Detail.FileMissing"),
+                _localizationService.T("Content.RepairLink"), async () =>
+                {
+                    try
+                    {
+                        var path = await FileOpenPickerService.PickSingleFileAsync(_hWnd, [], PickerLocationId.Desktop);
+                        if (_isClosed || path is null || note.Id != _item?.Id) return;
+                        if (!await _quickCaptureService.RepairAttachmentAsync(note.Id, expected, path))
+                            PopoutWarning("Content.Conflict");
+                        else if (!_isClosed)
+                        {
+                            var current = await _quickCaptureService.GetLinkedNotesAsync([note.Id]);
+                            if (!_isClosed && current.TryGetValue(note.Id, out var updated))
+                            {
+                                _item = updated;
+                                RefreshAttachments();
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        App.Log($"[QuickCapturePopout] Attachment recovery failed hr=0x{ex.HResult:X8}");
+                        if (!_isClosed) PopoutWarning("Content.WriteFailed");
+                    }
+                });
         }
     }
 
@@ -1499,7 +1622,7 @@ public sealed partial class QuickCapturePopoutWindow : Window
                 _item.Title,
                 updatedBody,
                 _appearancePreset,
-                nextFormat);
+                nextFormat, existing);
             if (res.Saved && res.Item is not null)
             {
                 _item = res.Item;
@@ -1849,7 +1972,7 @@ public sealed partial class QuickCapturePopoutWindow : Window
         _autoSaveTimer.Stop();
         _boundsSaveTimer.Stop();
 
-        string editorText = PopoutMarkdownEditor.Text ?? string.Empty;
+        string editorText = PopoutMarkdownEditor.ReadForSave(_editSourceBody);
         if (_isQuickJotMode)
         {
             if (_quickJotCommitted)
@@ -1857,7 +1980,7 @@ public sealed partial class QuickCapturePopoutWindow : Window
                 return;
             }
 
-            string trimmed = editorText.Trim();
+            string trimmed = _contentFormat == TextContentFormat.Markdown ? editorText : editorText.Trim();
             DroppedFilePath[] files = _pendingQuickJotAttachments.ToArray();
             if (string.IsNullOrWhiteSpace(trimmed) && files.Length == 0)
             {
@@ -1875,12 +1998,7 @@ public sealed partial class QuickCapturePopoutWindow : Window
         if (_hasUnsavedChanges && _item is { } item && !string.IsNullOrWhiteSpace(editorText))
         {
             _hasUnsavedChanges = false;
-            _ = _quickCaptureService.UpdateItemDetailsWithResultAsync(
-                item.Id,
-                item.Title,
-                editorText,
-                _appearancePreset,
-                _contentFormat);
+            _ = PreserveClosingEditAsync(item, editorText, _appearancePreset, _contentFormat);
         }
     }
 
@@ -2079,8 +2197,8 @@ public sealed partial class QuickCapturePopoutWindow : Window
 
         // Capture all editor, dirty, attachment, and window-bounds state AND release title bar
         // extensions + XAML handlers synchronously BEFORE the first await!
-        string editorText = PopoutMarkdownEditor.Text ?? string.Empty;
-        string trimmedQuickJotText = editorText.Trim();
+        string editorText = PopoutMarkdownEditor.ReadForSave(_editSourceBody);
+        string trimmedQuickJotText = _contentFormat == TextContentFormat.Markdown ? editorText : editorText.Trim();
         DroppedFilePath[] quickJotFiles = _pendingQuickJotAttachments.ToArray();
         bool shouldAutoSaveQuickJot =
             _isQuickJotMode &&
@@ -2140,6 +2258,7 @@ public sealed partial class QuickCapturePopoutWindow : Window
         PopoutMarkdownView.ReleaseVisualHandlers();
 
         PopoutMarkdownEditor.EditorTextChanged -= PopoutMarkdownEditor_EditorTextChanged;
+        PopoutMarkdownEditor.TextTruncated -= PopoutTextRejected;
         PopoutMarkdownEditor.CommitRequested -= PopoutMarkdownEditor_CommitRequested;
         PopoutMarkdownEditor.CancelRequested -= PopoutMarkdownEditor_CancelRequested;
         PopoutMarkdownEditor.RichPasteRequested -= PopoutMarkdownEditor_RichPasteRequested;
@@ -2201,12 +2320,7 @@ public sealed partial class QuickCapturePopoutWindow : Window
             }
             else if (shouldSavePopoutEdit && itemSnapshot is not null)
             {
-                await _quickCaptureService.UpdateItemDetailsWithResultAsync(
-                    itemSnapshot.Id,
-                    itemSnapshot.Title,
-                    editorText,
-                    appearanceSnapshot,
-                    formatSnapshot);
+                await PreserveClosingEditAsync(itemSnapshot, editorText, appearanceSnapshot, formatSnapshot);
             }
 
             if (hasCapturedBounds && !_isQuickJotMode && !string.IsNullOrWhiteSpace(itemIdSnapshot))

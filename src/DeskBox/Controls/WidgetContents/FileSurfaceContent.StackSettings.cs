@@ -9,7 +9,7 @@ public sealed partial class FileSurfaceContent
     {
         var vm = ViewModel;
         var directory = vm.CurrentFolderPath;
-        bool Current() => !_isDisposed && IsLoaded && ReferenceEquals(vm, ViewModel) &&
+        bool Current() => !_isDisposed && IsLoaded && vm.IsAtMappedRoot && ReferenceEquals(vm, ViewModel) &&
             (directory == vm.CurrentFolderPath || FolderNavigationPathPolicy.ArePathsEqual(directory, vm.CurrentFolderPath));
         var panel = new WidgetQuickSettings(T("Widget.Stack.Menu"), T("Widget.FolderNavigation.Up"), Current);
         string follow = T("Widget.ChromeMode.System");

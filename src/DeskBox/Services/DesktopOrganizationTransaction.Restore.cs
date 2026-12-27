@@ -6,6 +6,7 @@ public sealed partial class DesktopOrganizationTransaction
 {
     public async Task UndoAsync(string historyId, IntPtr ownerWindowHandle = default)
     {
+        _settingsService.RequireWritableProfile();
         await OperationGate.WaitAsync();
         try
         {
@@ -68,6 +69,7 @@ public sealed partial class DesktopOrganizationTransaction
 
     public async Task<int> RecoverPendingAsync(IntPtr ownerWindowHandle = default)
     {
+        _settingsService.RequireWritableProfile();
         await OperationGate.WaitAsync();
         try
         {
@@ -286,6 +288,7 @@ public sealed partial class DesktopOrganizationTransaction
     /// </summary>
     public async Task<OrganizationHistoryEntry?> AbandonUndoAsync(string historyId)
     {
+        _settingsService.RequireWritableProfile();
         await OperationGate.WaitAsync();
         try
         {
@@ -337,6 +340,7 @@ public sealed partial class DesktopOrganizationTransaction
     /// </summary>
     public async Task AbandonPendingRecoveryAsync()
     {
+        _settingsService.RequireWritableProfile();
         await OperationGate.WaitAsync();
         try
         {

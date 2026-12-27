@@ -13,8 +13,14 @@ namespace DeskBox.Tests;
 /// </summary>
 public sealed class DesktopShortcutAutoUpdateRollbackTests : IDisposable
 {
-    private readonly string _root =
-        Path.Combine(Path.GetTempPath(), "DeskBox.Tests", Guid.NewGuid().ToString("N"));
+    private SettingsService _settings = null!;
+    // Windows temp normally lives in virtualized LocalAppData. Exercise
+    // real Store destination policy with a disposable non-virtualized folder.
+    private readonly string _root = Path.Combine(
+        AppDistributionService.Current.IsMicrosoftStore
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "AppData", "LocalLow")
+            : Path.GetTempPath(),
+        "DeskBox.Tests-" + Guid.NewGuid().ToString("N"));
 
     [Fact]
     public async Task CommitFailureAfterDesktopRemoval_RestoresDesktopShortcutAndClearsStaging()
@@ -106,7 +112,7 @@ public sealed class DesktopShortcutAutoUpdateRollbackTests : IDisposable
         string widgetDir = Directory.CreateDirectory(Path.Combine(_root, "widget")).FullName;
         string backupRoot = Path.Combine(_root, "backups");
 
-        var settingsService = new SettingsService(Path.Combine(_root, "settings"));
+        var settingsService = _settings = new SettingsService(Path.Combine(_root, "settings"));
         settingsService.Settings.WidgetLayout.Widgets.Add(new WidgetConfig
         {
             Id = "rollback-widget",
@@ -137,6 +143,78 @@ public sealed class DesktopShortcutAutoUpdateRollbackTests : IDisposable
             metadataReader: path => metadataMap.GetValueOrDefault(Path.GetFullPath(path)));
 
         return (service, widgetShortcut, desktopShortcut, backupRoot);
+    }
+
+    private Task Remember(OrganizationHistoryEntry entry)
+    {
+        _settings.OrganizationHistory.Entries.Add(entry);
+        return Task.CompletedTask;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CleanupRechecksTheOriginalPublicShortcutAtShellHandoff(bool before)
+    {
+        var (service, _, path, _) = CreateScenario();
+        File.SetAttributes(path, FileAttributes.ReadOnly);
+        var result = await service.TryUpdateMatchingShortcutsAsync(path, DesktopOrganizationSourceScope.Public, Remember);
+        Assert.True(result!.RequiresPublicDesktopCleanup);
+        File.SetAttributes(path, FileAttributes.Normal);
+        var original = Path.Combine(_root, "original.lnk");
+        void Replace()
+        {
+            File.Move(path, original);
+            File.Copy(original, path);
+            File.SetCreationTimeUtc(path, File.GetCreationTimeUtc(original));
+            File.SetLastWriteTimeUtc(path, File.GetLastWriteTimeUtc(original));
+        }
+        if (before) Replace();
+        bool called = false;
+        bool cleaned = await service.CleanupPublicAsync(result.History, Path.GetDirectoryName(path)!, (candidate, verify) =>
+        {
+            called = true;
+            Assert.True(verify(path));
+            Replace();
+            Assert.False(verify(candidate));
+            return Task.FromResult<IReadOnlySet<string>>(new HashSet<string>());
+        });
+        Assert.Equal(!before, called);
+        Assert.False(cleaned);
+        Assert.True(File.Exists(path));
+        Assert.True(result.History.CanUndo);
+    }
+
+    [Fact]
+    public async Task PublicUndoRetainsBackupsOnOccupiedPathAndRetriesCleanly()
+    {
+        var (service, widget, path, backup) = CreateScenario();
+        var result = await service.TryUpdateMatchingShortcutsAsync(path, DesktopOrganizationSourceScope.Public, Remember);
+        Assert.True(result!.DesktopSourceRemoved);
+        Directory.CreateDirectory(path);
+        await Assert.ThrowsAnyAsync<IOException>(() => service.UndoAsync(result.History));
+        Assert.Equal("new-v2", File.ReadAllText(widget));
+        Assert.True(result.History.CanUndo);
+        Assert.False(result.History.IsUndone);
+        Assert.Single(Directory.GetDirectories(backup));
+        Directory.Delete(path);
+        await service.UndoAsync(result.History);
+        Assert.True(result.History.IsUndone);
+        Assert.Equal("new-v2", File.ReadAllText(path));
+        Assert.Equal("old-v1", File.ReadAllText(widget));
+        AssertStagingCleared(backup);
+    }
+
+    [Fact]
+    public async Task UndoRejectsInPlaceEditEvenWhenWidgetFileIdIsUnchanged()
+    {
+        var (service, widget, path, backup) = CreateScenario();
+        var result = await service.TryUpdateMatchingShortcutsAsync(path, DesktopOrganizationSourceScope.Personal, Remember);
+        File.AppendAllText(widget, " user change");
+        await Assert.ThrowsAnyAsync<IOException>(() => service.UndoAsync(result!.History));
+        Assert.Single(Directory.GetDirectories(backup));
+        Assert.Equal("new-v2 user change", File.ReadAllText(widget));
+        Assert.False(File.Exists(path));
     }
 
     private static void AssertStagingCleared(string backupRoot)

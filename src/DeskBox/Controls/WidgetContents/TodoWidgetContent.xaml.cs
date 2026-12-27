@@ -218,6 +218,10 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
 
     private void TodoWidgetContent_Loaded(object sender, RoutedEventArgs e)
     {
+        DispatcherQueue.TryEnqueue(CheckRowSource);
+        RefreshActionBar();
+        ClassicFilterHost.ContextRequested -= ClassicFilterHost_ContextRequested;
+        ClassicFilterHost.ContextRequested += ClassicFilterHost_ContextRequested;
         if (ViewModel is not null)
         {
             ViewModel.PropertyChanged -= ViewModel_PropertyChanged;
@@ -601,8 +605,22 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
         _midnightRolloverTimer?.Stop();
     }
 
+    private void CheckRowSource()
+    {
+        if (_isDisposed || !IsLoaded || ViewModel is not { } vm) return;
+        ContentRowSource.Check(TodoListView, vm.VisibleItems, nameof(TodoWidgetViewModel.VisibleItemsSource));
+    }
+
     private void ViewModel_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (!_isDisposed && e.PropertyName == nameof(TodoWidgetViewModel.VisibleItemsSource))
+            DispatcherQueue.TryEnqueue(CheckRowSource);
+
+        if (e.PropertyName is nameof(TodoWidgetViewModel.SelectedFilter) or nameof(TodoWidgetViewModel.ClassicHeader)
+            or nameof(TodoWidgetViewModel.TabBarVisibility) or nameof(TodoWidgetViewModel.TotalCount)
+            or nameof(TodoWidgetViewModel.VisibleTabCount) or nameof(TodoWidgetViewModel.IsInitialized)
+            or nameof(TodoWidgetViewModel.SortByDeadline) or nameof(TodoWidgetViewModel.SegmentTextSize))
+            RefreshActionBar();
         if (e.PropertyName is nameof(TodoWidgetViewModel.IsSearchOpen) or nameof(TodoWidgetViewModel.SearchBarVisibility) &&
             ViewModel?.IsSearchOpen == true)
         {
@@ -788,6 +806,8 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
         ClearCopySelection();
         CloseCustomDueDateOverlay();
         CloseTodoEdit();
+        if (ViewModel.SelectedFilter == TodoFilter.CalendarDay && string.IsNullOrWhiteSpace(ViewModel.InputText) &&
+            ViewModel.ContextDate is { } day) ViewModel.SetDraftDueDate(day, hasDueTime: false);
         DispatcherQueue.TryEnqueue(() =>
         {
             if (_isDisposed)
@@ -880,14 +900,7 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
             return;
         }
 
-        TodoItemViewModel? created = await ViewModel.AddInputAsync();
-        if (created is not null)
-        {
-            TodoListView.ScrollIntoView(created);
-            ShowTodoStatus("Todo.Status.Saved");
-        }
-
-        QuickAddBar.FocusInput();
+        await SubmitQuickDraftAsync(QuickAddBar.ContinueAfterSave);
     }
 
     private void QuickAddBar_ExpandRequested(object? sender, EventArgs e)
@@ -912,7 +925,7 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
             return;
         }
 
-        await ViewModel.RescheduleOverdueToTodayAsync();
+        await ChooseOverdueAsync();
     }
 
     private void QuickAddBar_DueDateFlyoutRequested(object? sender, FrameworkElement anchor)
@@ -1015,12 +1028,14 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
 
     private async void TodoFilterSegmented_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_isChangingTodoFilter || ViewModel is null)
-        {
+        if (_isChangingTodoFilter || ViewModel is null || TaskActionHost?.Visibility == Visibility.Visible)
             return;
-        }
+        await ChangeFilterAsync(GetSelectedSegmentFilter());
+    }
 
-        TodoFilter filter = GetSelectedSegmentFilter();
+    private async Task ChangeFilterAsync(TodoFilter filter)
+    {
+        if (_isChangingTodoFilter || ViewModel is null) return;
         if (ViewModel.SelectedFilter == filter)
         {
             RefreshFilterButtons();
@@ -1163,6 +1178,10 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
             flyout.Items.Add(CreateRecurrenceItem(item, recurrenceMode));
         }
         AddDailyBoundaryMenu(flyout, item);
+        AddSkipOccurrence(flyout, item);
+        if (!item.IsCompleted)
+            ContentActionBar.Command(flyout, TaskLabel("Todo.Repeat.Custom"),
+                () => DispatcherQueue.TryEnqueue(() => OpenCalendarRule(item)));
 
         flyout.ShowAt(button, new FlyoutShowOptions { Placement = FlyoutPlacementMode.Bottom });
     }
@@ -1685,13 +1704,15 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
             return;
         }
 
+        // A focus handoff can fire several times for one keystroke. Query
+        // realized containers only, never marshal thousands of data items
+        // through WinRT to ask whether a container exists.
+        if (TodoListView.ItemsPanelRoot is not Panel panel) return;
         bool hasFocus = HasHostKeyboardFocus();
-        foreach (object visibleItem in TodoListView.Items)
+        foreach (UIElement child in panel.Children)
         {
-            if (TodoListView.ContainerFromItem(visibleItem) is DependencyObject container)
-            {
+            if (child is ListViewItem container)
                 ApplyHostFocusSelectionVisualToRow(container, hasFocus);
-            }
         }
     }
 
@@ -1729,6 +1750,8 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
             return;
         }
 
+        if (!ViewModel.IsSearchOpen)
+            _taskPositions.Leave(-1, TodoListView, ViewModel.VisibleItems);
         EnsureSearchBarRealized();
         ViewModel.IsSearchOpen = true;
         DeskBox.Views.WidgetWindowBase.TryActivateOwnerForKeyboardInput(this, "todo-search");
@@ -1751,8 +1774,14 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
             return;
         }
 
+        bool returnToList = ViewModel.IsSearchOpen && ViewModel.HasSearchQuery;
         ViewModel.SearchQuery = string.Empty;
         ViewModel.IsSearchOpen = false;
+        if (returnToList && focusList)
+        {
+            _taskPositions.Enter(-1);
+            _taskPositions.Restore(TodoListView, ViewModel.VisibleItems);
+        }
         if (focusList && !_isDisposed)
         {
             TodoListView?.Focus(FocusState.Programmatic);

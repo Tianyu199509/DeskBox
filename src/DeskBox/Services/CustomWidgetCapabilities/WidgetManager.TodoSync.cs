@@ -22,16 +22,20 @@ public sealed partial class WidgetManager
         _settingsService.Settings.WidgetLayout.Widgets.Contains(target);
 
     private Task<string> WithPersonalListAsync(WidgetConfig target, Func<TodoWidgetViewModel, Task<string>> run, CancellationToken token) =>
+        WithAvailableListAsync(target, run, DeskBoxAgentBridgeServer.BuildErrorJson("todo.unavailable"), token);
+
+    private Task<T> WithAvailableListAsync<T>(WidgetConfig target, Func<TodoWidgetViewModel, Task<T>> run,
+        T unavailable, CancellationToken token) =>
         TodoCapabilityMutations.RunSerializedAsync(() => RunOnUiThreadAsync(async () =>
         {
             // Approval can outlive a removed list. Never redirect a pending write to a new default.
             bool StillAvailable() => !token.IsCancellationRequested && ListAvailable(target);
 
-            if (!StillAvailable()) return DeskBoxAgentBridgeServer.BuildErrorJson("todo.unavailable");
+            if (!StillAvailable()) return unavailable;
             var (adapter, host) = FindLiveTodoAdapterWithHost(target.Id);
             if (adapter is not null)
             {
-                string result = await run(adapter.ViewModel);
+                T result = await run(adapter.ViewModel);
                 if (host?.CurrentContent == adapter)
                     host.RefreshCompactPresentationFromHost();
                 return result;
@@ -43,7 +47,7 @@ public sealed partial class WidgetManager
             using var headless = new TodoWidgetViewModel(new TodoWidgetStore(root, target.Id),
                 _localizationService, target, _settingsService);
             await headless.InitializeAsync();
-            if (!StillAvailable()) return DeskBoxAgentBridgeServer.BuildErrorJson("todo.unavailable");
+            if (!StillAvailable()) return unavailable;
             return await run(TryGetLiveTodoViewModel(target.Id) ?? headless);
         }), token);
 }

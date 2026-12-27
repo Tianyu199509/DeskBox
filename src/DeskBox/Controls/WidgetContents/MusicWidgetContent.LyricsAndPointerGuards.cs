@@ -14,6 +14,7 @@ namespace DeskBox.Controls.WidgetContents;
 public sealed partial class MusicWidgetContent
 {
     private bool _isInlineVolumePointerActive;
+    private bool _volumeRefreshAfterDrag;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _inlineVolumeHoverDismissTimer;
     private PointerEventHandler? _inlineVolumePointerEndedHandler;
     private KeyEventHandler? _rootPreviewKeyDownHandler;
@@ -96,11 +97,24 @@ public sealed partial class MusicWidgetContent
         if (!Win32Helper.IsAnyMouseButtonDown())
         {
             _isInlineVolumePointerActive = false;
+            if (_volumeRefreshAfterDrag)
+            {
+                _volumeRefreshAfterDrag = false;
+                _ = DispatcherQueue.TryEnqueue(() => _ = RefreshInlineVolumeForActiveSourceAsync());
+            }
         }
     }
 
     private void RootGrid_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (IsLyricsOverlayActive && e.Key == VirtualKey.Escape)
+        {
+            ViewModel?.CloseLyricsView();
+            e.Handled = true;
+            return;
+        }
+        if (IsLyricsOverlayActive && e.Key is VirtualKey.Up or VirtualKey.Down or VirtualKey.PageUp or VirtualKey.PageDown or VirtualKey.Home or VirtualKey.End)
+            BeginLyricsBrowsing();
         if (e.Key == VirtualKey.Escape && _isInlineVolumeOpen)
         {
             HideInlineVolumePanelIfLoaded();
@@ -246,8 +260,8 @@ public sealed partial class MusicWidgetContent
 
         EnsureLyricsScrollViewerAttached();
         int activeIndex = ViewModel?.ActiveLyricIndex ?? -1;
-        int count = LyricsListView.Items.Count;
-        for (int i = 0; i < count; i++)
+        var (first, last) = RealizedLyricRange();
+        for (int i = first; i <= last; i++)
         {
             if (LyricsListView.ContainerFromIndex(i) is ListViewItem container)
             {
@@ -259,7 +273,7 @@ public sealed partial class MusicWidgetContent
     private void ApplyLyricContainerStyle(ListViewItem container, int itemIndex, int activeIndex)
     {
         bool isActive = itemIndex == activeIndex;
-        double baseOpacity = ComputeBaseLyricDistanceOpacity(itemIndex, activeIndex);
+        double baseOpacity = LyricOpacity(itemIndex, activeIndex);
         container.Opacity = baseOpacity * ComputeViewportEdgeFactor(container, _lyricsScrollViewer);
 
         Grid? rootGrid = container.ContentTemplateRoot as Grid ?? FindDescendantGrid(container);
@@ -328,6 +342,11 @@ public sealed partial class MusicWidgetContent
             return;
         }
 
+        if (_browsingLyrics)
+        {
+            UpdateLyricsItemHighlighting();
+            return;
+        }
         int activeIdx = ViewModel.ActiveLyricIndex;
         if (activeIdx < 0 || activeIdx >= ViewModel.LyricLines.Count)
         {
@@ -338,10 +357,9 @@ public sealed partial class MusicWidgetContent
         LrcLine activeLine = ViewModel.LyricLines[activeIdx];
         _ = DispatcherQueue.TryEnqueue(() =>
         {
-            if (_isDisposed || LyricsListView is null || LyricsOverlayPanel?.Visibility != Visibility.Visible)
-            {
-                return;
-            }
+            if (_isDisposed || _browsingLyrics || LyricsListView is null || LyricsOverlayPanel?.Visibility != Visibility.Visible ||
+                ViewModel?.ActiveLyricIndex != activeIdx || activeIdx >= ViewModel.LyricLines.Count ||
+                !ReferenceEquals(activeLine, ViewModel.LyricLines[activeIdx])) return;
 
             ScrollViewer? scrollViewer = EnsureLyricsScrollViewerAttached();
             if (scrollViewer is not null && scrollViewer.ViewportHeight > 0)

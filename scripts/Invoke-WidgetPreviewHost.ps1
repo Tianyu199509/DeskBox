@@ -37,7 +37,9 @@ function Test-WidgetPreviewRoot {
     if (!$spec.Contains("Widgets Workspace Root: $expected", [StringComparison]::OrdinalIgnoreCase)) {
         throw "The build did not honor the isolated root. Use a Debug executable."
     }
-    return $spec.Contains('host MCP contract: 4.')
+    $contract = [regex]::Match($spec, 'MCP contract (\d+); manifest schema')
+    if (!$contract.Success) { throw 'The preview executable did not report its MCP contract.' }
+    return $spec.Contains("host MCP contract: $($contract.Groups[1].Value).")
 }
 
 function Invoke-WidgetPreviewCase([string]$Name, [hashtable]$Options) {
@@ -58,6 +60,17 @@ try {
     $info.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
     $rpc = [Diagnostics.Process]::Start($info)
     if (Test-WidgetPreviewRoot) { throw 'Unexpected existing host for fresh test scope.' }
+    # A new preview profile should not add a file widget or claim desktop hotkeys.
+    $settingsPath = Join-Path $root 'data/settings.json'
+    if (!(Test-Path -LiteralPath $settingsPath)) {
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $settingsPath))
+        $settings = @{
+            hasCompletedOnboarding=$true; hasResolvedInitialFileWidgetSetup=$true
+            silentStartup=$true; autoStart=$false; autoStartDefaultApplied=$true
+            globalHotkeyEnabled=$false; clipboardHotkeyEnabled=$false; searchHotkeyEnabled=$false
+        }
+        [IO.File]::WriteAllText($settingsPath, ($settings | ConvertTo-Json -Compress))
+    }
     $application = Start-Process -FilePath $exe -WorkingDirectory $info.WorkingDirectory -WindowStyle Hidden -PassThru
     $deadline = [DateTime]::UtcNow.AddSeconds(40)
     while (!(Test-WidgetPreviewRoot)) {

@@ -1333,7 +1333,6 @@ public sealed partial class CustomWidgetStudioWindow : Window
                 initialCapabilityId,
                 onInsertIntoPrompt: InsertTextIntoActiveComposer,
                 onRequestClose: CloseApiDocsDrawer,
-                isSideDrawerMode: true,
                 requestedTheme: RootGrid.ActualTheme);
             ApiDrawerBorder.Child = _apiDocsDrawerHandle.RootElement;
         }
@@ -1508,24 +1507,6 @@ public sealed partial class CustomWidgetStudioWindow : Window
         }
     }
 
-    internal void BringToFrontForReply()
-    {
-        try
-        {
-            if (_appWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } minimizedPresenter)
-            {
-                minimizedPresenter.Restore();
-            }
-            _appWindow.Show();
-            _hostBridge.BringAuxiliaryWindowToFront(_hWnd, "custom-widget-studio-reply");
-            Activate();
-            _ = Win32Helper.SetForegroundWindow(_hWnd);
-        }
-        catch
-        {
-        }
-    }
-
     internal string? TryGetTargetWidgetIdForAgentUpsert() =>
         !_isClosed &&
         _session.IsInPlaceGenerating &&
@@ -1541,7 +1522,6 @@ public sealed partial class CustomWidgetStudioWindow : Window
         _localeCenter.CancelI18nQueue();
         _channelOnboarding.StopOnboardingAnimationTimer();
         _generation.StopWaitingElapsedTimer();
-        _commitAndWorkspace.DisposeCodeToolWatcher();
         _stageViewport.DisposePreview();
         _startGallery.DisposeTemplatePreviews();
         if (_channelOnboarding.IsOnboardingActive)
@@ -2080,7 +2060,6 @@ public sealed partial class CustomWidgetStudioWindow : Window
         _localeCenter.CancelI18nQueue();
         _channelOnboarding.StopOnboardingAnimationTimer();
         _generation.StopWaitingElapsedTimer();
-        _commitAndWorkspace.DisposeCodeToolWatcher();
         _stageViewport.DisposePreview();
         _startGallery.DisposeTemplatePreviews();
         RootGrid.DragOver -= _commitAndWorkspace.OnStudioRootDragOver;
@@ -2098,7 +2077,6 @@ public sealed partial class CustomWidgetStudioWindow : Window
         _stageViewport.Dispose();
         _chatPanel.Dispose();
         _generation.Dispose();
-        _commitAndWorkspace.Dispose();
         RemoveMinimumSizeHook();
         WindowsCompatibilityService.ReleaseTitleBarExtensions(this, _appWindow);
         _apiDocsDrawerHandle = null;

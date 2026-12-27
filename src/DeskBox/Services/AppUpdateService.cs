@@ -745,6 +745,15 @@ public sealed partial class AppUpdateService : IAppUpdateService
 
         try
         {
+            var identity = Distribution.InstallationIdentity.Resolve(AppDistributionService.Current);
+            if (!identity.CanLaunchInstaller(installDirectory) ||
+                identity.Key != AppDistributionService.Current.Installation.Key ||
+                identity.Scope != AppDistributionService.Current.Installation.Scope)
+                return AppUpdateInstallResult.Rejected("external-owner");
+            // Hand Inno the spelling from the verified registration. Its
+            // scope and in-place guards intentionally require an exact match.
+            installDirectory = identity.Directory;
+            appPath = Path.Combine(installDirectory, "DeskBox.exe");
             string helperPath = PrepareDetachedUpdaterHelper(AppContext.BaseDirectory, UpdateRoot);
             if (!File.Exists(helperPath))
             {

@@ -1826,59 +1826,6 @@ internal sealed class StudioCoCreationChatPanel : IDisposable
         });
     }
 
-    internal void AttachScrollerWheelHandoff(ScrollViewer innerScroller, Action<bool>? setStickToBottom = null)
-    {
-        innerScroller.PointerWheelChanged += (_, e) =>
-        {
-            var props = e.GetCurrentPoint(innerScroller).Properties;
-            if (props.IsHorizontalMouseWheel)
-            {
-                return;
-            }
-
-            int delta = props.MouseWheelDelta;
-            if (delta == 0)
-            {
-                return;
-            }
-
-            if (delta > 0 && innerScroller.ScrollableHeight > 1.0)
-            {
-                setStickToBottom?.Invoke(false);
-            }
-
-            bool canScrollInnerUp = delta > 0 && innerScroller.VerticalOffset > 0.5;
-            bool canScrollInnerDown = delta < 0 && (innerScroller.ScrollableHeight - innerScroller.VerticalOffset) > 0.5;
-            if (innerScroller.ScrollableHeight > 1.0 && (canScrollInnerUp || canScrollInnerDown))
-            {
-                return;
-            }
-
-            if (_chatStreamScroller is { ScrollableHeight: > 0.5 } outer)
-            {
-                if (delta > 0)
-                {
-                    _chatStickToBottom = false;
-                }
-
-                double step = -(delta / 120.0) * 72.0;
-                double nextOffset = Math.Clamp(outer.VerticalOffset + step, 0.0, outer.ScrollableHeight);
-                _programmaticChatScrollDepth++;
-                try
-                {
-                    outer.ChangeView(null, nextOffset, null, disableAnimation: true);
-                }
-                finally
-                {
-                    _programmaticChatScrollDepth--;
-                }
-
-                _chatStickToBottom = (outer.ScrollableHeight - nextOffset) <= 24.0;
-                e.Handled = true;
-            }
-        };
-    }
-
     internal void UpdateDirectStreamProgress(AiGenerationStreamProgress progress)
     {
         _session.InFlightStage = progress.Stage;

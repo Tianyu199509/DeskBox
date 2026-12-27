@@ -109,6 +109,31 @@ internal static class ClipboardAccess
             TryCommit(() => SystemClipboard.SetContent(package), flush ? SystemClipboard.Flush : null, out _);
     }
 
+    internal const string ExcludeFromMonitoring = "ExcludeClipboardContentFromMonitorProcessing";
+
+    internal const string PrivateTextFormat = "DeskBox.PrivateText";
+
+    internal static DataPackage PrivateTextPackage(string text)
+    {
+        var package = new DataPackage();
+        package.SetText(text);
+        package.SetData(ExcludeFromMonitoring, "1");
+        package.SetData(PrivateTextFormat, "1");
+        return package;
+    }
+
+    // A private copy must never fall back to a normal, history-enabled write.
+    internal static bool TryWritePrivateText(string text)
+    {
+        var request = BeginWrite();
+        return Inspect(() =>
+        {
+            var package = PrivateTextPackage(text);
+            var options = new ClipboardContentOptions { IsAllowedInHistory = false, IsRoamable = false };
+            return request.IsCurrent && SystemClipboard.SetContentWithOptions(package, options);
+        }, false, ClipboardStep.Write);
+    }
+
     internal static Task<bool> TryWriteAsync(DataPackage package, bool flush = true, CancellationToken token = default,
         WriteRequest? request = null)
     {

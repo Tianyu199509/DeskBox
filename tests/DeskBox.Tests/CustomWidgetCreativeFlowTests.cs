@@ -179,7 +179,7 @@ public sealed class CustomWidgetCreativeFlowTests
                 new Handler(_ => new(HttpStatusCode.ServiceUnavailable)), null, signer.ExportSubjectPublicKeyInfoPem());
             var service = Open();
             var prior = service.GetMergedOfficialTemplates().Single(e => e.Id == "ai-pulse");
-            var row = JsonNode.Parse(Release("1.0.2").ToJsonString().Replace("probe", "ai-pulse"))!.AsObject();
+            var row = JsonNode.Parse(Release("2.0.1").ToJsonString().Replace("probe", "ai-pulse"))!.AsObject();
             row["names"] = new JsonObject { ["ar-SA"] = "Arabic", ["en-US"] = "Wallet" };
             Assert.True(service.InstallIndex(Signed(signer, 1, row.DeepClone().AsObject())));
             Assert.False(service.InstallIndex(Signed(signer, 1, row.DeepClone().AsObject())));

@@ -229,6 +229,7 @@ mod windows_proxy {
             mode: ExtractionMode,
         },
         ExtractBatch,
+        ExtractStream,
         ContextMenu {
             background: bool,
             path: PathBuf,
@@ -727,7 +728,8 @@ mod windows_proxy {
                     Err(ImageExtractionError::Failed(message)) => Err(message),
                 }
             }
-            ProxyRequest::ExtractBatch => run_extract_batch(),
+            ProxyRequest::ExtractBatch => run_extract_batch(false),
+            ProxyRequest::ExtractStream => run_extract_batch(true),
             ProxyRequest::ContextMenu {
                 background,
                 path,
@@ -1062,11 +1064,15 @@ mod windows_proxy {
                 top_most,
             });
         }
-        if first == "--extract-batch" {
+        if first == "--extract-batch" || first == "--extract-stream" {
             if arguments.next().is_some() {
                 return Err("unexpected extra arguments".to_string());
             }
-            return Ok(ProxyRequest::ExtractBatch);
+            return Ok(if first == "--extract-stream" {
+                ProxyRequest::ExtractStream
+            } else {
+                ProxyRequest::ExtractBatch
+            });
         }
         if first == "--context-menu" || first == "--folder-background-menu" {
             let path = arguments
@@ -1708,16 +1714,29 @@ mod windows_proxy {
 
     /// The Shell namespace is shared by files and folders. Concurrent
     /// SHCreateItemFromParsingName calls can terminate Windows.FileExplorer.Common
-    /// during lazy initialization. Keep one STA alive for the entire batch,
-    /// prime it once, and flush each response before starting the next item.
-    fn run_extract_batch() -> Result<i32, String> {
-        let requests = read_batch_manifest(&mut io::stdin().lock())?;
+    /// during lazy initialization. One STA per worker, even across manifests.
+    /// The parent owns the idle lifetime. Closing its pipe ends this session.
+    fn run_extract_batch(streaming: bool) -> Result<i32, String> {
+        let mut stdin = io::stdin().lock();
+        let mut requests = read_batch_manifest(&mut stdin)?;
         let _com = initialize_com()?;
         let _ = extract_shell_image_payload(
             Path::new(CONTEXT_MENU_WARMUP_PATH),
             48,
             ExtractionMode::Icon,
         );
+        loop {
+            if !write_extracted_items(&requests) || !streaming {
+                return Ok(0);
+            }
+            match stdin.fill_buf() {
+                Ok([]) | Err(_) => return Ok(0),
+                Ok(_) => requests = read_batch_manifest(&mut stdin)?,
+            }
+        }
+    }
+
+    fn write_extracted_items(requests: &[BatchExtractRequest]) -> bool {
         for (index, request) in requests.iter().enumerate() {
             let payload = extract_shell_image_payload(&request.path, request.size, request.mode);
             let frame = match payload {
@@ -1729,10 +1748,10 @@ mod windows_proxy {
                 }
             };
             if write_batch_frame(&frame).is_err() {
-                break; // The client stopped reading.
+                return false;
             }
         }
-        Ok(0)
+        true
     }
 
     fn read_batch_manifest(input: &mut impl BufRead) -> Result<Vec<BatchExtractRequest>, String> {

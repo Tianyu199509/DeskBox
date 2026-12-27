@@ -68,7 +68,9 @@
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
-            <Grid Margin="0,0,0,6" ColumnSpacing="5">
+            <StackPanel Margin="0,0,0,5" Spacing="4">
+            <Grid x:Name="NoteActionHost" Visibility="Collapsed" />
+            <Grid x:Name="NoteLegacyHeader" ContextRequested="NoteLegacyHeader_ContextRequested" ColumnSpacing="5">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
@@ -137,7 +139,8 @@
                     <TextBlock FontSize="{Binding SecondaryTextSize}" Text="{Binding SearchCancelText}" />
                 </Button>
             </Grid>
-
+            <Grid x:Name="NoteReceiptHost" Visibility="Collapsed" />
+            </StackPanel>
             <ScrollViewer
                 x:Name="FilterChipScrollViewer"
                 Grid.Row="1"
@@ -161,7 +164,7 @@
                         Padding="10,6"
                         HorizontalAlignment="Stretch"
                         HorizontalContentAlignment="Stretch"
-                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        Background="{ThemeResource WidgetContentRowBrush}"
                         BorderBrush="Transparent"
                         BorderThickness="0"
                         Click="AddNoteCardButton_Click"
@@ -183,7 +186,7 @@
                     x:Name="InlineComposerCard"
                     x:Load="False"
                     Padding="10,8,10,6"
-                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    Background="{ThemeResource WidgetContentRowBrush}"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="1"
                     CornerRadius="{StaticResource WidgetCornerRadiusSmall}"
@@ -222,12 +225,27 @@
                                 <Thickness x:Key="TextControlBorderThemeThicknessFocused">0</Thickness>
                             </TextBox.Resources>
                         </TextBox>
-                        <controls:AttachmentTileStrip
-                            x:Name="InlineComposerAttachmentStrip"
-                            Grid.Row="1"
-                            OpenRequested="DetailAttachmentStrip_OpenRequested"
-                            RemoveRequested="InlineComposerAttachmentStrip_RemoveRequested"
-                            Visibility="Collapsed" />
+                        <StackPanel Grid.Row="1" Spacing="3">
+                            <Grid x:Name="InlineDestination" ColumnSpacing="4" Visibility="Collapsed">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <ToggleButton x:Name="InlinePinChoice" MinWidth="0" MinHeight="25"
+                                    FontSize="12" Padding="7,1" IsChecked="True" Visibility="Collapsed" />
+                                <ToggleButton x:Name="InlineTagChoice" Grid.Column="1" MinWidth="0" MinHeight="25"
+                                    HorizontalContentAlignment="Left" FontSize="12" Padding="7,1"
+                                    IsChecked="True" Visibility="Collapsed">
+                                    <TextBlock x:Name="InlineTagLabel" TextTrimming="CharacterEllipsis" MaxLines="1" />
+                                </ToggleButton>
+                            </Grid>
+                            <TextBlock x:Name="InlineCapacity" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed" />
+                            <controls:AttachmentTileStrip
+                                x:Name="InlineComposerAttachmentStrip"
+                                OpenRequested="DetailAttachmentStrip_OpenRequested"
+                                RemoveRequested="InlineComposerAttachmentStrip_RemoveRequested"
+                                Visibility="Collapsed" />
+                        </StackPanel>
                         <Grid Grid.Row="2" ColumnSpacing="4">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -248,20 +266,28 @@
                                 </Button>
                             </StackPanel>
                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2">
+                                <Button x:Name="NoteFormatButton" Click="NoteFormat_Click"
+                                    Style="{StaticResource QuickCaptureSharedAttachmentActionButtonStyle}">
+                                    <FontIcon FontSize="12" Glyph="&#xE8D2;" />
+                                </Button>
+                                <Button x:Name="NoteSaveNextButton" Click="NoteSaveNext_Click"
+                                    Style="{StaticResource QuickCaptureSharedAttachmentActionButtonStyle}">
+                                    <FontIcon FontSize="12" Glyph="&#xE8AB;" />
+                                </Button>
                                 <Button
                                     x:Name="InlineComposerCancelButton"
                                     Click="InlineComposerCancelButton_Click"
                                     Style="{StaticResource QuickCaptureSharedAttachmentActionButtonStyle}">
-                                    <FontIcon FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Glyph="&#xE711;" />
+                                    <FontIcon FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Glyph="&#xE70D;" />
                                 </Button>
                                 <Button
                                     x:Name="InlineComposerSaveButton"
                                     Click="InlineComposerSaveButton_Click"
-                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                    FontSize="12" MinHeight="26" MinWidth="34" MaxWidth="76" Padding="5,0"
                                     IsEnabled="False"
                                     Opacity="0.38"
-                                    Style="{StaticResource QuickCaptureSharedAttachmentActionButtonStyle}">
-                                    <FontIcon FontSize="12" Glyph="&#xE73E;" />
+                                    Style="{StaticResource AccentButtonStyle}">
+                                    <TextBlock x:Name="NoteSaveLabel" MaxLines="1" TextTrimming="CharacterEllipsis" />
                                 </Button>
                             </StackPanel>
                         </Grid>
@@ -272,8 +298,9 @@
             <Grid Grid.Row="3">
                 <ListView
                     x:Name="ItemsList"
+                    DataContext="{Binding ListPresentation}"
                     Margin="0,0,-6,0"
-                    Padding="0,0,6,0"
+                    Padding="0,0,14,0"
                     AllowDrop="True"
                     Background="Transparent"
                     CanDragItems="True"
@@ -286,7 +313,7 @@
                     Drop="ItemsList_Drop"
                     IsItemClickEnabled="True"
                     ItemClick="ItemsList_ItemClick"
-                    ItemsSource="{Binding VisibleItemsSource}"
+                    ItemsSource="{Binding PresentedRows}"
                     KeyDown="ItemsList_KeyDown"
                     SelectionChanged="ItemsList_SelectionChanged"
                     SelectionMode="Extended"
@@ -294,6 +321,11 @@
                     <ListView.ItemContainerTransitions>
                         <TransitionCollection />
                     </ListView.ItemContainerTransitions>
+                    <ListView.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <ItemsStackPanel CacheLength="0.5" />
+                        </ItemsPanelTemplate>
+                    </ListView.ItemsPanel>
                     <ListView.ItemContainerStyle>
                         <Style TargetType="ListViewItem">
                             <Setter Property="Padding" Value="0" />
@@ -309,7 +341,7 @@
                             <Border
                                 x:Name="QuickCaptureSurfaceItemRoot"
                                 AllowDrop="True"
-                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                Background="{ThemeResource WidgetContentRowBrush}"
                                 BorderBrush="Transparent"
                                 BorderThickness="0"
                                 CornerRadius="{StaticResource WidgetCornerRadiusSmall}"
@@ -325,7 +357,7 @@
                                 PointerPressed="QuickCaptureItem_PointerPressed"
                                 PointerReleased="QuickCaptureItem_PointerReleased"
                                 RightTapped="QuickCaptureItem_RightTapped">
-                                <Grid MinHeight="50" Padding="10,6" ColumnSpacing="0">
+                                <Grid MinHeight="{Binding ElementName=ItemsList, Path=DataContext.RowHeight}" Padding="{Binding ElementName=ItemsList, Path=DataContext.RowSpacing}" ColumnSpacing="0">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="*" />
@@ -336,7 +368,7 @@
                                     <Border
                                         x:Name="QuickCaptureItemHoverBackground"
                                         Grid.ColumnSpan="2"
-                                        Margin="-10,-6"
+                                        Margin="{Binding ElementName=ItemsList, Path=DataContext.RowBleed}"
                                         Background="{ThemeResource SubtleFillColorSecondaryBrush}"
                                         CornerRadius="{StaticResource WidgetCornerRadiusSmall}"
                                         IsHitTestVisible="False"
@@ -403,6 +435,16 @@
                                             TextWrapping="Wrap"
                                             Visibility="Collapsed" />
                                         <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <Button MinWidth="0" MinHeight="19" Padding="2,0"
+                                                AutomationProperties.Name="{Binding RelatedTasksText}"
+                                                ToolTipService.ToolTip="{Binding RelatedTasksText}"
+                                                Click="BuildTask_Click" Style="{StaticResource SubtleButtonStyle}"
+                                                Visibility="{Binding TaskCountVisibility}">
+                                                <StackPanel Orientation="Horizontal" Spacing="3">
+                                                    <FontIcon Glyph="&#xE71B;" FontSize="11" />
+                                                    <TextBlock helpers:WidgetTextShadow.Cast="True" FontSize="11" Text="{Binding TaskCountText}" />
+                                                </StackPanel>
+                                            </Button>
                                             <FontIcon
                                                 x:Name="ItemPinnedBadgeIcon"
                                                 VerticalAlignment="Center"
@@ -459,6 +501,15 @@
                                         </Border.OpacityTransition>
                                         <StackPanel Orientation="Horizontal" Spacing="1">
                                             <Button
+                                                x:Name="QuickCaptureBuildTaskButton"
+                                                Width="26" Height="26" MinWidth="26" MinHeight="26"
+                                                AutomationProperties.Name="{Binding ElementName=ItemsList, Path=DataContext.BuildTaskText}"
+                                                Click="BuildTask_Click"
+                                                Style="{StaticResource WidgetCompactIconButtonStyle}"
+                                                ToolTipService.ToolTip="{Binding ElementName=ItemsList, Path=DataContext.BuildTaskText}">
+                                                <FontIcon FontSize="12" Glyph="&#xE73A;" />
+                                            </Button>
+                                            <Button
                                                 x:Name="QuickCapturePopoutItemButton"
                                                 Width="26"
                                                 Height="26"
@@ -502,8 +553,8 @@
                                             </Button>
                                         </StackPanel>
                                     </Border>
-                                    <Border x:Name="QuickCaptureItemSelectionWash" Grid.ColumnSpan="2" Margin="-10,-6" Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="{StaticResource WidgetCornerRadiusSmall}" Opacity="0.10" IsHitTestVisible="False" Visibility="{Binding DetailSelectionVisibility}" />
-                                    <Border x:Name="QuickCaptureItemSelectionAccentBar" Grid.ColumnSpan="2" Width="2" Margin="-10,-6" HorizontalAlignment="Left" Background="{ThemeResource ControlStrongStrokeColorDefaultBrush}" CornerRadius="1" IsHitTestVisible="False" Visibility="{Binding DetailSelectionVisibility}" />
+                                    <Border x:Name="QuickCaptureItemSelectionWash" Grid.ColumnSpan="2" Margin="{Binding ElementName=ItemsList, Path=DataContext.RowBleed}" Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="{StaticResource WidgetCornerRadiusSmall}" Opacity="0.10" IsHitTestVisible="False" Visibility="{Binding DetailSelectionVisibility}" />
+                                    <Border x:Name="QuickCaptureItemSelectionAccentBar" Grid.ColumnSpan="2" Width="2" Margin="{Binding ElementName=ItemsList, Path=DataContext.RowBleed}" HorizontalAlignment="Left" Background="{ThemeResource ControlStrongStrokeColorDefaultBrush}" CornerRadius="1" IsHitTestVisible="False" Visibility="{Binding DetailSelectionVisibility}" />
                                 </Grid>
                             </Border>
                         </DataTemplate>
@@ -513,6 +564,8 @@
                 <StackPanel Margin="16" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="7" Visibility="{Binding EmptyStateVisibility}">
                     <FontIcon HorizontalAlignment="Center" FontSize="{Binding EmptyIconSize}" Foreground="{ThemeResource TextFillColorTertiaryBrush}" Glyph="&#xE8A5;" />
                     <TextBlock HorizontalAlignment="Center" FontSize="{Binding TitleTextSize}" Text="{Binding EmptyStateTitle}" />
+                    <Button Style="{StaticResource SubtleButtonStyle}" HorizontalAlignment="Center"
+                        Content="{Binding EmptyActionText}" Click="EmptyNoteAction_Click" />
                 </StackPanel>
             </Grid>
         </Grid>
@@ -541,7 +594,9 @@
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
+            <Grid x:Name="NoteDetailReceiptHost" Grid.Row="3" Margin="6,2,6,2" Visibility="Collapsed" />
             <Border
                 x:Name="DetailHeader"
                 Grid.Row="0"
@@ -609,7 +664,7 @@
                     Grid.Row="0"
                     MinHeight="132"
                     Padding="8,2,8,8"
-                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    Background="{ThemeResource WidgetContentRowBrush}"
                     BorderBrush="Transparent"
                     BorderThickness="0"
                     CornerRadius="{StaticResource WidgetCornerRadiusSmall}">
@@ -700,7 +755,7 @@
                     </Grid>
                 </Border>
                 <StackPanel x:Name="DetailMaterialPalette" Grid.Row="1" Margin="2,0,0,0" Orientation="Horizontal" Spacing="5" Visibility="Collapsed">
-                    <Button AutomationProperties.Name="{Binding MaterialDefaultText}" x:Name="DefaultMaterialButton" Click="DetailMaterialButton_Click" Style="{StaticResource QuickCaptureSharedMaterialButtonStyle}" Tag="Default" ToolTipService.ToolTip="{Binding MaterialDefaultText}"><Border Width="18" Height="12" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="3" /></Button>
+                    <Button AutomationProperties.Name="{Binding MaterialDefaultText}" x:Name="DefaultMaterialButton" Click="DetailMaterialButton_Click" Style="{StaticResource QuickCaptureSharedMaterialButtonStyle}" Tag="Default" ToolTipService.ToolTip="{Binding MaterialDefaultText}"><Border Width="18" Height="12" Background="{ThemeResource WidgetContentRowBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="3" /></Button>
                     <Button AutomationProperties.Name="{Binding MaterialPaperText}" x:Name="PaperMaterialButton" Click="DetailMaterialButton_Click" Style="{StaticResource QuickCaptureSharedMaterialButtonStyle}" Tag="Paper" ToolTipService.ToolTip="{Binding MaterialPaperText}"><Border x:Name="PaperMaterialSwatch" Width="18" Height="12" Background="#FFF4EEE2" CornerRadius="3" /></Button>
                     <Button AutomationProperties.Name="{Binding MaterialYellowText}" x:Name="YellowMaterialButton" Click="DetailMaterialButton_Click" Style="{StaticResource QuickCaptureSharedMaterialButtonStyle}" Tag="StickyYellow" ToolTipService.ToolTip="{Binding MaterialYellowText}"><Border x:Name="YellowMaterialSwatch" Width="18" Height="12" Background="#FFFFD96A" CornerRadius="3" /></Button>
                     <Button AutomationProperties.Name="{Binding MaterialRoseText}" x:Name="RoseMaterialButton" Click="DetailMaterialButton_Click" Style="{StaticResource QuickCaptureSharedMaterialButtonStyle}" Tag="Rose" ToolTipService.ToolTip="{Binding MaterialRoseText}"><Border x:Name="RoseMaterialSwatch" Width="18" Height="12" Background="#FFF2A7B8" CornerRadius="3" /></Button>
@@ -718,6 +773,10 @@
                     MaxLines="1"
                     TextTrimming="CharacterEllipsis"
                     Visibility="{Binding CreatedTimeVisibility}" />
+                <Button x:Name="DetailTaskLinks" Grid.Row="2" HorizontalAlignment="Right" FontSize="12"
+                    MinHeight="24" MaxWidth="142" Padding="5,1"
+                    SizeChanged="DetailTaskLinks_SizeChanged"
+                    Style="{StaticResource SubtleButtonStyle}" Click="BuildDetailTask_Click"/>
             </Grid>
 
             <Grid x:Name="DetailEmptyState" Grid.RowSpan="3" Background="Transparent" Visibility="Collapsed">

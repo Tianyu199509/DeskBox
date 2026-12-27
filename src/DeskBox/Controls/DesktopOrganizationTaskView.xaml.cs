@@ -55,11 +55,16 @@ public sealed partial class DesktopOrganizationTaskView : UserControl
         _session?.EffectivePlan is not null &&
         _session.HasActiveUserCustomizations;
 
-    public void BeginScan()
+    private void PublicReviewButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_isScanning && !_isExecuting && !_hasCompletedExecution) BeginScan(reviewPublic: true);
+    }
+
+    public void BeginScan(bool reviewPublic = false)
     {
         if (!_isExecuting)
         {
-            _ = ScanAsync();
+            _ = ScanAsync(reviewPublic: reviewPublic);
         }
     }
 
@@ -106,8 +111,9 @@ public sealed partial class DesktopOrganizationTaskView : UserControl
         ResultInfo.IsOpen = true;
     }
 
-    private async Task ScanAsync(bool preserveSelection = false)
+    private async Task ScanAsync(bool preserveSelection = false, bool reviewPublic = false)
     {
+        PublicReviewInfo.IsOpen = false;
         _dragController.CancelActiveDrag();
         _scanCts?.Cancel();
         _scanCts?.Dispose();
@@ -116,8 +122,8 @@ public sealed partial class DesktopOrganizationTaskView : UserControl
         int generation = ++_scanGeneration;
 
         bool shouldPreserve = preserveSelection && !_hasCompletedExecution && Session.BasePlan is not null;
-        bool includePersonal = Session.EffectivePlan?.IncludePersonalDesktop ?? true;
-        bool includePublic = Session.EffectivePlan?.IncludePublicDesktop ?? false;
+        bool includePersonal = !reviewPublic && (Session.BasePlan?.IncludePersonalDesktop ?? true);
+        bool includePublic = !reviewPublic && (Session.BasePlan?.IncludePublicDesktop ?? false);
         double scrollOffset = shouldPreserve ? PreviewScrollViewer.VerticalOffset : 0;
         if (!shouldPreserve) ResetPreviewState();
         _isScanning = true;
@@ -138,6 +144,11 @@ public sealed partial class DesktopOrganizationTaskView : UserControl
             DesktopOrganizationPlan scanned = await coordinator.BuildPlanAsync(false, cts.Token);
             if (cts.IsCancellationRequested || generation != _scanGeneration) return;
 
+            App app = App.Current;
+            var watcher = app.DesktopAutoOrganizationWatcher;
+            var pending = watcher is null ? null : await Task.Run(
+                () => watcher.GetPendingReviews(scanned.SourceItems), cts.Token);
+            if (cts.IsCancellationRequested || generation != _scanGeneration) return;
             bool effectiveIncludePublic = includePublic && !scanned.PublicDesktopUnavailable;
             if (includePersonal != scanned.IncludePersonalDesktop ||
                 effectiveIncludePublic != scanned.IncludePublicDesktop)
@@ -161,6 +172,25 @@ public sealed partial class DesktopOrganizationTaskView : UserControl
                 Session.SetInitialPlan(scanned);
             }
 
+            if (pending is not null && pending.Count > 0)
+            {
+                var paths = pending;
+                if (reviewPublic)
+                {
+                    // Both sources start unchecked. The notification may only
+                    // preselect verified pending items, never the rest of the desktop.
+                    Session.IncludeItems(paths);
+                }
+                else if (paths.Count > 0 && !shouldPreserve)
+                {
+                    PublicReviewInfo.Message = Format("DesktopOrganization.Auto.PublicPending", paths.Count);
+                    PublicReviewButton.Content = T("DesktopOrganization.Auto.PublicReview");
+                    PublicReviewInfo.IsOpen = true;
+                }
+            }
+            if (reviewPublic && Session.EffectivePlan?.EligibleItemCount == 0)
+                ShowSelectionFeedback(T("DesktopOrganization.Auto.PublicEmpty"), showPendingLink: false);
+
             RenderSessionPlan();
             DispatcherQueue.TryEnqueue(() =>
             {
@@ -168,7 +198,7 @@ public sealed partial class DesktopOrganizationTaskView : UserControl
                     PreviewScrollViewer.ChangeView(null, scrollOffset, null, disableAnimation: true);
             });
             UpdateRecoveryState();
-            var pendingUndo = App.Current.SettingsService.OrganizationHistory.Entries.FirstOrDefault(entry =>
+            var pendingUndo = app.SettingsService.OrganizationHistory.Entries.FirstOrDefault(entry =>
                 entry.ActionType == OrganizationActionType.DesktopOrganization && entry.UndoStarted && entry.CanUndo);
             AbandonUndoButton.Visibility = pendingUndo is not null
                 ? Visibility.Visible
@@ -381,7 +411,6 @@ public sealed partial class DesktopOrganizationTaskView : UserControl
         StorageSectionTitleText.Text = T("DesktopOrganization.Path.SectionTitle");
         StorageSectionDescriptionText.Text = T("DesktopOrganization.Layout.GlobalStorageHelp");
         SourcePathsTitle.Text = T("DesktopOrganization.Layout.SourcePaths");
-        SourceScopeText.Text = T("DesktopOrganization.Layout.Scope");
         ResetSelectionMenuItem.Text = T("DesktopOrganization.Layout.Reset");
         OpenStorageMenuItem.Text = T("DesktopOrganization.Layout.OpenStorageFolder");
         OpenStorageFolderButton.Content = T("DesktopOrganization.Layout.OpenStorageFolder");

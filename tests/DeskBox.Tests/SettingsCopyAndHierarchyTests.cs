@@ -5,7 +5,7 @@ namespace DeskBox.Tests;
 public sealed class SettingsCopyAndHierarchyTests
 {
     [Fact]
-    public void CapsuleModeIsTopLevelAndWidgetGroupsRemainUnderAppearance()
+    public void CapsuleModeAndWidgetGroupsAreUnderInteraction()
     {
         string root = FindRepositoryRoot();
         string windowXaml = File.ReadAllText(Path.Combine(
@@ -20,10 +20,6 @@ public sealed class SettingsCopyAndHierarchyTests
         string capsuleXaml = File.ReadAllText(Path.Combine(
             root,
             "src/DeskBox/Views/SettingsSections/CapsuleModeSettingsSection.xaml"));
-        System.Xml.Linq.XDocument capsuleIcon = System.Xml.Linq.XDocument.Load(
-            Path.Combine(
-                root,
-                "src/DeskBox/Assets/SettingsNavIcons/capsule-mode.svg"));
         string routes = File.ReadAllText(Path.Combine(
             root,
             "src/DeskBox/Views/SettingsWindow.xaml.cs"));
@@ -45,13 +41,7 @@ public sealed class SettingsCopyAndHierarchyTests
         Assert.DoesNotContain("Tag=\"CapsuleMode\"", primaryMenu, StringComparison.Ordinal);
         Assert.DoesNotContain("Tag=\"WidgetGroups\"", primaryMenu, StringComparison.Ordinal);
 
-        System.Xml.Linq.XNamespace svg = "http://www.w3.org/2000/svg";
-        Assert.Equal(5, capsuleIcon.Descendants(svg + "path").Count());
-        Assert.Equal(
-            5,
-            capsuleIcon.Descendants().Count(element =>
-                element.Name == svg + "linearGradient" ||
-                element.Name == svg + "radialGradient"));
+        Assert.Contains("Assets/SettingsNavIcons/interaction.svg", primaryMenu, StringComparison.Ordinal);
 
         // Both CapsuleMode and WidgetGroups are consolidated under Interaction;
         // Appearance no longer hosts either of them.
@@ -721,6 +711,8 @@ public sealed class SettingsCopyAndHierarchyTests
         Assert.Contains("IsOn=\"{Binding Enabled, Mode=TwoWay}\"", todo, StringComparison.Ordinal);
         Assert.Equal(0, CountOccurrences(quickCapture, "Loaded=\"FeatureSettingsExpander_Loaded\""));
         Assert.Equal(0, CountOccurrences(todo, "Loaded=\"FeatureSettingsExpander_Loaded\""));
+        Assert.DoesNotContain("FeatureSettingsEnabledToggle_Toggled", quickCapture, StringComparison.Ordinal);
+        Assert.DoesNotContain("FeatureSettingsEnabledToggle_Toggled", todo, StringComparison.Ordinal);
 
         AssertInOrder(
             quickCapture,

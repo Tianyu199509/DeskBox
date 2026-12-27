@@ -116,7 +116,20 @@ public sealed partial class GlanceWidgetContent
             }
         }
 
-        _dayDetailFlyout ??= new Flyout { Placement = FlyoutPlacementMode.Bottom };
+        if (agenda.Count > 0 && AgendaHost is { HasTodoDestination: true } manager)
+        {
+            var open = new Button { HorizontalAlignment = HorizontalAlignment.Stretch };
+            DeskBox.Services.Localized.SetKey(open, "Search.QuickCreate.HudViewTodo");
+            string listId = agenda[0].SourceWidgetId;
+            open.Click += async (_, _) =>
+            {
+                _dayDetailFlyout?.Hide();
+                try { await manager.ShowTodoCalendarDayAsync(listId, date); }
+                catch (Exception e) { App.Log($"[Glance] Failed to open task date hr=0x{e.HResult:X8}"); }
+            };
+            panel.Children.Add(open);
+        }
+        _dayDetailFlyout ??= new Flyout { Placement = FlyoutPlacementMode.Bottom, ShouldConstrainToRootBounds = false };
         _dayDetailFlyout.Content = panel;
         _dayDetailFlyout.ShowAt(anchor);
     }

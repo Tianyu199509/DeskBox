@@ -8,7 +8,7 @@ namespace DeskBox.Tests;
 
 /// <summary>
 /// Batch 51 schema-equivalent narrowing contract for the AppSettings facade.
-/// The 220 passthrough properties are the frozen settings.json wire contract:
+/// The public passthroughs and the legacy personal desktop switch form the settings.json contract:
 /// every passthrough is an on-disk schema member, so the facade may neither
 /// grow (new schema field without a versioned migration) nor shrink (dropping
 /// a serialized field from every saved file) as part of ordinary refactoring.
@@ -42,9 +42,11 @@ public sealed class AppSettingsFacadeNarrowingContractTests
             .Select(WireName)
             .ToHashSet(StringComparer.Ordinal);
         expected.Add("schemaVersion");
+        // Schema 23 keeps the v22 personal switch separate from the global switch.
+        Assert.True(expected.Add("desktopAutoOrganizationEnabled"));
         Assert.True(
             SerializedMemberNames.SetEquals(expected),
-            "Serialized member set must equal schemaVersion + all passthrough wire names.");
+            "Serialized names must match the version, public settings and legacy personal switch.");
         Assert.Equal(expected.Count, SerializedMemberNames.Count);
         Assert.All(SerializedMemberNames, name =>
             Assert.DoesNotContain(name, SliceAccessors.Select(p => WireName(p))));
@@ -66,6 +68,15 @@ public sealed class AppSettingsFacadeNarrowingContractTests
             .Where(p => p.GetCustomAttribute<JsonIgnoreAttribute>()?.Condition
                             == JsonIgnoreCondition.WhenWritingNull)
             .ToArray();
+
+        var legacy = Assert.Single(typeof(AppSettings)
+            .GetProperties(BindingFlags.Instance | BindingFlags.NonPublic)
+            .Where(p => p.GetCustomAttribute<JsonIncludeAttribute>() is not null));
+        Assert.Equal(nameof(AppSettings.LegacyPersonalDesktopEnabled), legacy.Name);
+        Assert.Equal("desktopAutoOrganizationEnabled", WireName(legacy));
+        var master = Assert.Single(renamed.Where(p => p.Name == nameof(AppSettings.DesktopAutoOrganizationEnabled)));
+        Assert.Equal("desktopAutoOrganizationMasterEnabled", WireName(master));
+        renamed = renamed.Except([master]).ToArray();
 
         if (AppDistributionService.Current.IsMicrosoftStore)
         {
@@ -94,6 +105,27 @@ public sealed class AppSettingsFacadeNarrowingContractTests
                 nameof(AppSettings.WidgetBackgroundUnifiedFit)
             }.Order(),
             conditionallyIgnored.Select(p => p.Name).Order());
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, true)]
+    public void Schema23_PublicDesktopCannotGrantOlderVersionsPersonalConsent(
+        bool enabled, bool personal, bool expectedLegacy)
+    {
+        var settings = new AppSettings
+        {
+            DesktopAutoOrganizationEnabled = enabled,
+            DesktopAutoOrganizePersonal = personal,
+            DesktopAutoOrganizePublicShortcuts = true
+        };
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(settings, SettingsJsonContext.Default.AppSettings));
+        Assert.Equal(expectedLegacy, doc.RootElement.GetProperty("desktopAutoOrganizationEnabled").GetBoolean());
+        Assert.Equal(enabled, doc.RootElement.GetProperty("desktopAutoOrganizationMasterEnabled").GetBoolean());
+        Assert.Equal(personal, doc.RootElement.GetProperty("desktopAutoOrganizePersonal").GetBoolean());
+        Assert.True(doc.RootElement.GetProperty("desktopAutoOrganizePublicShortcuts").GetBoolean());
     }
 
     private static HashSet<string> SerializeMemberNames()

@@ -57,6 +57,7 @@ internal static partial class ClipboardPlatformInterop
         new(StringComparer.OrdinalIgnoreCase);
 
     private static uint s_excludeMonitorFormat;
+    private static uint s_privateTextFormat;
     private static uint s_canIncludeHistoryFormat;
     private static uint s_viewerIgnoreFormat;
     private static uint s_preferredDropEffectFormat;
@@ -258,7 +259,8 @@ internal static partial class ClipboardPlatformInterop
                 return;
             }
 
-            s_excludeMonitorFormat = ClipboardNativeMethods.RegisterClipboardFormat("ExcludeClipboardContentFromMonitorProcessing");
+            s_excludeMonitorFormat = ClipboardNativeMethods.RegisterClipboardFormat(ClipboardAccess.ExcludeFromMonitoring);
+            s_privateTextFormat = ClipboardNativeMethods.RegisterClipboardFormat(ClipboardAccess.PrivateTextFormat);
             s_canIncludeHistoryFormat = ClipboardNativeMethods.RegisterClipboardFormat("CanIncludeInClipboardHistory");
             s_viewerIgnoreFormat = ClipboardNativeMethods.RegisterClipboardFormat("Clipboard Viewer Ignore");
             s_preferredDropEffectFormat = ClipboardNativeMethods.RegisterClipboardFormat("Preferred DropEffect");
@@ -342,6 +344,14 @@ internal static partial class ClipboardPlatformInterop
 
         try
         {
+            // Never capture a DeskBox-generated password, even when the user
+            // chooses to keep history for other applications' private formats.
+            if (s_privateTextFormat != 0 && ClipboardNativeMethods.IsClipboardFormatAvailable(s_privateTextFormat))
+            {
+                ignoredByPrivacyOrCut = true;
+                return true;
+            }
+
             if (ignoreSystemPrivacyFormats)
             {
                 if ((s_excludeMonitorFormat != 0 && ClipboardNativeMethods.IsClipboardFormatAvailable(s_excludeMonitorFormat)) ||

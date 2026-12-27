@@ -1,219 +1,254 @@
-// DeskBox AI Progress HUD (deskbox.agent-hud v1.0.0)
-// Dynamic MCP/CLI bridge snippets, compute-time localization, and 4-stage pipeline simulator.
-
-const STAGES = {
-  1: { progress: '25', busy: 'true', level: 'info', tone: 'emerald', statusKey: 'simStatusRun', badgeKey: 'stepBadge1', stepKey: 'stepLabel1', taskKey: 'simTask1', evtKey: 'simEvt1' },
-  2: { progress: '60', busy: 'true', level: 'info', tone: 'emerald', statusKey: 'simStatusBuild', badgeKey: 'stepBadge2', stepKey: 'stepLabel2', taskKey: 'simTask2', evtKey: 'simEvt2' },
-  3: { progress: '88', busy: 'true', level: 'info', tone: 'emerald', statusKey: 'simStatusTest', badgeKey: 'stepBadge3', stepKey: 'stepLabel3', taskKey: 'simTask3', evtKey: 'simEvt3' },
-  4: { progress: '100', busy: 'false', level: 'ok', tone: 'emerald', statusKey: 'simStatusDone', badgeKey: 'stepBadge4', stepKey: 'stepLabel4', taskKey: 'simTask4', evtKey: 'simEvt4' }
+// DeskBox Agent HUD 2.0. Keep exported operations and legacy telemetry aliases.
+const demoProgress = [0, 25, 60, 88, 100];
+const demoStatus = ['', 'simStatusRun', 'simStatusBuild', 'simStatusTest', 'simStatusDone'];
+const demoTask = ['', 'simTask1', 'simTask2', 'simTask3', 'simTask4'];
+const demoStep = ['', 'stepLabel1', 'stepLabel2', 'stepLabel3', 'stepLabel4'];
+const demoBadge = ['', 'stepBadge1', 'stepBadge2', 'stepBadge3', 'stepBadge4'];
+const demoEvent = ['', 'simEvt1', 'simEvt2', 'simEvt3', 'simEvt4'];
+const flag = value => value === true || value === 'true' || value === 1 || value === '1';
+const text = value => String(value ?? '').trim();
+const short = (value, limit) => {
+  const compact = text(value).replace(/\s+/g, ' ');
+  if (compact.length <= limit) return compact;
+  return compact.slice(0, limit - 1).replace(/[\ud800-\udbff]$/, '') + '…';
 };
 
-function shortNowTime(ctx) {
-  const raw = String((ctx.env && ctx.env.time) || '');
-  return raw.length >= 5 ? raw.slice(0, 5) : raw;
+function progressOf(value) {
+  const n = Number(text(value).replace(/%$/, ''));
+  return Number.isFinite(n) ? Math.min(100, Math.max(0, Math.round(n))) : 0;
 }
 
-function resolveQuotedCliPath(ctx) {
-  const raw = String((ctx && ctx.env && ctx.env.cliPath) || '').trim() || 'DeskBox.exe';
-  const escaped = raw.replace(/"/g, '\\"');
-  return `"${escaped}"`;
+function timeLabel(raw) {
+  const value = text(raw);
+  if (/^\d\d?:\d\d(?::\d\d)?$/.test(value)) return value.slice(0, 5);
+  const stamp = absoluteTime(raw);
+  if (!stamp) return '';
+  const d = new Date(stamp);
+  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
 }
 
-function resolveWidgetId(ctx) {
-  return String((ctx && ctx.env && ctx.env.widgetId) || '').trim() || '<id>';
+function absoluteTime(raw) {
+  const value = text(raw);
+  if (/^\d{13}$/.test(value)) return Number(value);
+  if (/^\d{10}$/.test(value)) return Number(value) * 1000;
+  if (!/^\d{4}-\d{2}-\d{2}[T ]/.test(value)) return 0;
+  return Date.parse(value.replace(/(\.\d{3})\d+/, '$1')) || 0;
 }
 
-function getEventsList(ctx) {
-  if (ctx && ctx.collections && typeof ctx.collections.get === 'function') {
-    return ctx.collections.get('events') || [];
-  }
-  return [];
+function quotePowerShell(value) {
+  return "'" + String(value).replace(/'/g, "''") + "'";
 }
 
-function normalizeEventRow(it, simMap) {
-  const step = String((it && it.demoStep) || '').trim();
-  const sim = simMap[step] || null;
-  const rawTag = String((it && it.tag) || '').trim();
-  const rawBadge = String((it && it.badge) || '').trim();
-  const badgeText = sim
-    ? sim.badge
-    : (rawTag || rawBadge || 'INFO');
+function bridgeHints(ctx) {
+  const c = ctx.computed;
+  const id = ctx.env.isPreview ? 'agent-hud' : text(ctx.env.widgetId) || 'agent-hud';
+  const exe = text(ctx.env.cliPath) || 'DeskBox.exe';
+  const command = '& ' + quotePowerShell(exe) + ' widget push --id ' + quotePowerShell(id);
+  const event = 'events:tag=PING;tone=cyan;text=' + ctx.t('pingText');
+  c.widgetId = id;
+  c.bridgeTypes = 'MCP · CLI';
+  c.widgetIdChip = 'ID · ' + id;
+  c.cliQuickCmd = command + ' --prepend ' + quotePowerShell(event);
+  c.copyPromptText = [
+    ctx.t('copyPromptText'),
+    'deskbox_push_widget_data · widgetId=' + JSON.stringify(id),
+    'state: agentName, taskTitle, statusText, stepLabel, progress (0–100), isBusy (true/false), level (info/warning/error/ok), updatedAt (ISO 8601)',
+    'collection="events", mode="prepend", items=[{tag, tone, text, timeText}]',
+    'PowerShell · ' + ctx.t('cliSnippetLabel') + '\n' + c.cliQuickCmd
+  ].join('\n');
+}
 
-  const rawTone = String((it && it.tone) || '').trim();
-  const badgeTone = rawTone
-    || (rawBadge === 'OK' || rawBadge === 'DONE' ? 'emerald' : (rawBadge === 'ERR' ? 'danger' : 'subtle'));
+function classify(level, tone, tag) {
+  const normalized = [level, tone, tag].map(v => text(v).toLowerCase());
+  if (normalized.some(v => ['error', 'err', 'danger', 'failed', 'fail', 'fatal', 'blocked'].includes(v))) return 'error';
+  if (normalized.some(v => ['warning', 'warn', 'amber', 'attention'].includes(v))) return 'warning';
+  if (normalized.some(v => ['success', 'done', 'ok', 'passed', 'completed', 'complete'].includes(v))) return 'success';
+  return 'info';
+}
 
-  const rawBody = String((it && (it.text || it.title)) || '').trim();
-  const bodyText = sim ? sim.evt : rawBody;
-  const timeDisplay = String((it && (it.timeText || it.time)) || '').trim();
-
-  const isKey = (
-    badgeTone === 'emerald' ||
-    badgeTone === 'violet' ||
-    badgeTone === 'danger' ||
-    badgeTone === 'warning' ||
-    rawTag === 'DONE' ||
-    rawTag === 'TEST' ||
-    rawTag === 'ERR' ||
-    rawBadge === 'OK' ||
-    rawBadge === 'DONE' ||
-    rawBadge === 'ERR'
-  );
-
+function eventRow(ctx, item, sample = false) {
+  const stage = Number(item.demoStep);
+  const rawTag = text(item.tag || item.badge || item.level || item.status) || 'INFO';
+  const tag = sample ? ctx.t(demoBadge[stage]) : rawTag;
+  const kind = classify(item.level, item.tone, rawTag);
+  const issue = kind === 'error' || kind === 'warning';
+  const rawTone = text(item.tone).toLowerCase();
+  const tone = issue ? (kind === 'error' ? 'danger' : 'warning') :
+    kind === 'success' ? 'emerald' :
+    ['emerald', 'violet', 'cyan', 'accent', 'subtle'].includes(rawTone) ? rawTone : 'subtle';
+  const key = issue || kind === 'success' || sample || ['emerald', 'violet'].includes(tone) ||
+    ['PLAN', 'BUILD', 'TEST', 'DEPLOY', 'START', 'STEP', 'REVIEW', 'CHECKPOINT'].includes(rawTag.toUpperCase());
   return {
-    id: String((it && it.id) || ''),
-    badgeText,
-    badgeTone,
-    bodyText,
-    timeDisplay,
-    isKey: isKey ? 'true' : 'false'
+    id: text(item.id),
+    badgeText: tag,
+    badgeTone: tone,
+    bodyText: sample ? ctx.t(demoEvent[stage]) : text(item.text || item.title || item.message || item.detail) || tag,
+    timeDisplay: timeLabel(item.timeText || item.time || item.timestamp || item.createdAt),
+    isKey: key ? 'true' : 'false',
+    issue
   };
 }
 
-function recompute(ctx) {
-  const state = ctx.state || {};
-  const settings = ctx.settings || {};
-  const cli = resolveQuotedCliPath(ctx);
-  const id = resolveWidgetId(ctx);
-  ctx.computed.widgetIdChip = `ID: ${id}`;
-  ctx.computed.cliQuickCmd = ctx.t('cliQuickCmd', { cli, id });
-  ctx.computed.copyPromptText = ctx.t('copyPromptText', { cli, id });
+function stageNumber(value) {
+  const n = Number(value);
+  return Number.isInteger(n) && n >= 1 && n <= 4 ? n : 0;
+}
 
-  const simBadge1 = ctx.t('stepBadge1', '01 PLAN');
-  const simBadge2 = ctx.t('stepBadge2', '02 BUILD');
-  const simBadge3 = ctx.t('stepBadge3', '03 TEST');
-  const simBadge4 = ctx.t('stepBadge4', '04 DONE');
+// v1 wrote a very distinctive { demoStep, tone: 'emerald', timeText } record.
+// Exclude only that exact shape from the timeline, retaining every stored row.
+// A real event carrying a demoStep field plus any payload is still a real event.
+const legacyKeys = new Set(['demoStep', 'tone', 'timeText', 'id', 'createdAt', 'createdAtUtcTicks']);
+function legacySample(item) {
+  return stageNumber(item.demoStep) > 0 && item.tone === 'emerald' && /^\d{2}:\d{2}$/.test(item.timeText || '') &&
+    Object.keys(item).every(key => legacyKeys.has(key));
+}
 
-  const simStepLabel1 = ctx.t('stepLabel1', 'Step 1 / 4 · PLAN');
-  const simStepLabel2 = ctx.t('stepLabel2', 'Step 2 / 4 · BUILD');
-  const simStepLabel3 = ctx.t('stepLabel3', 'Step 3 / 4 · TEST');
-  const simStepLabel4 = ctx.t('stepLabel4', 'Step 4 / 4 · DONE');
-
-  const simStatus1 = ctx.t('simStatusRun', 'Running');
-  const simStatus2 = ctx.t('simStatusBuild', 'Building');
-  const simStatus3 = ctx.t('simStatusTest', 'Testing');
-  const simStatus4 = ctx.t('simStatusDone', 'Completed');
-
-  const simTask1 = ctx.t('simTask1', 'Scanning workspace dependency graph & AST…');
-  const simTask2 = ctx.t('simTask2', 'Applying patch set & compiling x64 binaries…');
-  const simTask3 = ctx.t('simTask3', 'Running x64 regression test suite…');
-  const simTask4 = ctx.t('simTask4', 'All checks green · workspace ready for review');
-
-  const simEvt1 = ctx.t('simEvt1', 'Indexed 18 modules and resolved build targets');
-  const simEvt2 = ctx.t('simEvt2', 'Incremental compile succeeded with 0 warnings');
-  const simEvt3 = ctx.t('simEvt3', 'Passed 124 / 124 assertions (x64)');
-  const simEvt4 = ctx.t('simEvt4', 'Task pipeline finished cleanly');
-
-  ctx.computed.simBadge1 = simBadge1;
-  ctx.computed.simBadge2 = simBadge2;
-  ctx.computed.simBadge3 = simBadge3;
-  ctx.computed.simBadge4 = simBadge4;
-  ctx.computed.simStepLabel1 = simStepLabel1;
-  ctx.computed.simStepLabel2 = simStepLabel2;
-  ctx.computed.simStepLabel3 = simStepLabel3;
-  ctx.computed.simStepLabel4 = simStepLabel4;
-  ctx.computed.simStatus1 = simStatus1;
-  ctx.computed.simStatus2 = simStatus2;
-  ctx.computed.simStatus3 = simStatus3;
-  ctx.computed.simStatus4 = simStatus4;
-  ctx.computed.simTask1 = simTask1;
-  ctx.computed.simTask2 = simTask2;
-  ctx.computed.simTask3 = simTask3;
-  ctx.computed.simTask4 = simTask4;
-  ctx.computed.simEvt1 = simEvt1;
-  ctx.computed.simEvt2 = simEvt2;
-  ctx.computed.simEvt3 = simEvt3;
-  ctx.computed.simEvt4 = simEvt4;
-
-  const simMap = {
-    1: { status: simStatus1, task: simTask1, step: simStepLabel1, badge: simBadge1, evt: simEvt1 },
-    2: { status: simStatus2, task: simTask2, step: simStepLabel2, badge: simBadge2, evt: simEvt2 },
-    3: { status: simStatus3, task: simTask3, step: simStepLabel3, badge: simBadge3, evt: simEvt3 },
-    4: { status: simStatus4, task: simTask4, step: simStepLabel4, badge: simBadge4, evt: simEvt4 }
-  };
-
-  const agentNameRaw = String(state.agentName || '').trim();
-  const defaultAgent = String(settings.defaultAgentName || 'Agent Bridge').trim() || 'Agent Bridge';
-  const agentTitle = (agentNameRaw && agentNameRaw !== 'Agent Bridge') ? agentNameRaw : defaultAgent;
-
-  const demoStage = String(state.demoStage || '0').trim();
-  const activeSim = simMap[demoStage] || null;
-
-  const statusRaw = String(state.statusText || state.status || '').trim();
-  const heroStatus = statusRaw || (activeSim ? activeSim.status : ctx.t('defaultStatus', 'Ready'));
-
-  const taskRaw = String(state.taskTitle || state.currentTask || '').trim();
-  const heroTask = taskRaw || (activeSim ? activeSim.task : ctx.t('defaultTask', 'Waiting for agent telemetry…'));
-  const hasActiveTask = Boolean(taskRaw || demoStage !== '0');
-
-  const stepRaw = String(state.stepLabel || '').trim();
-  const stepLabel = stepRaw || (activeSim ? activeSim.step : ctx.t('bridgeReadyHint', 'Ready'));
-
-  const level = String(state.level || '').trim().toLowerCase();
-  const progress = String(state.progress || '0').trim() || '0';
-  const isBusy = String(state.isBusy || 'false').trim().toLowerCase() === 'true';
-
-  let heroTone = 'subtle';
-  let statusIcon = '';
-  if (level === 'error') {
-    heroTone = 'danger';
-    statusIcon = 'warning';
-  } else if (level === 'warning') {
-    heroTone = 'warning';
-    statusIcon = 'warning';
-  } else if (progress === '100' && !isBusy) {
-    heroTone = 'emerald';
-    statusIcon = 'check';
-  } else if (isBusy) {
-    heroTone = 'emerald';
-    statusIcon = 'sparkles';
+function readTelemetry(ctx) {
+  const s = ctx.state;
+  const all = ctx.collections.get('events');
+  const events = all.filter(row => !legacySample(row));
+  const old = stageNumber(s.demoStage);
+  // Ignore a persisted v1 walk-through only when its matching row, time, stage,
+  // progress, level and busy flag agree. Never erase fields on a real push.
+  const legacy = old && !text(s.taskTitle || s.currentTask || s.statusText || s.status || s.stepLabel) &&
+    progressOf(s.progress) === demoProgress[old] && flag(s.isBusy) === (old !== 4) &&
+    s.level === (old === 4 ? 'ok' : 'info') &&
+    all.some(row => legacySample(row) && stageNumber(row.demoStep) === old && row.timeText === s.updatedAt);
+  if (legacy) {
+    // Clear only the matched synthetic header during the v1 → v2 migration.
+    // Otherwise a later task-title-only update would inherit simulated progress.
+    s.demoStage = '0';
+    s.progress = '0';
+    s.isBusy = 'false';
+    s.updatedAt = '';
+    s.level = '';
+    if (s.agentName === 'Claude Code' && !events.length && (!ctx.settings.defaultAgentName || ctx.settings.defaultAgentName === 'Agent Bridge')) {
+      s.agentName = 'Agent Bridge';
+    }
   }
+  const active = Boolean(text(s.taskTitle || s.currentTask || s.statusText || s.status || s.stepLabel) ||
+    events.length || progressOf(s.progress) || flag(s.isBusy) || text(s.updatedAt) || text(s.level));
+  return { events, active };
+}
 
-  let barTone = 'emerald';
-  if (level === 'error') barTone = 'danger';
-  else if (level === 'warning') barTone = 'warning';
+// Only observed changes and dated records can tell us how old an update is.
+// A restored HH:mm label alone cannot establish an active connection.
+function refreshAge(ctx) {
+  const c = ctx.computed;
+  const stamp = Number(c.receivedAt);
+  const age = Math.max(0, Math.floor((ctx.env.nowMs - stamp) / 60000));
+  const stale = c.busy && !c.demo && stamp > 0 && age >= 5;
+  c.stale = stale;
+  c.eyebrow = stale ? ctx.t('stale', { n: String(age) }) : c.originLabel;
+  c.headerTip = c.agentTitle + ' · ' + c.eyebrow;
+  if (c.demo && Number(ctx.env.windowWidth || 348) < 330) c.eyebrow = ctx.t(demoBadge[c.previewStage]);
+  c.capsuleWarning = stale || c.alert;
+}
 
-  const rawEvents = getEventsList(ctx);
-  const filterMode = String(state.eventFilter || 'all').trim().toLowerCase();
+function recompute(ctx, observe = false) {
+  const s = ctx.state;
+  const c = ctx.computed;
+  const live = readTelemetry(ctx);
+  if (live.active) {
+    if (c.previewStage) {
+      if (c.eventId) ctx.dispatch({ type: 'popover.close', popoverId: 'eventPopover' });
+      c.eventText = c.eventTag = c.eventId = c.eventTime = '';
+      c.confirmKind = '';
+    }
+    c.previewStage = 0;
+    c.walkthrough = [];
+  }
+  const stage = stageNumber(c.previewStage);
+  c.previewStage = stage;
+  const sample = stage > 0;
+  const events = sample ? c.walkthrough : live.events;
+  const busy = sample ? stage !== 4 : flag(s.isBusy);
+  const progress = sample ? demoProgress[stage] : progressOf(s.progress);
+  const task = text(s.taskTitle || s.currentTask);
+  const status = text(s.statusText || s.status);
+  const step = text(s.stepLabel);
+  const hasData = sample || live.active;
+  const signature = JSON.stringify([s.agentName, task, status, step, s.level, progress, busy, s.updatedAt,
+    events.length, events[0]?.id, events[0]?.time, events[0]?.timeText, short(events[0]?.text || events[0]?.title, 128)]);
+  const changed = !!c.observed && c.observed !== signature;
+  if (observe && changed && live.active) {
+    c.receivedAt = ctx.env.nowMs;
+    c.confirmKind = '';
+  } else if (!c.observed || !hasData || sample) {
+    c.receivedAt = hasData && !sample ? (absoluteTime(s.updatedAt) || absoluteTime(events[0]?.createdAt)) : 0;
+  }
+  c.observed = signature;
+  const latest = timeLabel(s.updatedAt) || timeLabel(c.receivedAt) ||
+    timeLabel(events[0]?.timeText || events[0]?.time || events[0]?.createdAt);
+  const heroKind = classify(s.level, '', status);
+  const error = heroKind === 'error';
+  const warning = heroKind === 'warning';
+  const complete = !busy && (heroKind === 'success' || progress === 100);
+  c.ready = hasData;
+  c.demo = sample;
+  c.busy = busy;
+  c.alert = warning || error;
+  c.normalizedProgress = String(progress);
+  c.percent = String(progress) + '%';
+  c.hasProgress = hasData && (progress > 0 || busy);
+  const defaultAgent = text(ctx.settings.defaultAgentName) || 'Agent Bridge';
+  const agent = text(s.agentName);
+  c.agentTitle = sample ? ctx.t('demoTitle') : agent && agent !== 'Agent Bridge' ? agent : defaultAgent;
+  c.heroTask = task || (sample ? ctx.t(demoTask[stage]) : hasData ? short(events[0]?.text || events[0]?.title || status || step || ctx.t('received'), 120) : ctx.t('defaultTask'));
+  c.heroTaskColor = hasData ? 'default' : 'secondary';
+  c.heroTone = error ? 'danger' : warning ? 'warning' : complete ? 'emerald' : busy ? 'accent' : 'subtle';
+  c.statusIcon = error || warning ? 'warning' : complete ? 'check' : busy ? 'sparkles' : 'clock';
+  c.barTone = error ? 'danger' : warning ? 'warning' : complete ? 'emerald' : 'accent';
+  c.heroStatus = sample ? ctx.t(demoStatus[stage]) : status || ctx.t(error ? 'failed' : warning ? 'warning' :
+    complete ? 'simStatusDone' : busy ? 'running' : hasData ? 'received' : 'defaultStatus');
+  c.stepLabel = sample ? ctx.t(demoStep[stage]) : step;
+  c.originLabel = sample ? ctx.t('demoHint') : !hasData ? ctx.t('bridgeReadyHint') :
+    latest ? ctx.t('updated', { time: latest }) : ctx.t('received');
+  c.capsuleTitle = c.agentTitle + ' · ' + c.heroStatus;
+  c.capsuleBadge = c.hasProgress ? c.percent : events.length ? String(events.length) : '';
+  c.canReset = hasData && !sample && !busy;
+  c.confirmKind = c.confirmKind || '';
+  c.confirmText = ctx.t(c.confirmKind === 'finish' ? 'confirmFinish' : 'confirmReset');
+  c.hasUndo = !!c.deleted;
+  c.demoAction = ctx.t(stage >= 4 ? 'exitDemo' : sample ? 'nextStep' : 'demoLabel');
+  c.eventText = c.eventText || '';
+  c.eventTag = c.eventTag || '';
+  c.eventTime = c.eventTime || '';
+  c.eventTone = c.eventTone || 'subtle';
+  c.eventId = c.eventId || '';
+
+  const filter = text(s.eventFilter);
+  const query = flag(s.searching) ? text(s.query).toLowerCase() : '';
   const projected = [];
-  for (let i = 0; i < rawEvents.length; i++) {
-    const row = normalizeEventRow(rawEvents[i], simMap);
-    if (filterMode === 'key' && row.isKey !== 'true') continue;
+  let issueCount = 0;
+  for (const item of events) {
+    const row = eventRow(ctx, item, sample);
+    if (row.issue) issueCount++;
+    if (filter === 'key' && row.isKey !== 'true') continue;
+    if (filter === 'issues' && !row.issue) continue;
+    if (query && ![row.bodyText, row.badgeText, row.timeDisplay].some(v => v.toLowerCase().includes(query))) continue;
+    row.bodyText = short(row.bodyText, 140);
+    row.badgeText = short(row.badgeText, 14);
     projected.push(row);
   }
-
-  let capsuleBadge = '';
-  if (progress !== '0') {
-    capsuleBadge = `${progress}%`;
-  } else if (isBusy) {
-    capsuleBadge = '0%';
-  } else if (rawEvents.length > 0) {
-    capsuleBadge = String(rawEvents.length);
-  }
-
-  const canReset = !isBusy && (
-    rawEvents.length > 0 ||
-    progress !== '0' ||
-    Boolean(taskRaw) ||
-    demoStage !== '0'
-  );
-
-  ctx.computed.agentTitle = agentTitle;
-  ctx.computed.heroStatus = heroStatus;
-  ctx.computed.heroTask = heroTask;
-  ctx.computed.heroTaskColor = hasActiveTask ? 'default' : 'secondary';
-  ctx.computed.heroTone = heroTone;
-  ctx.computed.statusIcon = statusIcon;
-  ctx.computed.barTone = barTone;
-  ctx.computed.stepLabel = stepLabel;
-  ctx.computed.capsuleTitle = `${agentTitle} · ${heroStatus}`;
-  ctx.computed.capsuleBadge = capsuleBadge;
-  ctx.computed.canReset = canReset ? 'true' : 'false';
-  ctx.computed.displayEvents = projected;
+  c.hasEvents = events.length > 0;
+  c.displayEvents = projected;
+  c.countText = projected.length === events.length ? String(events.length) : projected.length + '/' + events.length;
+  c.alertCount = issueCount;
+  c.issueFilter = ctx.t('filterIssues') + (issueCount ? ' ' + issueCount : '');
+  c.emptyTitle = ctx.t(events.length ? 'noMatches' : 'emptyTitle');
+  c.summary = [c.agentTitle, c.heroStatus, c.heroTask, c.hasProgress ? c.percent : '', c.stepLabel, c.originLabel]
+    .filter(Boolean).join(' · ');
+  bridgeHints(ctx);
+  refreshAge(ctx);
 }
 
 export function onInit(ctx) {
-  recompute(ctx);
+  recompute(ctx, true);
+}
+
+export function onTick(ctx) {
+  if (ctx.computed.ready) refreshAge(ctx);
 }
 
 export function onSettingsChange(ctx) {
@@ -224,86 +259,127 @@ export function refreshView(ctx) {
   recompute(ctx);
 }
 
+export function toggleSearch(ctx) {
+  ctx.state.searching = !flag(ctx.state.searching);
+  ctx.state.query = '';
+  recompute(ctx);
+}
+
+export function openEvent(ctx) {
+  const sample = ctx.computed.demo;
+  const entry = (sample ? ctx.computed.walkthrough : ctx.collections.get('events')).find(item => item.id === ctx.args.id);
+  if (!entry) return;
+  const row = eventRow(ctx, entry, sample);
+  Object.assign(ctx.computed, {
+    eventId: row.id, eventText: row.bodyText, eventTag: row.badgeText,
+    eventTime: row.timeDisplay, eventTone: row.badgeTone
+  });
+  ctx.dispatch({ type: 'popover.open', popoverId: 'eventPopover' });
+}
+
+export function copyEvent(ctx) {
+  const sample = ctx.computed.demo;
+  const entry = (sample ? ctx.computed.walkthrough : ctx.collections.get('events')).find(item => item.id === ctx.args.id);
+  if (entry) ctx.ui.copy(eventRow(ctx, entry, sample).bodyText);
+}
+
 export function removeEvent(ctx) {
-  const id = String((ctx.args && ctx.args.id) || '').trim();
-  if (!id) return;
-  ctx.collections.remove('events', id);
+  if (ctx.computed.demo) return;
+  const rows = ctx.collections.get('events');
+  const index = rows.findIndex(row => row.id === ctx.args.id);
+  if (index < 0) return;
+  ctx.computed.deleted = { index, record: rows[index] };
+  ctx.collections.remove('events', ctx.args.id);
+  recompute(ctx);
+}
+
+export function undoEvent(ctx) {
+  const deleted = ctx.computed.deleted;
+  if (!deleted) return;
+  const rows = ctx.collections.get('events');
+  if (!rows.some(row => row.id === deleted.record.id)) {
+    if (rows.length >= 80) {
+      ctx.ui.toast(ctx.t('full'), 'warning');
+      return;
+    }
+    rows.splice(deleted.index, 0, deleted.record);
+    ctx.collections.set('events', rows);
+  }
+  dismissUndo(ctx);
+}
+
+export function dismissUndo(ctx) {
+  ctx.computed.deleted = null;
+  recompute(ctx);
+}
+
+function setDemoStage(ctx, stage) {
+  const c = ctx.computed;
+  c.previewStage = stage;
+  c.walkthrough = [{
+    id: 'demo-' + stage,
+    demoStep: String(stage), tone: stage === 4 ? 'emerald' : 'accent', timeText: timeLabel(ctx.env.time)
+  }, ...(c.walkthrough || [])];
   recompute(ctx);
 }
 
 export function simulateStep(ctx) {
-  const prevStep = Number(ctx.state.demoStage || '0');
-  const stage = (Number.isFinite(prevStep) ? prevStep : 0) % 4 + 1;
-  const meta = STAGES[stage];
-  const nowHm = shortNowTime(ctx);
-  const agent = ctx.state.agentName && ctx.state.agentName !== 'Agent Bridge'
-    ? ctx.state.agentName
-    : (ctx.settings.defaultAgentName && ctx.settings.defaultAgentName !== 'Agent Bridge'
-      ? ctx.settings.defaultAgentName
-      : 'Claude Code');
+  if (readTelemetry(ctx).active) return recompute(ctx, true);
+  const step = stageNumber(ctx.computed.previewStage);
+  if (step === 4) return exitDemo(ctx);
+  setDemoStage(ctx, step + 1);
+}
 
-  ctx.state.demoStage = String(stage);
-  ctx.state.agentName = agent;
-  ctx.state.updatedAt = nowHm;
-  ctx.state.level = meta.level;
-  ctx.state.isBusy = meta.busy;
-  ctx.state.progress = meta.progress;
-  ctx.state.statusText = '';
-  ctx.state.status = '';
-  ctx.state.stepLabel = '';
-  ctx.state.taskTitle = '';
-  ctx.state.currentTask = '';
-
-  ctx.collections.prepend('events', {
-    demoStep: String(stage),
-    tone: meta.tone,
-    timeText: nowHm
-  });
-
+export function exitDemo(ctx) {
+  ctx.computed.previewStage = 0;
+  ctx.computed.walkthrough = [];
+  ctx.computed.eventText = ctx.computed.eventId = '';
   recompute(ctx);
 }
 
+export function requestAction(ctx) {
+  ctx.computed.confirmKind = ctx.args.kind === 'finish' ? 'finish' : 'reset';
+  recompute(ctx);
+}
+
+export function cancelAction(ctx) {
+  ctx.computed.confirmKind = '';
+  recompute(ctx);
+}
+
+export function confirmAction(ctx) {
+  const confirm = ctx.computed.confirmKind;
+  ctx.computed.confirmKind = '';
+  if (confirm === 'finish') markComplete(ctx);
+  else if (confirm === 'reset' && !flag(ctx.state.isBusy)) resetHud(ctx);
+}
+
 export function markComplete(ctx) {
-  const nowHm = shortNowTime(ctx);
-  const customTitle = String(ctx.state.taskTitle || ctx.state.currentTask || '').trim();
-  ctx.state.isBusy = 'false';
-  ctx.state.level = 'ok';
-  ctx.state.progress = '100';
-  ctx.state.statusText = '';
-  ctx.state.status = '';
-  ctx.state.updatedAt = nowHm;
-
-  if (customTitle) {
-    ctx.collections.prepend('events', {
-      tag: ctx.t('stepBadge4', '04 DONE'),
-      tone: 'emerald',
-      text: customTitle,
-      timeText: nowHm
-    });
-  } else {
-    ctx.state.demoStage = '4';
-    ctx.state.stepLabel = '';
-    ctx.collections.prepend('events', {
-      demoStep: '4',
-      tone: 'emerald',
-      timeText: nowHm
-    });
-  }
-
+  if (ctx.computed.demo) return setDemoStage(ctx, 4);
+  if (!flag(ctx.state.isBusy)) return;
+  const s = ctx.state;
+  s.isBusy = 'false';
+  s.progress = '100';
+  s.statusText = ctx.t('manualDone');
+  s.level = 'ok';
+  s.updatedAt = timeLabel(ctx.env.time);
+  ctx.collections.prepend('events', {
+    tag: 'LOCAL', tone: 'emerald', text: ctx.t('manualDone'), timeText: s.updatedAt
+  });
   recompute(ctx);
 }
 
 export function resetHud(ctx) {
-  ctx.state.taskTitle = '';
-  ctx.state.currentTask = '';
-  ctx.state.statusText = '';
-  ctx.state.status = '';
-  ctx.state.stepLabel = '';
-  ctx.state.level = '';
-  ctx.state.progress = '0';
-  ctx.state.isBusy = 'false';
-  ctx.state.updatedAt = '';
-  ctx.state.demoStage = '0';
+  if (ctx.computed.demo) return exitDemo(ctx);
+  Object.assign(ctx.state, {
+    taskTitle: '', currentTask: '', statusText: '', status: '', stepLabel: '', level: '',
+    progress: '0', isBusy: 'false', updatedAt: '', demoStage: '0', eventFilter: 'all',
+    searching: false, query: ''
+  });
+  ctx.computed.deleted = null;
+  ctx.computed.confirmKind = '';
+  ctx.computed.eventText = '';
+  ctx.computed.eventId = '';
   ctx.collections.clear('events');
   recompute(ctx);
 }

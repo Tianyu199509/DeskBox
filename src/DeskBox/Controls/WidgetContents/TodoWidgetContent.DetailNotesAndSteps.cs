@@ -138,10 +138,7 @@ public sealed partial class TodoWidgetContent
             return false;
         }
 
-        return await ViewModel.SetStepCompletedAsync(
-            item.Id,
-            step.Id,
-            checkBox.IsChecked == true);
+        return await SetCheckedStepAsync(item, step, checkBox.IsChecked == true);
     }
 
     private async void DetailStepTextBox_LostFocus(object sender, RoutedEventArgs e)
@@ -324,7 +321,7 @@ public sealed partial class TodoWidgetContent
             return true;
         }
 
-        string source = DetailNotesEditor?.Text ?? _notesOriginalText;
+        string source = DetailNotesEditor?.ReadForSave(_notesOriginalText) ?? _notesOriginalText;
         TodoWidgetViewModel viewModel = ViewModel;
         if (!keepEditing &&
             (_isDisposed || _isFlushingTeardown) &&
@@ -392,7 +389,7 @@ public sealed partial class TodoWidgetContent
         }
 
         bool sourceIsCurrent = DetailNotesEditor is null || string.Equals(
-            DetailNotesEditor.Text,
+            DetailNotesEditor.ReadForSave(source),
             source,
             StringComparison.Ordinal);
         if (_notesExitRequested && sourceIsCurrent)

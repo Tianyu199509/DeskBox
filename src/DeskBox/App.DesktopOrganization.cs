@@ -13,6 +13,12 @@ public partial class App
     private void HandleDesktopOrganizationNotificationActivation(
         IReadOnlyDictionary<string, string> notificationArguments)
     {
+        if (notificationArguments.TryGetValue("action", out string? review) && review == "review-public")
+        {
+            ShowDesktopOrganizationWindow(reviewPublic: true);
+            return;
+        }
+
         if (notificationArguments.TryGetValue("action", out string? action) &&
             notificationArguments.TryGetValue("historyId", out string? historyId) &&
             !string.IsNullOrWhiteSpace(historyId))
@@ -31,6 +37,35 @@ public partial class App
         }
 
         _ = RaiseTrayWidgetsAsync();
+    }
+
+    private void ShowPublicReviewNotification(int count)
+    {
+        if (UiDispatcherQueue is { HasThreadAccess: false } dispatcher)
+        {
+            dispatcher.TryEnqueue(() => ShowPublicReviewNotification(count));
+            return;
+        }
+        if (IsShuttingDown || LocalizationService is null) return;
+        string title = LocalizationService.T("DesktopOrganization.Auto.PublicShortcuts");
+        string body = LocalizationService.Format("DesktopOrganization.Auto.PublicPending", count);
+        var args = new Dictionary<string, string>
+        {
+            ["type"] = "desktop-organization",
+            ["action"] = "review-public"
+        };
+        if (_nativeNotificationService?.TryShow(title, body, args,
+                [new NativeAppNotificationAction(LocalizationService.T("DesktopOrganization.Auto.PublicReview"), args)],
+                options: new NativeAppNotificationOptions(Tag: "public-review", Group: DesktopOrganizationNotificationGroup)) != true &&
+            _trayHost is { IsCreated: true })
+        {
+            try
+            {
+                _trayHost.ShowNotification(title, body, TrayBalloonIconKind.Info, customIconHandle: null,
+                    largeIcon: true, sound: false, respectQuietTime: true, realtime: false, timeout: TimeSpan.FromSeconds(8));
+            }
+            catch (Exception ex) { Log($"[DesktopAutoOrganization] Review balloon failed: {ex.Message}"); }
+        }
     }
 
     private void ShowDesktopShortcutAutoUpdateNotification(
@@ -136,47 +171,28 @@ public partial class App
                     string.Equals(entry.Id, historyId, StringComparison.Ordinal) &&
                     string.Equals(entry.ActionType, OrganizationActionType.ShortcutAutoUpdate, StringComparison.Ordinal) &&
                     !entry.IsUndone);
-            string? sourcePath = history?.Items.FirstOrDefault()?.SourcePath;
-            if (string.IsNullOrWhiteSpace(sourcePath) ||
-                !File.Exists(sourcePath) ||
-                !DesktopShortcutAutoUpdateService.IsCandidateShortcutExtension(sourcePath))
-            {
-                return;
-            }
-
-            IntPtr ownerHwnd = TrayHostWindowHandle;
-            if (ownerHwnd == IntPtr.Zero)
-            {
-                ownerHwnd = Win32Helper.GetForegroundWindow();
-            }
-
-            if (ownerHwnd == IntPtr.Zero)
-            {
-                // Non-zero sentinel activates interactive FOFX_SHOWELEVATIONPROMPT
-                // while SanitizeShellOwnerWindow safely passes IntPtr.Zero to SetOwnerWindow.
-                ownerHwnd = new IntPtr(-1);
-            }
-
-            if (FileService is not null)
-            {
-                await FileService.DeleteEntriesWithShellAsync(
-                    [sourcePath],
-                    recycle: true,
-                    ownerHandle: ownerHwnd,
-                    onOutcome: null);
-                if (!File.Exists(sourcePath) && OrganizerService is not null)
-                {
-                    await OrganizerService.ShortcutAutoUpdate.MarkDesktopSourceRemovedAsync(history!.Id);
-                }
-            }
+            if (history is null || FileService is null || OrganizerService is null) return;
+            IntPtr owner = TrayHostWindowHandle != IntPtr.Zero ? TrayHostWindowHandle : new IntPtr(-1);
+            bool removed = await OrganizerService.ShortcutAutoUpdate.CleanupPublicAsync(
+                history, Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory),
+                (path, verify) => FileService.DeleteEntriesWithShellAsync([path], recycle: true, ownerHandle: owner,
+                    onOutcome: null, requireAllSources: true, verifyBeforeRecycle: verify));
+            if (!removed) ShowShortcutRetryNotice();
         }
         catch (Exception ex)
         {
             Log($"[DesktopShortcutAutoUpdate] Public desktop cleanup failed: {ex}");
+            ShowShortcutRetryNotice();
         }
     }
 
-    public DesktopOrganizationWindow ShowDesktopOrganizationWindow(IntPtr ownerHwnd = default)
+    private void ShowShortcutRetryNotice() =>
+        DesktopToastHudService.Shared.TryShow(new DesktopToastRequest(
+            HintId: "shortcut-review", Message: LocalizationService.T("DesktopOrganization.ShortcutRetry"),
+            Severity: DesktopToastSeverity.Warning, Priority: DesktopToastPriority.ContextualGuide,
+            DurationMs: 8000), SettingsService);
+
+    public DesktopOrganizationWindow ShowDesktopOrganizationWindow(IntPtr ownerHwnd = default, bool reviewPublic = false)
     {
         CancelBackgroundMemoryCleanup();
         if (_desktopOrganizationWindow is null)
@@ -195,7 +211,7 @@ public partial class App
             _desktopOrganizationWindow.SetOwner(ownerHwnd);
         }
 
-        _desktopOrganizationWindow.ShowWindow();
+        _desktopOrganizationWindow.ShowWindow(reviewPublic);
         return _desktopOrganizationWindow;
     }
 

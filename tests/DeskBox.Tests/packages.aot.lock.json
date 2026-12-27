@@ -325,14 +325,6 @@
         "resolved": "9.0.0",
         "contentHash": "hyJB4UlpAi19Xr9AXzu2NuagKC4lPfHObNMEAA0HmqFz2rX7wKgzeYzO/jM/eBHDhnUGFFEjk5cOoJaxqg5J4A=="
       },
-      "WinUIEx": {
-        "type": "Transitive",
-        "resolved": "2.9.3",
-        "contentHash": "IZDzY13RDMMGB4cUqVDMfrNsGotWYypfGFEgtYWDI3SRDNg5r+AQepKso6fsZ55Df4EB+kbnmBuV25LhkROCew==",
-        "dependencies": {
-          "Microsoft.WindowsAppSDK.WinUI": "1.8.250906003"
-        }
-      },
       "xunit.abstractions": {
         "type": "Transitive",
         "resolved": "2.0.3",
@@ -393,8 +385,7 @@
           "Microsoft.WindowsAppSDK": "[2.7.0, )",
           "Microsoft.WindowsAppSDK.AI": "[2.7.0, )",
           "Microsoft.WindowsAppSDK.Search": "[2.7.0, )",
-          "Microsoft.WindowsAppSDK.Widgets": "[2.7.0, )",
-          "WinUIEx": "[2.9.3, )"
+          "Microsoft.WindowsAppSDK.Widgets": "[2.7.0, )"
         }
       },
       "deskbox.updater": {

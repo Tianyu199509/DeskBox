@@ -352,7 +352,7 @@ public sealed partial class TodoWidgetContent
         }
 
         var properties = e.GetCurrentPoint(listView).Properties;
-        // VisibleItemsSource is an AOT-safe object[] projection. Native
+        // Task rows are a view projection. Native
         // ListView reordering tries to mutate that fixed-size array, so row
         // drop handlers own reordering instead.
         listView.CanReorderItems = false;
@@ -487,28 +487,11 @@ public sealed partial class TodoWidgetContent
             return;
         }
 
-        foreach (var visibleItem in TodoListView.Items)
+        if (TodoListView.ContainerFromItem(item) is FrameworkElement container)
         {
-            if (ReferenceEquals(visibleItem, item) &&
-                TodoListView.ContainerFromItem(visibleItem) is FrameworkElement container)
-            {
-                if (e.PropertyName == nameof(TodoItemViewModel.IsCompleted))
-                {
-                    var parts = _rowVisuals.GetOrResolveParts(
-                        container,
-                        static root => new DeskBox.Controls.Todo.TodoRowVisualController.RowVisualParts(
-                            FindVisualChild<Border>(root, "TodoItemHoverBackground"),
-                            FindVisualChild<Border>(root, "TodoItemActionHost"),
-                            FindVisualChild<CheckBox>(root, "TodoCompletionCheckBox")));
-                    if ((parts.CompletionCheckBox ?? FindVisualChild<CheckBox>(container, "TodoCompletionCheckBox")) is { } checkBox)
-                    {
-                        checkBox.IsChecked = item.IsCompleted;
-                    }
-                }
-
-                SetTodoItemHoverState(container, false);
-                break;
-            }
+            if (e.PropertyName == nameof(TodoItemViewModel.IsCompleted))
+                SynchronizeTodoCompletionCheckBox(item);
+            SetTodoItemHoverState(container, false);
         }
     }
 
@@ -602,6 +585,7 @@ public sealed partial class TodoWidgetContent
         {
             if (rowRoot is not null)
             {
+                _rowVisuals.DetachRow(rowRoot, TodoItem_PropertyChanged);
                 rowRoot.Opacity = 1.0;
             }
             if (animationTarget is not null)
@@ -613,6 +597,7 @@ public sealed partial class TodoWidgetContent
 
         if (rowRoot is not null)
         {
+            if (rowRoot.IsLoaded) _rowVisuals.AttachRow(rowRoot, TodoItem_PropertyChanged, out _);
             _elevatedReorderController?.ApplyRealizedRowOpacity(rowRoot, args.Item as TodoItemViewModel);
         }
 
@@ -682,10 +667,7 @@ public sealed partial class TodoWidgetContent
             return;
         }
 
-        bool updated = await ViewModel.SetStepCompletedAsync(
-            item.Id,
-            step.Id,
-            checkBox.IsChecked == true);
+        bool updated = await SetCheckedStepAsync(item, step, checkBox.IsChecked == true);
         if (!updated && ReferenceEquals(checkBox.DataContext, step))
         {
             checkBox.IsChecked = step.IsCompleted;
@@ -755,12 +737,11 @@ public sealed partial class TodoWidgetContent
     private void ClearTodoListContainerSelection()
     {
         TodoListView.SelectedItem = null;
-        foreach (object visibleItem in TodoListView.Items)
+        if (TodoListView.ItemsPanelRoot is not Panel panel) return;
+        foreach (UIElement child in panel.Children)
         {
-            if (TodoListView.ContainerFromItem(visibleItem) is SelectorItem container)
-            {
+            if (child is SelectorItem { IsSelected: true } container)
                 container.IsSelected = false;
-            }
         }
     }
 }

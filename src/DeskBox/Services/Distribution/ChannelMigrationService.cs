@@ -22,7 +22,9 @@ internal sealed record ChannelMigrationOutcome(
     ChannelMigrationOutcomeKind Kind,
     bool OtherChannelInstalled = false,
     string? BackupDirectory = null,
-    bool NotifiedPreUi = false)
+    bool NotifiedPreUi = false,
+    bool RequiresSource = false,
+    ProfileTransferReceipt? Pending = null)
 {
     internal static ChannelMigrationOutcome None { get; } = new(ChannelMigrationOutcomeKind.None);
 }
@@ -39,7 +41,7 @@ internal static partial class ChannelMigrationService
 {
     internal const string DirectSyncWatermarkFileName = ".direct-sync-watermark.v1";
     internal const string StoreImportDeclinedMarkerFileName = ".store-import-declined.v1";
-    private static readonly TimeSpan NewerSourceSkewTolerance = TimeSpan.FromSeconds(60);
+
 
     internal static ChannelMigrationOutcome RunStartupChannelMigration(
         DeskBoxDataPathService dataPaths,
@@ -53,24 +55,49 @@ internal static partial class ChannelMigrationService
         Action<string, string>? infoNotice = null,
         int maxSupportedSchemaVersion = SettingsMigrationPipeline.CurrentSchemaVersion,
         Func<string?>? packageCacheProvider = null,
-        StoreMigrationPlan? expectedPlan = null)
+        StoreMigrationPlan? expectedPlan = null,
+        bool awaitActivation = false, DirectSwitchPlan? directSource = null)
     {
         if (dataPaths.IsDevelopmentRoot || dataPaths.IsConfiguredCustomRootUnavailable)
         {
             return ChannelMigrationOutcome.None;
         }
 
-        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        string storeDurableRoot = currentChannel == AppDistributionChannel.MicrosoftStore
-            ? dataPaths.RootPath
-            : ChannelCoexistenceService.GetSiblingDataRoot(
-                isCurrentMicrosoftStore: false,
-                localAppData,
-                userProfile);
+        if (!ReleaseChannels.Get(currentChannel).MayOwnDesktop) throw new NotSupportedException();
+        var registry = ChannelRegistry.ForUser(dataPaths.UserProfilePath);
+        var state = awaitActivation ? registry.Read() : null;
+        bool review = isInteractiveLaunch && state?.ReviewOnLaunch == ReleaseChannels.Get(currentChannel).Name;
+        string storeDurableRoot = dataPaths.RootPath;
+        if (currentChannel == AppDistributionChannel.Direct)
+        {
+            try
+            {
+                storeDurableRoot = ResolveStore(dataPaths);
+                directSource?.Verify(storeDurableRoot, dataPaths.RootPath);
+            }
+            catch (Exception ex) when (!review && directSource == null &&
+                (ex is IOException or UnauthorizedAccessException or InvalidDataException) &&
+                StoreProfileUpgrade.HasProfileFiles(dataPaths.DataDirectory))
+            {
+                log?.Invoke($"[ChannelMigration] Optional Store comparison deferred: {ex.Message}");
+                return ChannelMigrationOutcome.None;
+            }
+        }
         string directEffectiveRoot = currentChannel == AppDistributionChannel.MicrosoftStore
             ? dataPaths.LegacyLocalAppDataRoot
             : dataPaths.RootPath;
+        // Routine starts of an already active edition do not re-hash the
+        // other installation. Compare on actual switches and explicit retry.
+        if (awaitActivation && !review && expectedPlan is null && directSource is null &&
+            ProfileDocuments.Stamp(dataPaths.RootPath) is { WaitingFor: null, Build: not null } &&
+            state?.Active == ReleaseChannels.Get(currentChannel).Name &&
+            StoreProfileUpgrade.HasProfileFiles(dataPaths.DataDirectory) &&
+            !StoreProfileUpgrade.NeedsLegacyFill(dataPaths.RootPath) &&
+            !StoreProfileUpgrade.NeedsLegacyFill(dataPaths.RootPath, split: true) &&
+            !StoreProfileUpgrade.HasPendingSplit(dataPaths.RootPath) &&
+            !StoreProfileUpgrade.HasPendingCache(dataPaths.RootPath) &&
+            StoreProfileUpgrade.InspectSwap(dataPaths.RootPath, dataPaths.LegacyStoreAppDataRoot) == null)
+            return ChannelMigrationOutcome.None;
         string primarySettingsPath = currentChannel == AppDistributionChannel.MicrosoftStore
             ? Path.Combine(dataPaths.RootPath, "data", "settings.json")
             : Path.Combine(storeDurableRoot, "data", "settings.json");
@@ -86,7 +113,7 @@ internal static partial class ChannelMigrationService
                 title,
                 message,
                 yesNo: true,
-                isRtl: CustomWidgetLocaleCatalog.IsRightToLeftCulture(ResolveEffectiveCulture())));
+                isRtl: CustomWidgetLocaleCatalog.IsRightToLeftCulture(ResolveEffectiveCulture()), defaultNo: true));
         Action<string, string> notice = infoNotice ??
             ((title, message) => SingleInstanceAndActivationInterop.ShowPreUiConfirmation(
                 title,
@@ -95,7 +122,7 @@ internal static partial class ChannelMigrationService
                 isRtl: CustomWidgetLocaleCatalog.IsRightToLeftCulture(ResolveEffectiveCulture())));
         Func<string, string?> resolveFinalPath = physicalPathResolver ?? TryResolvePhysicalPath;
 
-        return currentChannel == AppDistributionChannel.MicrosoftStore
+        var result = currentChannel == AppDistributionChannel.MicrosoftStore
             ? RunStoreStartupMigration(
                 directEffectiveRoot,
                 dataPaths.RootPath,
@@ -114,7 +141,7 @@ internal static partial class ChannelMigrationService
                 customProfile: dataPaths.IsCustomUserDataRoot,
                 directProvider: () => ResolveDirect(dataPaths),
                 cacheProvider: packageCacheProvider ?? ResolveStoreLocalCache,
-                expectedPlan: expectedPlan)
+                expectedPlan: expectedPlan, awaitActivation: awaitActivation, review: review, lastActive: state?.Active)
             : RunDirectStartupImportFromStore(
                 dataPaths.RootPath,
                 storeDurableRoot,
@@ -124,7 +151,10 @@ internal static partial class ChannelMigrationService
                 otherChannelInstalledProbe ?? (() => ChannelCoexistenceService.DetectOtherChannelInstalled(isCurrentMicrosoftStore: false).OtherChannelInstalled),
                 log,
                 notice,
-                maxSupportedSchemaVersion);
+                maxSupportedSchemaVersion, awaitActivation, review, StoreRecovery(dataPaths, storeDurableRoot));
+        if (review && result.Kind == ChannelMigrationOutcomeKind.None && !result.RequiresSource)
+            registry.FinishReview(currentChannel);
+        return result;
     }
 
     private static string? ResolveStoreLocalCache()
@@ -167,22 +197,20 @@ internal static partial class ChannelMigrationService
         bool customProfile = false,
         Func<string>? directProvider = null,
         Func<string?>? cacheProvider = null,
-        StoreMigrationPlan? expectedPlan = null)
+        StoreMigrationPlan? expectedPlan = null,
+        bool awaitActivation = false, bool review = false, string? lastActive = null)
     {
+        StoreProfileUpgrade.RecoverTransfer(storeDurableRoot);
+        ProfileCompatibility.RequireSupported(Path.Combine(storeDurableRoot, "data"), maxSupportedSchemaVersion);
         var plan = PlanStoreMigration(directOrLegacyRoot, directProvider, storeDurableRoot, legacyStoreAppDataRoot,
             customProfile, cacheProvider ?? (() => packageLocalCache), legacyRecoveryRoot, legacyStoreRecoveryRoot,
             preflight: false, log);
         plan.Revalidate(expectedPlan);
+        if (expectedPlan is { Existing: true, Owner: StoreProfileUpgrade.PendingSource.None, Comparison: null })
+            plan = plan with { Direct = null }; // an unavailable optional source was never checked
         StoreProfileUpgrade.RecoverInterruptedSwap(storeDurableRoot, customProfile ? null : legacyStoreAppDataRoot);
 
-        bool ApproveRecovery(StoreRecoveryOffer offer)
-        {
-            string culture = cultureName ?? CultureInfo.CurrentUICulture.Name;
-            return confirmPrompt(
-                LocalizationService.TranslateForCulture(culture, "Settings.Recovery.OfferTitle"),
-                LocalizationService.FormatForCulture(culture, "Store.Upgrade.Restore",
-                    offer.Documents, offer.Created.LocalDateTime, offer.WidgetCount));
-        }
+        bool ApproveRecovery(StoreRecoveryOffer offer) => ConfirmRecovery(offer, cultureName, confirmPrompt);
 
         var pending = plan.Pending;
         string? cacheLocal = plan.CacheLocal;
@@ -226,161 +254,57 @@ internal static partial class ChannelMigrationService
             return new ChannelMigrationOutcome(ChannelMigrationOutcomeKind.MigratedFromLegacyStoreAppData);
         if (plan.Direct == null || plan.Owner is StoreProfileUpgrade.PendingSource.Store or StoreProfileUpgrade.PendingSource.Cache)
             return ChannelMigrationOutcome.None;
+        // A previously selected Store profile and its legacy receipts take
+        // priority over discovery of a co-installed edition. A missing data
+        // tree goes through wipe recovery, never a fallback import.
+        string storeData = Path.Combine(storeDurableRoot, "data");
+        bool explicitSwitch = review || expectedPlan != null || (awaitActivation &&
+            lastActive == ReleaseChannels.Get(AppDistributionChannel.Direct).Name);
+        if (plan.Existing && !StoreProfileUpgrade.NeedsLegacyFill(storeDurableRoot) &&
+            (StoreProfileUpgrade.PreferredSettingsFile(storeData) == null ||
+             (!explicitSwitch && (plan.CacheAlias != null && plan.CacheLocal == null ||
+               StoreProfileUpgrade.HasSelectionReceipt(storeDurableRoot) &&
+               ProfileDocuments.Stamp(storeDurableRoot)?.WaitingFor == null))))
+            return ChannelMigrationOutcome.None;
         directOrLegacyRoot = plan.Direct;
         string legacyDataDir = Path.Combine(directOrLegacyRoot, "data");
-        string storeDataDir = Path.Combine(storeDurableRoot, "data");
         string legacySettingsPath = Path.Combine(legacyDataDir, "settings.json");
-        string storeSettingsPath = Path.Combine(storeDataDir, "settings.json");
-        string inProgressMarker = Path.Combine(storeDurableRoot, StoreUserAssetMigrationFileOps.MigrationInProgressMarkerFileName);
-
-        bool legacySettingsExists = File.Exists(legacySettingsPath);
-        bool storeSettingsExists = File.Exists(storeSettingsPath);
-        // Probe settings.json itself (not legacyDataDir): under Win10 MSIX bindflt
-        // merge semantics, an empty LocalCache\Local\DeskBox\data directory resolves
-        // to LocalCache even when settings.json falls through to Direct's real
-        // %LOCALAPPDATA%\DeskBox\data\settings.json.
-        bool sourceIsLegacyLocalCache = legacySettingsExists && IsLegacyStoreLocalCachePath(legacySettingsPath, resolveFinalPath);
-
-        // A surviving layout, attachment store or settings backup belongs to
-        // this channel. Let the normal loaders recover it before considering Direct.
-        if (!storeSettingsExists && StoreProfileUpgrade.HasSelectedProfile(storeDurableRoot) &&
-            (customProfile || !File.Exists(inProgressMarker)))
-            return ChannelMigrationOutcome.None;
-
-        if (!customProfile && (!storeSettingsExists || File.Exists(inProgressMarker)))
+        bool sourceIsLegacyLocalCache = File.Exists(legacySettingsPath) &&
+            IsLegacyStoreLocalCachePath(legacySettingsPath, resolveFinalPath);
+        if (!customProfile && (sourceIsLegacyLocalCache || plan.Pending == StoreProfileUpgrade.PendingSource.Direct ||
+            StoreProfileUpgrade.NeedsLegacyFill(storeDurableRoot)))
         {
-            if (plan.Owner != StoreProfileUpgrade.PendingSource.Direct)
-            {
-                // A backup-only installation has no live data to adopt.
-                StoreProfileUpgrade.Import(directOrLegacyRoot, legacyRecoveryRoot,
-                    storeDurableRoot, storeRecoveryRoot, split: false, archiveOnly: true);
-                return ChannelMigrationOutcome.None;
-            }
-            if (!sourceIsLegacyLocalCache &&
-                StoreProfileUpgrade.PreferredSettingsFile(legacyDataDir) is { } initialSettings &&
-                TryReadSettingsSchemaVersion(initialSettings) is int initialDirectSchema &&
-                initialDirectSchema > maxSupportedSchemaVersion)
-            {
-                log?.Invoke(
-                    $"[ChannelMigration] Skipped Direct-to-Store initial migration: source schemaVersion={initialDirectSchema} " +
-                    $"exceeds supported ceiling {maxSupportedSchemaVersion}.");
-                bool notified = false;
-                if (isInteractiveLaunch && infoNotice is not null)
-                {
-                    string noticeCulture = ResolveMigrationCulture(cultureName, storeSettingsPath, legacySettingsPath);
-                    NotifyNewerSchemaSkipped(noticeCulture, AppDistributionChannel.Direct, infoNotice);
-                    notified = true;
-                }
-
-                return new ChannelMigrationOutcome(
-                    ChannelMigrationOutcomeKind.SkippedNewerSchema,
-                    OtherChannelInstalled: otherChannelInstalledProbe(),
-                    NotifiedPreUi: notified);
-            }
-
+            ProfileCompatibility.RequireSupported(legacyDataDir, maxSupportedSchemaVersion);
             bool adopted = StoreProfileUpgrade.Import(directOrLegacyRoot, legacyRecoveryRoot,
                 storeDurableRoot, storeRecoveryRoot, split: false,
                 approveRecovery: isInteractiveLaunch ? ApproveRecovery : null);
-            if (!adopted)
-            {
-                return ChannelMigrationOutcome.None;
-            }
-
-            DateTime? directStamp = TryGetProfileLastWriteUtc(legacyDataDir);
-            if (directStamp is not null && !sourceIsLegacyLocalCache)
-            {
-                WriteDirectWatermarkUtc(storeDurableRoot, directStamp.Value);
-            }
-
-            if (sourceIsLegacyLocalCache)
-            {
-                log?.Invoke("[ChannelMigration] Migrated legacy Store LocalCache profile into durable .deskbox root.");
-                return new ChannelMigrationOutcome(ChannelMigrationOutcomeKind.MigratedFromLegacyStoreLocalCache);
-            }
-
-            bool directStillInstalled = otherChannelInstalledProbe();
-            log?.Invoke($"[ChannelMigration] Migrated Direct profile into Store .deskbox root (directInstalled={directStillInstalled}).");
-            return new ChannelMigrationOutcome(
-                ChannelMigrationOutcomeKind.MigratedFromDirectToStoreInitial,
-                OtherChannelInstalled: directStillInstalled);
+            return !adopted ? ChannelMigrationOutcome.None :
+                new(sourceIsLegacyLocalCache ? ChannelMigrationOutcomeKind.MigratedFromLegacyStoreLocalCache :
+                    ChannelMigrationOutcomeKind.MigratedFromDirectToStoreInitial);
         }
-
-        // Durable Store profile already exists: check if an unvirtualized Direct
-        // profile was modified more recently than both the Store profile and our
-        // last import/dismiss watermark.
-        if (!legacySettingsExists || sourceIsLegacyLocalCache)
+        if (!StoreProfileUpgrade.HasProfileFiles(legacyDataDir))
         {
-            // Preserve old LocalCache snapshots even if another Store profile
-            // is already active. Never retire an unverified or mixed VFS tree.
-            if (!customProfile && sourceIsLegacyLocalCache && cacheLocal is null)
+            if (!plan.Existing && ProfileDocuments.Stamp(storeDurableRoot)?.WaitingFor != null)
+                throw StoreProfileUpgrade.MissingSource(offline: true);
+            if (!customProfile && !plan.Existing)
                 StoreProfileUpgrade.Import(directOrLegacyRoot, legacyRecoveryRoot,
-                    storeDurableRoot, storeRecoveryRoot, split: false);
+                    storeDurableRoot, storeRecoveryRoot, split: false, archiveOnly: true);
             return ChannelMigrationOutcome.None;
         }
-
-        DateTime? latestDirectUtc = TryGetProfileLastWriteUtc(legacyDataDir);
-        DateTime? latestStoreUtc = TryGetProfileLastWriteUtc(storeDataDir);
-        if (latestDirectUtc is null || latestStoreUtc is null)
-        {
-            return ChannelMigrationOutcome.None;
-        }
-
-        DateTime? watermarkUtc = ReadDirectWatermarkUtc(storeDurableRoot);
-        DateTime baselineUtc = watermarkUtc is not null && watermarkUtc.Value > latestStoreUtc.Value
-            ? watermarkUtc.Value
-            : latestStoreUtc.Value;
-
-        if (latestDirectUtc.Value <= baselineUtc + NewerSourceSkewTolerance)
-        {
-            return ChannelMigrationOutcome.None;
-        }
-
-        if (TryReadSettingsSchemaVersion(legacySettingsPath) is int newerDirectSchema &&
-            newerDirectSchema > maxSupportedSchemaVersion)
-        {
-            log?.Invoke(
-                $"[ChannelMigration] Skipped Direct-to-Store re-import: source schemaVersion={newerDirectSchema} " +
-                $"exceeds supported ceiling {maxSupportedSchemaVersion}.");
-            return new ChannelMigrationOutcome(
-                ChannelMigrationOutcomeKind.SkippedNewerSchema,
-                OtherChannelInstalled: otherChannelInstalledProbe(),
-                NotifiedPreUi: false);
-        }
-
-        if (!isInteractiveLaunch)
-        {
-            log?.Invoke("[ChannelMigration] Direct profile is newer than Store profile; deferring re-import prompt until interactive launch.");
-            return ChannelMigrationOutcome.None;
-        }
-
-        string effectiveCulture = ResolveMigrationCulture(cultureName, storeSettingsPath, legacySettingsPath);
-        string formattedTime = latestDirectUtc.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
-        string title = LocalizationService.TranslateForCulture(effectiveCulture, "ChannelCoexistence.DirectNewerPrompt.Title");
-        string bodyTemplate = LocalizationService.TranslateForCulture(effectiveCulture, "ChannelCoexistence.DirectNewerPrompt.Body");
-        string body = string.Format(CultureInfo.CurrentCulture, bodyTemplate, formattedTime);
-
-        if (!confirmPrompt(title, body))
-        {
-            WriteDirectWatermarkUtc(storeDurableRoot, latestDirectUtc.Value);
-            log?.Invoke("[ChannelMigration] User declined re-importing newer Direct profile into Store.");
-            return new ChannelMigrationOutcome(
-                ChannelMigrationOutcomeKind.DeclinedByUser,
-                OtherChannelInstalled: otherChannelInstalledProbe());
-        }
-
-        string backupDir = Path.Combine(storeRecoveryRoot, $"pre-channel-migration-{Guid.NewGuid():N}");
-        StoreProfileUpgrade.CopyTree(storeDataDir, backupDir, keepBoth: false);
-        StoreProfileUpgrade.Import(directOrLegacyRoot, legacyRecoveryRoot, storeDurableRoot,
-            storeRecoveryRoot, split: false, replace: true);
-        WriteDirectWatermarkUtc(storeDurableRoot, latestDirectUtc.Value);
-        log?.Invoke($"[ChannelMigration] Imported newer Direct profile. Prior profile: {backupDir}");
-        return new ChannelMigrationOutcome(
-            ChannelMigrationOutcomeKind.MigratedFromDirectToStoreNewer,
-            OtherChannelInstalled: otherChannelInstalledProbe(),
-            BackupDirectory: backupDir);
+        return Exchange(directOrLegacyRoot, storeDurableRoot, AppDistributionChannel.Direct,
+            isInteractiveLaunch, cultureName, confirmPrompt, otherChannelInstalledProbe, log, infoNotice,
+            maxSupportedSchemaVersion, awaitActivation, legacyRecoveryRoot, isInteractiveLaunch ? ApproveRecovery : null, review);
     }
 
     internal const string StoreImportDeferredMarkerFileName = ".store-import-deferred.v1";
+
+    private static bool ConfirmRecovery(StoreRecoveryOffer offer, string? cultureName, Func<string, string, bool> prompt)
+    {
+        string culture = cultureName ?? CultureInfo.CurrentUICulture.Name;
+        return prompt(LocalizationService.TranslateForCulture(culture, "Settings.Recovery.OfferTitle"),
+            LocalizationService.FormatForCulture(culture, "Store.Upgrade.Restore",
+                offer.Documents, offer.Created.LocalDateTime, offer.WidgetCount));
+    }
 
     internal static ChannelMigrationOutcome RunDirectStartupImportFromStore(
         string directRoot,
@@ -391,97 +315,146 @@ internal static partial class ChannelMigrationService
         Func<bool> otherChannelInstalledProbe,
         Action<string>? log = null,
         Action<string, string>? infoNotice = null,
-        int maxSupportedSchemaVersion = SettingsMigrationPipeline.CurrentSchemaVersion)
+        int maxSupportedSchemaVersion = SettingsMigrationPipeline.CurrentSchemaVersion,
+        bool awaitActivation = false, bool review = false, string? sourceRecovery = null) =>
+        Exchange(storeDurableRoot, directRoot, AppDistributionChannel.MicrosoftStore,
+            isInteractiveLaunch, cultureName, confirmPrompt, otherChannelInstalledProbe, log,
+            infoNotice, maxSupportedSchemaVersion, awaitActivation, sourceRecovery,
+            isInteractiveLaunch ? offer => ConfirmRecovery(offer, cultureName, confirmPrompt) : null, review);
+
+    internal static void AcceptIndependentProfile(string root)
     {
-        if (string.IsNullOrWhiteSpace(directRoot) || string.IsNullOrWhiteSpace(storeDurableRoot))
-        {
-            return ChannelMigrationOutcome.None;
-        }
-
-        string directDataDir = Path.Combine(directRoot, "data");
-        string storeDataDir = Path.Combine(storeDurableRoot, "data");
-        string directSettingsPath = Path.Combine(directDataDir, "settings.json");
-        string storeSettingsPath = Path.Combine(storeDataDir, "settings.json");
-        string declinedMarker = Path.Combine(directRoot, StoreImportDeclinedMarkerFileName);
-        string deferredMarker = Path.Combine(directRoot, StoreImportDeferredMarkerFileName);
-        bool hadDeferredPrompt = File.Exists(deferredMarker);
-
-        if ((File.Exists(directSettingsPath) && !hadDeferredPrompt) ||
-            !File.Exists(storeSettingsPath) ||
-            File.Exists(declinedMarker))
-        {
-            return ChannelMigrationOutcome.None;
-        }
-
-        if (TryReadSettingsSchemaVersion(storeSettingsPath) is int storeSchema &&
-            storeSchema > maxSupportedSchemaVersion)
-        {
-            log?.Invoke(
-                $"[ChannelMigration] Skipped Store-to-Direct import: source schemaVersion={storeSchema} " +
-                $"exceeds supported ceiling {maxSupportedSchemaVersion}.");
-            bool notified = false;
-            if (isInteractiveLaunch && infoNotice is not null)
-            {
-                string noticeCulture = ResolveMigrationCulture(cultureName, storeSettingsPath, directSettingsPath);
-                NotifyNewerSchemaSkipped(noticeCulture, AppDistributionChannel.MicrosoftStore, infoNotice);
-                notified = true;
-                StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(deferredMarker);
-            }
-
-            return new ChannelMigrationOutcome(
-                ChannelMigrationOutcomeKind.SkippedNewerSchema,
-                OtherChannelInstalled: otherChannelInstalledProbe(),
-                NotifiedPreUi: notified);
-        }
-
-        if (!isInteractiveLaunch)
-        {
-            try
-            {
-                Directory.CreateDirectory(directRoot);
-                File.WriteAllText(deferredMarker, "v1\n", Encoding.UTF8);
-            }
-            catch
-            {
-            }
-
-            log?.Invoke("[ChannelMigration] Store profile detected on empty Direct launch; deferring import prompt until interactive launch.");
-            return ChannelMigrationOutcome.None;
-        }
-
-        string effectiveCulture = ResolveMigrationCulture(cultureName, storeSettingsPath, directSettingsPath);
-        string title = LocalizationService.TranslateForCulture(effectiveCulture, "ChannelCoexistence.StoreImportPrompt.Title");
-        string body = LocalizationService.TranslateForCulture(effectiveCulture, "ChannelCoexistence.StoreImportPrompt.Body");
-        if (!confirmPrompt(title, body))
-        {
-            try
-            {
-                Directory.CreateDirectory(directRoot);
-                File.WriteAllText(declinedMarker, "v1\n", Encoding.UTF8);
-                StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(deferredMarker);
-            }
-            catch
-            {
-            }
-
-            log?.Invoke("[ChannelMigration] User declined importing Store profile into Direct edition.");
-            return new ChannelMigrationOutcome(
-                ChannelMigrationOutcomeKind.DeclinedByUser,
-                OtherChannelInstalled: otherChannelInstalledProbe());
-        }
-
-        bool copiedCleanly = StoreUserAssetMigrationFileOps.CopyDirectoryNonDestructive(
-            storeDataDir,
-            directDataDir,
-            overwriteExisting: hadDeferredPrompt);
-        StoreUserAssetMigrationFileOps.RebaseMigratedJsonStorePaths(storeDataDir, directDataDir);
-        StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(deferredMarker);
-
-        log?.Invoke($"[ChannelMigration] Imported Store profile into Direct edition (clean={copiedCleanly}).");
-        return new ChannelMigrationOutcome(
-            ChannelMigrationOutcomeKind.ImportedFromStoreToDirect,
-            OtherChannelInstalled: otherChannelInstalledProbe());
+        var state = ProfileDocuments.Stamp(root);
+        if (state?.WaitingFor == null || StoreProfileUpgrade.HasProfileFiles(Path.Combine(root, "data")))
+            throw new IOException("The destination changed before the independent profile was confirmed.");
+        ProfileDocuments.Save(root, state with { IndependentOf = state.WaitingFor, WaitingFor = null });
     }
+
+    internal static ChannelMigrationOutcome Exchange(
+        string source, string target, AppDistributionChannel from, bool interactive, string? cultureName,
+        Func<string, string, bool> prompt, Func<bool> installed, Action<string>? log,
+        Action<string, string>? notice, int maxSchema, bool awaitActivation,
+        string? sourceRecovery = null, Func<StoreRecoveryOffer, bool>? approveRecovery = null, bool review = false)
+    {
+        if (!ReleaseChannels.Get(from).MayOwnDesktop)
+            throw new NotSupportedException("The source channel has no active platform adapter.");
+        if (string.IsNullOrWhiteSpace(source) || string.IsNullOrWhiteSpace(target))
+            return ChannelMigrationOutcome.None;
+
+        string data = Path.Combine(target, "data");
+        string input = Path.Combine(source, "data");
+        StoreProfileUpgrade.RecoverTransfer(target);
+        ProfileCompatibility.RequireSupported(data, maxSchema);
+        bool existing = StoreProfileUpgrade.HasProfileFiles(data);
+        var prior = ProfileDocuments.Stamp(target);
+        bool waiting = prior?.WaitingFor != null;
+        if (!review && prior?.IndependentOf is { } separate && ManagedPath.Same(source, separate))
+            return ChannelMigrationOutcome.None;
+        bool fromStore = from == AppDistributionChannel.MicrosoftStore;
+        string deferred = Path.Combine(target, StoreImportDeferredMarkerFileName);
+        string declined = Path.Combine(target, StoreImportDeclinedMarkerFileName);
+        if (ManagedPath.Same(StoreMigrationPaths.Physical(source), StoreMigrationPaths.Physical(target)))
+            return ChannelMigrationOutcome.None;
+        if (!StoreProfileUpgrade.HasProfileFiles(input))
+        {
+            if (waiting && !existing) throw StoreProfileUpgrade.MissingSource(offline: true);
+            return ChannelMigrationOutcome.None;
+        }
+        ProfileSession.ValidateOwner(source);
+        ProfileSession.ValidateOwner(target);
+        if (prior is { Build: not null, WaitingFor: null } && !existing)
+            return ChannelMigrationOutcome.None; // offer the target's own wipe recovery first
+        if (!review && fromStore && File.Exists(declined) && !waiting && prior?.DeclinedDigest == null)
+            return ChannelMigrationOutcome.None;
+
+        string Culture() => ResolveMigrationCulture(cultureName, Path.Combine(data, "settings.json"),
+            Path.Combine(input, "settings.json"));
+        try
+        {
+            ProfileCompatibility.RequireSupported(input, maxSchema);
+        }
+        catch (ProfileVersionException ex)
+        {
+            // A placeholder settings file would hide the offer forever. Save
+            // only a retry marker outside the data directory.
+            ProfileDocuments.Save(target, (prior ?? new ProfileRevision()) with { WaitingFor = source });
+            log?.Invoke($"[ChannelMigration] Waiting for compatible reader: {ex.Message}");
+            bool notified = !existing && interactive && !awaitActivation && notice != null;
+            if (notified) NotifyNewerSchemaSkipped(Culture(), from, notice!);
+            return new(ChannelMigrationOutcomeKind.SkippedNewerSchema, installed(),
+                NotifiedPreUi: notified, RequiresSource: !existing);
+        }
+        if (waiting && !ManagedPath.Same(source, prior!.WaitingFor!))
+            throw StoreProfileUpgrade.MissingSource();
+        if (!interactive && (existing || fromStore))
+        {
+            if (!existing)
+            {
+                Directory.CreateDirectory(target);
+                ProfileDocuments.Save(target, (prior ?? new ProfileRevision()) with { WaitingFor = source });
+                if (fromStore) File.WriteAllText(deferred, "v1\n", Encoding.UTF8);
+            }
+            return ChannelMigrationOutcome.None with { RequiresSource = !existing };
+        }
+        // Do not replace a profile that still has local recovery work.
+        // Let its own recovery run first. The source is not marked accepted.
+        if (existing && ProfileTransfer.HasUnfinishedWork(target)) return ChannelMigrationOutcome.None;
+        ProfileTransfer.CheckIdle(source);
+        var checkedSource = SourcePin.Capture(source);
+        var checkedTarget = SourcePin.Capture(target);
+        var origin = ProfileFingerprint.Observe(source);
+        var current = existing ? ProfileFingerprint.Observe(target) :
+            prior is null ? null : prior with { Digest = ProfileFingerprint.Compute(data) };
+        var relation = ProfileTransfer.Compare(origin, current);
+        if (origin.Digest == current?.Digest ||
+            (!review && relation is ProfileRelation.Identical or ProfileRelation.AlreadyOffered))
+        {
+            if (waiting) ProfileDocuments.Save(target, current! with { WaitingFor = null });
+            return ChannelMigrationOutcome.None;
+        }
+
+        if (existing || fromStore || waiting)
+        {
+            string locale = Culture();
+            string channel = ChannelLabel(locale, from);
+            string title = LocalizationService.TranslateForCulture(locale,
+                existing ? "Channel.ProfileChoice" : "ChannelCoexistence.StoreImportPrompt.Title");
+            string body = existing
+                ? LocalizationService.FormatForCulture(locale, "Channel.ProfileConflict", channel)
+                : fromStore
+                    ? LocalizationService.TranslateForCulture(locale, "ChannelCoexistence.StoreImportPrompt.Body")
+                    : LocalizationService.FormatForCulture(locale, "Channel.ProfileResume", channel);
+            bool accepted = prompt(title, body);
+            checkedSource.Verify(source);
+            checkedTarget.Verify(target, target: true);
+            if (!accepted)
+            {
+                ProfileDocuments.Save(target, (current ?? new ProfileRevision()) with
+                {
+                    WaitingFor = null, IndependentOf = null, DeclinedDigest = origin.Digest
+                });
+                if (fromStore && !existing) File.WriteAllText(declined, "v1\n", Encoding.UTF8);
+                StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(deferred);
+                return new(ChannelMigrationOutcomeKind.DeclinedByUser, installed());
+            }
+        }
+
+        var receipt = ProfileTransfer.Publish(source, target, origin, current, sourceRecovery, approveRecovery, from);
+        if (!awaitActivation) ProfileTransfer.Confirm(target, receipt);
+        StoreProfileUpgrade.ArchiveTransfer(source, target, sourceRecovery, ReleaseChannels.Get(from).Name);
+        StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(deferred);
+        StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(declined);
+        log?.Invoke($"[ChannelMigration] Verified {from} transfer {receipt.Token}, relation={relation}, activationPending={awaitActivation}.");
+        return new(fromStore ? ChannelMigrationOutcomeKind.ImportedFromStoreToDirect :
+            existing ? ChannelMigrationOutcomeKind.MigratedFromDirectToStoreNewer :
+                ChannelMigrationOutcomeKind.MigratedFromDirectToStoreInitial, installed(), receipt.BackupDirectory,
+                Pending: awaitActivation ? receipt : null);
+    }
+
+    private static string ChannelLabel(string locale, AppDistributionChannel channel) =>
+        channel == AppDistributionChannel.Steam ? "Steam" : LocalizationService.TranslateForCulture(locale,
+            channel == AppDistributionChannel.MicrosoftStore
+                ? "ChannelCoexistence.ChannelName.Store" : "ChannelCoexistence.ChannelName.Direct");
 
     internal static int? TryReadSettingsSchemaVersion(string settingsPath)
     {
@@ -534,25 +507,6 @@ internal static partial class ChannelMigrationService
                ?? LocalizationService.ResolvePersistedOrAmbientCultureName();
     }
 
-    private static void RemoveStaleSplitStoreFilesWhenSourcePredatesSplit(
-        string sourceDataDir,
-        string targetDataDir)
-    {
-        // When importing an older profile that predates widget-layout.json or
-        // desktop-organization-history.json, remove any stale split files in the
-        // destination so they do not shadow the imported settings.json keys.
-        foreach (string splitFileName in new[] { "widget-layout.json", "desktop-organization-history.json" })
-        {
-            string sourcePath = Path.Combine(sourceDataDir, splitFileName);
-            if (!File.Exists(sourcePath))
-            {
-                string staleTargetPath = Path.Combine(targetDataDir, splitFileName);
-                StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(staleTargetPath);
-                StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(staleTargetPath + ".bak");
-            }
-        }
-    }
-
     private static void NotifyNewerSchemaSkipped(
         string? cultureName,
         AppDistributionChannel sourceChannel,
@@ -587,60 +541,4 @@ internal static partial class ChannelMigrationService
             ? physical
             : null;
 
-    private static DateTime? TryGetProfileLastWriteUtc(string dataDir)
-    {
-        DateTime? latest = null;
-        foreach (string fileName in new[] { "settings.json", "widget-layout.json" })
-        {
-            string filePath = Path.Combine(dataDir, fileName);
-            try
-            {
-                if (File.Exists(filePath))
-                {
-                    DateTime utc = File.GetLastWriteTimeUtc(filePath);
-                    if (latest is null || utc > latest.Value)
-                    {
-                        latest = utc;
-                    }
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        return latest;
-    }
-
-    private static DateTime? ReadDirectWatermarkUtc(string storeDurableRoot)
-    {
-        string markerPath = Path.Combine(storeDurableRoot, DirectSyncWatermarkFileName);
-        try
-        {
-            if (File.Exists(markerPath) &&
-                long.TryParse(File.ReadAllText(markerPath, Encoding.UTF8).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long ticks) &&
-                ticks > 0)
-            {
-                return new DateTime(ticks, DateTimeKind.Utc);
-            }
-        }
-        catch
-        {
-        }
-
-        return null;
-    }
-
-    private static void WriteDirectWatermarkUtc(string storeDurableRoot, DateTime utcStamp)
-    {
-        string markerPath = Path.Combine(storeDurableRoot, DirectSyncWatermarkFileName);
-        try
-        {
-            Directory.CreateDirectory(storeDurableRoot);
-            File.WriteAllText(markerPath, utcStamp.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture), Encoding.UTF8);
-        }
-        catch
-        {
-        }
-    }
 }

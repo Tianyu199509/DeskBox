@@ -342,26 +342,6 @@ public sealed partial class WidgetManager
         }
     }
 
-    private void SetManagedStorageMigrationBusy(IEnumerable<string> widgetIds, bool isBusy)
-    {
-        string[] snapshot = widgetIds.Distinct(StringComparer.Ordinal).ToArray();
-        if (snapshot.Length == 0)
-        {
-            return;
-        }
-
-        if (!HasUiThreadAccess())
-        {
-            UiDispatch.RunOrDefer(() => SetManagedStorageMigrationBusy(snapshot, isBusy));
-            return;
-        }
-
-        foreach (string widgetId in snapshot)
-        {
-            FindLoadedFileWidgetAdapter(widgetId)?.SetMigrationBusy(isBusy);
-        }
-    }
-
     private async Task RenameManagedWidgetFolderAsync(WidgetConfig config, string newName)
     {
         if (!config.FollowsDefaultStoragePath)
@@ -990,7 +970,9 @@ public sealed partial class WidgetManager
                 widget,
                 SettingsService.NormalizeManagedStorageRootPath(_settingsService.Settings.DefaultManagedStorageRootPath)))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        activePaths.UnionWith(GetSiblingChannelProtectedFolderPaths());
+        // Cleanup is destructive: do not treat a failed sibling read as empty.
+        activePaths.UnionWith(SiblingChannelActivePathsProvider?.Invoke() ??
+            ChannelCoexistenceService.ReadSiblingActiveManagedFolderPaths());
 
         if (activePaths.Contains(normalizedPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)))
         {

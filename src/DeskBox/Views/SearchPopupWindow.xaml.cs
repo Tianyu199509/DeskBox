@@ -246,6 +246,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
     public IntPtr WindowHandle => _hwnd;
     public bool IsPopupVisible { get; private set; }
+    private bool AutoHideEnabled => _settingsService.Settings.Search.SearchPopupAutoHide;
 
     /// <summary>
     /// True only while the popup is actively focused, hovered, or mid-gesture.
@@ -558,6 +559,12 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         return focused;
     }
 
+    // Completed commands respect the preference. Explicit dismissal and session lock always hide.
+    internal void AutoHidePopup()
+    {
+        if (AutoHideEnabled) HidePopup();
+    }
+
     /// <summary>
     /// Hides the popup without destroying it.
     /// </summary>
@@ -770,7 +777,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
     private void ArmUnfocusedAutoHideTimer()
     {
         _waitingForForeground = false;
-        if (!IsPopupVisible || _isWindowClosed || _dragOutInProgress || _isExternalFileDragActive)
+        if (!AutoHideEnabled || !IsPopupVisible || _isWindowClosed || _dragOutInProgress || _isExternalFileDragActive)
         {
             CancelUnfocusedAutoHideTimer();
             return;
@@ -837,7 +844,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         nint foreground = Win32Helper.GetForegroundWindow();
         SearchPopupFocusAction action = SearchPopupFocusPolicy.Evaluate(
             _hwnd, foreground, _isPopupInputActive, _dragOutInProgress || _isExternalFileDragActive,
-            HasActivePopupGesture() || HasOpenModalOrContextPopup(), _waitingForForeground);
+            HasActivePopupGesture() || HasOpenModalOrContextPopup(), _waitingForForeground, AutoHideEnabled);
         if (action == SearchPopupFocusAction.Recheck)
         {
             _waitingForForeground = foreground == IntPtr.Zero;
@@ -877,11 +884,11 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
     }
 
     /// <summary>
-    /// Toggles the popup visibility.
+    /// In manual mode, reuse the visible popup and focus its existing query.
     /// </summary>
     public void TogglePopup()
     {
-        if (IsPopupVisible)
+        if (IsPopupVisible && AutoHideEnabled)
         {
             HidePopup();
         }
@@ -1700,6 +1707,17 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         }
 
         if (IsQuickCreating) return;
+
+        // In manual mode a single Escape dismisses even a populated search box.
+        // Nested editors and menus retain their own Escape handling.
+        if (e.Key == Windows.System.VirtualKey.Escape && !AutoHideEnabled &&
+            !IsCategoryWindowOpen && !_commandPalette.IsOpen && !RecommendationOverlays.IsAnyOverlayOpen &&
+            !RecommendedAppsGrid.IsEditMode && _multiSelectedItems.Count == 0)
+        {
+            HidePopup();
+            e.Handled = true;
+            return;
+        }
 
         if (e.Key == Windows.System.VirtualKey.Tab && TryResumeWithTab())
         {
@@ -3018,7 +3036,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
                     : _viewModel.ExecuteSelectedItem();
                 if (executed)
                 {
-                    HidePopup();
+                    AutoHidePopup();
                 }
                 break;
 
@@ -3085,7 +3103,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
                     : _viewModel.ExecuteSelectedItem();
                 if (opened)
                 {
-                    HidePopup();
+                    AutoHidePopup();
                 }
                 e.Handled = true;
                 break;
@@ -3261,7 +3279,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
     private void OnViewModelContentRequested(object? sender, SearchResultItem item)
     {
-        HidePopup();
+        AutoHidePopup();
         ContentRequested?.Invoke(this, item);
     }
 
@@ -3373,7 +3391,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
     bool ISearchRecommendationGridHost.IsDragOutInProgress => _dragOutInProgress;
     FrameworkElement ISearchRecommendationGridHost.PopupBoundsRoot => RootGrid;
     bool ISearchRecommendationGridHost.IsAnyOverlayOpen => RecommendationOverlays.IsAnyOverlayOpen;
-    void ISearchRecommendationGridHost.HidePopup() => HidePopup();
+    void ISearchRecommendationGridHost.HidePopup() => AutoHidePopup();
     void ISearchRecommendationGridHost.FocusSearchBox() => SearchTextBox.Focus(FocusState.Programmatic);
     void ISearchRecommendationGridHost.FocusPopupRoot() => SearchTextBox.Focus(FocusState.Programmatic);
     void ISearchRecommendationGridHost.OpenFolderOverlay(RecommendedGridEntry folderEntry, bool startRename) =>
@@ -3409,7 +3427,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
     IntPtr ISearchRecommendationOverlayHost.OwnerWindowHandle => _hwnd;
     FrameworkElement ISearchRecommendationOverlayHost.PopupBoundsRoot => RootGrid;
     FrameworkElement ISearchRecommendationOverlayHost.SearchHeaderElement => SearchBoxRow;
-    void ISearchRecommendationOverlayHost.HidePopup() => HidePopup();
+    void ISearchRecommendationOverlayHost.HidePopup() => AutoHidePopup();
     void ISearchRecommendationOverlayHost.FocusSearchBox() => SearchTextBox.Focus(FocusState.Programmatic);
     void ISearchRecommendationOverlayHost.FocusPopupRoot() => SearchTextBox.Focus(FocusState.Programmatic);
     void ISearchRecommendationOverlayHost.CancelRecommendedGridDrag() => RecommendedAppsGrid.CancelDrag();
@@ -3424,72 +3442,4 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         TryStartRecommendedExternalDragOut(dragSource, e, candidatePaths, originTag, suspendInternalDrag);
     void ISearchRecommendationOverlayHost.AppendCommonRecommendedAppActions(MenuFlyout flyout, SearchResultItem item) =>
         RecommendedAppsGrid.AppendCommonRecommendedAppActions(flyout, item);
-
-    // Pure geometry / projection forwarders preserved for unit tests
-    internal const double DropAnchorDeadband = SearchRecommendationLayoutEngine.DropAnchorDeadband;
-    internal static Rect InflateDropAnchorRect(Rect anchor, double margin) =>
-        SearchRecommendationLayoutEngine.InflateDropAnchorRect(anchor, margin);
-    internal static Rect ComputeTileMergeAnchorRect(Rect tileRect, bool targetIsFolder) =>
-        SearchRecommendationLayoutEngine.ComputeTileMergeAnchorRect(tileRect, targetIsFolder);
-    internal static Rect ComputeTileReorderAnchorRect(
-        Rect tileRect,
-        double relX,
-        double relY,
-        bool beforeTile,
-        bool canMergeOntoTarget,
-        bool targetIsFolder) =>
-        SearchRecommendationLayoutEngine.ComputeTileReorderAnchorRect(
-            tileRect,
-            relX,
-            relY,
-            beforeTile,
-            canMergeOntoTarget,
-            targetIsFolder);
-    internal static Rect ComputeTrailingAppendAnchorRect(
-        Point pointInSurface,
-        Rect lastTileRect,
-        double surfaceWidth,
-        double surfaceHeight) =>
-        SearchRecommendationLayoutEngine.ComputeTrailingAppendAnchorRect(
-            pointInSurface,
-            lastTileRect,
-            surfaceWidth,
-            surfaceHeight);
-    internal static bool IsPointLeavingPopupDragBounds(
-        Point pointInRoot,
-        double rootWidth,
-        double rootHeight) =>
-        SearchRecommendationLayoutEngine.IsPointLeavingPopupDragBounds(
-            pointInRoot,
-            rootWidth,
-            rootHeight);
-    internal static bool WouldBatchReorderChangeOrder(
-        IReadOnlyList<RecommendedGridEntry> entries,
-        IReadOnlySet<string> draggedEntryKeys,
-        int targetVisibleIndex) =>
-        SearchRecommendationLayoutEngine.WouldBatchReorderChangeOrder(
-            entries,
-            draggedEntryKeys,
-            targetVisibleIndex);
-    internal static List<string> ProjectReorderedEntryKeys(
-        IReadOnlyList<RecommendedGridEntry> entries,
-        IReadOnlySet<string> draggedEntryKeys,
-        int insertIndexInRemaining) =>
-        SearchRecommendationLayoutEngine.ProjectReorderedEntryKeys(
-            entries,
-            draggedEntryKeys,
-            insertIndexInRemaining);
-    internal static bool ShouldMergeOntoTile(
-        double relX,
-        double relY,
-        bool targetIsFolder,
-        bool isBatchDrag) =>
-        SearchRecommendationLayoutEngine.ShouldMergeOntoTile(
-            relX,
-            relY,
-            targetIsFolder,
-            isBatchDrag);
 }
-
-// ────────────────────────────────────────────────────────────────────────────
-

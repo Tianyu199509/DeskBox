@@ -1461,7 +1461,7 @@ internal sealed class CustomWidgetAiAndLocalActionExecutor : IDisposable
             return fallback;
         }
 
-        DateTimeOffset now = DateTimeOffset.Now;
+        DateTimeOffset now = _vm.PreviewRuntime?.Now ?? DateTimeOffset.Now;
         string todayIso = DateOnly.FromDateTime(now.ToLocalTime().DateTime).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         string eventId = CustomWidgetExpressionEvaluator.Interpolate(
             action.TargetId ?? string.Empty,
@@ -1484,6 +1484,30 @@ internal sealed class CustomWidgetAiAndLocalActionExecutor : IDisposable
         bool pinned = CustomWidgetExpressionEvaluator.IsTruthy(pinnedRaw);
         bool isLunarLeap = CustomWidgetExpressionEvaluator.IsTruthy(leapRaw);
 
+        // Validate before an edit can change pinning or consume the draft. Keep
+        // the legacy recurrence fallback when reading an already-saved record.
+        string? error = null;
+        bool strictDraft = string.Equals(action.Mode, "strict", StringComparison.OrdinalIgnoreCase);
+        if (strictDraft && string.IsNullOrWhiteSpace(title))
+            error = "emptyTitleError";
+        else if (strictDraft && !CustomWidgetCountdownEngine.TryResolveExactEventDate(dateIso, calendar, isLunarLeap, out _))
+            error = CustomWidgetCountdownEngine.NormalizeCalendar(calendar) == CustomWidgetCountdownEngine.CalendarLunar
+                ? "invalidLunarError" : "invalidDateError";
+        else if (strictDraft &&
+                 _vm.ManifestInternal.Collections.TryGetValue(CustomWidgetCountdownEngine.CollectionName, out var definition) &&
+                 definition.MaxItems > 0 &&
+                 _vm.CollectionsInternal.TryGetValue(CustomWidgetCountdownEngine.CollectionName, out var events) &&
+                 !events.Any(item => !item.IsDeleted && item.Id == eventId) &&
+                 events.Count(item => !item.IsDeleted) >= definition.MaxItems)
+            error = "fullCalendarError";
+
+        if (error is not null)
+        {
+            _vm.RaiseFeedback(evalContext.I18n.GetValueOrDefault(error) ??
+                _vm.LocalizationServiceInternal.T("CustomWidget.Table.Invalid"), WidgetFeedbackSeverity.Warning);
+            return false;
+        }
+
         CustomWidgetCountdownEngine.UpsertEvent(
             _vm.CollectionsInternal,
             string.IsNullOrWhiteSpace(eventId) ? null : eventId,
@@ -1499,7 +1523,6 @@ internal sealed class CustomWidgetAiAndLocalActionExecutor : IDisposable
             weekendRule,
             kind,
             category);
-        _vm.BumpCollectionsVersion();
 
         _vm.StateInternal["editingEventId"] = string.Empty;
         _vm.StateInternal["draftTitle"] = string.Empty;

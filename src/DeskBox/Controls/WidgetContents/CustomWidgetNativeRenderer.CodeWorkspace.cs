@@ -257,7 +257,7 @@ public sealed partial class CustomWidgetNativeRenderer
 
     private void PlayCodeRefreshFeedback(UIElement codeVisual, Border cardBorder, Brush restoreBorderBrush)
     {
-        if (!FluentMotionHelper.AreAnimationsEnabled)
+        if (!AllowMotion)
         {
             return;
         }
@@ -295,9 +295,9 @@ public sealed partial class CustomWidgetNativeRenderer
         }
     }
 
-    private static void PlayHorizontalErrorNudge(UIElement target)
+    private void PlayHorizontalErrorNudge(UIElement target)
     {
-        if (!FluentMotionHelper.AreAnimationsEnabled)
+        if (!AllowMotion)
         {
             return;
         }
@@ -355,7 +355,7 @@ public sealed partial class CustomWidgetNativeRenderer
             {
                 fi.Glyph = "\uE73E";
                 fi.Foreground = ResolveForegroundBrush("emerald");
-                if (FluentMotionHelper.AreAnimationsEnabled)
+                if (AllowMotion)
                 {
                     FluentMotionHelper.AnimateHoverScale(fi, 1.12f, durationMs: 90);
                 }
@@ -395,7 +395,7 @@ public sealed partial class CustomWidgetNativeRenderer
                     {
                         restoreFi.ClearValue(IconElement.ForegroundProperty);
                     }
-                    if (FluentMotionHelper.AreAnimationsEnabled)
+                    if (AllowMotion)
                     {
                         FluentMotionHelper.AnimateHoverScale(restoreFi, 1.0f, durationMs: 120);
                     }

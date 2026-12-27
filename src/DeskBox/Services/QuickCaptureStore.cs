@@ -8,6 +8,7 @@ namespace DeskBox.Services;
     GenerationMode = JsonSourceGenerationMode.Metadata,
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     UseStringEnumConverter = true,
+    DefaultBufferSize = 65536,
     WriteIndented = true)]
 [JsonSerializable(
     typeof(QuickCaptureStoreData),
@@ -123,13 +124,10 @@ public sealed class QuickCaptureStore
         NormalizeItems(data.Items, isRecent: false, currentDataDirectory);
         NormalizeItems(data.RecentItems, isRecent: true, currentDataDirectory);
 
-        data.Items = PruneTombstones(data.Items
-            .Where(IsValidItem)
-            .GroupBy(item => item.Id, StringComparer.Ordinal)
-            .Select(group => group.First())
-            .OrderBy(item => item.SortOrder)
-            .ThenByDescending(item => item.UpdatedAt)
-            .ToList());
+        if (!IsOrderedSnapshot(data.Items))
+            data.Items = data.Items.Where(IsValidItem).DistinctBy(item => item.Id, StringComparer.Ordinal)
+                .OrderBy(item => item.SortOrder).ThenByDescending(item => item.UpdatedAt).ToList();
+        data.Items = PruneTombstones(data.Items);
         NormalizePinnedSortOrders(data.Items);
 
         // Live entries fill the recent window on their own; tombstones ride
@@ -204,20 +202,28 @@ public sealed class QuickCaptureStore
                     AddedAt = item.CreatedAt == default ? DateTimeOffset.UtcNow : item.CreatedAt
                 });
             }
-            AttachmentStorageService.NormalizeAttachments(item.Attachments, currentDataDirectory);
-            item.ImagePath ??= item.Attachments
-                .FirstOrDefault(attachment => string.Equals(attachment.Type, "image", StringComparison.OrdinalIgnoreCase))
-                ?.FilePath;
+            if (item.Attachments.Count != 0)
+                AttachmentStorageService.NormalizeAttachments(item.Attachments, currentDataDirectory);
+            if (item.Attachments.Count > 0)
+                item.ImagePath ??= item.Attachments
+                    .FirstOrDefault(attachment => string.Equals(attachment.Type, "image", StringComparison.OrdinalIgnoreCase))
+                    ?.FilePath;
             if (!string.IsNullOrWhiteSpace(item.ImagePath))
             {
                 item.Type = QuickCaptureItemType.Image;
             }
             item.IsRecent = isRecent;
-            item.Tags = (item.Tags ?? [])
-                .Where(tag => !string.IsNullOrWhiteSpace(tag))
-                .Select(tag => tag.Trim())
-                .Distinct(StringComparer.CurrentCultureIgnoreCase)
-                .ToList();
+            item.Tags ??= [];
+            if (item.Tags.Count == 1)
+            {
+                if (string.IsNullOrWhiteSpace(item.Tags[0])) item.Tags.Clear();
+                else item.Tags[0] = item.Tags[0].Trim();
+            }
+            else if (item.Tags.Count > 1)
+            {
+                item.Tags = item.Tags.Where(tag => !string.IsNullOrWhiteSpace(tag))
+                    .Select(tag => tag.Trim()).Distinct(StringComparer.CurrentCultureIgnoreCase).ToList();
+            }
             if (isRecent)
             {
                 item.ContentFormat = TextContentFormat.PlainText;
@@ -246,6 +252,17 @@ public sealed class QuickCaptureStore
 
             sortOrder++;
         }
+    }
+
+    private static bool IsOrderedSnapshot(List<QuickCaptureItem> items)
+    {
+        var ids = new HashSet<string>(items.Count, StringComparer.Ordinal);
+        for (int i = 0; i < items.Count; i++)
+        {
+            var row = items[i];
+            if (!IsValidItem(row) || row.SortOrder != i || !ids.Add(row.Id)) return false;
+        }
+        return true;
     }
 
     private static bool IsValidItem(QuickCaptureItem? item)

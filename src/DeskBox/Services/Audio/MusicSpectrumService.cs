@@ -112,7 +112,7 @@ internal sealed unsafe class MusicSpectrumService
 
         lock (_bufferGate)
         {
-            if (_ringAvailableCount < needed)
+            if (!captureAvailable || _ringAvailableCount < needed)
             {
                 destination.Clear();
                 return false;
@@ -127,6 +127,16 @@ internal sealed unsafe class MusicSpectrumService
             }
 
             return true;
+        }
+    }
+
+    private void ClearSamples()
+    {
+        lock (_bufferGate)
+        {
+            Array.Clear(_ringBuffer);
+            _ringWriteIndex = 0;
+            _ringAvailableCount = 0;
         }
     }
 
@@ -231,12 +241,6 @@ internal sealed unsafe class MusicSpectrumService
             }
             lock (_lifecycleGate)
             {
-                lock (_bufferGate)
-                {
-                    Array.Clear(_ringBuffer);
-                    _ringWriteIndex = 0;
-                    _ringAvailableCount = 0;
-                }
                 Interlocked.Decrement(ref _runningWorkers);
                 _captureThread = null;
                 _stopSignal = null;
@@ -350,6 +354,7 @@ internal sealed unsafe class MusicSpectrumService
 
                 if (periodicDue || sourceChanged)
                 {
+                    if (sourceChanged && lastSourceAppId is not null) ClearSamples();
                     if (periodicDue &&
                         activeDeviceId.Length > 0 &&
                         HasDefaultRenderEndpointChanged(enumerator, activeDeviceId))
@@ -470,7 +475,10 @@ internal sealed unsafe class MusicSpectrumService
         }
         finally
         {
+            // Never let the previous endpoint's samples enter the next device's first FFT.
+            _captureAvailable = false;
             _isMatchedSessionSilent = false;
+            ClearSamples();
             if (audioClientStarted && audioClient != 0)
             {
                 StopCaptureStream(audioClient);

@@ -69,37 +69,51 @@ internal sealed class SystemMetricsCapabilityProvider : ICustomWidgetCapabilityP
         }
     }
 
-    internal static CustomWidgetSystemMetricsSnapshot BuildStudioPreviewSystemMetricsStandIn() => new()
+    internal static CustomWidgetSystemMetricsSnapshot BuildStudioPreviewSystemMetricsStandIn()
     {
-        CpuPercent = 28,
-        CpuHistory = [18, 22, 25, 31, 28],
-        MemoryPercent = 54,
-        MemoryUsedGb = 17.3,
-        MemoryTotalGb = 32,
-        MemoryHistory = [52, 53, 54, 54, 54],
-        GpuName = "GPU",
-        GpuPercent = 21,
-        GpuHistory = [14, 19, 24, 20, 21],
-        GpuVramUsedGb = 3.2,
-        GpuVramTotalGb = 12,
-        GpuVramPercent = 27,
-        DiskPrimaryName = "C:",
-        DiskPrimaryPercent = 62,
-        DiskPrimaryFreeGb = 190,
-        DiskPrimaryTotalGb = 500,
-        DiskByDrive = new Dictionary<string, CustomWidgetDiskMetrics>(StringComparer.OrdinalIgnoreCase)
+        CustomWidgetProcessEntry[] processes =
+        [
+            new("Edge", 12, 4.1, 1560L << 20, "4.1%", "1.5 GB", 34, 100),
+            new("Visual Studio", 3, 12.0, 1150L << 20, "12.0%", "1.1 GB", 100, 74),
+            new("Explorer", 1, 1.8, 428L << 20, "1.8%", "428 MB", 15, 27),
+            new("Teams", 5, 3.2, 329L << 20, "3.2%", "329 MB", 27, 21),
+            new("Terminal", 2, 0.3, 86L << 20, "0.3%", "86 MB", 3, 6)
+        ];
+        return new CustomWidgetSystemMetricsSnapshot
         {
-            ["C:"] = new CustomWidgetDiskMetrics("C:", 62, 190, 500)
-        },
-        NetDownText = "1.8 MB/s",
-        NetUpText = "240 KB/s",
-        NetHistory = [22, 35, 28, 40, 26],
-        BatteryPercent = 86,
-        BatteryOnAc = true,
-        HasBattery = true,
-        UptimeMs = 14_400_000,
-        UptimeText = "4h 00m"
-    };
+            TopProcessesByMemory = processes,
+            TopProcessesByCpu = [.. processes.OrderByDescending(static p => p.CpuPercent)],
+            CpuPercent = 28,
+            CpuHistory = [11, 18, 14, 16, 12, 13, 24, 21, 39, 37, 29, 18, 23, 32, 46, 57, 41, 29, 26, 32, 24, 17, 18, 25, 29, 24, 31, 28],
+            MemoryPercent = 54,
+            MemoryUsedGb = 17.3,
+            MemoryTotalGb = 32,
+            MemoryHistory = [42, 42, 44, 41, 42, 43, 45, 52, 52, 50, 51, 55, 57, 57, 59, 59, 56, 55, 53, 52, 52, 51, 52, 52, 53, 54, 54, 54],
+            GpuName = "GeForce RTX 4070",
+            GpuPercent = 21,
+            GpuHistory = [9, 5, 13, 11, 10, 9, 8, 8, 13, 18, 18, 15, 18, 20, 39, 33, 24, 16, 19, 25, 18, 27, 46, 14, 19, 24, 20, 21],
+            GpuVramUsedGb = 3.2,
+            GpuVramTotalGb = 12,
+            GpuVramPercent = 27,
+            DiskPrimaryName = "C:",
+            DiskPrimaryPercent = 62,
+            DiskPrimaryFreeGb = 190,
+            DiskPrimaryTotalGb = 500,
+            DiskByDrive = new Dictionary<string, CustomWidgetDiskMetrics>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["C:"] = new CustomWidgetDiskMetrics("C:", 62, 190, 500)
+            },
+            NetDownText = "1.8 MB/s",
+            NetUpText = "240 KB/s",
+            NetHistory = [5, 8, 12, 18, 65, 24, 20, 22, 36, 20, 17, 37, 28, 21, 12, 8, 6, 5, 14, 28, 33, 42, 35, 22, 35, 28, 40, 14.4],
+            NetUploadHistory = [2, 1, 1, 2, 2, 3, 4, 2, 3, 1, 1, 1, 3, 4, 3, 1, 5, 7, 8, 4, 3, 2, 2, 3, 2, 2, 1, 1.875],
+            BatteryPercent = 86,
+            BatteryOnAc = true,
+            HasBattery = true,
+            UptimeMs = 14_400_000,
+            UptimeText = "4h 00m"
+        };
+    }
 
     public void Stop()
     {
@@ -324,7 +338,8 @@ internal sealed class AiMonitorCapabilityProvider : ICustomWidgetCapabilityProvi
             PlanBadge: "Pro",
             Health: AiQuotaHealth.Healthy,
             PrimaryWindow: new CustomWidgetAiWindowQuota("5h", 28, now.AddHours(2).AddMinutes(18), resetIn2h, AiQuotaHealth.Healthy),
-            SecondaryWindow: null,
+            SecondaryWindow: new CustomWidgetAiWindowQuota("7d", 42, now.AddHours(21),
+                LocalizationService.FormatForCulture(cultureName, "CustomWidget.AiMonitor.ResetHoursMinutesFormat", 21, 0), AiQuotaHealth.Healthy),
             CurrencySymbol: "$",
             WalletBalance: 0,
             WalletFormatted: string.Empty,
@@ -347,7 +362,8 @@ internal sealed class AiMonitorCapabilityProvider : ICustomWidgetCapabilityProvi
             HasLiveData: true,
             PlanBadge: "Plus",
             Health: AiQuotaHealth.Healthy,
-            PrimaryWindow: new CustomWidgetAiWindowQuota("5h", 8, now.AddHours(3).AddMinutes(40), resetIn2h, AiQuotaHealth.Healthy),
+            PrimaryWindow: new CustomWidgetAiWindowQuota("5h", 8, now.AddHours(3).AddMinutes(40),
+                LocalizationService.FormatForCulture(cultureName, "CustomWidget.AiMonitor.ResetHoursMinutesFormat", 3, 40), AiQuotaHealth.Healthy),
             SecondaryWindow: null,
             CurrencySymbol: "$",
             WalletBalance: 0,
@@ -387,8 +403,8 @@ internal sealed class AiMonitorCapabilityProvider : ICustomWidgetCapabilityProvi
             TodayTokens: sample28[^1],
             TodayCostUsd: Math.Round(sample28[^1] * 0.000011, 2),
             CacheHitPercent: 78.4,
-            Last30DaysTokens: 5_290_000,
-            Last30DaysCostUsd: 42.6,
+            Last30DaysTokens: daily28.Sum(static day => day.TotalTokens) + 180_000,
+            Last30DaysCostUsd: daily28.Sum(static day => day.CostUsd) + 1.98,
             DetectedClaudeFiles: 6,
             DetectedCodexFiles: 4,
             Last28Days: daily28,
@@ -1144,8 +1160,16 @@ internal sealed class StorageDrivesCapabilityProvider : ICustomWidgetCapabilityP
             targetCol = "drives";
         }
 
-        bool summaryChanged = !string.Equals(_storageDrivesSnapshot.Summary, next.Summary, StringComparison.Ordinal) ||
-                              _storageDrivesSnapshot.Count != next.Count;
+        // The short status summary only covers three drives and rounds to
+        // whole percentages. A detail row may change before either does.
+        var previous = _storageDrivesSnapshot.Records;
+        bool changed = previous.Count != next.Records.Count;
+        for (int i = 0; !changed && i < previous.Count; i++)
+        {
+            changed = previous[i].GetField("title") != next.Records[i].GetField("title") ||
+                      previous[i].GetField("summary") != next.Records[i].GetField("summary") ||
+                      previous[i].GetField("freeGb") != next.Records[i].GetField("freeGb");
+        }
         _storageDrivesSnapshot = next;
         _vm.CollectionsInternal[targetCol] = new List<CustomWidgetRecord>(next.Records);
         if (isStandIn)
@@ -1153,7 +1177,8 @@ internal sealed class StorageDrivesCapabilityProvider : ICustomWidgetCapabilityP
             _vm.SampleSeededCollectionsInternal.Add(targetCol);
         }
 
-        if (triggerRebuild && summaryChanged)
+        if (changed) _vm.BumpCollectionsVersion();
+        if (triggerRebuild && changed)
         {
             _vm.RefreshCapsuleProjection(bumpLiveState: true);
             _vm.NotifyViewRebuildRequested();

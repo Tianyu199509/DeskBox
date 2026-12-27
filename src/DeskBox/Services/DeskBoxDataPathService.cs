@@ -69,6 +69,9 @@ public sealed class DeskBoxDataPathService
                 if (existing is null)
                 {
                     string? devOverride = ResolveConfiguredRoot();
+                    if (string.IsNullOrWhiteSpace(devOverride) && Distribution.InstallationIdentity.IsHostExecutable &&
+                        AppDistributionService.Current.Installation is { IsIndependent: true } independent)
+                        devOverride = independent.IsolatedDataRoot;
                     existing = new(
                         devOverride,
                         deferStoreMigration: true,

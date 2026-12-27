@@ -52,6 +52,9 @@ public sealed class WidgetCompactAnimationFrameTracker
 
     public int RefreshRateHz { get; }
 
+    internal static bool IsOverrun(double intervalMs, double frameBudgetMs) =>
+        intervalMs > frameBudgetMs * 1.5;
+
     public void RecordFrame(long timestamp)
     {
         RecordTick(timestamp, 1000d / RefreshRateHz);
@@ -85,7 +88,7 @@ public sealed class WidgetCompactAnimationFrameTracker
         double frameBudgetMs = double.IsFinite(frameBudgetMilliseconds) && frameBudgetMilliseconds > 0
             ? frameBudgetMilliseconds
             : 1000d / RefreshRateHz;
-        if (intervalMs > frameBudgetMs * 1.5)
+        if (IsOverrun(intervalMs, frameBudgetMs))
         {
             _estimatedDroppedFrames += Math.Max(1, (int)Math.Round(intervalMs / frameBudgetMs) - 1);
         }

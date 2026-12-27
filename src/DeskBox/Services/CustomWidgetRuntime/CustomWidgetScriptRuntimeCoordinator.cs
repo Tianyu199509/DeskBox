@@ -654,7 +654,11 @@ internal sealed class CustomWidgetScriptRuntimeCoordinator : IDisposable
             return 0;
         }
 
-        bool hasBackgroundWork = _vm.HasActiveBackgroundWork;
+        // An active soundscape can have a stop deadline. Keep its script alive at
+        // background cadence while occluded, but never wake for audio during suspend.
+        bool hasBackgroundWork = _vm.HasActiveBackgroundWork ||
+            (!_vm.IsPowerSuspendedInternal && (!_vm.IsWindowVisibleInternal || _vm.IsCompactCollapsedInternal) &&
+             _vm.IsAmbientAudioPlaying);
         if (!_vm.IsWindowVisibleInternal)
         {
             return hasBackgroundWork

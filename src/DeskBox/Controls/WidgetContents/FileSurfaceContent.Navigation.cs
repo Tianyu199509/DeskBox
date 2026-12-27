@@ -216,6 +216,7 @@ public sealed partial class FileSurfaceContent
             return false;
         }
 
+        bool wasDeep = ViewModel.RenderedItems.Count >= 4096;
         SaveFolderViewport();
         _viewportRevision++;
         _isFolderNavigationOperationActive = true;
@@ -233,8 +234,13 @@ public sealed partial class FileSurfaceContent
 
         try
         {
-            return await operation(
+            bool committed = await operation(
                 () => PrepareFolderNavigationVisuals(navigatingUp));
+            // Only an actual departure can release a large render window.
+            // Reuse the app's debounced, idle-only, cooldown-limited maintenance.
+            if (committed && wasDeep && !_isDisposed)
+                App.ScheduleLightMemoryCleanup(completedHeavyOperation: true);
+            return committed;
         }
         finally
         {

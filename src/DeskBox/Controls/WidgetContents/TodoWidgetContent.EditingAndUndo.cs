@@ -728,6 +728,18 @@ public sealed partial class TodoWidgetContent
     private static T? FindVisualChild<T>(DependencyObject parent, string? name = null)
         where T : FrameworkElement
     {
+        if (name is not null)
+        {
+            FrameworkElement? scope = parent is ListViewItem container
+                ? container.ContentTemplateRoot as FrameworkElement : parent as FrameworkElement;
+            if (scope?.FindName(name) is T part) return part;
+        }
+        return WalkTodoTemplate<T>(parent, name);
+    }
+
+    private static T? WalkTodoTemplate<T>(DependencyObject parent, string? name)
+        where T : FrameworkElement
+    {
         int count = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(parent);
         for (int index = 0; index < count; index++)
         {
@@ -738,7 +750,7 @@ public sealed partial class TodoWidgetContent
                 return typed;
             }
 
-            if (FindVisualChild<T>(child, name) is { } nested)
+            if (WalkTodoTemplate<T>(child, name) is { } nested)
             {
                 return nested;
             }
@@ -893,8 +905,15 @@ public sealed partial class TodoWidgetContent
 
     private async Task<bool> SetCompletedWithFeedbackAsync(
         TodoItemViewModel item,
-        bool isCompleted)
+        bool isCompleted,
+        bool childrenConfirmed = false)
     {
+        if (isCompleted && !childrenConfirmed && ConfirmPendingSteps(item))
+        {
+            ApplyCompletionDwellPreview(item, previewCompleted: null);
+            return false;
+        }
+
         if (ViewModel is null)
         {
             return false;
@@ -964,8 +983,18 @@ public sealed partial class TodoWidgetContent
             return false;
         }
 
-        if (!isCompleted)
+        if (isCompleted && item.Item.GeneratedNextItemId is { } nextId &&
+            ViewModel.FindItem(nextId) is { DueDate: { } nextDate } next)
         {
+            string date = nextDate.LocalDateTime.ToString(next.HasDueTime ? "g" : "d");
+            if (next.Recurrence?.ChinaWorkdays == true && !TodoCalendarHasYear(nextDate.LocalDateTime.Year))
+                date += " · " + TaskLabel("Todo.Repeat.Fallback");
+            TaskResult.Show(ViewModel.Localization.Format("Content.NextDue",date),
+                TaskLabel("Common.Open"), () => _ = OpenDetailItemAsync(next.Id));
+        }
+        else if (!isCompleted)
+        {
+            _taskResult?.Hide();
             ShowTodoStatus("Todo.Status.MarkedActive");
         }
         else if (!ViewModel.CanUndoLastAction)

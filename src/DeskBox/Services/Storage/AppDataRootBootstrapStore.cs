@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using DeskBox.Platform;
+using DeskBox.Services.Distribution;
 using Microsoft.Win32;
 
 namespace DeskBox.Services;
@@ -13,6 +14,8 @@ public sealed class AppDataRootBootstrapDocument
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;
 
     public string? CustomRootPath { get; set; }
+    // Optional for bootstrap pointers predating stable profile identities.
+    public string? ProfileId { get; set; }
 
     public string? LegacyCopyRootPath { get; set; }
 
@@ -84,7 +87,21 @@ internal static class AppDataRootBootstrapStore
         string defaultRoot = GetAnchorRootPath(isMicrosoftStore, localAppDataPath, userProfilePath);
         string bootstrapFile = GetBootstrapFilePath(defaultRoot);
 
-        AppDataRootBootstrapDocument? doc = TryReadBootstrapFile(bootstrapFile);
+        AppDataRootBootstrapDocument? doc;
+        try
+        {
+            string physical = StoreMigrationPaths.Physical(bootstrapFile);
+            ManagedPath.CheckTree(physical);
+            doc = TryReadBootstrapFile(physical);
+            // A registry mirror may recover a missing file. It must not hide
+            // a corrupt, unreadable or redirected pointer to another profile.
+            if (doc == null && ManagedPath.Attributes(physical) != null)
+                return new(AppDataRootBootstrapState.CustomRootOfflineOrUnavailable, defaultRoot, bootstrapFile, null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new(AppDataRootBootstrapState.CustomRootOfflineOrUnavailable, defaultRoot, bootstrapFile, null);
+        }
         bool healedFromRegistry = false;
 
         if (doc is null && allowRegistrySelfHeal)
@@ -92,6 +109,9 @@ internal static class AppDataRootBootstrapStore
             doc = TryReadRegistryMirror(isMicrosoftStore);
             healedFromRegistry = doc is not null;
         }
+
+        if (doc?.SchemaVersion > AppDataRootBootstrapDocument.CurrentSchemaVersion)
+            return new(AppDataRootBootstrapState.CustomRootOfflineOrUnavailable, defaultRoot, bootstrapFile, null);
 
         string? rawCustom = doc?.CustomRootPath?.Trim();
         string? rawLegacyCopy = NormalizeOptionalSafePath(doc?.LegacyCopyRootPath);
@@ -112,9 +132,9 @@ internal static class AppDataRootBootstrapStore
                 out string normalizedCustomRoot))
         {
             return new AppDataRootBootstrapResolution(
-                AppDataRootBootstrapState.DefaultRoot,
+                AppDataRootBootstrapState.CustomRootOfflineOrUnavailable,
                 defaultRoot,
-                ConfiguredCustomRootPath: null,
+                ConfiguredCustomRootPath: bootstrapFile,
                 LegacyCopyRootPath: rawLegacyCopy);
         }
 
@@ -128,8 +148,7 @@ internal static class AppDataRootBootstrapStore
         }
 
         if (!IsRootVolumeAccessible(normalizedCustomRoot) ||
-            (isMicrosoftStore && !Directory.Exists(Path.Combine(normalizedCustomRoot, "data"))) ||
-            HasReparsePointInExistingAncestors(normalizedCustomRoot))
+            !IsAvailableProfile(normalizedCustomRoot, doc?.ProfileId, isMicrosoftStore))
         {
             return new AppDataRootBootstrapResolution(
                 AppDataRootBootstrapState.CustomRootOfflineOrUnavailable,
@@ -143,6 +162,7 @@ internal static class AppDataRootBootstrapStore
             TryWriteBootstrapFileQuietly(bootstrapFile, new AppDataRootBootstrapDocument
             {
                 CustomRootPath = normalizedCustomRoot,
+                ProfileId = doc?.ProfileId,
                 LegacyCopyRootPath = rawLegacyCopy,
                 UpdatedAtUtc = DateTimeOffset.UtcNow
             });
@@ -155,23 +175,48 @@ internal static class AppDataRootBootstrapStore
             LegacyCopyRootPath: rawLegacyCopy);
     }
 
+    private static bool IsAvailableProfile(string root, string? expected, bool requireData)
+    {
+        try
+        {
+            var data = Path.Combine(root, "data");
+            ManagedPath.CheckTree(StoreMigrationPaths.Physical(data));
+            if (expected != null && (!Guid.TryParseExact(expected, "N", out _) ||
+                ProfileDocuments.Stamp(root)?.ProfileId != expected)) return false;
+            if ((!requireData && expected == null) || Directory.Exists(data)) return true;
+            // Crash between renames: the previous profile is recoverable
+            // under the writer lease, even though data/ is temporarily absent.
+            return StoreProfileUpgrade.InspectTransfer(root) is { Length: > 0 };
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     // The active Direct pointer is authoritative even while its volume is offline.
     // Unlike discovery of other installed editions, migration must never select
     // a retained copy just because its settings file is easier to reach.
-    internal static string DirectMigrationRoot(string local, string user, bool allowRegistry)
+    internal static string DirectMigrationRoot(string local, string user, bool allowRegistry) =>
+        MigrationRoot(false, local, user, allowRegistry);
+
+    internal static string MigrationRoot(bool store, string local, string user, bool allowRegistry, bool requireAvailable = true)
     {
-        string anchor = GetAnchorRootPath(false, local, user);
+        string anchor = GetAnchorRootPath(store, local, user);
         string file = GetBootstrapFilePath(StoreMigrationPaths.Physical(anchor));
         ManagedPath.CheckTree(file);
         var document = ManagedPath.Attributes(file) != null
-            ? TryReadBootstrapFile(file) ?? throw new InvalidDataException("Cannot read the Direct profile location.")
-            : allowRegistry ? TryReadRegistryMirror(false) : null;
+            ? TryReadBootstrapFile(file) ?? throw new InvalidDataException("Cannot read the profile location.")
+            : allowRegistry ? TryReadRegistryMirror(store) : null;
         if (document?.SchemaVersion > AppDataRootBootstrapDocument.CurrentSchemaVersion)
-            throw new InvalidDataException("The Direct location was written by a newer version.");
+            throw new InvalidDataException("The profile location was written by a newer version.");
         if (string.IsNullOrWhiteSpace(document?.CustomRootPath)) return anchor;
-        if (!IsSafeConfiguredRootSyntax(document.CustomRootPath, false, local, user, out string configured))
-            throw new InvalidDataException("Invalid Direct profile location.");
-        return PathsEqual(configured, anchor) ? anchor : configured;
+        if (!IsSafeConfiguredRootSyntax(document.CustomRootPath, store, local, user, out string configured))
+            throw new InvalidDataException("Invalid profile location.");
+        if (PathsEqual(configured, anchor)) return anchor;
+        if (requireAvailable && !IsAvailableProfile(configured, document.ProfileId, requireData: true))
+            throw StoreProfileUpgrade.MissingSource(offline: true);
+        return configured;
     }
 
     public static string? TryPeekCustomRootFromAnchor(
@@ -204,8 +249,8 @@ internal static class AppDataRootBootstrapStore
         string userProfilePath)
     {
         string anchorRoot = GetAnchorRootPath(isMicrosoftStore, localAppDataPath, userProfilePath);
-        return TryReadBootstrapFile(GetBootstrapFilePath(anchorRoot))
-               ?? TryReadRegistryMirror(isMicrosoftStore);
+        string path = GetBootstrapFilePath(anchorRoot);
+        return ManagedPath.Attributes(path) == null ? TryReadRegistryMirror(isMicrosoftStore) : TryReadBootstrapFile(path);
     }
 
     public static void SaveCustomRoot(
@@ -217,7 +262,8 @@ internal static class AppDataRootBootstrapStore
         bool writeRegistryMirror = true)
     {
         string anchorRoot = GetAnchorRootPath(isMicrosoftStore, localAppDataPath, userProfilePath);
-        string bootstrapPath = GetBootstrapFilePath(anchorRoot);
+        string bootstrapPath = StoreMigrationPaths.Physical(GetBootstrapFilePath(anchorRoot));
+        ManagedPath.CheckTree(bootstrapPath);
         string? normalizedCustom = string.IsNullOrWhiteSpace(customRootPath)
             ? null
             : Path.TrimEndingDirectorySeparator(Path.GetFullPath(customRootPath.Trim()));
@@ -230,7 +276,9 @@ internal static class AppDataRootBootstrapStore
 
         if (normalizedCustom is null && normalizedLegacy is null)
         {
-            TryDeleteBootstrapFileQuietly(bootstrapPath);
+            StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(bootstrapPath);
+            if (ManagedPath.Attributes(bootstrapPath) != null)
+                throw new IOException("Unable to remove the previous data location.");
             if (writeRegistryMirror)
             {
                 TryWriteRegistryMirror(isMicrosoftStore, null, null);
@@ -243,6 +291,8 @@ internal static class AppDataRootBootstrapStore
         {
             SchemaVersion = AppDataRootBootstrapDocument.CurrentSchemaVersion,
             CustomRootPath = normalizedCustom,
+            ProfileId = normalizedCustom == null || !Directory.Exists(normalizedCustom)
+                ? null : ProfileDocuments.Stamp(normalizedCustom)?.ProfileId,
             LegacyCopyRootPath = normalizedLegacy,
             UpdatedAtUtc = DateTimeOffset.UtcNow
         };
@@ -262,7 +312,7 @@ internal static class AppDataRootBootstrapStore
 
         if (writeRegistryMirror)
         {
-            TryWriteRegistryMirror(isMicrosoftStore, normalizedCustom, normalizedLegacy);
+            TryWriteRegistryMirror(isMicrosoftStore, normalizedCustom, normalizedLegacy, doc.ProfileId);
         }
     }
 
@@ -501,6 +551,7 @@ internal static class AppDataRootBootstrapStore
     {
         try
         {
+            bootstrapFilePath = StoreMigrationPaths.Physical(bootstrapFilePath);
             if (!File.Exists(bootstrapFilePath))
             {
                 return null;
@@ -558,9 +609,6 @@ internal static class AppDataRootBootstrapStore
         }
     }
 
-    private static void TryDeleteBootstrapFileQuietly(string bootstrapPath) =>
-        StoreUserAssetMigrationFileOps.TryDeleteFileQuietly(bootstrapPath);
-
     private static AppDataRootBootstrapDocument? TryReadRegistryMirror(bool isMicrosoftStore)
     {
         try
@@ -583,6 +631,7 @@ internal static class AppDataRootBootstrapStore
             return new AppDataRootBootstrapDocument
             {
                 CustomRootPath = string.IsNullOrWhiteSpace(customVal) ? null : customVal.Trim(),
+                ProfileId = key.GetValue(customKey + "ProfileId") as string,
                 LegacyCopyRootPath = string.IsNullOrWhiteSpace(legacyVal) ? null : legacyVal.Trim(),
                 UpdatedAtUtc = DateTimeOffset.UtcNow
             };
@@ -593,7 +642,8 @@ internal static class AppDataRootBootstrapStore
         }
     }
 
-    private static void TryWriteRegistryMirror(bool isMicrosoftStore, string? customRoot, string? legacyCopyRoot)
+    private static void TryWriteRegistryMirror(bool isMicrosoftStore, string? customRoot, string? legacyCopyRoot,
+        string? profileId = null)
     {
         try
         {
@@ -614,6 +664,9 @@ internal static class AppDataRootBootstrapStore
             {
                 key.SetValue(customKey, customRoot, RegistryValueKind.String);
             }
+
+            if (profileId == null) key.DeleteValue(customKey + "ProfileId", throwOnMissingValue: false);
+            else key.SetValue(customKey + "ProfileId", profileId, RegistryValueKind.String);
 
             if (string.IsNullOrWhiteSpace(legacyCopyRoot))
             {

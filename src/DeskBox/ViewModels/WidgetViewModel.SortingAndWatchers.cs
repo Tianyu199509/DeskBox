@@ -568,7 +568,8 @@ public partial class WidgetViewModel
         }
 
         var sortedItems = Items.ToList();
-        sortedItems.Sort(CompareItems);
+        var order = ResolveEffectiveFolderSortState();
+        sortedItems.Sort((left, right) => CompareItems(left, right, order));
         using (DeferStackDisplayRebuild())
         {
             for (int targetIndex = 0; targetIndex < sortedItems.Count; targetIndex++)
@@ -1449,6 +1450,13 @@ public partial class WidgetViewModel
             target.ResolvedIconPath = source.ResolvedIconPath;
         }
 
+        if (!string.Equals(target.Path, source.Path, StringComparison.OrdinalIgnoreCase) ||
+            target.CaptureThumbnailStamp() != source.CaptureThumbnailStamp() ||
+            target.CreatedAt != source.CreatedAt || target.LastModified != source.LastModified)
+        {
+            target.IsShellKindLoaded = false;
+            target.ShellKind = string.Empty;
+        }
         target.Name = source.Name;
         target.Path = source.Path;
         if (!string.IsNullOrWhiteSpace(source.TargetPath) ||
@@ -1525,14 +1533,18 @@ public partial class WidgetViewModel
         target.IsFolder = source.IsFolder;
     }
 
-    private int CompareItems(WidgetItem left, WidgetItem right)
+    private int CompareItems(WidgetItem left, WidgetItem right) =>
+        CompareItems(left, right, ResolveEffectiveFolderSortState());
+
+    private static int CompareItems(WidgetItem left, WidgetItem right,
+        (WidgetSortMode SortMode, bool SortDescending) order)
     {
         if (left.IsFolder != right.IsFolder)
         {
             return left.IsFolder ? -1 : 1;
         }
 
-        (WidgetSortMode sortMode, bool sortDescending) = ResolveEffectiveFolderSortState();
+        var (sortMode, sortDescending) = order;
         int result = sortMode switch
         {
             WidgetSortMode.Size => left.FileSize.CompareTo(right.FileSize),

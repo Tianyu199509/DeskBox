@@ -132,6 +132,8 @@ public sealed partial class TodoWidgetViewModel
     {
         var due = NormalizeDueDate(plan.Due, plan.Timed);
         var rule = plan.Recurrence;
+        if (rule is not null && item.Recurrence is { } existing && rule.Mode == existing.Mode)
+            rule.CopyCalendarOptions(existing);
         if (rule?.Mode == TodoRecurrenceMode.Daily && item.Recurrence is { Mode: TodoRecurrenceMode.Daily } previous)
             rule.DayStartHour = previous.DayStartHour;
         if (item.DueDate == due && item.HasDueTime == plan.Timed && item.ReminderOffsetMinutes == plan.Offset &&

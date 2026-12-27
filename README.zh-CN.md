@@ -63,7 +63,7 @@ DeskBox 基于 C#、WinUI 3、.NET 10 Native AOT 与 Rust 原生层构建，在�
 
 - **零 WebView 原生声明式引擎**：基于扁平元素图（`manifest.json`）渲染原生 WinUI 3 桌面组件，彻底摆脱 WebView 常驻内存开销。
 - **沙盒脚本与细粒度权限门禁**：交互式自定义组件支持内置隔离的 QuickJS 脚本沙箱（`logic.js`），受指令步数、运行耗时与内存配额硬上限保护，并提供按组件独立管控的能力权限开关（公网、局域网/本机、剪贴板与系统控制、本地文件读写、终端命令执行）。
-- **三通道创作与 Agent 生态**：支持**自有 API 直连**、**外部编程智能体接入**（`--mcp` 标准输入输出桥接与 CLI Skill，无缝联动 Claude Code、Cursor、Codex、Windsurf 等）及**零配置网页 AI 提示词协同**；内置 14 款 14 语种官方模板、ECDSA P-256 签名远程目录与提示词热更新、`.dbxwidget` 导入导出、`deskbox://` 协议深链，以及外部变更落盘前的**原生宿主授权与暂存预览确认（stage-and-preview）**。
+- **工坊创作与编程智能体**。使用自己的 API 密钥直接创作和修改格子，或通过 `--mcp` 标准输入输出桥接与 CLI Skill 接入 Claude Code、Cursor、Codex、Windsurf 等工具。外部变更经宿主授权和预览确认后才会应用到桌面。工坊内置支持 14 种语言的 14 款官方模板，支持 ECDSA P-256 签名的远程目录与提示词更新、`.dbxwidget` 导入导出和 `deskbox://` 协议深链。
 
 工坊提供项目进度、记账与课表示例。原生表格支持搜索、编辑、导入和汇总。第三方同步程序可通过 MCP 或本地管道按外部 ID 读写待办。详见[数据表格与待办同步](docs/support/widget-tables-and-todo-sync.md)。工坊和外部 Agent 还可以在隔离副本上检查原生布局、执行交互断言和验证局部修复，参见[原生预览测试](docs/support/widget-preview-testing.md)和 [WinUI 设计、视觉审查与模型基准](docs/support/widget-design-and-benchmark.md)。
 
@@ -132,11 +132,13 @@ DeskBox 采用贴近 Windows 11 原生设计语言的材质与圆角体系，在
 
 ## 本地优先、隐私与安装说明
 
-- **数据完全归属本地**：无需注册账号；官网直装版的设置与格子数据保存在 `%LocalAppData%\DeskBox\data`（微软商店版保存在 `%UserProfile%\DeskBox\.appdata` 持久化目录，商店重置或重装不丢失数据），新建托管收纳文件夹优先选在空间充足的非系统固定磁盘（如 `D:\DeskBox\用户名`），否则回退到 `%UserProfile%\DeskBox`。
+- **数据完全归属本地**：无需注册账号；官网直装版的设置与格子数据保存在 `%LocalAppData%\DeskBox\data`（微软商店版保存在 `%UserProfile%\.deskbox\data`，升级时识别旧版 `DeskBox\.appdata` 和包缓存），新建托管收纳文件夹优先选在空间充足的非系统固定磁盘（如 `D:\DeskBox\用户名`），否则回退到 `%UserProfile%\DeskBox`。
 - **仅在必要场景联网**：仅当触发天气查询、版本更新检查、ECDSA 签名校验的远程组件/提示词目录（`catalog`）拉取、用户自行配置的 AI / WebDAV 端点、已授权开启的自定义组件网络源、主动导入网络链接或明确点击提交反馈诊断时才会发生网络通信。
 - **安装、权限与卸载保护**：直装版通过 Inno Setup 支持安装到系统 `Program Files\DeskBox` 或免提权当前用户目录 `%LocalAppData%\Programs\DeskBox`，覆盖升级自动沿用既有安装范围并保留全部设置与数据；若误以管理员权限启动，应用会提示资源管理器拖拽权限限制并提供一键切换普通权限重启。卸载时可选择保留或清除应用配置数据，**用户托管文件夹中的真实个人文件永远不会被删除**。
 
 ---
+
+- **多版本切换**可在「设置 → 关于 → 首选运行版本」中管理。导入前会检查档案兼容性，保留被替换的数据副本。详见[安装与资料接管说明](docs/update-and-store-paths.md#多版本共存与恢复)。
 
 ## 从源码构建
 

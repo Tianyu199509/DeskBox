@@ -448,6 +448,8 @@ public sealed class CustomWidgetSandboxAndLifecycleRegressionTests
     [Fact]
     public async Task SameOriginAuthSafeRedirectHandler_MultiHopCrossOriginBounce_NeverReattachesAuthOrBody()
     {
+        // This is an in-memory handler. TEST-NET addresses keep the two origins
+        // distinct without resolving .example through a machine-specific DNS proxy.
         var capturedHops = new List<(Uri Uri, HttpMethod Method, bool HasAuth, bool HasApiKey, bool HasBody)>();
         var inner = new StubRedirectInnerHandler((req, _) =>
         {
@@ -461,14 +463,14 @@ public sealed class CustomWidgetSandboxAndLifecycleRegressionTests
             if (capturedHops.Count == 1)
             {
                 var r1 = new HttpResponseMessage(HttpStatusCode.TemporaryRedirect);
-                r1.Headers.Location = new Uri("https://cdn.other-origin.example/hop1");
+                r1.Headers.Location = new Uri("https://198.51.100.10/hop1");
                 return Task.FromResult(r1);
             }
 
             if (capturedHops.Count == 2)
             {
                 var r2 = new HttpResponseMessage(HttpStatusCode.TemporaryRedirect);
-                r2.Headers.Location = new Uri("https://api.initial-origin.example/v1/echo");
+                r2.Headers.Location = new Uri("https://192.0.2.10/v1/echo");
                 return Task.FromResult(r2);
             }
 
@@ -476,7 +478,7 @@ public sealed class CustomWidgetSandboxAndLifecycleRegressionTests
         });
 
         using var client = new HttpClient(new DeskBoxAiService.SameOriginAuthSafeRedirectHandler(inner));
-        using var reqMsg = new HttpRequestMessage(HttpMethod.Post, "https://api.initial-origin.example/v1/chat")
+        using var reqMsg = new HttpRequestMessage(HttpMethod.Post, "https://192.0.2.10/v1/chat")
         {
             Content = new StringContent("{\"secret\":true}", Encoding.UTF8, "application/json")
         };

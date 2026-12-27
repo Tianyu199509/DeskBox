@@ -3,7 +3,11 @@
   "id": "deskbox.agent-hud",
   "origin": "official",
   "name": "${$i18n.widgetName}",
-  "version": "1.0.1",
+  "version": "2.0.0",
+  "minAppVersion": "1.6.3",
+  "requiredFeatures": [
+    "design"
+  ],
   "author": "DeskBox",
   "description": "${$i18n.widgetDescription}",
   "icon": "🤖",
@@ -17,7 +21,7 @@
   },
   "script": {
     "entry": "logic.js",
-    "tickIntervalMs": 0
+    "tickIntervalMs": 60000
   },
   "settings": [
     {
@@ -51,7 +55,9 @@
     "isBusy": "false",
     "updatedAt": "",
     "demoStage": "0",
-    "eventFilter": "all"
+    "eventFilter": "all",
+    "searching": false,
+    "query": ""
   },
   "collections": {
     "events": {
@@ -64,15 +70,15 @@
     "summary": "${$computed.heroTask}",
     "glyph": "🤖",
     "badge": "${$computed.capsuleBadge}",
-    "badgeIsWarning": "${state.level == 'error' || state.level == 'warning'}",
-    "progress": "${state.progress}",
+    "badgeIsWarning": "${$computed.capsuleWarning}",
+    "progress": "${$computed.normalizedProgress}",
     "enableBounceOnUpdate": true,
     "primaryAction": {
-      "icon": "play",
-      "tooltip": "${$i18n.demoTooltip}",
+      "icon": "copy",
+      "tooltip": "${$computed.ready == 'true' ? $i18n.copySummary : $i18n.copyPromptBtn}",
       "onClick": {
-        "type": "script.run",
-        "fn": "simulateStep"
+        "type": "clipboard.copy",
+        "text": "${$computed.ready == 'true' ? $computed.summary : $computed.copyPromptText}"
       }
     }
   },
@@ -80,28 +86,37 @@
   "popovers": {
     "bridgePopover": {
       "width": 340,
-      "height": 296,
       "placement": "bottom",
       "root": "popbridgeroot"
+    },
+    "eventPopover": {
+      "width": 340,
+      "placement": "bottom",
+      "root": "event_detail_body"
     }
   },
   "elements": {
     "main": {
       "type": "Stack",
-      "spacing": 8,
+      "spacing": 7,
       "padding": "10",
       "children": [
         "hudherocard",
+        "hudsetup",
+        "huddemoactions",
+        "hudconfirm",
+        "hudundo",
         "hudstreamheader",
+        "hudsearchbar",
         "hudeventlist"
       ]
     },
     "hudherocard": {
       "id": "hudHeroCard",
       "type": "Card",
-      "tone": "subtle",
-      "padding": "14,12,14,10",
-      "spacing": 8,
+      "tone": "default",
+      "padding": "11,9",
+      "spacing": 6,
       "children": [
         "hudtopheader",
         "hudherodivider",
@@ -112,13 +127,16 @@
     "hudtopheader": {
       "id": "hudTopHeader",
       "type": "Grid",
-      "columns": "*,Auto",
+      "tooltip": "${$computed.headerTip}",
+      "columns": "*,Auto,Auto",
       "rows": "Auto",
       "spacing": 8,
       "children": [
         "hudtitlestack",
+        "hudstatuspill",
         "hudactionstrip"
-      ]
+      ],
+      "columnSpacing": 5
     },
     "hudtitlestack": {
       "id": "hudTitleStack",
@@ -127,61 +145,69 @@
       "spacing": 2,
       "verticalAlignment": "center",
       "children": [
-        "hudeyebrow",
-        "hudagenttitle"
+        "hudagenttitle",
+        "hudeyebrow"
       ]
     },
     "hudeyebrow": {
       "id": "hudEyebrow",
       "type": "Text",
-      "text": "${$computed.stepLabel} · ${state.updatedAt != '' ? state.updatedAt : $i18n.defaultUpdated}",
+      "text": "${$computed.eyebrow}",
       "style": "caption",
-      "color": "muted",
-      "maxLines": 1
+      "color": "${$computed.stale == 'true' ? 'warning' : 'secondary'}",
+      "maxLines": 1,
+      "textTrimming": "characterEllipsis"
     },
     "hudagenttitle": {
       "id": "hudAgentTitle",
       "type": "Text",
       "text": "${$computed.agentTitle}",
-      "style": "subtitle",
+      "style": "title",
       "fontWeight": "semiBold",
-      "maxLines": 1
+      "maxLines": 1,
+      "fontSize": 15,
+      "textTrimming": "characterEllipsis"
     },
     "hudactionstrip": {
       "id": "hudActionStrip",
       "type": "Stack",
-      "column": 1,
+      "column": 2,
       "orientation": "horizontal",
-      "spacing": 4,
+      "spacing": 1,
       "verticalAlignment": "center",
       "children": [
-        "btndemostep",
+        "btncopysummary",
         "btnmarkdone",
         "btnresethud",
         "btnconnectbridge"
       ]
     },
     "btndemostep": {
+      "type": "Button",
       "id": "btnDemoStep",
-      "type": "IconButton",
+      "text": "${$i18n.demoLabel}",
+      "variant": "subtle",
       "icon": "play",
-      "size": 26,
-      "tooltip": "${$i18n.demoTooltip}",
+      "horizontalAlignment": "center",
       "onClick": {
         "type": "script.run",
         "fn": "simulateStep"
-      }
+      },
+      "tooltip": "${$i18n.demoTooltip}"
     },
     "btnmarkdone": {
       "id": "btnMarkDone",
       "type": "IconButton",
-      "when": "${state.isBusy == 'true'}",
+      "when": "${$computed.busy == 'true' && $computed.demo != 'true'}",
       "icon": "check",
-      "size": 26,
+      "size": 24,
       "tooltip": "${$i18n.markDoneTooltip}",
       "onClick": {
         "type": "script.run",
-        "fn": "markComplete"
+        "fn": "requestAction",
+        "args": {
+          "kind": "finish"
+        }
       }
     },
     "btnresethud": {
@@ -189,75 +215,85 @@
       "type": "IconButton",
       "when": "${$computed.canReset == 'true'}",
       "icon": "reset",
-      "size": 26,
+      "size": 24,
       "tooltip": "${$i18n.clearBtn}",
       "onClick": {
         "type": "script.run",
-        "fn": "resetHud"
+        "fn": "requestAction",
+        "args": {
+          "kind": "reset"
+        }
       }
     },
     "btnconnectbridge": {
       "id": "btnConnectBridge",
       "type": "IconButton",
       "icon": "code",
-      "size": 26,
+      "size": 24,
       "tooltip": "${$i18n.copyCmdTooltip}",
       "popover": "bridgePopover"
     },
     "hudherodivider": {
       "id": "hudHeroDivider",
-      "type": "Divider"
+      "type": "Divider",
+      "when": "${$computed.ready == 'true'}"
     },
     "hudtaskrow": {
       "id": "hudTaskRow",
       "type": "Grid",
-      "columns": "*,Auto,Auto",
+      "columns": "*,Auto",
       "rows": "Auto",
       "spacing": 8,
       "children": [
         "hudtasktext",
-        "hudpcttext",
-        "hudstatuspill"
-      ]
+        "hudpcttext"
+      ],
+      "columnSpacing": 8
     },
     "hudtasktext": {
       "id": "hudTaskText",
       "type": "Text",
       "column": 0,
       "text": "${$computed.heroTask != '' ? $computed.heroTask : $i18n.defaultTask}",
-      "style": "body",
+      "style": "bodyStrong",
       "color": "${$computed.heroTaskColor}",
       "maxLines": 2,
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "textTrimming": "characterEllipsis",
+      "animateChange": true
     },
     "hudpcttext": {
       "id": "hudPctText",
       "type": "Text",
       "column": 1,
-      "when": "${state.progress != '0' || state.isBusy == 'true'}",
-      "text": "${state.progress}%",
-      "style": "mono",
+      "when": "${$computed.hasProgress}",
+      "text": "${$computed.percent}",
+      "style": "hero",
       "fontWeight": "semiBold",
       "color": "${$computed.barTone}",
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "animateChange": true,
+      "fontFamily": "mono"
     },
     "hudstatuspill": {
       "id": "hudStatusPill",
       "type": "Badge",
-      "column": 2,
+      "column": 1,
       "variant": "pill",
       "icon": "${$computed.statusIcon}",
       "text": "${$computed.heroStatus != '' ? $computed.heroStatus : $i18n.defaultStatus}",
       "tone": "${$computed.heroTone != '' ? $computed.heroTone : 'subtle'}",
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "maxWidth": 91
     },
     "hudpipelinesection": {
       "id": "hudPipelineSection",
       "type": "Stack",
-      "when": "${$settings.showProgressRow != 'false'}",
+      "when": "${$computed.ready == 'true'}",
       "spacing": 5,
       "children": [
         "hudsegmentedprogress",
+        "hudstep",
         "hudstagestrip"
       ]
     },
@@ -265,12 +301,13 @@
       "id": "hudSegmentedProgress",
       "type": "ProgressBar",
       "variant": "segmented",
-      "height": 12,
+      "height": 9,
       "tickStep": 28,
-      "progress": "${state.progress}",
+      "progress": "${$computed.normalizedProgress}",
       "color": "${$computed.barTone}",
       "warningThreshold": 999,
-      "dangerThreshold": 999
+      "dangerThreshold": 999,
+      "when": "${$computed.hasProgress == 'true' && $settings.showProgressRow != 'false'}"
     },
     "hudstagestrip": {
       "id": "hudStageStrip",
@@ -283,15 +320,16 @@
         "lblstage2",
         "lblstage3",
         "lblstage4"
-      ]
+      ],
+      "when": "${$computed.demo == 'true' && $settings.showProgressRow != 'false'}"
     },
     "lblstage1": {
       "id": "lblStage1",
       "type": "Text",
       "column": 0,
       "text": "${$i18n.stepBadge1}",
-      "style": "mono",
-      "color": "${state.progress >= 20 ? 'emerald' : 'muted'}",
+      "style": "caption",
+      "color": "${$computed.normalizedProgress >= 20 ? 'emerald' : 'secondary'}",
       "maxLines": 1
     },
     "lblstage2": {
@@ -299,8 +337,8 @@
       "type": "Text",
       "column": 1,
       "text": "${$i18n.stepBadge2}",
-      "style": "mono",
-      "color": "${state.progress >= 55 ? 'emerald' : 'muted'}",
+      "style": "caption",
+      "color": "${$computed.normalizedProgress >= 55 ? 'emerald' : 'secondary'}",
       "horizontalAlignment": "center",
       "maxLines": 1
     },
@@ -309,8 +347,8 @@
       "type": "Text",
       "column": 2,
       "text": "${$i18n.stepBadge3}",
-      "style": "mono",
-      "color": "${state.progress >= 85 ? 'emerald' : 'muted'}",
+      "style": "caption",
+      "color": "${$computed.normalizedProgress >= 85 ? 'emerald' : 'secondary'}",
       "horizontalAlignment": "center",
       "maxLines": 1
     },
@@ -319,29 +357,32 @@
       "type": "Text",
       "column": 3,
       "text": "${$i18n.stepBadge4}",
-      "style": "mono",
-      "color": "${state.progress == '100' ? 'emerald' : 'muted'}",
+      "style": "caption",
+      "color": "${$computed.normalizedProgress == '100' ? 'emerald' : 'secondary'}",
       "horizontalAlignment": "right",
       "maxLines": 1
     },
     "hudstreamheader": {
       "id": "hudStreamHeader",
       "type": "Grid",
-      "columns": "*,Auto",
+      "columns": "*,Auto,Auto",
       "rows": "Auto",
       "spacing": 6,
-      "padding": "4,0,4,0",
+      "padding": "0",
       "children": [
         "hudstreamtitlegroup",
-        "hudeventfilterseg"
-      ]
+        "hudeventfilterseg",
+        "btnsearch"
+      ],
+      "when": "${$computed.ready == 'true'}",
+      "columnSpacing": 4
     },
     "hudstreamtitlegroup": {
+      "type": "Grid",
       "id": "hudStreamTitleGroup",
-      "type": "Stack",
       "column": 0,
-      "orientation": "horizontal",
-      "spacing": 6,
+      "columns": "*,Auto",
+      "columnSpacing": 4,
       "verticalAlignment": "center",
       "children": [
         "hudstreamlabel",
@@ -354,14 +395,19 @@
       "text": "${$i18n.streamHeader}",
       "style": "caption",
       "color": "secondary",
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "column": 0,
+      "maxLines": 1,
+      "textTrimming": "characterEllipsis"
     },
     "hudeventcountbadge": {
+      "type": "Badge",
       "id": "hudEventCountBadge",
-      "type": "InfoBadge",
-      "when": "${collections.events.count != '0'}",
-      "value": "${collections.events.count}",
-      "tone": "subtle"
+      "column": 1,
+      "text": "${$computed.countText}",
+      "tone": "subtle",
+      "padding": "4,1",
+      "verticalAlignment": "center"
     },
     "hudeventfilterseg": {
       "id": "hudEventFilterSeg",
@@ -380,6 +426,10 @@
         {
           "value": "key",
           "label": "${$i18n.filterKey}"
+        },
+        {
+          "value": "issues",
+          "label": "${$computed.issueFilter}"
         }
       ]
     },
@@ -389,15 +439,15 @@
       "variant": "divided",
       "items": "${$computed.displayEvents}",
       "emptyState": {
-        "icon": "fire",
-        "title": "${$i18n.emptyTitle}",
-        "subtitle": "${$i18n.emptySubtitle}"
+        "icon": "history",
+        "title": "${$computed.emptyTitle}"
       },
       "hoverActions": [
         "btncopyevent",
         "btndeleteevent"
       ],
-      "itemTemplate": "hudeventrow"
+      "itemTemplate": "hudeventrow",
+      "when": "${$computed.ready == 'true'}"
     },
     "btncopyevent": {
       "id": "btnCopyEvent",
@@ -406,8 +456,11 @@
       "size": 22,
       "tooltip": "${$i18n.copyEventTooltip}",
       "onClick": {
-        "type": "clipboard.copy",
-        "text": "${$item.bodyText}"
+        "type": "script.run",
+        "fn": "copyEvent",
+        "args": {
+          "id": "${$item.id}"
+        }
       }
     },
     "btndeleteevent": {
@@ -415,14 +468,15 @@
       "type": "IconButton",
       "icon": "close",
       "size": 22,
-      "tooltip": "${$i18n.clearBtn}",
+      "tooltip": "${$i18n.deleteEvent}",
       "onClick": {
         "type": "script.run",
         "fn": "removeEvent",
         "args": {
           "id": "${$item.id}"
         }
-      }
+      },
+      "when": "${$computed.demo != 'true'}"
     },
     "hudeventrow": {
       "id": "hudEventRow",
@@ -435,7 +489,16 @@
         "hudeventtagbadge",
         "hudeventbodytext",
         "hudeventtimetext"
-      ]
+      ],
+      "tooltip": "${$i18n.eventDetails}",
+      "onClick": {
+        "type": "script.run",
+        "fn": "openEvent",
+        "args": {
+          "id": "${$item.id}"
+        }
+      },
+      "columnSpacing": 6
     },
     "hudeventtagbadge": {
       "id": "hudEventTagBadge",
@@ -443,7 +506,8 @@
       "column": 0,
       "variant": "pill",
       "text": "${$item.badgeText}",
-      "tone": "${$item.badgeTone}"
+      "tone": "${$item.badgeTone}",
+      "maxWidth": 82
     },
     "hudeventbodytext": {
       "id": "hudEventBodyText",
@@ -452,7 +516,8 @@
       "text": "${$item.bodyText}",
       "style": "body",
       "verticalAlignment": "center",
-      "maxLines": 2
+      "maxLines": 2,
+      "textTrimming": "characterEllipsis"
     },
     "hudeventtimetext": {
       "id": "hudEventTimeText",
@@ -461,7 +526,7 @@
       "when": "${$settings.compactStream != 'true'}",
       "text": "${$item.timeDisplay}",
       "style": "mono",
-      "color": "muted",
+      "color": "secondary",
       "verticalAlignment": "center"
     },
     "popbridgeroot": {
@@ -503,7 +568,7 @@
       "variant": "pill",
       "column": 1,
       "tone": "emerald",
-      "text": "MCP · CLI"
+      "text": "${$computed.bridgeTypes}"
     },
     "popbridgedesc": {
       "id": "popBridgeDesc",
@@ -511,15 +576,16 @@
       "text": "${$i18n.popBridgeSub}",
       "style": "caption",
       "color": "secondary",
-      "maxLines": 2
+      "maxLines": 4
     },
     "popwidgetidrow": {
+      "type": "Grid",
       "id": "popWidgetIdRow",
-      "type": "Stack",
-      "orientation": "horizontal",
-      "spacing": 6,
+      "columns": "*,Auto",
+      "columnSpacing": 4,
       "children": [
-        "popwidgetidbadge"
+        "popwidgetidbadge",
+        "btncopywidgetid"
       ]
     },
     "popwidgetidbadge": {
@@ -527,7 +593,9 @@
       "type": "Badge",
       "variant": "pill",
       "tone": "subtle",
-      "text": "${$computed.widgetIdChip}"
+      "text": "${$computed.widgetIdChip}",
+      "column": 0,
+      "verticalAlignment": "center"
     },
     "btncopycompanionprompt": {
       "id": "btnCopyCompanionPrompt",
@@ -540,10 +608,6 @@
         {
           "type": "clipboard.copy",
           "text": "${$computed.copyPromptText}"
-        },
-        {
-          "type": "popover.close",
-          "popoverId": "bridgePopover"
         }
       ]
     },
@@ -587,7 +651,337 @@
       "type": "CodeBlock",
       "text": "${$computed.cliQuickCmd}",
       "wrapText": true,
-      "maxHeight": 72
+      "maxHeight": 106,
+      "showCopyButton": false
+    },
+    "btncopysummary": {
+      "type": "IconButton",
+      "icon": "copy",
+      "size": 24,
+      "tooltip": "${$i18n.copySummary}",
+      "when": "${$computed.ready == 'true'}",
+      "onClick": {
+        "type": "clipboard.copy",
+        "text": "${$computed.summary}"
+      }
+    },
+    "hudstep": {
+      "type": "Text",
+      "when": "${$computed.stepLabel != '' && $computed.demo != 'true'}",
+      "text": "${$computed.stepLabel}",
+      "style": "caption",
+      "color": "secondary",
+      "maxLines": 2,
+      "animateChange": true
+    },
+    "hudsetup": {
+      "type": "Stack",
+      "spacing": 7,
+      "when": "${$computed.ready != 'true'}",
+      "children": [
+        "setup_agent",
+        "setup_cli",
+        "btndemostep"
+      ]
+    },
+    "setup_agent": {
+      "type": "Card",
+      "tone": "subtle",
+      "padding": "11,9",
+      "spacing": 6,
+      "children": [
+        "setup_title",
+        "setup_subtitle",
+        "btn_setup_prompt"
+      ]
+    },
+    "setup_title": {
+      "type": "Text",
+      "text": "${$i18n.popBridgeTitle}",
+      "style": "subtitle",
+      "fontWeight": "semiBold"
+    },
+    "setup_subtitle": {
+      "type": "Text",
+      "text": "${$i18n.popBridgeSub}",
+      "color": "secondary",
+      "style": "caption",
+      "wrapText": true,
+      "maxLines": 3
+    },
+    "btn_setup_prompt": {
+      "type": "Button",
+      "text": "${$i18n.copyPromptBtn}",
+      "icon": "copy",
+      "onClick": {
+        "type": "clipboard.copy",
+        "text": "${$computed.copyPromptText}"
+      },
+      "variant": "accent",
+      "horizontalAlignment": "stretch",
+      "minHeight": 32
+    },
+    "setup_cli": {
+      "type": "Card",
+      "tone": "subtle",
+      "padding": "11,8",
+      "spacing": 5,
+      "children": [
+        "setup_cli_head",
+        "setup_cli_tip"
+      ]
+    },
+    "setup_cli_head": {
+      "type": "Grid",
+      "columns": "*,Auto",
+      "columnSpacing": 6,
+      "children": [
+        "setup_cli_title",
+        "btn_setup_cli"
+      ]
+    },
+    "setup_cli_title": {
+      "type": "Text",
+      "column": 0,
+      "text": "${$i18n.cliSnippetLabel}",
+      "style": "bodyStrong",
+      "verticalAlignment": "center",
+      "maxLines": 1
+    },
+    "btn_setup_cli": {
+      "type": "Button",
+      "text": "${$i18n.copyCliShortBtn}",
+      "icon": "terminal",
+      "onClick": {
+        "type": "clipboard.copy",
+        "text": "${$computed.cliQuickCmd}"
+      },
+      "column": 1,
+      "variant": "standard",
+      "padding": "8,2"
+    },
+    "setup_cli_tip": {
+      "type": "Text",
+      "text": "${$i18n.cliHint}",
+      "style": "caption",
+      "color": "secondary",
+      "maxLines": 2
+    },
+    "huddemoactions": {
+      "type": "Grid",
+      "when": "${$computed.demo == 'true'}",
+      "columns": "*,Auto",
+      "columnSpacing": 6,
+      "children": [
+        "btndemonext",
+        "btndemoexit"
+      ]
+    },
+    "btndemonext": {
+      "type": "Button",
+      "column": 0,
+      "icon": "${$computed.previewStage == '4' ? 'close' : 'play'}",
+      "text": "${$computed.demoAction}",
+      "variant": "standard",
+      "horizontalAlignment": "stretch",
+      "onClick": {
+        "type": "script.run",
+        "fn": "simulateStep"
+      }
+    },
+    "btndemoexit": {
+      "type": "Button",
+      "text": "${$i18n.exitDemo}",
+      "icon": "close",
+      "onClick": {
+        "type": "script.run",
+        "fn": "exitDemo"
+      },
+      "column": 1,
+      "when": "${$computed.previewStage != '4'}",
+      "variant": "subtle"
+    },
+    "hudconfirm": {
+      "type": "Grid",
+      "when": "${$computed.confirmKind != ''}",
+      "columns": "*,Auto,Auto",
+      "columnSpacing": 5,
+      "children": [
+        "hud_confirm_hint",
+        "btn_cancel",
+        "btn_confirm"
+      ]
+    },
+    "hud_confirm_hint": {
+      "type": "Text",
+      "column": 0,
+      "text": "${$computed.confirmText}",
+      "style": "caption",
+      "color": "warning",
+      "verticalAlignment": "center",
+      "maxLines": 3
+    },
+    "btn_cancel": {
+      "type": "Button",
+      "text": "${$i18n.cancel}",
+      "icon": "close",
+      "onClick": {
+        "type": "script.run",
+        "fn": "cancelAction"
+      },
+      "column": 1,
+      "variant": "subtle",
+      "padding": "5,2"
+    },
+    "btn_confirm": {
+      "type": "Button",
+      "text": "${$i18n.confirm}",
+      "icon": "check",
+      "onClick": {
+        "type": "script.run",
+        "fn": "confirmAction"
+      },
+      "column": 2,
+      "variant": "danger",
+      "padding": "5,2"
+    },
+    "hudundo": {
+      "type": "Grid",
+      "when": "${$computed.hasUndo == 'true'}",
+      "columns": "*,Auto,Auto",
+      "columnSpacing": 5,
+      "children": [
+        "hud_undo_hint",
+        "btn_undo",
+        "btn_dismiss"
+      ]
+    },
+    "hud_undo_hint": {
+      "type": "Text",
+      "column": 0,
+      "text": "${$i18n.removed}",
+      "style": "caption",
+      "color": "secondary",
+      "verticalAlignment": "center",
+      "maxLines": 1
+    },
+    "btn_undo": {
+      "type": "Button",
+      "text": "${$i18n.undo}",
+      "icon": "undo",
+      "onClick": {
+        "type": "script.run",
+        "fn": "undoEvent"
+      },
+      "column": 1,
+      "variant": "subtle",
+      "padding": "5,2"
+    },
+    "btn_dismiss": {
+      "type": "IconButton",
+      "column": 2,
+      "icon": "close",
+      "size": 24,
+      "tooltip": "${$i18n.cancel}",
+      "onClick": {
+        "type": "script.run",
+        "fn": "dismissUndo"
+      }
+    },
+    "btnsearch": {
+      "type": "IconButton",
+      "column": 2,
+      "icon": "${state.searching == 'true' ? 'close' : 'search'}",
+      "size": 24,
+      "tooltip": "${$i18n.search}",
+      "onClick": {
+        "type": "script.run",
+        "fn": "toggleSearch"
+      }
+    },
+    "hudsearchbar": {
+      "type": "Input",
+      "when": "${$computed.ready == 'true' && state.searching == 'true'}",
+      "bind": "state.query",
+      "placeholder": "${$i18n.search}",
+      "onChange": {
+        "type": "script.run",
+        "fn": "refreshView"
+      }
+    },
+    "btncopywidgetid": {
+      "type": "IconButton",
+      "column": 1,
+      "size": 26,
+      "icon": "copy",
+      "tooltip": "${$i18n.copyId}",
+      "onClick": {
+        "type": "clipboard.copy",
+        "text": "${$computed.widgetId}"
+      }
+    },
+    "event_detail_body": {
+      "type": "Stack",
+      "spacing": 8,
+      "padding": "11",
+      "children": [
+        "detail_header",
+        "detail_scroll",
+        "btn_copy_detail"
+      ]
+    },
+    "detail_header": {
+      "type": "Grid",
+      "columns": "*,Auto",
+      "columnSpacing": 6,
+      "children": [
+        "detail_tag",
+        "detail_time"
+      ]
+    },
+    "detail_tag": {
+      "type": "Badge",
+      "column": 0,
+      "text": "${$computed.eventTag}",
+      "tone": "${$computed.eventTone}",
+      "horizontalAlignment": "left"
+    },
+    "detail_time": {
+      "type": "Text",
+      "column": 1,
+      "text": "${$computed.eventTime}",
+      "style": "mono",
+      "color": "secondary"
+    },
+    "detail_scroll": {
+      "type": "Scroll",
+      "maxHeight": 220,
+      "children": [
+        "detail_body_text"
+      ]
+    },
+    "detail_body_text": {
+      "type": "Text",
+      "text": "${$computed.eventText}",
+      "style": "body",
+      "wrapText": true
+    },
+    "btn_copy_detail": {
+      "type": "Button",
+      "text": "${$i18n.copyEventTooltip}",
+      "icon": "copy",
+      "onClick": {
+        "type": "clipboard.copy",
+        "text": "${$computed.eventText}"
+      },
+      "variant": "standard",
+      "horizontalAlignment": "stretch"
     }
+  },
+  "design": {
+    "accent": "teal",
+    "motion": "expressive",
+    "typography": "numeric",
+    "corners": "soft"
   }
 }

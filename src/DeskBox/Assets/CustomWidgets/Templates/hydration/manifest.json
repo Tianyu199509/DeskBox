@@ -1,7 +1,8 @@
 {
   "schemaVersion": 1,
   "id": "deskbox.hydration",
-  "version": "1.0.1",
+  "version": "2.0.0",
+  "minAppVersion": "1.6.5",
   "name": "${$i18n.widgetName}",
   "description": "${$i18n.widgetDescription}",
   "author": "DeskBox",
@@ -12,8 +13,8 @@
     "height": 340
   },
   "defaultSize": {
-    "width": 332,
-    "height": 392
+    "width": 342,
+    "height": 380
   },
   "script": {
     "entry": "logic.js",
@@ -68,6 +69,24 @@
       "step": 50
     },
     {
+      "type": "number",
+      "key": "cupTeaMl",
+      "label": "${$i18n.drinkTea} (ml)",
+      "default": 300,
+      "min": 50,
+      "max": 1000,
+      "step": 25
+    },
+    {
+      "type": "number",
+      "key": "cupCoffeeMl",
+      "label": "${$i18n.drinkCoffee} (ml)",
+      "default": 200,
+      "min": 50,
+      "max": 1000,
+      "step": 25
+    },
+    {
       "key": "reminderMinutes",
       "type": "choice",
       "label": "${$i18n.setReminder}",
@@ -111,7 +130,14 @@
     "lastDate": "",
     "dayStartedAtMs": 0,
     "lastReminderAt": "",
-    "seeded": false
+    "seeded": false,
+    "historyDate": "",
+    "editingId": "",
+    "entryDay": "",
+    "customTime": "",
+    "snoozeUntilMs": 0,
+    "removedLog": {},
+    "restoreUntilMs": 0
   },
   "collections": {
     "logs": {
@@ -130,7 +156,7 @@
     "enableBounceOnUpdate": true,
     "primaryAction": {
       "icon": "add",
-      "tooltip": "${$i18n.capQuickAddTip}",
+      "tooltip": "${$i18n.capQuickAddTip} · ${$settings.cupSmallMl} ml",
       "onClick": [
         {
           "type": "script.run",
@@ -146,8 +172,8 @@
   "root": "main",
   "popovers": {
     "customPourPopover": {
-      "title": "${$i18n.popTitle}",
-      "width": 288,
+      "title": "${state.editingId != '' ? $i18n.editLog : $i18n.popTitle}",
+      "width": 280,
       "placement": "bottom",
       "root": "pop_custom_pour_body"
     }
@@ -156,10 +182,11 @@
     "main": {
       "type": "Tabs",
       "bind": "state.activeTab",
-      "padding": "12",
-      "spacing": 8,
+      "padding": "10",
+      "spacing": 7,
       "children": [
         "today",
+        "history",
         "stats"
       ]
     },
@@ -167,7 +194,7 @@
       "title": "${$i18n.tabToday}",
       "type": "ModuleStack",
       "bind": "settings.modules",
-      "spacing": 8,
+      "spacing": 7,
       "children": [
         "overview",
         "logs"
@@ -175,7 +202,7 @@
     },
     "overview": {
       "type": "Stack",
-      "spacing": 8,
+      "spacing": 7,
       "children": [
         "hydration_summary_card",
         "quick_vessels_grid"
@@ -183,16 +210,16 @@
     },
     "hydration_summary_card": {
       "type": "Card",
-      "tone": "cyan",
-      "padding": "12,10",
+      "tone": "${$computed.heroTone}",
+      "padding": "10,8",
       "children": [
         "hydration_summary_grid"
       ]
     },
     "hydration_summary_grid": {
       "type": "Grid",
-      "columns": "60,*,Auto",
-      "columnSpacing": 12,
+      "columns": "68,*,Auto",
+      "columnSpacing": 8,
       "verticalAlignment": "center",
       "children": [
         "hydration_ring_gauge",
@@ -201,14 +228,33 @@
       ]
     },
     "hydration_ring_gauge": {
-      "type": "RingGauge",
+      "type": "ZStack",
       "column": 0,
-      "style": "full",
-      "size": 58,
-      "value": "${$computed.pctClamped}",
-      "max": 100,
-      "unit": "%",
-      "color": "cyan"
+      "dir": "ltr",
+      "width": 68,
+      "height": 68,
+      "children": [
+        "water_level_canvas",
+        "water_percent_label"
+      ]
+    },
+    "water_level_canvas": {
+      "type": "Canvas",
+      "width": 68,
+      "height": 68,
+      "viewBox": "0 0 72 72",
+      "elementsSource": "${$computed.waterShapes}"
+    },
+    "water_percent_label": {
+      "type": "Text",
+      "text": "${$computed.percentText}",
+      "animateChange": true,
+      "style": "subtitle",
+      "fontWeight": "semiBold",
+      "horizontalAlignment": "center",
+      "verticalAlignment": "center",
+      "dir": "ltr",
+      "maxLines": 1
     },
     "hydration_metrics_stack": {
       "type": "Stack",
@@ -217,7 +263,8 @@
       "verticalAlignment": "center",
       "children": [
         "hydration_volume_row",
-        "hydration_status_line"
+        "hydration_status_line",
+        "reminder_slot"
       ]
     },
     "hydration_volume_row": {
@@ -228,38 +275,84 @@
       "verticalAlignment": "bottom",
       "children": [
         "hydration_today_ml_text",
-        "hydration_goal_ml_text"
+        "hydration_goal_ml_text",
+        "hydration_rtl_volume_text"
       ]
     },
     "hydration_today_ml_text": {
       "type": "Text",
+      "when": "${$computed.rtlVolume != 'true'}",
       "dir": "ltr",
       "text": "${$computed.todayMlDisplay}",
       "style": "hero"
     },
     "hydration_goal_ml_text": {
       "type": "Text",
+      "when": "${$computed.rtlVolume != 'true'}",
       "dir": "ltr",
-      "text": "/ ${$settings.dailyGoalMl} ml",
+      "text": "/ ${$computed.goalMl} ${$i18n.volumeUnit}",
       "style": "caption",
       "color": "secondary",
-      "margin": "0,0,0,3"
+      "margin": "0,0,0,3",
+      "verticalAlignment": "bottom"
+    },
+    "hydration_rtl_volume_text": {
+      "type": "Text",
+      "dir": "ltr",
+      "when": "${$computed.rtlVolume == 'true'}",
+      "text": "${$computed.todayMlDisplay} / ${$computed.goalMl} ${$i18n.volumeUnit}",
+      "fontSize": 16,
+      "fontWeight": "semiBold",
+      "animateChange": true
     },
     "hydration_status_line": {
       "type": "Text",
       "text": "${$computed.statusLine}",
       "style": "caption",
       "color": "${$computed.statusColor}",
-      "maxLines": 1
+      "maxLines": 2,
+      "tooltip": "${$computed.statusLine}",
+      "wrapText": true
+    },
+    "reminder_slot": {
+      "type": "ZStack",
+      "children": [
+        "reminder_label",
+        "btn_snooze_reminder"
+      ]
+    },
+    "reminder_label": {
+      "type": "Text",
+      "text": "${$computed.reminderLabel}",
+      "when": "${$computed.reminderLabel != '' && $computed.canSnooze != 'true'}",
+      "style": "caption",
+      "color": "secondary",
+      "maxLines": 1,
+      "tooltip": "${$computed.reminderLabel}"
+    },
+    "btn_snooze_reminder": {
+      "type": "Button",
+      "when": "${$computed.canSnooze}",
+      "padding": "6,2",
+      "variant": "standard",
+      "icon": "bell",
+      "text": "${$i18n.snooze}",
+      "tooltip": "${$i18n.snooze}",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "snoozeReminder"
+        }
+      ]
     },
     "btn_undo_last_drink": {
       "type": "IconButton",
       "column": 2,
-      "icon": "undo",
-      "size": 26,
+      "icon": "${$computed.canRestore == 'true' ? 'redo' : 'undo'}",
+      "size": 28,
       "variant": "subtle",
-      "tooltip": "${$i18n.tipUndo}",
-      "when": "${$computed.todayCups > 0}",
+      "tooltip": "${$computed.undoTooltip}",
+      "when": "${$computed.todayCups > 0 || $computed.canRestore == 'true'}",
       "onClick": [
         {
           "type": "script.run",
@@ -282,7 +375,7 @@
       "type": "Card",
       "column": 0,
       "tone": "default",
-      "padding": "6,7",
+      "padding": "4,6",
       "onClick": [
         {
           "type": "script.run",
@@ -294,11 +387,12 @@
       ],
       "children": [
         "vessel_water_stack"
-      ]
+      ],
+      "tooltip": "${$computed.waterTip}"
     },
     "vessel_water_stack": {
       "type": "Stack",
-      "spacing": 2,
+      "spacing": 1,
       "horizontalAlignment": "center",
       "children": [
         "vessel_water_emoji",
@@ -310,12 +404,13 @@
       "type": "Text",
       "text": "💧",
       "style": "body",
-      "horizontalAlignment": "center"
+      "horizontalAlignment": "center",
+      "fontSize": 16
     },
     "vessel_water_label": {
       "type": "Text",
       "text": "${$i18n.drinkWater}",
-      "style": "caption",
+      "style": "bodyStrong",
       "fontWeight": "semiBold",
       "horizontalAlignment": "center",
       "maxLines": 1
@@ -323,17 +418,18 @@
     "vessel_water_amount": {
       "type": "Text",
       "dir": "ltr",
-      "text": "+${$settings.cupSmallMl}",
+      "text": "+${$computed.waterMl} ${$i18n.volumeUnit}",
       "style": "caption",
-      "color": "cyan",
+      "color": "secondary",
       "horizontalAlignment": "center",
-      "maxLines": 1
+      "maxLines": 1,
+      "fontWeight": "normal"
     },
     "vessel_bottle_card": {
       "type": "Card",
       "column": 1,
       "tone": "default",
-      "padding": "6,7",
+      "padding": "4,6",
       "onClick": [
         {
           "type": "script.run",
@@ -345,11 +441,12 @@
       ],
       "children": [
         "vessel_bottle_stack"
-      ]
+      ],
+      "tooltip": "${$computed.bottleTip}"
     },
     "vessel_bottle_stack": {
       "type": "Stack",
-      "spacing": 2,
+      "spacing": 1,
       "horizontalAlignment": "center",
       "children": [
         "vessel_bottle_emoji",
@@ -361,12 +458,13 @@
       "type": "Text",
       "text": "🥤",
       "style": "body",
-      "horizontalAlignment": "center"
+      "horizontalAlignment": "center",
+      "fontSize": 16
     },
     "vessel_bottle_label": {
       "type": "Text",
       "text": "${$i18n.vesselBottleTitle}",
-      "style": "caption",
+      "style": "bodyStrong",
       "fontWeight": "semiBold",
       "horizontalAlignment": "center",
       "maxLines": 1
@@ -374,17 +472,18 @@
     "vessel_bottle_amount": {
       "type": "Text",
       "dir": "ltr",
-      "text": "+${$settings.cupLargeMl}",
+      "text": "+${$computed.bottleMl} ${$i18n.volumeUnit}",
       "style": "caption",
-      "color": "cyan",
+      "color": "secondary",
       "horizontalAlignment": "center",
-      "maxLines": 1
+      "maxLines": 1,
+      "fontWeight": "normal"
     },
     "vessel_tea_card": {
       "type": "Card",
       "column": 2,
       "tone": "default",
-      "padding": "6,7",
+      "padding": "4,6",
       "onClick": [
         {
           "type": "script.run",
@@ -396,11 +495,12 @@
       ],
       "children": [
         "vessel_tea_stack"
-      ]
+      ],
+      "tooltip": "${$computed.teaTip}"
     },
     "vessel_tea_stack": {
       "type": "Stack",
-      "spacing": 2,
+      "spacing": 1,
       "horizontalAlignment": "center",
       "children": [
         "vessel_tea_emoji",
@@ -412,12 +512,13 @@
       "type": "Text",
       "text": "🍵",
       "style": "body",
-      "horizontalAlignment": "center"
+      "horizontalAlignment": "center",
+      "fontSize": 16
     },
     "vessel_tea_label": {
       "type": "Text",
       "text": "${$i18n.drinkTea}",
-      "style": "caption",
+      "style": "bodyStrong",
       "fontWeight": "semiBold",
       "horizontalAlignment": "center",
       "maxLines": 1
@@ -425,17 +526,18 @@
     "vessel_tea_amount": {
       "type": "Text",
       "dir": "ltr",
-      "text": "+300",
+      "text": "+${$computed.teaMl} ${$i18n.volumeUnit}",
       "style": "caption",
-      "color": "emerald",
+      "color": "secondary",
       "horizontalAlignment": "center",
-      "maxLines": 1
+      "maxLines": 1,
+      "fontWeight": "normal"
     },
     "vessel_coffee_card": {
       "type": "Card",
       "column": 3,
       "tone": "default",
-      "padding": "6,7",
+      "padding": "4,6",
       "onClick": [
         {
           "type": "script.run",
@@ -447,11 +549,12 @@
       ],
       "children": [
         "vessel_coffee_stack"
-      ]
+      ],
+      "tooltip": "${$computed.coffeeTip}"
     },
     "vessel_coffee_stack": {
       "type": "Stack",
-      "spacing": 2,
+      "spacing": 1,
       "horizontalAlignment": "center",
       "children": [
         "vessel_coffee_emoji",
@@ -463,12 +566,13 @@
       "type": "Text",
       "text": "☕",
       "style": "body",
-      "horizontalAlignment": "center"
+      "horizontalAlignment": "center",
+      "fontSize": 16
     },
     "vessel_coffee_label": {
       "type": "Text",
       "text": "${$i18n.drinkCoffee}",
-      "style": "caption",
+      "style": "bodyStrong",
       "fontWeight": "semiBold",
       "horizontalAlignment": "center",
       "maxLines": 1
@@ -476,11 +580,12 @@
     "vessel_coffee_amount": {
       "type": "Text",
       "dir": "ltr",
-      "text": "+200",
+      "text": "+${$computed.coffeeMl} ${$i18n.volumeUnit}",
       "style": "caption",
       "color": "secondary",
       "horizontalAlignment": "center",
-      "maxLines": 1
+      "maxLines": 1,
+      "fontWeight": "normal"
     },
     "logs": {
       "type": "Stack",
@@ -492,35 +597,70 @@
     },
     "logs_header_grid": {
       "type": "Grid",
-      "columns": "*,Auto",
-      "columnSpacing": 6,
-      "margin": "2,0",
+      "columns": "*,Auto,Auto",
+      "columnSpacing": 5,
       "children": [
         "logs_section_title",
+        "btn_restore_today",
         "btn_open_custom_pour"
-      ]
+      ],
+      "margin": "2,0",
+      "verticalAlignment": "center"
     },
     "logs_section_title": {
-      "type": "Text",
+      "type": "Button",
       "column": 0,
-      "text": "${$i18n.logsTitle}",
-      "style": "caption",
-      "color": "secondary",
-      "verticalAlignment": "center"
+      "text": "${$computed.logsLabel}",
+      "icon": "history",
+      "variant": "subtle",
+      "padding": "4,2",
+      "tooltip": "${$i18n.tabHistory}",
+      "textAlignment": "left",
+      "horizontalAlignment": "left",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "showTodayLogs"
+        }
+      ]
+    },
+    "btn_restore_today": {
+      "type": "Button",
+      "column": 1,
+      "variant": "standard",
+      "padding": "6,2",
+      "when": "${$computed.canRestore}",
+      "text": "${$i18n.restore}",
+      "tooltip": "${$computed.undoTooltip}",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "restoreDrink"
+        }
+      ]
     },
     "btn_open_custom_pour": {
       "type": "Button",
-      "column": 1,
+      "column": 2,
       "variant": "subtle",
       "padding": "6,1",
       "icon": "add",
       "text": "${$i18n.btnCustom}",
-      "popover": "customPourPopover"
+      "popover": "customPourPopover",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "prepareCustom",
+          "args": {
+            "scope": "today"
+          }
+        }
+      ]
     },
     "logs_list_card": {
       "type": "Card",
       "tone": "subtle",
-      "padding": "10,4",
+      "padding": "9,3",
       "children": [
         "today_logs_list"
       ]
@@ -536,8 +676,10 @@
       },
       "itemTemplate": "drink_log_row",
       "hoverActions": [
+        "btn_edit_drink_log",
         "btn_delete_drink_log"
-      ]
+      ],
+      "maxItems": 2
     },
     "drink_log_row": {
       "type": "Grid",
@@ -549,14 +691,27 @@
         "drink_log_label",
         "drink_log_amount",
         "drink_log_time"
-      ]
+      ],
+      "padding": "1,6",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "editDrink",
+          "args": {
+            "id": "${$item.id}"
+          }
+        }
+      ],
+      "popover": "customPourPopover",
+      "tooltip": "${$i18n.editLog}"
     },
     "drink_log_emoji": {
       "type": "Text",
       "column": 0,
       "text": "${$item.emoji}",
       "style": "caption",
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "fontSize": 14
     },
     "drink_log_label": {
       "type": "Text",
@@ -564,13 +719,14 @@
       "text": "${$item.noteOrLabel}",
       "style": "body",
       "maxLines": 1,
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "tooltip": "${$item.noteOrLabel}"
     },
     "drink_log_amount": {
       "type": "Text",
       "column": 2,
       "dir": "ltr",
-      "text": "+${$item.amountMl} ml",
+      "text": "+${$item.amountMl} ${$i18n.volumeUnit}",
       "style": "caption",
       "fontWeight": "semiBold",
       "color": "cyan",
@@ -582,13 +738,30 @@
       "dir": "ltr",
       "text": "${$item.drinkTime}",
       "style": "caption",
-      "color": "muted",
+      "color": "secondary",
       "verticalAlignment": "center"
+    },
+    "btn_edit_drink_log": {
+      "type": "IconButton",
+      "icon": "edit",
+      "tooltip": "${$i18n.editLog}",
+      "size": 27,
+      "variant": "subtle",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "editDrink",
+          "args": {
+            "id": "${$item.id}"
+          }
+        }
+      ],
+      "popover": "customPourPopover"
     },
     "btn_delete_drink_log": {
       "type": "IconButton",
       "icon": "delete",
-      "size": 22,
+      "size": 26,
       "variant": "subtle",
       "tooltip": "${$i18n.delTip}",
       "onClick": [
@@ -601,11 +774,264 @@
         }
       ]
     },
+    "history": {
+      "type": "Stack",
+      "spacing": 7,
+      "children": [
+        "history_navigation",
+        "history_summary",
+        "history_log_card"
+      ],
+      "title": "${$i18n.tabHistory}"
+    },
+    "history_navigation": {
+      "type": "Grid",
+      "columns": "Auto,*,Auto,Auto,Auto",
+      "columnSpacing": 5,
+      "children": [
+        "btn_previous_day",
+        "history_calendar",
+        "btn_next_day",
+        "btn_jump_today",
+        "btn_history_add"
+      ],
+      "verticalAlignment": "center"
+    },
+    "btn_previous_day": {
+      "type": "IconButton",
+      "icon": "chevron-left",
+      "tooltip": "${$i18n.previousDay}",
+      "size": 27,
+      "variant": "subtle",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "shiftHistoryDay",
+          "args": {
+            "by": "-1"
+          }
+        }
+      ],
+      "column": 0
+    },
+    "history_calendar": {
+      "type": "DatePicker",
+      "bind": "state.historyDate",
+      "tooltip": "${$i18n.tabHistory}",
+      "onChange": [
+        {
+          "type": "script.run",
+          "fn": "pickHistoryDate"
+        }
+      ],
+      "column": 1
+    },
+    "btn_next_day": {
+      "type": "IconButton",
+      "icon": "chevron-right",
+      "tooltip": "${$i18n.nextDay}",
+      "size": 27,
+      "variant": "subtle",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "shiftHistoryDay",
+          "args": {
+            "by": "1"
+          }
+        }
+      ],
+      "column": 2,
+      "when": "${$computed.isPastDay}"
+    },
+    "btn_jump_today": {
+      "type": "IconButton",
+      "icon": "calendar-day",
+      "tooltip": "${$i18n.tabToday}",
+      "size": 27,
+      "variant": "subtle",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "showTodayLogs"
+        }
+      ],
+      "column": 3,
+      "when": "${$computed.isPastDay}"
+    },
+    "btn_history_add": {
+      "type": "Button",
+      "column": 4,
+      "icon": "add",
+      "variant": "accent",
+      "width": 30,
+      "height": 30,
+      "tooltip": "${$i18n.popTitle}",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "prepareCustom",
+          "args": {
+            "scope": "history"
+          }
+        }
+      ],
+      "popover": "customPourPopover"
+    },
+    "history_summary": {
+      "type": "Card",
+      "tone": "subtle",
+      "padding": "10,8",
+      "spacing": 5,
+      "children": [
+        "history_count_grid",
+        "history_progress"
+      ]
+    },
+    "history_count_grid": {
+      "type": "Grid",
+      "columns": "*,Auto",
+      "columnSpacing": 5,
+      "children": [
+        "history_total",
+        "btn_restore_history"
+      ]
+    },
+    "history_total": {
+      "type": "Text",
+      "text": "${$computed.historySummary}",
+      "animateChange": true,
+      "column": 0,
+      "style": "bodyStrong",
+      "verticalAlignment": "center",
+      "maxLines": 2
+    },
+    "btn_restore_history": {
+      "type": "Button",
+      "column": 1,
+      "variant": "standard",
+      "padding": "6,2",
+      "when": "${$computed.canRestore}",
+      "text": "${$i18n.restore}",
+      "tooltip": "${$computed.undoTooltip}",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "restoreDrink"
+        }
+      ]
+    },
+    "history_progress": {
+      "type": "ProgressBar",
+      "max": 100,
+      "progress": "${$computed.historyPercent}",
+      "color": "${$computed.historyTone}",
+      "height": 5
+    },
+    "history_log_card": {
+      "type": "Card",
+      "tone": "default",
+      "padding": "9,3",
+      "children": [
+        "history_logs_list"
+      ]
+    },
+    "history_logs_list": {
+      "type": "List",
+      "items": "${$computed.historyLogs}",
+      "variant": "divided",
+      "emptyState": {
+        "icon": "💧",
+        "title": "${$i18n.historyEmpty}",
+        "subtitle": "${$i18n.historyHint}"
+      },
+      "itemTemplate": "drink_log_row",
+      "hoverActions": [
+        "btn_edit_drink_log",
+        "btn_delete_drink_log"
+      ]
+    },
     "stats": {
-      "title": "${$i18n.tabStats}",
+      "type": "Stack",
+      "spacing": 7,
+      "children": [
+        "trend_chart_card",
+        "heatmap_module"
+      ],
+      "title": "${$i18n.tabStats}"
+    },
+    "trend_chart_card": {
+      "type": "Card",
+      "tone": "subtle",
+      "padding": "10,9",
+      "children": [
+        "trend_summary_grid",
+        "trend_average",
+        "chart_weekly_trend"
+      ],
+      "spacing": 5
+    },
+    "trend_summary_grid": {
+      "type": "Grid",
+      "columns": "*,Auto",
+      "columnSpacing": 5,
+      "children": [
+        "trend_heading",
+        "trend_change_badge"
+      ],
+      "verticalAlignment": "center"
+    },
+    "trend_heading": {
+      "type": "Text",
+      "text": "${$i18n.trendTitle}",
+      "column": 0,
+      "style": "bodyStrong",
+      "maxLines": 1,
+      "verticalAlignment": "center"
+    },
+    "trend_change_badge": {
+      "type": "Badge",
+      "column": 1,
+      "tone": "cyan",
+      "text": "${$computed.changeLabel}",
+      "textColor": "default",
+      "tooltip": "${$computed.changeTooltip}",
+      "variant": "pill"
+    },
+    "trend_average": {
+      "type": "Text",
+      "text": "${$computed.avg7Text}",
+      "style": "caption",
+      "color": "secondary",
+      "maxLines": 2
+    },
+    "chart_weekly_trend": {
+      "type": "Chart",
+      "chartKind": "bar",
+      "items": "${$computed.trend7Days}",
+      "xField": "label",
+      "unit": " ${$i18n.volumeUnit}",
+      "height": 86,
+      "showLegend": true,
+      "showGrid": true,
+      "series": [
+        {
+          "name": "${$i18n.previousPeriod}",
+          "valueField": "previous",
+          "color": "#8295AE",
+          "kind": "bar"
+        },
+        {
+          "name": "${$i18n.currentPeriod}",
+          "valueField": "value",
+          "color": "cyan",
+          "kind": "bar"
+        }
+      ]
+    },
+    "heatmap_module": {
       "type": "ModuleStack",
       "bind": "settings.modules",
-      "spacing": 8,
       "children": [
         "heatmap"
       ]
@@ -614,40 +1040,18 @@
       "type": "Stack",
       "spacing": 8,
       "children": [
-        "trend_chart_card",
         "heatmap_card"
       ]
-    },
-    "trend_chart_card": {
-      "type": "Card",
-      "tone": "subtle",
-      "padding": "12,10",
-      "children": [
-        "chart_weekly_trend"
-      ]
-    },
-    "chart_weekly_trend": {
-      "type": "Chart",
-      "chartKind": "bar",
-      "title": "${$i18n.trendTitle}",
-      "subtitle": "${$computed.avg7Text}",
-      "items": "${$computed.trend7Days}",
-      "xField": "label",
-      "valueField": "value",
-      "unit": " ml",
-      "height": 116,
-      "color": "cyan",
-      "showLegend": false,
-      "showGrid": true
     },
     "heatmap_card": {
       "type": "Card",
       "tone": "subtle",
-      "padding": "12,10",
+      "padding": "10,9",
       "spacing": 6,
       "children": [
         "heatmap_header_grid",
-        "hydration_heatmap_grid"
+        "hydration_heatmap_grid",
+        "streak_summary"
       ]
     },
     "heatmap_header_grid": {
@@ -662,16 +1066,18 @@
       "type": "Text",
       "column": 0,
       "text": "${$i18n.heatmapTitle}",
-      "style": "caption",
-      "color": "secondary"
+      "style": "bodyStrong",
+      "color": "default",
+      "maxLines": 1
     },
     "heatmap_summary_text": {
       "type": "Text",
       "column": 1,
-      "text": "${$computed.heatSummaryText}",
+      "text": "${$computed.heatGoalFraction}",
       "style": "caption",
-      "color": "cyan",
-      "fontWeight": "semiBold"
+      "color": "secondary",
+      "fontWeight": "semiBold",
+      "tooltip": "${$computed.heatSummaryText}"
     },
     "hydration_heatmap_grid": {
       "type": "HeatmapGrid",
@@ -679,8 +1085,18 @@
       "dateField": "day",
       "valueField": "amountMl",
       "days": 28,
-      "size": 13,
-      "color": "cyan"
+      "size": 12,
+      "color": "cyan",
+      "maxWidth": 220,
+      "horizontalAlignment": "center"
+    },
+    "streak_summary": {
+      "type": "Text",
+      "text": "${$computed.streakLabel}",
+      "style": "caption",
+      "color": "secondary",
+      "horizontalAlignment": "center",
+      "maxLines": 1
     },
     "pop_custom_pour_body": {
       "type": "Stack",
@@ -688,6 +1104,7 @@
       "spacing": 8,
       "children": [
         "select_drink_kind",
+        "pour_time_grid",
         "slider_custom_ml",
         "input_custom_note",
         "btn_confirm_custom_pour"
@@ -716,14 +1133,37 @@
         }
       ]
     },
+    "pour_time_grid": {
+      "type": "Grid",
+      "columns": "*,*",
+      "columnSpacing": 5,
+      "children": [
+        "pour_date",
+        "pour_time"
+      ],
+      "verticalAlignment": "center"
+    },
+    "pour_date": {
+      "type": "Text",
+      "text": "${state.entryDay}",
+      "column": 0,
+      "style": "bodyStrong",
+      "verticalAlignment": "center"
+    },
+    "pour_time": {
+      "type": "TimePicker",
+      "column": 1,
+      "bind": "state.customTime",
+      "title": "${$i18n.popTitle}"
+    },
     "slider_custom_ml": {
       "type": "Slider",
       "title": "${$i18n.popAmountLabel}",
       "bind": "state.customMl",
       "min": 50,
-      "max": 1000,
+      "max": 2000,
       "step": 25,
-      "unit": " ml"
+      "unit": " ${$i18n.volumeUnit}"
     },
     "input_custom_note": {
       "type": "Input",
@@ -733,10 +1173,6 @@
         {
           "type": "script.run",
           "fn": "logCustomCup"
-        },
-        {
-          "type": "popover.close",
-          "popoverId": "customPourPopover"
         }
       ]
     },
@@ -744,16 +1180,12 @@
       "type": "Button",
       "variant": "accent",
       "horizontalAlignment": "stretch",
-      "icon": "add",
-      "text": "${$i18n.popConfirm} (+${state.customMl} ml)",
+      "icon": "${state.editingId != '' ? 'check' : 'add'}",
+      "text": "${state.editingId != '' ? $i18n.saveEdit : $i18n.popConfirm} · ${state.customMl} ${$i18n.volumeUnit}",
       "onClick": [
         {
           "type": "script.run",
           "fn": "logCustomCup"
-        },
-        {
-          "type": "popover.close",
-          "popoverId": "customPourPopover"
         }
       ]
     }

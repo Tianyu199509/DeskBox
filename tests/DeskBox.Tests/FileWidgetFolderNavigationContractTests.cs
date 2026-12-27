@@ -131,7 +131,7 @@ public sealed class FileWidgetFolderNavigationContractTests
 
         Assert.Contains("loadShortcutTarget: false", fileService, StringComparison.Ordinal);
         Assert.Contains(
-            "HydrateShortcutTargetsThenShellKindsAsync",
+            "HydrateShortcutTargetsAsync",
             hydration,
             StringComparison.Ordinal);
         Assert.Contains(

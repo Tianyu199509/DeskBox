@@ -244,7 +244,9 @@ public sealed partial class CustomWidgetNativeRenderer
             return LocalizationService.TranslateForCulture(culture, "CustomWidget.RecycleBin.ClearTooltip");
         }
 
-        bool interactiveAllowed = !_isNodeSelectionEnabled && !_viewModel.IsUntrustedStagePreview;
+        bool isolated = _viewModel.PreviewRuntime is not null || _viewModel.IsStudioGalleryThumbnailPreview ||
+            _viewModel.IsUntrustedStagePreview;
+        bool interactiveAllowed = !_isNodeSelectionEnabled && !isolated;
         string resolvedTone = CustomWidgetExpressionEvaluator.Interpolate(
             string.IsNullOrWhiteSpace(spec.Tone) || string.Equals(spec.Tone, "default", StringComparison.OrdinalIgnoreCase)
                 ? "subtle"
@@ -265,12 +267,12 @@ public sealed partial class CustomWidgetNativeRenderer
             hostRestBackground: ResolveCardBackground(resolvedTone),
             hostHoverBackground: SubtleHoverBrush,
             hostBorderBrush: CardStrokeBrush,
-            isolatedLayout: _viewModel.PreviewRuntime is not null);
+            isolatedLayout: isolated);
 
-        if (_viewModel.PreviewRuntime is { } trial)
+        if (isolated)
         {
-            // Measure the real card with empty state and vector artwork, never mount a Shell drop target.
-            trial.IsolatedVisuals.Add(spec.Id ?? spec.Type);
+            // Preview cards never query the local bin or mount a Shell drop target.
+            _viewModel.PreviewRuntime?.IsolatedVisuals.Add(spec.Id ?? spec.Type);
             return card;
         }
 

@@ -153,15 +153,18 @@ public sealed partial class GlanceWidgetContent : UserControl, IWidgetFullBleedC
 
     public GlanceWidgetViewModel ViewModel => _viewModel;
 
+    private SettingsService? WindowSettings => _viewModel.SettingsService ?? App.Current?.SettingsService;
+    private WidgetManager? AgendaHost => App.Current?.WidgetManager;
+
     private bool ShouldKeepWarmWhileCollapsed =>
-        (_viewModel.SettingsService ?? App.Current?.SettingsService) is { } settingsService &&
+        WindowSettings is { } settingsService &&
         PerformanceSettingsPolicy.ResolveEffectiveKeepCapsuleContentWarm(settingsService.Settings);
 
     private bool ShouldKeepWarmWhileHidden
     {
         get
         {
-            SettingsService? settingsService = _viewModel.SettingsService ?? App.Current?.SettingsService;
+            SettingsService? settingsService = WindowSettings;
             if (settingsService is null)
             {
                 return true;

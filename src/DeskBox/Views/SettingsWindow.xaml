@@ -1422,11 +1422,9 @@
                                         <FontIcon Glyph="&#xE8A5;" />
                                     </toolkit:SettingsCard.HeaderIcon>
                                     <ToggleSwitch svc:Localized.AutomationNameKey="Settings.QuickCapture.Enable.Title"
-                                        Tag="QuickCapture"
                                         OnContent=""
                                         OffContent=""
                                         MinWidth="0"
-                                        Toggled="FeatureSettingsEnabledToggle_Toggled"
                                         IsOn="{Binding Enabled, Mode=TwoWay}" />
                                 </toolkit:SettingsCard>
 
@@ -1805,11 +1803,9 @@
                                         <FontIcon Glyph="&#xE73E;" />
                                     </toolkit:SettingsCard.HeaderIcon>
                                     <ToggleSwitch svc:Localized.AutomationNameKey="Settings.Todo.Enable.Title"
-                                        Tag="Todo"
                                         MinWidth="0"
                                         OffContent=""
                                         OnContent=""
-                                        Toggled="FeatureSettingsEnabledToggle_Toggled"
                                         IsOn="{Binding Enabled, Mode=TwoWay}" />
                                 </toolkit:SettingsCard>
 
@@ -2293,6 +2289,20 @@
                                 Spacing="4">
                                 <toolkit:SettingsCard
                                     HorizontalContentAlignment="Right"
+                                    svc:Localized.DescriptionKey="Music.SourceHelp"
+                                    svc:Localized.HeaderKey="Music.SwitchSource">
+                                    <toolkit:SettingsCard.HeaderIcon>
+                                        <FontIcon Glyph="&#xE8B7;" />
+                                    </toolkit:SettingsCard.HeaderIcon>
+                                    <ComboBox svc:Localized.AutomationNameKey="Music.SwitchSource"
+                                        MinWidth="{StaticResource SettingsControlMinWidth}"
+                                        MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                        ItemsSource="{x:Bind SourceOptions, Mode=OneWay}"
+                                        controls:SettingsComboBox.Value="{x:Bind SourceMode, Mode=TwoWay}" />
+                                </toolkit:SettingsCard>
+
+                                <toolkit:SettingsCard
+                                    HorizontalContentAlignment="Right"
                                     svc:Localized.DescriptionKey="Settings.Music.DisplayMode.Description"
                                     svc:Localized.HeaderKey="Settings.Music.DisplayMode.Title">
                                     <toolkit:SettingsCard.HeaderIcon>
@@ -2317,6 +2327,20 @@
                                         MaxWidth="{StaticResource SettingsControlMaxWidth}"
                                         ItemsSource="{x:Bind AvailableSpectrumStyleOptions, Mode=OneWay}"
                                         controls:SettingsComboBox.Value="{x:Bind SpectrumStyle, Mode=TwoWay}" />
+                                </toolkit:SettingsCard>
+
+                                <toolkit:SettingsCard
+                                    HorizontalContentAlignment="Right"
+                                    IsEnabled="{x:Bind IsSpectrumEnabled, Mode=OneWay}"
+                                    svc:Localized.HeaderKey="Music.Intensity">
+                                    <toolkit:SettingsCard.HeaderIcon>
+                                        <FontIcon Glyph="&#xE9D5;" />
+                                    </toolkit:SettingsCard.HeaderIcon>
+                                    <ComboBox svc:Localized.AutomationNameKey="Music.Intensity"
+                                        MinWidth="{StaticResource SettingsControlMinWidth}"
+                                        MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                        ItemsSource="{x:Bind IntensityOptions, Mode=OneWay}"
+                                        controls:SettingsComboBox.Value="{x:Bind SpectrumIntensity, Mode=TwoWay}" />
                                 </toolkit:SettingsCard>
 
                                 <toolkit:SettingsCard
@@ -2369,11 +2393,9 @@
                                             svc:InfoTip.TitleKey="Settings.Music.LocalLyricsFolder.InfoTip.Title"
                                             svc:InfoTip.BodyKey="Settings.Music.LocalLyricsFolder.InfoTip.Description">
                                             <StackPanel Spacing="8">
-                                                <TextBox
-                                                    svc:Localized.AutomationNameKey="Settings.Music.LocalLyricsFolder.Title"
-                                                    svc:Localized.PlaceholderKey="Settings.Music.LocalLyricsFolder.Unset"
-                                                    Text="{x:Bind LocalLyricsFolder, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                                    ToolTipService.ToolTip="{x:Bind LocalLyricsFolderDisplayText, Mode=OneWay}" />
+                                                <StackPanel Spacing="6"
+                                                    Loaded="MusicFolderList_Loaded"
+                                                    Unloaded="MusicFolderList_Unloaded" />
                                                 <controls:WrapFlowPanel HorizontalSpacing="8" VerticalSpacing="8">
                                                     <Button
                                                         Style="{StaticResource ActionButtonStyle}"
@@ -2386,13 +2408,6 @@
                                                         Click="MusicLocalLyricsBrowseButton_Click"
                                                         svc:Localized.AutomationNameKey="Settings.Music.LocalLyricsFolder.Browse">
                                                         <TextBlock svc:Localized.Key="Settings.Music.LocalLyricsFolder.Browse" />
-                                                    </Button>
-                                                    <Button
-                                                        Style="{StaticResource ActionButtonStyle}"
-                                                        Click="MusicLocalLyricsOpenButton_Click"
-                                                        Visibility="{x:Bind HasLocalLyricsFolder, Mode=OneWay}"
-                                                        svc:Localized.AutomationNameKey="Settings.QuickCapture.MirrorFolder.Open">
-                                                        <TextBlock svc:Localized.Key="Settings.QuickCapture.MirrorFolder.Open" />
                                                     </Button>
                                                     <Button
                                                         Style="{StaticResource ActionButtonStyle}"
@@ -3366,6 +3381,17 @@
                                             </Grid>
                                         </StackPanel>
                                     </toolkit:SettingsCard>
+
+                                <toolkit:SettingsCard Loaded="PreferredChannel_Loaded"
+                                    svc:Localized.HeaderKey="Channel.Preferred"
+                                    svc:Localized.DescriptionKey="Channel.PreferenceHint">
+                                    <toolkit:SettingsCard.HeaderIcon>
+                                        <FontIcon Glyph="&#xE8B7;" />
+                                    </toolkit:SettingsCard.HeaderIcon>
+                                    <Button Style="{StaticResource ActionButtonStyle}" Click="ChannelCoexistenceActionButton_Click">
+                                        <TextBlock svc:Localized.Key="Common.Manage" />
+                                    </Button>
+                                </toolkit:SettingsCard>
 
                                 <Border
                                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"

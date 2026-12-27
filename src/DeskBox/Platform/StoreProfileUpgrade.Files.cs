@@ -157,23 +157,25 @@ internal static partial class StoreProfileUpgrade
 
     private static string ReadRequired(string file) => RetrySharingViolation(() => File.ReadAllText(file));
 
-    internal static void CopyTree(string from, string to, bool keepBoth, bool fillMissing = false)
+    internal static void CopyTree(string from, string to, bool keepBoth, bool fillMissing = false,
+        Action? onEntry = null)
     {
         CheckDistinct(from, to);
         CheckAncestors(from);
         CheckAncestors(to);
-        CopyDirectory(from, to, keepBoth, fillMissing);
+        CopyDirectory(from, to, keepBoth, fillMissing, onEntry);
     }
 
-    private static void CopyDirectory(string from, string to, bool keepBoth, bool fillMissing)
+    private static void CopyDirectory(string from, string to, bool keepBoth, bool fillMissing, Action? onEntry = null)
     {
         Directory.CreateDirectory(to);
         foreach (string entry in Directory.EnumerateFileSystemEntries(from))
         {
+            onEntry?.Invoke();
             string dest = Path.Combine(to, Path.GetFileName(entry));
             FileAttributes attrs = Attributes(entry);
             if (Exists(dest) && fillMissing && !attrs.HasFlag(FileAttributes.Directory)) continue;
-            if (attrs.HasFlag(FileAttributes.Directory)) CopyDirectory(entry, dest, keepBoth, fillMissing);
+            if (attrs.HasFlag(FileAttributes.Directory)) CopyDirectory(entry, dest, keepBoth, fillMissing, onEntry);
             else CopyFile(entry, dest, keepBoth);
         }
     }

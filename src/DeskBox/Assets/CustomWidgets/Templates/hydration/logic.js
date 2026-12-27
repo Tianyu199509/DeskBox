@@ -1,59 +1,92 @@
-const DRINK_EMOJIS = {
-  water: '💧',
-  tea: '🍵',
-  coffee: '☕',
-  milk: '🥛',
-  custom: '💧'
+const DRINK_EMOJIS = { water: '💧', tea: '🍵', coffee: '☕', milk: '🥛', custom: '💧' };
+const MINUTE = 60000;
+const cupDefaults = {
+  smallWater: { kind: 'water', key: 'cupSmallMl', value: 250, min: 50, max: 1000 },
+  largeBottle: { kind: 'water', key: 'cupLargeMl', value: 350, min: 100, max: 1500 },
+  teaCup: { kind: 'tea', key: 'cupTeaMl', value: 300, min: 50, max: 1000 },
+  coffeeMug: { kind: 'coffee', key: 'cupCoffeeMl', value: 200, min: 50, max: 1000 }
 };
 
 function clamp(v, lo, hi) {
-  return v < lo ? lo : (v > hi ? hi : v);
+  return Math.min(hi, Math.max(lo, v));
 }
 
 function parseIntSafe(raw, fallback) {
+  if (raw == null || raw === '') return fallback;
   const n = Number(raw);
   return Number.isFinite(n) ? Math.round(n) : fallback;
 }
 
 function readBool(val, fallback) {
   if (typeof val === 'boolean') return val;
-  const s = String(val == null ? '' : val).trim().toLowerCase();
+  const s = String(val ?? '').trim().toLowerCase();
   if (s === 'true' || s === '1') return true;
   if (s === 'false' || s === '0') return false;
   return Boolean(fallback);
 }
 
-function pad2(n) {
-  return n < 10 ? '0' + n : String(n);
+function cupAmount(ctx, cup) {
+  return clamp(parseIntSafe(ctx.settings?.[cup.key], cup.value), cup.min, cup.max);
 }
 
-function formatLocalIsoDate(d) {
-  return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+function goal(ctx) {
+  return clamp(parseIntSafe(ctx.settings?.dailyGoalMl, 2000), 500, 6000);
+}
+
+function progress(amount, target) {
+  return amount >= target ? 100 : Math.min(99, Math.round(amount * 100 / target));
+}
+
+function now(ctx) {
+  return Number(ctx.env?.nowMs) || Date.now();
+}
+
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function localDay(d) {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+function localTime(ms) {
+  const d = new Date(ms);
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+function validDay(day) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
+  const [y, m, d] = day.split('-').map(Number);
+  return localDay(new Date(y, m - 1, d, 12)) === day;
+}
+
+function validTime(time) {
+  return /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time);
+}
+
+function localInstant(day, time) {
+  const [y, m, d] = day.split('-').map(Number);
+  const [hour, minute] = time.split(':').map(Number);
+  return new Date(y, m - 1, d, hour, minute).getTime();
 }
 
 function resolveTodayIso(ctx) {
-  if (ctx.env && typeof ctx.env.isoDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(ctx.env.isoDate)) {
-    return ctx.env.isoDate;
-  }
-  const nowMs = (ctx.env && Number(ctx.env.nowMs)) || Date.now();
-  return formatLocalIsoDate(new Date(nowMs));
+  return ctx.env?.isoDate || localDay(new Date(now(ctx)));
 }
 
-function shiftIsoDate(isoDate, deltaDays) {
-  const parts = String(isoDate).split('-');
-  if (parts.length !== 3) return isoDate;
-  const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]), 12, 0, 0, 0);
-  d.setDate(d.getDate() + deltaDays);
-  return formatLocalIsoDate(d);
+function shiftIsoDate(day, delta) {
+  const [y, m, d] = day.split('-').map(Number);
+  return localDay(new Date(y, m - 1, d + delta, 12));
 }
 
-function resolveRecordDay(rec, fallbackIso) {
-  if (rec && typeof rec.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rec.day)) return rec.day;
-  return fallbackIso;
+function resolveRecordDay(rec) {
+  if (validDay(rec.day)) return rec.day;
+  const instant = Number(rec.loggedAtMs) || Date.parse(rec.createdAt || '');
+  return Number.isFinite(instant) ? localDay(new Date(instant)) : '';
 }
 
 function resolveRecordKind(rec) {
-  const raw = rec ? String(rec.kind || '').trim().toLowerCase() : '';
+  const raw = String(rec?.kind || '').trim().toLowerCase();
   return Object.prototype.hasOwnProperty.call(DRINK_EMOJIS, raw) ? raw : 'water';
 }
 
@@ -64,274 +97,368 @@ function resolveDrinkLabel(ctx, kind) {
   return ctx.t('drinkWater', 'Water');
 }
 
-function ensurePreviewDemoSeed(ctx, todayIso) {
-  if (!ctx.env || !ctx.env.isPreview) return;
-  if (!ctx.collections || !ctx.state) return;
-  if (readBool(ctx.state.seeded, false)) return;
-
-  const existing = ctx.collections.get('logs') || [];
-  if (existing.length > 0) {
-    ctx.state.seeded = true;
-    return;
-  }
-
-  const historyAmounts = [1850, 2100, 2000, 1750, 2150, 2050];
-  for (let i = 0; i < historyAmounts.length; i++) {
-    const dayIso = shiftIsoDate(todayIso, -(6 - i));
-    ctx.collections.append('logs', {
-      day: dayIso,
-      loggedTime: '18:00',
-      amountMl: String(historyAmounts[i]),
-      kind: 'water',
-      note: ''
-    });
-  }
-
-  const todayDemos = [
-    { time: '16:05', amount: '300', kind: 'tea', note: '' },
-    { time: '14:20', amount: '400', kind: 'water', note: ctx.t('demoNoonNote', 'Afternoon water') },
-    { time: '11:15', amount: '200', kind: 'coffee', note: '' },
-    { time: '09:05', amount: '350', kind: 'water', note: ctx.t('demoMorningNote', 'Morning water') }
-  ];
-  for (let j = todayDemos.length - 1; j >= 0; j--) {
-    const item = todayDemos[j];
-    ctx.collections.prepend('logs', {
-      day: todayIso,
-      loggedTime: item.time,
-      amountMl: item.amount,
-      kind: item.kind,
-      note: item.note
-    });
-  }
+function ensurePreviewDemoSeed(ctx, today) {
+  if (!ctx.env?.isPreview || readBool(ctx.state.seeded, false)) return;
   ctx.state.seeded = true;
+  if (ctx.collections.get('logs').length) return;
+  const history = [2050, 2150, 1750, 2000, 2100, 1850, 1650, 1500, 1950, 2000, 1700, 1850, 1300];
+  for (let i = 0; i < history.length; i++) {
+    const day = shiftIsoDate(today, -i - 1);
+    for (const [loggedTime, amount, kind] of [
+      ['19:10', history[i] - 1300, 'water'], ['16:30', 300, 'tea'], ['13:00', 400, 'water'],
+      ['11:15', 200, 'coffee'], ['08:30', 400, 'water']
+    ]) {
+      if (amount > 0) ctx.collections.append('logs', { day, loggedTime, amountMl: String(amount), kind, note: '' });
+    }
+  }
+  for (const [loggedTime, amountMl, kind, note] of [
+    ['09:05', '350', 'water', ctx.t('demoMorningNote', 'Morning water')],
+    ['11:15', '200', 'coffee', ''],
+    ['14:20', '400', 'water', ctx.t('demoNoonNote', 'Afternoon water')],
+    ['16:05', '300', 'tea', '']
+  ]) ctx.collections.prepend('logs', { day: today, loggedTime, amountMl, kind, note });
 }
 
-function recomputeAll(ctx, opts) {
-  const options = opts || {};
-  const todayIso = resolveTodayIso(ctx);
-  const nowMs = (ctx.env && Number(ctx.env.nowMs)) || Date.now();
-  const goalMl = clamp(parseIntSafe(ctx.settings && ctx.settings.dailyGoalMl, 2000), 500, 6000);
-
-  ensurePreviewDemoSeed(ctx, todayIso);
-
-  if (ctx.state.lastDate !== todayIso) {
-    ctx.state.lastDate = todayIso;
-    ctx.state.dayStartedAtMs = nowMs;
-    ctx.state.lastReminderAt = '';
+// The ring shows the exact ratio. The wave is a bounded circular segment in the
+// native Canvas. Only an overdue reminder uses the host's low-frequency sway.
+function waterLevel(percent, reminder) {
+  const ratio = clamp(percent / 100, 0, 1);
+  const color = ratio === 1 ? '#10B981' : '#0EA5E9';
+  const shapes = [
+    { type: 'circle', cx: 36, cy: 36, r: 32, fill: 'transparent', stroke: '#8193A6', strokeWidth: 4, opacity: 0.23 }
+  ];
+  if (!ratio) return shapes;
+  shapes.push({ type: 'arc', cx: 36, cy: 36, r: 32, startAngle: -90,
+    sweepAngle: 359.9 * ratio, strokeWidth: 4, stroke: color, strokeCap: 'round' });
+  if (ratio === 1) {
+    shapes.push({ type: 'circle', cx: 36, cy: 36, r: 27, fill: color, opacity: 0.21 });
+    return shapes;
   }
+  const y = 63 - 54 * ratio;
+  const half = Math.sqrt(27 * 27 - (y - 36) ** 2);
+  const left = 36 - half;
+  const right = 36 + half;
+  const amplitude = Math.min(7, half * 0.45);
+  for (const dir of [1, -1]) {
+    const d = `M ${left} ${y} C 29 ${y + dir * amplitude} 43 ${y - dir * amplitude} ${right} ${y} A 27 27 0 ${y < 36 ? 1 : 0} 1 ${left} ${y} Z`;
+    shapes.push({ type: 'path', id: dir > 0 && reminder ? 'sway:water' : `wave${dir}`,
+      x: 0, y: 0, cx: 36, cy: 36, d, fill: color, opacity: dir > 0 ? 0.19 : 0.11 });
+  }
+  return shapes;
+}
 
-  const logs = (ctx.collections && ctx.collections.get('logs')) || [];
+function projectLog(ctx, row, day, amount) {
+  const kind = resolveRecordKind(row);
+  const loggedMs = Number(row.loggedAtMs);
+  const time = validTime(row.loggedTime) ? row.loggedTime : loggedMs ? localTime(loggedMs) : '--:--';
+  return {
+    id: row.id, day, amountMl: String(amount), drinkTime: time, emoji: DRINK_EMOJIS[kind],
+    noteOrLabel: String(row.note || '').trim() || resolveDrinkLabel(ctx, kind),
+    order: loggedMs || (validTime(time) ? localInstant(day, time) : 0)
+  };
+}
+
+function collect(ctx, logs, today, selected, clock) {
   const dayTotals = Object.create(null);
   const todayLogs = [];
-  let todayMl = 0;
+  const historyLogs = [];
   let latestTodayMs = 0;
-
-  for (let i = 0; i < logs.length; i++) {
-    const rec = logs[i];
-    const amt = Math.max(0, parseIntSafe(rec.amountMl, 0));
-    const recDay = resolveRecordDay(rec, todayIso);
-    if (amt <= 0) continue;
-
-    dayTotals[recDay] = (dayTotals[recDay] || 0) + amt;
-
-    if (recDay === todayIso) {
-      const kindKey = resolveRecordKind(rec);
-      const emoji = DRINK_EMOJIS[kindKey] || '💧';
-      todayMl += amt;
-
-      const recMs = Number(rec.loggedAtMs || 0);
-      if (recMs > latestTodayMs) latestTodayMs = recMs;
-
-      const baseLabel = resolveDrinkLabel(ctx, kindKey);
-      const noteText = typeof rec.note === 'string' && rec.note.trim().length > 0 ? rec.note.trim() : '';
-      const displayLabel = noteText ? noteText : baseLabel;
-
-      todayLogs.push({
-        id: rec.id,
-        emoji,
-        amountMl: String(amt),
-        noteOrLabel: displayLabel,
-        drinkTime: rec.loggedTime || '--:--',
-        day: recDay
-      });
-    }
-  }
-
-  ctx.state.todayMl = todayMl;
-
-  const todayCups = todayLogs.length;
-  const rawPct = goalMl > 0 ? (todayMl * 100) / goalMl : 0;
-  const pctClamped = Math.round(clamp(rawPct, 0, 100));
-  const pctRounded = Math.round(rawPct);
-  const goalReached = todayMl >= goalMl;
-  const remainingMl = Math.max(0, goalMl - todayMl);
-
-  let streakDays = 0;
-  const startOffset = goalReached ? 0 : 1;
-  for (let d = 0; d < 30; d++) {
-    const checkIso = shiftIsoDate(todayIso, -(startOffset + d));
-    if ((dayTotals[checkIso] || 0) >= goalMl) {
-      streakDays++;
-    } else {
-      break;
-    }
-  }
-
-  let goalDays28 = 0;
-  for (let d = 0; d < 28; d++) {
-    if ((dayTotals[shiftIsoDate(todayIso, -d)] || 0) >= goalMl) goalDays28++;
-  }
-
-  let sum7 = 0;
-  let goalDays7 = 0;
-  const trend7Days = [];
-  for (let d = 6; d >= 0; d--) {
-    const iso = shiftIsoDate(todayIso, -d);
-    const val = dayTotals[iso] || 0;
-    sum7 += val;
-    if (val >= goalMl) goalDays7++;
-    const mNum = Number(iso.slice(5, 7));
-    const dNum = Number(iso.slice(8, 10));
-    trend7Days.push({
-      label: mNum + '/' + dNum,
-      value: val
-    });
-  }
-  const avg7dMl = Math.round(sum7 / 7);
-
-  const reminderMinutes = parseIntSafe(ctx.settings && ctx.settings.reminderMinutes, 60);
-  const nowDate = new Date(nowMs);
-  const localHour = nowDate.getHours();
-  const anchorMs = latestTodayMs > 0 ? latestTodayMs : parseIntSafe(ctx.state.dayStartedAtMs, nowMs);
-  let reminderActive = false;
-  if (reminderMinutes > 0 && !goalReached && localHour >= 8 && localHour <= 22 && anchorMs > 0) {
-    if ((nowMs - anchorMs) / 60000 >= reminderMinutes) {
-      reminderActive = true;
-      if (options.allowNotify) {
-        const lastNotifiedMs = parseIntSafe(ctx.state.lastReminderAt, 0);
-        if (nowMs - lastNotifiedMs >= reminderMinutes * 60000) {
-          ctx.state.lastReminderAt = String(nowMs);
-          ctx.ui.notify(
-            ctx.t('remindNotifyTitle', 'Hydration Reminder'),
-            ctx.t('remindNotifyBodyFmt', '{0} ml left to reach your daily goal.', remainingMl)
-          );
-        }
+  for (const row of logs) {
+    const amount = parseIntSafe(row.amountMl, 0);
+    if (amount <= 0) continue;
+    const day = resolveRecordDay(row);
+    if (!day || day > today) continue;
+    dayTotals[day] = (dayTotals[day] || 0) + amount;
+    if (day !== today && day !== selected) continue;
+    const entry = projectLog(ctx, row, day, amount);
+    if (day === today) {
+      todayLogs.push(entry);
+      // Demo rows have no reminder anchor. Displaying a sample day cannot
+      // trigger notifications or manufacture overdue reminders on first open.
+      if (entry.order <= clock && (!ctx.env?.isPreview || row.loggedAtMs)) {
+        latestTodayMs = Math.max(latestTodayMs, entry.order);
       }
     }
+    if (day === selected) historyLogs.push(entry);
   }
-
-  ctx.computed.todayMlDisplay = String(todayMl);
-  ctx.computed.todayCups = todayCups;
-  ctx.computed.pctClamped = pctClamped;
-  ctx.computed.percentText = pctRounded + '%';
-  ctx.computed.reminderActive = reminderActive ? 'true' : 'false';
-
-  if (goalReached) {
-    ctx.computed.statusLine = streakDays > 1
-      ? ctx.t('statusGoalStreakFmt', 'Goal reached · {0}-day streak', streakDays)
-      : ctx.t('statusGoalDoneFmt', 'Daily goal reached · {0} cups', todayCups);
-    ctx.computed.statusColor = 'emerald';
-  } else if (todayCups === 0) {
-    ctx.computed.statusLine = ctx.t('statusEmptyHint', 'Tap a cup below to log your first drink');
-    ctx.computed.statusColor = 'secondary';
-  } else {
-    ctx.computed.statusLine = ctx.t('statusProgressFmt', '{0} cups · {1} ml to go', todayCups, remainingMl);
-    ctx.computed.statusColor = 'secondary';
-  }
-
-  ctx.computed.todayLogs = todayLogs.slice(0, 2);
-  ctx.computed.trend7Days = trend7Days;
-  ctx.computed.avg7Text = ctx.t('avg7SummaryFmt', 'Avg {0} ml/d · {1}/7 days met', avg7dMl, goalDays7);
-  ctx.computed.heatSummaryText = ctx.t('heatSummaryFmt', '{0}/28 days met', goalDays28);
-
-  ctx.computed.capsuleSummary = goalReached
-    ? ctx.t('capDoneFmt', 'Goal reached · {0} cups', todayCups)
-    : ctx.t('capSummaryFmt', '{0} cups · {1} ml left', todayCups, remainingMl);
+  todayLogs.sort((a, b) => b.order - a.order);
+  historyLogs.sort((a, b) => b.order - a.order);
+  return { dayTotals, todayLogs, historyLogs, latestTodayMs };
 }
 
-function addDrinkRecord(ctx, kindInput, amountMl, rawNote) {
-  const todayIso = resolveTodayIso(ctx);
-  const goalMl = clamp(parseIntSafe(ctx.settings && ctx.settings.dailyGoalMl, 2000), 500, 6000);
-  const prevMl = parseIntSafe(ctx.state.todayMl, 0);
-  const cleanKind = Object.prototype.hasOwnProperty.call(DRINK_EMOJIS, kindInput) ? kindInput : 'water';
-  const drinkName = resolveDrinkLabel(ctx, cleanKind);
-  const cleanNote = typeof rawNote === 'string' ? rawNote.trim().slice(0, 32) : '';
-
-  const nowMs = (ctx.env && Number(ctx.env.nowMs)) || Date.now();
-  const nowDate = new Date(nowMs);
-  const nowTime = pad2(nowDate.getHours()) + ':' + pad2(nowDate.getMinutes());
-
-  ctx.collections.prepend('logs', {
-    day: todayIso,
-    loggedAtMs: String(nowMs),
-    loggedTime: nowTime,
-    amountMl: String(amountMl),
-    kind: cleanKind,
-    note: cleanNote
-  });
-
-  recomputeAll(ctx, { allowNotify: false });
-
-  const nextMl = parseIntSafe(ctx.state.todayMl, 0);
-  const hitGoalNow = prevMl < goalMl && nextMl >= goalMl;
-  if (!ctx.settings || readBool(ctx.settings.soundCue, true)) {
-    ctx.dispatch({ type: 'audio.cue', value: hitGoalNow ? 'complete' : 'pop' });
+function projectStats(ctx, totals, today, target, reached) {
+  const c = ctx.computed;
+  const days = Array.from({ length: 28 }, (_, i) => shiftIsoDate(today, -i));
+  const amounts = days.map(day => totals[day] || 0);
+  const avg = start => Math.round(amounts.slice(start, start + 7).reduce((a, b) => a + b, 0) / 7);
+  const met = value => value >= target;
+  const avgNow = avg(0);
+  const avgPrevious = avg(7);
+  const delta = avgNow - avgPrevious;
+  c.trend7Days = [];
+  for (let i = 6; i >= 0; i--) {
+    const iso = days[i];
+    c.trend7Days.push({
+      label: `${Number(iso.slice(5, 7))}/${Number(iso.slice(8))}`,
+      value: amounts[i], previous: amounts[i + 7]
+    });
   }
-  if (hitGoalNow) {
-    ctx.ui.toast(ctx.t('toastGoalReached', 'Daily hydration goal reached!'), 'success');
-  } else {
-    ctx.ui.toast(ctx.t('toastLoggedFmt', 'Logged {0} +{1} ml', drinkName, amountMl), 'info');
+  c.avg7Text = ctx.t('avg7SummaryFmt', 'Avg {0} ml/d · {1}/7 days met', avgNow, amounts.slice(0, 7).filter(met).length);
+  c.changeLabel = avgPrevious ? `${delta > 0 ? '+' : ''}${delta} ml` : '—';
+  c.changeTooltip = avgPrevious ? ctx.t('comparison', 'Daily average vs previous 7 days ({0} ml)', avgPrevious) : ctx.t('noComparison');
+  const metDays = amounts.filter(met).length;
+  c.heatSummaryText = ctx.t('heatSummaryFmt', '{0}/28 days met', metDays);
+  c.heatGoalFraction = `${metDays}/28`;
+  let streak = 0;
+  const from = reached ? 0 : 1;
+  while (streak < 400 && met(totals[shiftIsoDate(today, -(from + streak))] || 0)) streak++;
+  c.streakLabel = ctx.t('streak', '{0}-day streak', streak);
+  return streak;
+}
+
+function projectReminder(ctx, clock, latest, remaining, allowNotify) {
+  const s = ctx.state;
+  const c = ctx.computed;
+  const interval = Math.max(0, parseIntSafe(ctx.settings?.reminderMinutes, 60)) * MINUTE;
+  const hour = new Date(clock).getHours();
+  const anchor = latest || Number(s.dayStartedAtMs) || clock;
+  const scheduled = Math.max(anchor + interval, Number(s.snoozeUntilMs) || 0);
+  const quiet = hour < 8 || hour >= 23;
+  const active = interval > 0 && remaining > 0 && clock >= scheduled && !quiet;
+  c.reminderActive = String(active);
+  c.canSnooze = String(active);
+  c.reminderLabel = '';
+  if (!remaining) return;
+  if (!interval) c.reminderLabel = ctx.t('reminderOff');
+  else if (quiet || new Date(scheduled).getHours() >= 23 || localDay(new Date(scheduled)) !== resolveTodayIso(ctx)) {
+    c.reminderLabel = ctx.t('quietHours');
+  } else c.reminderLabel = ctx.t('nextReminder', 'Next reminder {0}', localTime(scheduled));
+
+  if (!active || !allowNotify || ctx.env?.isPreview) return;
+  if (clock - parseIntSafe(s.lastReminderAt, 0) >= interval) {
+    s.lastReminderAt = String(clock);
+    ctx.ui.notify(ctx.t('remindNotifyTitle', 'Hydration Reminder'),
+      ctx.t('remindNotifyBodyFmt', '{0} ml left to reach your daily goal.', remaining));
   }
+}
+
+function recomputeAll(ctx, allowNotify = false) {
+  const s = ctx.state;
+  const c = ctx.computed;
+  const today = resolveTodayIso(ctx);
+  const clock = now(ctx);
+  const target = goal(ctx);
+  ensurePreviewDemoSeed(ctx, today);
+  if (s.lastDate !== today) {
+    if (!s.historyDate || s.historyDate === s.lastDate) s.historyDate = today;
+    s.lastDate = today;
+    s.dayStartedAtMs = clock;
+    s.lastReminderAt = '';
+    s.snoozeUntilMs = 0;
+  }
+  if (!validDay(s.historyDate) || s.historyDate > today) s.historyDate = today;
+  if (s.removedLog?.id && clock >= Number(s.restoreUntilMs)) clearRestore(ctx);
+  const logs = ctx.collections.get('logs');
+  const { dayTotals, todayLogs, historyLogs, latestTodayMs } = collect(ctx, logs, today, s.historyDate, clock);
+  const todayMl = dayTotals[today] || 0;
+  const cups = todayLogs.length;
+  const remaining = Math.max(target - todayMl, 0);
+  const reached = todayMl >= target;
+  const selectedMl = dayTotals[s.historyDate] || 0;
+  s.todayMl = todayMl;
+  c.goalMl = String(target);
+  c.todayMlDisplay = String(todayMl);
+  c.rtlVolume = String(/^ar(?:-|$)/i.test(ctx.env?.locale || ''));
+  c.todayCups = cups;
+  c.pctClamped = progress(todayMl, target);
+  c.percentText = c.pctClamped + '%';
+  c.todayLogs = todayLogs.slice(0, 2);
+  c.logsLabel = `${ctx.t('logsTitle')} · ${cups}`;
+  c.historyLogs = historyLogs;
+  c.isPastDay = String(s.historyDate !== today);
+  c.historySummary = ctx.t('historyTotal', '{0} ml · {1} cups', selectedMl, historyLogs.length);
+  c.historyPercent = progress(selectedMl, target);
+  c.historyTone = selectedMl >= target ? 'emerald' : 'cyan';
+  c.canRestore = String(Boolean(s.removedLog?.id));
+  c.undoTooltip = s.removedLog?.id ? `${ctx.t('restore')} · ${s.removedLog.amountMl} ml` : ctx.t('tipUndo');
+  const streak = projectStats(ctx, dayTotals, today, target, reached);
+  projectReminder(ctx, clock, latestTodayMs, remaining, allowNotify);
+  c.heroTone = reached ? 'success' : 'cyan';
+  c.waterShapes = waterLevel(c.pctClamped, c.reminderActive === 'true');
+  c.statusColor = reached ? 'emerald' : 'secondary';
+  if (reached) {
+    c.statusLine = streak > 1 ? ctx.t('statusGoalStreakFmt', 'Goal reached · {0}-day streak', streak)
+      : ctx.t('statusGoalDoneFmt', 'Daily goal reached · {0} cups', cups);
+  } else if (!cups) c.statusLine = ctx.t('statusEmptyHint');
+  else c.statusLine = ctx.t('statusProgressFmt', '{0} cups · {1} ml to go', cups, remaining);
+  for (const [id, name] of [['smallWater', 'water'], ['largeBottle', 'bottle'], ['teaCup', 'tea'], ['coffeeMug', 'coffee']]) {
+    const cup = cupDefaults[id];
+    c[name + 'Ml'] = String(cupAmount(ctx, cup));
+    const label = id === 'largeBottle' ? ctx.t('vesselBottleTitle') : resolveDrinkLabel(ctx, cup.kind);
+    c[name + 'Tip'] = `${label} · +${c[name + 'Ml']} ml`;
+  }
+  c.capsuleSummary = reached ? ctx.t('capDoneFmt', 'Goal reached · {0} cups', cups)
+    : ctx.t('capSummaryFmt', '{0} cups · {1} ml left', cups, remaining);
 }
 
 export function onInit(ctx) {
-  recomputeAll(ctx, { allowNotify: false });
+  recomputeAll(ctx);
 }
 
 export function onTick(ctx) {
-  recomputeAll(ctx, { allowNotify: true });
+  recomputeAll(ctx, true);
 }
 
 export function onSettingsChange(ctx) {
-  recomputeAll(ctx, { allowNotify: false });
+  recomputeAll(ctx);
+}
+
+export function snoozeReminder(ctx) {
+  ctx.state.snoozeUntilMs = now(ctx) + 15 * MINUTE;
+  ctx.state.lastReminderAt = '';
+  recomputeAll(ctx);
+}
+
+export function showTodayLogs(ctx) {
+  ctx.state.activeTab = 'history';
+  ctx.state.historyDate = resolveTodayIso(ctx);
+  recomputeAll(ctx);
+}
+
+export function shiftHistoryDay(ctx) {
+  const by = Number(ctx.args?.by);
+  if (by !== 1 && by !== -1) return;
+  const day = ctx.state.historyDate;
+  ctx.state.historyDate = shiftIsoDate(validDay(day) ? day : resolveTodayIso(ctx), by);
+  recomputeAll(ctx);
+}
+
+export function pickHistoryDate(ctx) {
+  const day = ctx.state.historyDate;
+  if (!validDay(day) || day > resolveTodayIso(ctx)) ctx.ui.toast(ctx.t('pastTimeOnly'), 'info');
+  recomputeAll(ctx);
+}
+
+export function prepareCustom(ctx) {
+  const s = ctx.state;
+  if (s.editingId) {
+    s.customNote = '';
+    s.customMl = 300;
+    s.drinkKind = 'water';
+  }
+  s.editingId = '';
+  s.entryDay = ctx.args?.scope === 'history' && validDay(s.historyDate) ? s.historyDate : resolveTodayIso(ctx);
+  s.customTime = localTime(now(ctx));
+}
+
+export function editDrink(ctx) {
+  const row = ctx.collections.get('logs').find(r => r.id === ctx.args?.id);
+  if (!row) return;
+  const s = ctx.state;
+  s.editingId = row.id;
+  s.entryDay = resolveRecordDay(row);
+  s.customTime = validTime(row.loggedTime) ? row.loggedTime : localTime(Number(row.loggedAtMs) || now(ctx));
+  s.customMl = clamp(parseIntSafe(row.amountMl, 300), 50, 2000);
+  s.drinkKind = resolveRecordKind(row);
+  s.customNote = String(row.note || '');
+}
+
+function addDrinkRecord(ctx, row) {
+  const s = ctx.state;
+  const today = resolveTodayIso(ctx);
+  const before = s.lastDate === today ? Number(s.todayMl) : 0;
+  if (row.day === today) s.snoozeUntilMs = 0;
+  ctx.collections.prepend('logs', row);
+  clearRestore(ctx);
+  recomputeAll(ctx);
+  const reached = row.day === today && before < goal(ctx) && s.todayMl >= goal(ctx);
+  if (readBool(ctx.settings?.soundCue, true)) ctx.dispatch({ type: 'audio.cue', value: reached ? 'complete' : 'pop' });
+  if (reached) ctx.ui.toast(ctx.t('toastGoalReached'), 'success');
+  else ctx.ui.toast(ctx.t('toastLoggedFmt', 'Logged {0} +{1} ml', resolveDrinkLabel(ctx, row.kind), row.amountMl), 'info');
 }
 
 export function logPresetVessel(ctx) {
-  const vessel = ctx.args && ctx.args.vessel ? String(ctx.args.vessel) : 'smallWater';
-  if (vessel === 'largeBottle') {
-    addDrinkRecord(ctx, 'water', clamp(parseIntSafe(ctx.settings && ctx.settings.cupLargeMl, 350), 100, 1500), ctx.t('vesselBottleTitle', 'Large cup'));
-  } else if (vessel === 'teaCup') {
-    addDrinkRecord(ctx, 'tea', 300, '');
-  } else if (vessel === 'coffeeMug') {
-    addDrinkRecord(ctx, 'coffee', 200, '');
-  } else {
-    addDrinkRecord(ctx, 'water', clamp(parseIntSafe(ctx.settings && ctx.settings.cupSmallMl, 250), 50, 1000), '');
-  }
+  const key = ctx.args?.vessel;
+  const cup = Object.prototype.hasOwnProperty.call(cupDefaults, key) ? cupDefaults[key] : cupDefaults.smallWater;
+  const clock = now(ctx);
+  addDrinkRecord(ctx, {
+    day: resolveTodayIso(ctx), loggedAtMs: String(clock), loggedTime: localTime(clock),
+    amountMl: String(cupAmount(ctx, cup)), kind: cup.kind,
+    note: key === 'largeBottle' ? ctx.t('vesselBottleTitle', 'Large cup') : ''
+  });
 }
 
 export function logCustomCup(ctx) {
-  const amount = clamp(parseIntSafe(ctx.state.customMl, 300), 50, 2000);
-  const note = ctx.state.customNote || '';
-  ctx.state.customNote = '';
-  addDrinkRecord(ctx, ctx.state.drinkKind || 'water', amount, note);
+  const s = ctx.state;
+  const day = s.entryDay || resolveTodayIso(ctx);
+  const time = s.customTime || localTime(now(ctx));
+  const instant = validDay(day) && validTime(time) ? localInstant(day, time) : NaN;
+  if (!Number.isFinite(instant) || instant > now(ctx)) {
+    ctx.ui.toast(ctx.t('pastTimeOnly'), 'warning');
+    return;
+  }
+  const row = {
+    day, loggedTime: time, loggedAtMs: String(instant),
+    amountMl: String(clamp(parseIntSafe(s.customMl, 300), 50, 2000)),
+    kind: resolveRecordKind({ kind: s.drinkKind }),
+    note: String(s.customNote || '').trim().slice(0, 32)
+  };
+  if (s.editingId) {
+    const original = ctx.collections.get('logs').find(r => r.id === s.editingId);
+    if (!original || resolveRecordDay(original) !== day) {
+      ctx.ui.toast(ctx.t('entryChanged'), 'warning');
+      return;
+    }
+    if (time === original.loggedTime && original.loggedAtMs) row.loggedAtMs = original.loggedAtMs;
+    ctx.collections.update('logs', s.editingId, row);
+    recomputeAll(ctx);
+    ctx.ui.toast(ctx.t('saved'), 'success');
+  } else addDrinkRecord(ctx, row);
+  s.editingId = s.customNote = s.entryDay = s.customTime = '';
+  ctx.dispatch({ type: 'popover.close', popoverId: 'customPourPopover' });
+}
+
+function clearRestore(ctx) {
+  ctx.state.removedLog = {};
+  ctx.state.restoreUntilMs = 0;
+}
+
+function removeDrink(ctx, row, undo) {
+  if (!row?.id || !ctx.collections.remove('logs', row.id)) return;
+  ctx.state.removedLog = row;
+  ctx.state.restoreUntilMs = now(ctx) + 5 * MINUTE;
+  recomputeAll(ctx);
+  ctx.ui.toast(ctx.t(undo ? 'toastUndone' : 'deleted'), 'info');
 }
 
 export function undoLastToday(ctx) {
-  const todayIso = resolveTodayIso(ctx);
-  const logs = (ctx.collections && ctx.collections.get('logs')) || [];
-  for (let i = 0; i < logs.length; i++) {
-    if (resolveRecordDay(logs[i], '') === todayIso) {
-      ctx.collections.remove('logs', logs[i].id);
-      recomputeAll(ctx, { allowNotify: false });
-      ctx.ui.toast(ctx.t('toastUndone', 'Removed last entry'), 'info');
-      return;
-    }
+  // The last render can still show the restore icon just after the deadline.
+  // An expired restore must never remove another drink.
+  if (ctx.state.removedLog?.id) {
+    restoreDrink(ctx);
+    return;
   }
+  const today = resolveTodayIso(ctx);
+  const logs = ctx.collections.get('logs');
+  const latest = collect(ctx, logs, today, today, now(ctx)).todayLogs[0];
+  if (!latest) return;
+  removeDrink(ctx, logs.find(r => r.id === latest.id), true);
 }
 
 export function deleteLog(ctx) {
-  const targetId = ctx.args && ctx.args.id ? String(ctx.args.id) : '';
-  if (!targetId) return;
-  ctx.collections.remove('logs', targetId);
-  recomputeAll(ctx, { allowNotify: false });
+  const row = ctx.collections.get('logs').find(r => r.id === ctx.args?.id);
+  removeDrink(ctx, row, false);
+}
+
+export function restoreDrink(ctx) {
+  const s = ctx.state;
+  const row = s.removedLog;
+  if (!row?.id) return;
+  if (now(ctx) < Number(s.restoreUntilMs) && !ctx.collections.get('logs').some(r => r.id === row.id)) {
+    ctx.collections.prepend('logs', row);
+    if (s.activeTab === 'history') s.historyDate = resolveRecordDay(row);
+    ctx.ui.toast(ctx.t('restored'), 'success');
+  }
+  clearRestore(ctx);
+  recomputeAll(ctx);
 }

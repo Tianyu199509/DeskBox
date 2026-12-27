@@ -181,22 +181,6 @@ internal static class ManagedStoragePathService
                !SameDriveRoot(drive.RootPath, systemDriveRoot);
     }
 
-    internal static string BuildAccountSubfolder(string userProfilePath, string userName)
-    {
-        string accountFolder = SanitizePathSegment(userName);
-        if (string.IsNullOrWhiteSpace(accountFolder))
-        {
-            accountFolder = SanitizePathSegment(Path.GetFileName(
-                Path.TrimEndingDirectorySeparator(userProfilePath)));
-        }
-        if (string.IsNullOrWhiteSpace(accountFolder))
-        {
-            accountFolder = "User";
-        }
-
-        return accountFolder;
-    }
-
     /// <summary>
     /// True when the candidate storage root overlaps the user desktop or common
     /// (public) desktop in either direction (inside Desktop, or an ancestor that
@@ -785,19 +769,5 @@ internal static class ManagedStoragePathService
         return leftRoot is not null &&
                rightRoot is not null &&
                string.Equals(leftRoot, rightRoot, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static string SanitizePathSegment(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            return string.Empty;
-        }
-
-        char[] invalidCharacters = Path.GetInvalidFileNameChars();
-        return new string(value.Trim()
-            .Select(character => invalidCharacters.Contains(character) ? '_' : character)
-            .ToArray())
-            .TrimEnd('.', ' ');
     }
 }

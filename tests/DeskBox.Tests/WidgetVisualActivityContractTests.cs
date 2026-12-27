@@ -301,19 +301,15 @@ public sealed class WidgetVisualActivityContractTests
     }
 
     [Fact]
-    public void SettingsWindow_UnregistersNativeCallbacksBeforeDetachingItsTree()
+    public void SettingsWindow_DetachesSectionAndInputHandlersBeforeReleasingItsTree()
     {
         string window = Read("src/DeskBox/Views/SettingsWindow.xaml.cs");
-        string navigation = Read("src/DeskBox/Views/SettingsWindow.Navigation.cs");
         string app = Read("tests/DeskBox.AotSmoke/App.AotHarnessBootstrapSmoke.cs");
 
+        Assert.Contains("section.Loaded -= DeferredSettingsSection_Loaded;", window, StringComparison.Ordinal);
         Assert.Contains(
-            "ClearFeatureSettingsExpanderCallbacks();",
+            "SettingsRoot.RemoveHandler(UIElement.PointerPressedEvent, _settingsRootPointerPressedHandler);",
             window,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "UnregisterPropertyChangedCallback",
-            navigation,
             StringComparison.Ordinal);
         Assert.Contains(
             "_settingsSearchResults = Array.Empty<SettingsSearchResult>();",

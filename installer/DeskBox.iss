@@ -79,7 +79,7 @@ UsePreviousPrivileges=yes
 ; DeskBox is a tray-first WinUI app with multiple top-level windows. Restart
 ; Manager cannot always close the whole process through a single window, so
 ; allow Setup to terminate DeskBox after the normal close attempt times out.
-CloseApplications=force
+CloseApplications=yes
 ; The short-lived thumbnail proxy batches can outlive a killed host when a
 ; shell handler hangs, so Restart Manager must cover it as well.
 ; Do not ask Restart Manager to terminate Explorer's COM surrogate.
@@ -293,7 +293,7 @@ brazilianportuguese.DependencyVerificationFailed=O ambiente de execução necess
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [InstallDelete]
-Type: files; Name: "{autodesktop}\{#MyAppName}.lnk"; Tasks: desktopicon; Check: InstallDesktopShortcut
+Type: files; Name: "{autodesktop}\{#MyAppName}.lnk"; Tasks: desktopicon; Check: AllowDeskBoxDesktopIcon
 ; Legacy startup shortcuts are ownership-checked and migrated/cleaned by
 ; DeskBox's startup service and uninstaller rather than deleted blindly here.
 ; Remove retired settings companion payload from older installations.
@@ -325,7 +325,7 @@ Source: "{#MyAppReleaseDir}\DeskBox.ThumbnailProxy.exe"; DestDir: "{app}"; Flags
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\Assets\deskbox.ico"; AppUserModelID: "DeskBox.DeskBox"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\Assets\deskbox.ico"; AppUserModelID: "DeskBox.DeskBox"; Tasks: desktopicon; Check: InstallDesktopShortcut
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\Assets\deskbox.ico"; AppUserModelID: "DeskBox.DeskBox"; Tasks: desktopicon; Check: AllowDeskBoxDesktopIcon
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent runasoriginaluser; Check: CanLaunchVerifiedDeskBox
@@ -338,6 +338,9 @@ Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChang
 [Registry]
 ; HKA maps installation metadata to HKLM for all-users installs and HKCU for
 ; current-user installs. The per-user language preference is handled below.
+Root: HKA; Subkey: "Software\DeskBox\DirectInstall"; ValueType: string; ValueName: "InstallOwner"; ValueData: "{code:DeskBoxInstallOwner}"; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\DeskBox\DirectInstall"; ValueType: string; ValueName: "RollbackFloor"; ValueData: "{code:DeskBoxRollbackFloor}"; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\DeskBox\DirectInstall"; ValueType: string; ValueName: "InstallArchitecture"; ValueData: "{#MyAppRuntimeArchitecture}"; Flags: uninsdeletevalue uninsdeletekeyifempty
 Root: HKA; Subkey: "Software\DeskBox\DirectInstall"; ValueType: string; ValueName: "InstallLocation"; ValueData: "{app}"; Flags: uninsdeletevalue uninsdeletekeyifempty
 Root: HKA; Subkey: "Software\DeskBox\DirectInstall"; ValueType: string; ValueName: "InstallVersion"; ValueData: "{#MyAppVersion}"; Flags: uninsdeletevalue uninsdeletekeyifempty
 Root: HKA; Subkey: "Software\DeskBox\DirectInstall"; ValueType: string; ValueName: "InstallScope"; ValueData: "{code:GetInstallScopeName}"; Flags: uninsdeletevalue uninsdeletekeyifempty
@@ -385,6 +388,7 @@ begin
   if CurStep = ssPostInstall then
   begin
     VerifyInstalledThumbnailProxy;
+    FinalizePendingPerUserMigration;
     if not InstalledProxyCheckFailed then
       RestoreMigratedPerUserAutoStart(WizardDirValue);
   end;

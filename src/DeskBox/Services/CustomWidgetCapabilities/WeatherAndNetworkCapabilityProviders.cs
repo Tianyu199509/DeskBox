@@ -12,13 +12,12 @@ internal sealed class WeatherCapabilityProvider : ICustomWidgetCapabilityProvide
     private readonly CustomWidgetViewModel _vm;
     private DispatcherQueueTimer? _weatherSourceTimer;
     private CustomWidgetWeatherSnapshot _weatherSnapshot = CustomWidgetWeatherSnapshot.Empty;
-    private CancellationTokenSource? _weatherFetchCts;
-    private int _weatherFetchInFlight;
-    private int _pendingWeatherRefreshRequested;
-    private int _pendingWeatherForceRefresh;
-    private int _pendingWeatherManualAction;
+    private readonly record struct WeatherTarget(string City, string Culture, string Collection);
+    private sealed record WeatherRequest(WeatherTarget Target, bool Forced,
+        CustomWidgetWeatherSnapshot Loading, CancellationTokenSource Cancellation);
+    private WeatherRequest? _activeWeatherRequest;
     private long _lastWeatherAttemptUtcTicks;
-    private string? _lastFetchedWeatherCityKey;
+    private WeatherTarget? _lastWeatherTarget;
     private bool _isWeatherStandIn;
 
     internal WeatherCapabilityProvider(CustomWidgetViewModel vm) => _vm = vm;
@@ -26,7 +25,7 @@ internal sealed class WeatherCapabilityProvider : ICustomWidgetCapabilityProvide
     public string ProviderId => "weather";
     public IReadOnlyList<string> CapabilityIds => ["weather"];
 
-    internal CustomWidgetWeatherSnapshot Snapshot => _weatherSnapshot;
+    internal CustomWidgetWeatherSnapshot Snapshot => _activeWeatherRequest?.Loading ?? _weatherSnapshot;
 
     public void UpdateSubscription() => UpdateWeatherSourceSubscription();
 
@@ -38,13 +37,25 @@ internal sealed class WeatherCapabilityProvider : ICustomWidgetCapabilityProvide
             _weatherSourceTimer.Tick -= OnWeatherSourceTimerTick;
             _weatherSourceTimer = null;
         }
-        if (Interlocked.Exchange(ref _weatherFetchCts, null) is { } cts)
-        {
-            try { cts.Cancel(); } catch (ObjectDisposedException) { }
-        }
+        CancelWeatherRequest(Interlocked.Exchange(ref _activeWeatherRequest, null));
     }
 
     public void Dispose() => Stop();
+
+    private static void CancelWeatherRequest(WeatherRequest? request)
+    {
+        if (request is null) return;
+        try { request.Cancellation.Cancel(); } catch (ObjectDisposedException) { }
+    }
+
+    private WeatherTarget CurrentTarget()
+    {
+        string? collection = _vm.ManifestInternal.Sources
+            .FirstOrDefault(static s => string.Equals(s.Type, "weather", StringComparison.OrdinalIgnoreCase))
+            ?.TargetCollection;
+        return new(ResolveEffectiveWeatherCity(), _vm.ActiveCultureName,
+            string.IsNullOrWhiteSpace(collection) ? "forecast" : collection);
+    }
 
     internal bool ManifestUsesWeather() =>
         _vm.ManifestInternal.Sources.Any(static s => string.Equals(s.Type, "weather", StringComparison.OrdinalIgnoreCase)) ||
@@ -88,22 +99,7 @@ internal sealed class WeatherCapabilityProvider : ICustomWidgetCapabilityProvide
 
         if (!shouldRun)
         {
-            if (_weatherSourceTimer is not null)
-            {
-                _weatherSourceTimer.Stop();
-                _weatherSourceTimer.Tick -= OnWeatherSourceTimerTick;
-                _weatherSourceTimer = null;
-            }
-            if (Interlocked.Exchange(ref _weatherFetchCts, null) is { } wCts)
-            {
-                try
-                {
-                    wCts.Cancel();
-                }
-                catch (ObjectDisposedException)
-                {
-                }
-            }
+            Stop();
 
             if (_vm.IsStudioGalleryThumbnailPreview &&
                 !_vm.IsDisposedInternal &&
@@ -142,12 +138,12 @@ internal sealed class WeatherCapabilityProvider : ICustomWidgetCapabilityProvide
             }
         }
 
-        string cityKey = $"{ResolveEffectiveWeatherCity()}|{_vm.ActiveCultureName}";
-        bool cityChanged = !string.Equals(_lastFetchedWeatherCityKey, cityKey, StringComparison.OrdinalIgnoreCase);
+        WeatherTarget target = CurrentTarget();
+        bool cityChanged = _lastWeatherTarget != target;
         long lastAttempt = Interlocked.Read(ref _lastWeatherAttemptUtcTicks);
         bool retryDue = lastAttempt <= 0 ||
                         DateTimeOffset.UtcNow.UtcTicks - lastAttempt >= TimeSpan.FromSeconds(60).Ticks;
-        if (cityChanged || (!_weatherSnapshot.HasData && retryDue))
+        if (_activeWeatherRequest?.Target != target && (cityChanged || (!_weatherSnapshot.HasData && retryDue)))
         {
             _ = RefreshWeatherNowAsync(forceRefresh: false, isManualUserAction: false);
         }
@@ -163,101 +159,89 @@ internal sealed class WeatherCapabilityProvider : ICustomWidgetCapabilityProvide
 
     internal async Task<bool> RefreshWeatherNowAsync(bool forceRefresh = false, bool isManualUserAction = false)
     {
-        if (_vm.IsDisposedInternal ||
-            _vm.IsUntrustedStagePreview ||
-            _vm.IsStudioGalleryThumbnailPreview ||
+        if (_vm.IsDisposedInternal || _vm.IsUntrustedStagePreview || _vm.IsStudioGalleryThumbnailPreview ||
             !ManifestUsesWeather() ||
             !_vm.IsPermissionAllowed(CustomWidgetPermissionKind.PublicNetwork, isReadOnlyPublicGet: true))
         {
             return false;
         }
 
-        if (Interlocked.CompareExchange(ref _weatherFetchInFlight, 1, 0) != 0)
+        if (_vm.DispatcherQueueInternal is { HasThreadAccess: false } queue)
         {
-            if (forceRefresh)
-            {
-                Interlocked.Exchange(ref _pendingWeatherForceRefresh, 1);
-            }
-            if (isManualUserAction)
-            {
-                Interlocked.Exchange(ref _pendingWeatherManualAction, 1);
-            }
-            Interlocked.Exchange(ref _pendingWeatherRefreshRequested, 1);
+            queue.TryEnqueue(() => _ = RefreshWeatherNowAsync(forceRefresh, isManualUserAction));
             return false;
         }
 
-        Interlocked.Exchange(ref _pendingWeatherRefreshRequested, 0);
-        Interlocked.Exchange(ref _pendingWeatherForceRefresh, 0);
-        Interlocked.Exchange(ref _pendingWeatherManualAction, 0);
+        WeatherRequest? started = null;
+        _vm.RunWithHeadlessStateGate(() =>
+        {
+            WeatherTarget target = CurrentTarget();
+            // Changing a setting may signal both subscription and action refreshes.
+            // Coalesce identical work. A different place must not wait for the old city.
+            if (_activeWeatherRequest is { } active && active.Target == target &&
+                (active.Forced || !forceRefresh)) return;
 
-        Interlocked.Exchange(ref _lastWeatherAttemptUtcTicks, DateTimeOffset.UtcNow.UtcTicks);
-        using var cts = new CancellationTokenSource();
-        Interlocked.Exchange(ref _weatherFetchCts, cts)?.Cancel();
+            if (_lastWeatherTarget != target)
+            {
+                _weatherSnapshot = new CustomWidgetWeatherSnapshot { City = target.City };
+                _lastWeatherTarget = null;
+                _vm.CollectionsInternal[target.Collection] = [];
+                _vm.BumpCollectionsVersion();
+            }
+
+            started = new(target, forceRefresh, _weatherSnapshot with { Status = "loading", ErrorMessage = null }, new());
+            CancelWeatherRequest(Interlocked.Exchange(ref _activeWeatherRequest, started));
+            Interlocked.Exchange(ref _lastWeatherAttemptUtcTicks, DateTimeOffset.UtcNow.UtcTicks);
+            // Native $weather.status can update without invoking user-authored onInit twice.
+            _vm.RefreshCapsuleProjection(bumpLiveState: true);
+            _vm.NotifyViewRebuildRequested();
+        });
+
+        if (started is not { } request) return false;
+        using CancellationTokenSource cts = request.Cancellation;
+        bool queued = false;
         try
         {
-
-            string city = ResolveEffectiveWeatherCity();
-            string culture = _vm.ActiveCultureName;
+            var target = request.Target;
             CustomWidgetWeatherSnapshot snap = await _vm.WeatherSourceInternal.FetchSnapshotAsync(
-                city,
-                culture,
-                forceRefresh: forceRefresh,
-                cancellationToken: cts.Token);
+                target.City, target.Culture, forceRefresh, cts.Token);
 
-            if (_vm.IsDisposedInternal || cts.IsCancellationRequested)
+            if (_vm.IsDisposedInternal || cts.IsCancellationRequested) return false;
+            void ApplyWeatherOnUi() => _vm.RunWithHeadlessStateGate(() =>
             {
-                return false;
-            }
+                // Check identity on the UI thread too. A completed A request can still
+                // be in the dispatch queue after switching A -> B -> A or hiding.
+                if (Interlocked.CompareExchange(ref _activeWeatherRequest, null, request) != request ||
+                    _vm.IsDisposedInternal || !ManifestUsesWeather() || CurrentTarget() != target) return;
 
-            string targetCollection = _vm.ManifestInternal.Sources
-                .FirstOrDefault(static s => string.Equals(s.Type, "weather", StringComparison.OrdinalIgnoreCase))
-                ?.TargetCollection ?? "forecast";
-            if (string.IsNullOrWhiteSpace(targetCollection))
-            {
-                targetCollection = "forecast";
-            }
-
-            void ApplyWeatherOnUi()
-            {
-                if (_vm.IsDisposedInternal)
-                {
-                    return;
-                }
-
-                _weatherSnapshot = snap;
-                _lastFetchedWeatherCityKey = $"{city}|{culture}";
-                if (snap.ForecastRecords.Count > 0)
-                {
-                    _vm.CollectionsInternal[targetCollection] = new List<CustomWidgetRecord>(snap.ForecastRecords);
-                }
-
+                _weatherSnapshot = ResolveWeatherResult(_weatherSnapshot, snap, target.City);
+                _lastWeatherTarget = target;
+                _vm.CollectionsInternal[target.Collection] = [.. _weatherSnapshot.ForecastRecords];
+                _vm.BumpCollectionsVersion();
                 _vm.TryRunScriptLifecycleHook("onInit", CustomWidgetScriptEngine.DefaultInitOrSourceTimeoutMs, persistIfMutated: false);
                 _vm.RefreshCapsuleProjection(bumpLiveState: true);
                 _vm.NotifyViewRebuildRequested();
-                if (isManualUserAction)
-                {
-                    if (snap.HasData)
-                    {
-                        _vm.RaiseFeedback(_vm.LocalizationServiceInternal.T("CustomWidget.Toast.SourceRefreshed"), WidgetFeedbackSeverity.Info);
-                    }
-                    else
-                    {
-                        string warnMsg = !string.IsNullOrWhiteSpace(snap.ErrorMessage)
-                            ? snap.ErrorMessage
-                            : _vm.LocalizationServiceInternal.T("CustomWidget.Weather.Unavailable");
-                        _vm.RaiseFeedback(warnMsg, WidgetFeedbackSeverity.Warning);
-                    }
-                }
-            }
+                if (!isManualUserAction) return;
 
-            if (_vm.DispatcherQueueInternal is not null && !_vm.DispatcherQueueInternal.HasThreadAccess)
+                if (snap.HasData && snap.Status != "stale")
+                {
+                    _vm.RaiseFeedback(_vm.LocalizationServiceInternal.T("CustomWidget.Toast.SourceRefreshed"), WidgetFeedbackSeverity.Info);
+                }
+                else
+                {
+                    string warnMsg = !string.IsNullOrWhiteSpace(snap.ErrorMessage)
+                        ? snap.ErrorMessage
+                        : _vm.LocalizationServiceInternal.T("CustomWidget.Weather.Unavailable");
+                    _vm.RaiseFeedback(warnMsg, WidgetFeedbackSeverity.Warning);
+                }
+            });
+
+            if (_vm.DispatcherQueueInternal is { HasThreadAccess: false } dispatcher)
             {
-                _vm.DispatcherQueueInternal.TryEnqueue(ApplyWeatherOnUi);
+                queued = dispatcher.TryEnqueue(ApplyWeatherOnUi);
+                if (!queued) return false;
             }
-            else
-            {
-                ApplyWeatherOnUi();
-            }
+            else ApplyWeatherOnUi();
 
             return snap.HasData;
         }
@@ -267,15 +251,19 @@ internal sealed class WeatherCapabilityProvider : ICustomWidgetCapabilityProvide
         }
         finally
         {
-            Interlocked.CompareExchange(ref _weatherFetchCts, null, cts);
-            Interlocked.Exchange(ref _weatherFetchInFlight, 0);
-            if (Interlocked.Exchange(ref _pendingWeatherRefreshRequested, 0) == 1 && !_vm.IsDisposedInternal)
-            {
-                bool pendingForce = Interlocked.Exchange(ref _pendingWeatherForceRefresh, 0) == 1;
-                bool pendingManual = Interlocked.Exchange(ref _pendingWeatherManualAction, 0) == 1;
-                _ = RefreshWeatherNowAsync(forceRefresh: pendingForce, isManualUserAction: pendingManual);
-            }
+            if (!queued) Interlocked.CompareExchange(ref _activeWeatherRequest, null, request);
         }
+    }
+
+    internal static CustomWidgetWeatherSnapshot ResolveWeatherResult(
+        CustomWidgetWeatherSnapshot sameTarget, CustomWidgetWeatherSnapshot result, string requestedCity)
+    {
+        if (result.HasData || !sameTarget.HasData) return result;
+        // An automatic target may have resolved to a different physical city.
+        if ((string.IsNullOrWhiteSpace(requestedCity) || requestedCity.Equals("auto", StringComparison.OrdinalIgnoreCase)) &&
+            (string.IsNullOrWhiteSpace(result.City) || !string.Equals(result.City, sameTarget.City, StringComparison.OrdinalIgnoreCase)))
+            return result;
+        return sameTarget with { Status = "stale", ErrorMessage = result.ErrorMessage };
     }
 
     internal static CustomWidgetWeatherSnapshot BuildPreviewWeather(string culture, DateOnly today)
@@ -285,6 +273,8 @@ internal sealed class WeatherCapabilityProvider : ICustomWidgetCapabilityProvide
             culture,
             isZh ? "CustomWidget.Weather.DefaultCity" : "CustomWidget.Weather.FallbackCity");
 
+        var days = Enumerable.Range(0, 7).Select(today.AddDays).ToArray();
+        const string localTimestamp = "yyyy-MM-dd'T'HH:mm";
         var sampleData = new WeatherData
         {
             LocationName = sampleCity,
@@ -299,24 +289,32 @@ internal sealed class WeatherCapabilityProvider : ICustomWidgetCapabilityProvide
             },
             Daily = new WeatherDaily
             {
-                Time =
-                [
-                    today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                    today.AddDays(1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                    today.AddDays(2).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                    today.AddDays(3).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
-                ],
-                WeatherCode = [1, 2, 0, 61],
-                TemperatureMax = [24, 25, 23, 19],
-                TemperatureMin = [15, 16, 14, 13],
-                PrecipitationProbabilityMax = [10, 20, 5, 65],
-                UvIndexMax = [5, 6, 6, 3],
-                Sunrise = ["2026-01-01T06:28", "2026-01-01T06:29", "2026-01-01T06:30", "2026-01-01T06:31"],
-                Sunset = ["2026-01-01T18:42", "2026-01-01T18:41", "2026-01-01T18:40", "2026-01-01T18:39"]
+                Time = days.Select(day => day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)).ToList(),
+                WeatherCode = [1, 2, 0, 61, 3, 1, 0],
+                TemperatureMax = [24, 25, 23, 19, 18, 21, 24],
+                TemperatureMin = [15, 16, 14, 13, 11, 12, 15],
+                PrecipitationProbabilityMax = [10, 20, 5, 65, 30, 10, 0],
+                UvIndexMax = [5, 6, 6, 3, 2, 4, 5],
+                Sunrise = days.Select((day, i) => day.ToDateTime(new TimeOnly(6, 28)).AddMinutes(i)
+                    .ToString(localTimestamp, CultureInfo.InvariantCulture)).ToList(),
+                Sunset = days.Select((day, i) => day.ToDateTime(new TimeOnly(18, 42)).AddMinutes(-i)
+                    .ToString(localTimestamp, CultureInfo.InvariantCulture)).ToList()
             }
         };
 
-        return CustomWidgetWeatherSource.BuildSnapshotFromWeatherData(sampleData, sampleCity, culture);
+        // A replay can start on a different date from the machine's clock.
+        // Its first row is always the preview's today.
+        var preview = CustomWidgetWeatherSource.BuildSnapshotFromWeatherData(sampleData, sampleCity, culture);
+        preview.ForecastRecords[0].Fields["weekday"] = LocalizationService.TranslateForCulture(culture, "Weather.Today");
+        return preview with
+        {
+            HighTemperature = sampleData.Daily.TemperatureMax[0],
+            LowTemperature = sampleData.Daily.TemperatureMin[0],
+            PrecipitationProbability = sampleData.Daily.PrecipitationProbabilityMax[0],
+            UvIndex = sampleData.Daily.UvIndexMax[0],
+            Sunrise = sampleData.Daily.Sunrise[0][^5..],
+            Sunset = sampleData.Daily.Sunset[0][^5..]
+        };
     }
 
     private void SeedStudioPreviewWeatherStandIn()
@@ -598,7 +596,7 @@ internal sealed class NetworkCapabilityProvider : ICustomWidgetCapabilityProvide
         }
 
         if (!string.IsNullOrWhiteSpace(spec.TargetCollection) &&
-            cached.Items.Count > 0 &&
+            (cached.Items.Count > 0 || (overwriteExistingCollection && spec.Type == "rss")) &&
             (overwriteExistingCollection ||
              !_vm.CollectionsInternal.TryGetValue(spec.TargetCollection, out List<CustomWidgetRecord>? curList) ||
              curList.Count == 0))
@@ -613,6 +611,7 @@ internal sealed class NetworkCapabilityProvider : ICustomWidgetCapabilityProvide
             _vm.StateInternal["sourceUpdatedAt"] = localUpdated.ToString("HH:mm", CultureInfo.InvariantCulture);
             _vm.StateInternal["sourceStatus"] = "ok";
             _vm.StateInternal["sourceError"] = string.Empty;
+            _vm.StateInternal.Remove("sourceErrorKind");
         }
 
         if (_vm.CompiledScriptInternal is not null &&
@@ -639,19 +638,29 @@ internal sealed class NetworkCapabilityProvider : ICustomWidgetCapabilityProvide
 
     internal void UpdateNetworkSourcesSubscription()
     {
-        bool shouldRun = !_vm.IsDisposedInternal &&
+        bool ready = !_vm.IsDisposedInternal &&
                          _vm.IsWindowVisibleInternal &&
                          (!_vm.IsCompactCollapsedInternal || _vm.CapsuleUsesDynamicBindings()) &&
                          !_vm.IsUntrustedStagePreview &&
                          !_vm.IsStudioGalleryThumbnailPreview &&
                          !CustomWidgetManifestParser.IsIncompatibleClientVersion(_vm.DiagnosticsInternal) &&
-                         ManifestUsesNetworkSources() &&
-                         (_vm.IsPermissionAllowed(CustomWidgetPermissionKind.PublicNetwork, isReadOnlyPublicGet: true) ||
-                          _vm.IsPermissionAllowed(CustomWidgetPermissionKind.LocalNetwork));
+                         ManifestUsesNetworkSources();
+        bool shouldRun = ready && (_vm.IsPermissionAllowed(CustomWidgetPermissionKind.PublicNetwork, isReadOnlyPublicGet: true) ||
+                                   _vm.IsPermissionAllowed(CustomWidgetPermissionKind.LocalNetwork));
 
         if (!shouldRun)
         {
             StopNetworkSourcesPolling();
+            // A denied feed does not reach the fetch path. Surface the refusal
+            // instead of leaving a cached list looking live or spinning forever.
+            if (ready && _vm.ManifestInternal.Sources.FirstOrDefault(
+                    static s => string.Equals(s.Type, "rss", StringComparison.OrdinalIgnoreCase)) is { } rss &&
+                (!_vm.StateInternal.TryGetValue("sourceErrorKind", out string? kind) || kind != "permission"))
+            {
+                ApplyNetworkFailureOnUi(rss, BuildRuntimeNetworkSourceKey(rss),
+                    _vm.LocalizationServiceInternal.T("CustomWidget.Error.NetworkSourceUnauthorized"),
+                    "permission", preserveOkWhenOtherSourceSucceeded: false);
+            }
             if (_vm.IsStudioGalleryThumbnailPreview &&
                 !_vm.IsDisposedInternal &&
                 ManifestUsesNetworkSources() &&
@@ -871,7 +880,7 @@ internal sealed class NetworkCapabilityProvider : ICustomWidgetCapabilityProvide
                         _vm.ActiveCultureName,
                         "CustomWidget.Secret.FetchAuthRequiredFormat",
                         missingSecretLabel);
-                    ApplyNetworkAuthRequiredOnUi(spec.Id, authMsg, preserveOkWhenOtherSourceSucceeded: anyUpdated);
+                    ApplyNetworkFailureOnUi(spec, keyAtStart, authMsg, "auth_required", anyUpdated);
                     RecordBoundedTimestamp(_networkSourceLastFetchUtcTicks, keyAtStart, DateTimeOffset.UtcNow.UtcTicks);
                     continue;
                 }
@@ -888,7 +897,8 @@ internal sealed class NetworkCapabilityProvider : ICustomWidgetCapabilityProvide
                     uri is null)
                 {
                     RecordBoundedTimestamp(_networkSourceLastFetchUtcTicks, keyAtStart, DateTimeOffset.UtcNow.UtcTicks);
-                    ApplyNetworkErrorOnUi(spec.Id, urlErr ?? "Invalid HTTPS URL", preserveOkWhenOtherSourceSucceeded: anyUpdated);
+                    ApplyNetworkFailureOnUi(spec, keyAtStart, urlErr ?? "Invalid HTTPS URL",
+                        requiresLocalNet ? "permission" : "invalid_url", anyUpdated);
                     continue;
                 }
 
@@ -896,10 +906,10 @@ internal sealed class NetworkCapabilityProvider : ICustomWidgetCapabilityProvide
                     !_vm.IsPermissionAllowed(CustomWidgetPermissionKind.PublicNetwork, isReadOnlyPublicGet: true))
                 {
                     RecordBoundedTimestamp(_networkSourceLastFetchUtcTicks, keyAtStart, DateTimeOffset.UtcNow.UtcTicks);
-                    ApplyNetworkErrorOnUi(
-                        spec.Id,
+                    ApplyNetworkFailureOnUi(
+                        spec, keyAtStart,
                         _vm.LocalizationServiceInternal.T("CustomWidget.Error.NetworkSourceUnauthorized"),
-                        preserveOkWhenOtherSourceSucceeded: anyUpdated);
+                        "permission", anyUpdated);
                     continue;
                 }
 
@@ -917,13 +927,18 @@ internal sealed class NetworkCapabilityProvider : ICustomWidgetCapabilityProvide
                 if (!approved)
                 {
                     RecordBoundedTimestamp(_networkSourceLastFetchUtcTicks, keyAtStart, DateTimeOffset.UtcNow.UtcTicks);
-                    ApplyNetworkErrorOnUi(
-                        spec.Id,
+                    ApplyNetworkFailureOnUi(
+                        spec, keyAtStart,
                         _vm.LocalizationServiceInternal.T("CustomWidget.Error.NetworkSourceUnauthorized"),
-                        preserveOkWhenOtherSourceSucceeded: anyUpdated);
+                        "permission", anyUpdated);
                     continue;
                 }
 
+                if (!IsCurrentSource(spec, keyAtStart))
+                {
+                    Interlocked.Exchange(ref _pendingNetworkRefreshRequested, 1);
+                    continue;
+                }
                 CustomWidgetNetworkFetchOutcome outcome =
                     await _vm.NetworkSourceEngineInternal.FetchAsync(
                         spec,
@@ -963,10 +978,16 @@ internal sealed class NetworkCapabilityProvider : ICustomWidgetCapabilityProvide
                 {
                     if (_vm.IsPreviewOnlyInternal && _verifiedPreviewKeys.Remove(spec))
                         _vm.NotifyPreviewSourceStatusChanged();
-                    ApplyNetworkErrorOnUi(
-                        spec.Id,
-                        outcome.ErrorMessage ?? "Network fetch failed",
-                        preserveOkWhenOtherSourceSucceeded: anyUpdated);
+                    string reason = outcome.ErrorMessage ?? "Network fetch failed";
+                    string kind = reason switch
+                    {
+                        CustomWidgetNetworkSourceEngine.InvalidFeedMessage => "invalid_feed",
+                        _ when reason.StartsWith("Response exceeds ", StringComparison.Ordinal) => "too_large",
+                        _ when reason.StartsWith("HTTP 401 ", StringComparison.Ordinal) ||
+                            reason.StartsWith("HTTP 403 ", StringComparison.Ordinal) => "permission",
+                        _ => "network"
+                    };
+                    ApplyNetworkFailureOnUi(spec, keyAtStart, reason, kind, anyUpdated);
                 }
             }
 
@@ -1005,6 +1026,11 @@ internal sealed class NetworkCapabilityProvider : ICustomWidgetCapabilityProvide
         IReadOnlyDictionary<string, string>? headers = ResolveNetworkSourceHeaders(spec);
         return $"{spec.Id ?? spec.Type}|{CustomWidgetNetworkSourceEngine.BuildCacheKey(spec, url, headers)}";
     }
+
+    private bool IsCurrentSource(CustomWidgetSourceSpec spec, string observedKey) =>
+        !_vm.IsDisposedInternal &&
+        _vm.ManifestInternal.Sources.Any(s => ReferenceEquals(s, spec)) &&
+        string.Equals(BuildRuntimeNetworkSourceKey(spec), observedKey, StringComparison.Ordinal);
 
     internal void ClearStuckNetworkLoadingOnUi()
     {
@@ -1072,7 +1098,8 @@ internal sealed class NetworkCapabilityProvider : ICustomWidgetCapabilityProvide
     {
         void Apply()
         {
-            if (_vm.IsDisposedInternal)
+            // A subscription may change while a previous result waits on the UI queue.
+            if (_vm.IsDisposedInternal || (observedKey is not null && !IsCurrentSource(spec, observedKey)))
             {
                 return;
             }
@@ -1107,6 +1134,7 @@ internal sealed class NetworkCapabilityProvider : ICustomWidgetCapabilityProvide
             }
             _vm.StateInternal["sourceStatus"] = "ok";
             _vm.StateInternal["sourceError"] = string.Empty;
+            _vm.StateInternal.Remove("sourceErrorKind");
             _vm.StateInternal["sourceUpdatedAt"] = localUpdated.ToString("HH:mm", CultureInfo.InvariantCulture);
 
             IReadOnlyList<CustomWidgetActionSpec>? dispatched = null;
@@ -1153,30 +1181,28 @@ internal sealed class NetworkCapabilityProvider : ICustomWidgetCapabilityProvide
         }
     }
 
-    internal void ApplyNetworkAuthRequiredOnUi(
-        string? sourceId,
-        string message,
-        bool preserveOkWhenOtherSourceSucceeded = false)
+    internal void ApplyNetworkFailureOnUi(CustomWidgetSourceSpec spec, string observedKey,
+        string message, string kind, bool preserveOkWhenOtherSourceSucceeded)
     {
         void Apply()
         {
-            if (_vm.IsDisposedInternal)
+            if (!IsCurrentSource(spec, observedKey)) return;
+            string status = kind == "auth_required" ? "auth_required" : "error";
+            if (!string.IsNullOrWhiteSpace(spec.Id))
             {
-                return;
-            }
-
-            if (!string.IsNullOrWhiteSpace(sourceId))
-            {
-                _vm.StateInternal[$"sourceStatus.{sourceId}"] = "auth_required";
-                _vm.StateInternal[$"sourceError.{sourceId}"] = message;
+                _vm.StateInternal[$"sourceStatus.{spec.Id}"] = status;
+                _vm.StateInternal[$"sourceError.{spec.Id}"] = message;
             }
 
             if (!preserveOkWhenOtherSourceSucceeded)
             {
-                _vm.StateInternal["sourceStatus"] = "auth_required";
+                _vm.StateInternal["sourceStatus"] = status;
+                _vm.StateInternal["sourceErrorKind"] = kind;
             }
 
-            _vm.StateInternal["sourceError"] = message;
+            _vm.StateInternal["sourceError"] = status == "error" && !string.IsNullOrWhiteSpace(spec.Id)
+                ? $"[{spec.Id}] {message}"
+                : message;
             _vm.TryRunScriptLifecycleHook(
                 "onInit",
                 CustomWidgetScriptEngine.DefaultInitOrSourceTimeoutMs,
@@ -1186,61 +1212,13 @@ internal sealed class NetworkCapabilityProvider : ICustomWidgetCapabilityProvide
         }
 
         if (_vm.DispatcherQueueInternal is not null && !_vm.DispatcherQueueInternal.HasThreadAccess)
-        {
             _vm.DispatcherQueueInternal.TryEnqueue(Apply);
-        }
-        else
-        {
-            Apply();
-        }
-    }
-
-    internal void ApplyNetworkErrorOnUi(
-        string? sourceId,
-        string errorMessage,
-        bool preserveOkWhenOtherSourceSucceeded = false)
-    {
-        void Apply()
-        {
-            if (_vm.IsDisposedInternal)
-            {
-                return;
-            }
-
-            if (!string.IsNullOrWhiteSpace(sourceId))
-            {
-                _vm.StateInternal[$"sourceStatus.{sourceId}"] = "error";
-                _vm.StateInternal[$"sourceError.{sourceId}"] = errorMessage;
-            }
-
-            if (!preserveOkWhenOtherSourceSucceeded)
-            {
-                _vm.StateInternal["sourceStatus"] = "error";
-            }
-
-            _vm.StateInternal["sourceError"] = !string.IsNullOrWhiteSpace(sourceId)
-                ? $"[{sourceId}] {errorMessage}"
-                : errorMessage;
-            _vm.TryRunScriptLifecycleHook(
-                "onInit",
-                CustomWidgetScriptEngine.DefaultInitOrSourceTimeoutMs,
-                persistIfMutated: false);
-            _vm.RefreshCapsuleProjection(bumpLiveState: false);
-            _vm.NotifyViewRebuildRequested();
-        }
-
-        if (_vm.DispatcherQueueInternal is not null && !_vm.DispatcherQueueInternal.HasThreadAccess)
-        {
-            _vm.DispatcherQueueInternal.TryEnqueue(Apply);
-        }
-        else
-        {
-            Apply();
-        }
+        else Apply();
     }
 
     private void ApplyUrlSwitchCacheOrClearOnUi(CustomWidgetSourceSpec spec, string resolvedUrl)
     {
+        string observedKey = BuildRuntimeNetworkSourceKey(spec);
         IReadOnlyDictionary<string, string>? resolvedHeaders = ResolveNetworkSourceHeaders(spec);
         CustomWidgetNetworkFetchOutcome? cached = !string.IsNullOrWhiteSpace(resolvedUrl) &&
             !TryFindMissingReferencedSecretLabel(spec, out _)
@@ -1249,7 +1227,7 @@ internal sealed class NetworkCapabilityProvider : ICustomWidgetCapabilityProvide
 
         void Apply()
         {
-            if (_vm.IsDisposedInternal)
+            if (!IsCurrentSource(spec, observedKey))
             {
                 return;
             }
@@ -1261,11 +1239,15 @@ internal sealed class NetworkCapabilityProvider : ICustomWidgetCapabilityProvide
             else if (!string.IsNullOrWhiteSpace(spec.TargetCollection))
             {
                 _vm.CollectionsInternal[spec.TargetCollection] = [];
+                _vm.BumpCollectionsVersion();
                 if (string.Equals(spec.Type, "rss", StringComparison.OrdinalIgnoreCase))
                 {
                     _vm.StateInternal["feedTitle"] = string.Empty;
                     _vm.StateInternal["topHeadline"] = string.Empty;
                     _vm.StateInternal["feedCount"] = "0";
+                    _vm.StateInternal["sourceUpdatedAt"] = "--:--";
+                    _vm.StateInternal["sourceError"] = string.Empty;
+                    _vm.StateInternal.Remove("sourceErrorKind");
                 }
             }
 

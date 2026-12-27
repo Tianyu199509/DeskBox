@@ -1287,8 +1287,8 @@ public sealed class InstallerUninstallContractTests
             Assert.Contains("PROBE:MIGRATE_OTHER_USER=0", log, StringComparison.Ordinal);
             Assert.Contains("PROBE:MIGRATE_TARGET_PF=1", log, StringComparison.Ordinal);
             Assert.Contains("PROBE:MIGRATE_TARGET_PROFILE=0", log, StringComparison.Ordinal);
-            Assert.Contains("PROBE:MIGRATE_EXEC_CLEANUP=1", log, StringComparison.Ordinal);
-            Assert.Contains("PROBE:MIGRATE_EXE_GONE=1", log, StringComparison.Ordinal);
+            Assert.Contains("PROBE:MIGRATE_EXEC_CLEANUP=0", log, StringComparison.Ordinal);
+            Assert.Contains("PROBE:MIGRATE_EXE_GONE=0", log, StringComparison.Ordinal);
             Assert.Contains("PROBE:MIGRATE_NOTE_KEPT=1", log, StringComparison.Ordinal);
             Assert.Contains("PROBE:UNREG_COUNT=1", log, StringComparison.Ordinal);
             Assert.Contains("PROBE:INSTALL_COUNT_AFTER_UNREG=0", log, StringComparison.Ordinal);

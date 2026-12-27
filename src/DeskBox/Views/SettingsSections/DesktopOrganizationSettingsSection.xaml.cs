@@ -121,6 +121,14 @@ public sealed partial class DesktopOrganizationSettingsSection : UserControl
                 ? Visibility.Visible
                 : Visibility.Collapsed;
 
+            var organization = settings.DesktopOrganization;
+            AutoSourcesCard.IsEnabled = autoEnabled;
+            AutoPersonalSource.IsChecked = organization.DesktopAutoOrganizePersonal;
+            AutoPublicSource.IsChecked = organization.DesktopAutoOrganizePublicShortcuts;
+            // Leave at least one source enabled without ever opting into the
+            // shared desktop implicitly.
+            AutoPersonalSource.IsEnabled = organization.DesktopAutoOrganizePublicShortcuts || !organization.DesktopAutoOrganizePersonal;
+            AutoPublicSource.IsEnabled = organization.DesktopAutoOrganizePersonal || !organization.DesktopAutoOrganizePublicShortcuts;
             AutoIntervalCard.IsEnabled = autoEnabled;
             RefreshAutoIntervalOptions(settingsService);
             SyncViewTabs();
@@ -249,7 +257,30 @@ public sealed partial class DesktopOrganizationSettingsSection : UserControl
         service.Settings.DesktopOrganization.DesktopAutoOrganizationBaselineUtc = enabled
             ? DateTimeOffset.UtcNow
             : null;
+        service.Settings.DesktopOrganization.DesktopPublicShortcutsBaselineUtc =
+            enabled && service.Settings.DesktopOrganization.DesktopAutoOrganizePublicShortcuts
+                ? service.Settings.DesktopOrganization.DesktopAutoOrganizationBaselineUtc : null;
         await service.SaveAsync();
+    }
+
+    private async void AutoSource_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isRefreshing || TryGetSettingsService() is not { } service) return;
+        var organization = service.Settings.DesktopOrganization;
+        if (ReferenceEquals(sender, AutoPublicSource))
+        {
+            organization.DesktopAutoOrganizePublicShortcuts = AutoPublicSource.IsChecked == true;
+            organization.DesktopPublicShortcutsBaselineUtc = organization.DesktopAutoOrganizePublicShortcuts
+                ? DateTimeOffset.UtcNow : null;
+        }
+        else
+        {
+            organization.DesktopAutoOrganizePersonal = AutoPersonalSource.IsChecked == true;
+            organization.DesktopAutoOrganizationBaselineUtc = organization.DesktopAutoOrganizePersonal
+                ? DateTimeOffset.UtcNow : null;
+        }
+        await service.SaveAsync();
+        Refresh();
     }
 
     private async void ShortcutAutoUpdateToggle_Toggled(object sender, RoutedEventArgs e)

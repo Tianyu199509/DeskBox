@@ -56,6 +56,8 @@ public sealed partial class TodoWidgetContent
         var flyout = new MenuFlyout();
         var localization = App.Current.LocalizationService;
 
+        ContentActionBar.Command(flyout, TaskLabel(item.IsExpanded ? "Content.LessText" : "Content.MoreText"),
+            () => ViewModel?.ToggleExpanded(item.Id));
         var editItem = CreateTodoContextCommand("Todo.Menu.Edit", "\uE70F");
         bool pendingEditAfterClose = false;
         bool pendingRenameAfterClose = false;
@@ -260,6 +262,17 @@ public sealed partial class TodoWidgetContent
                 menu.Items.Add(CreateRecurrenceItem(item, recurrenceMode));
             }
             AddDailyBoundaryMenu(menu, item);
+            AddSkipOccurrence(menu, item);
+            if (!item.IsCompleted)
+            {
+                var custom = CreateTodoContextCommand("Todo.Repeat.Custom", "\uE8AB");
+                custom.Click += (_,_) =>
+                {
+                    flyout.Hide();
+                    DispatcherQueue.TryEnqueue(() => OpenCalendarRule(item));
+                };
+                menu.Items.Add(custom);
+            }
         });
         flyout.Items.Add(CreateTodoContextSubmenu(
             "Todo.Menu.Recurrence", "\uE823", recurrenceMenu, flyout));
@@ -818,36 +831,8 @@ public sealed partial class TodoWidgetContent
         };
     }
 
-    private async Task ConvertTodoItemsToQuickCaptureWithFeedbackAsync(
-        IReadOnlyList<TodoItemViewModel> items)
-    {
-        if (_isDisposed || items.Count == 0)
-        {
-            return;
-        }
+    private WidgetManager? LinkManager => App.Current.WidgetManager;
 
-        TodoItem[] snapshots = items
-            .Where(vm => !vm.Item.IsDeleted && !string.IsNullOrWhiteSpace(vm.Text))
-            .Select(vm => TodoWidgetStore.CloneItem(vm.Item))
-            .ToArray();
-        if (snapshots.Length == 0 || App.Current.WidgetManager is not { } widgetManager)
-        {
-            return;
-        }
-
-        try
-        {
-            int createdCount = await widgetManager.ConvertTodoItemsToQuickCaptureAsync(snapshots);
-            if (createdCount > 0)
-            {
-                ShowUndoToast(
-                    App.Current.LocalizationService.Format("Todo.ConvertedToQuickCaptureCount", createdCount),
-                    clearUndoOnHide: false);
-            }
-        }
-        catch (Exception ex)
-        {
-            App.Log($"[Todo] Failed to convert {snapshots.Length} item(s) to QuickCapture: {ex}");
-        }
-    }
+    private Task ConvertTodoItemsToQuickCaptureWithFeedbackAsync(IReadOnlyList<TodoItemViewModel> items) =>
+        ShowNoteOptionsAsync(items);
 }

@@ -7,6 +7,84 @@ namespace DeskBox.Tests;
 
 public sealed class MusicSpectrumFftTests
 {
+    [Fact]
+    public void ContinuousTrackChange_CrossfadesFromLastFrameAndThenPassesThrough()
+    {
+        var motion = new MusicSpectrumTransition();
+        float[] frame = new float[MusicSpectrumFft.BandCount];
+        frame[0] = 1f;
+        motion.BeginBlend(frame);
+
+        void Advance()
+        {
+            frame[0] = 0f;
+            frame[1] = 1f;
+            motion.Blend(frame, 0.032f);
+        }
+
+        Advance();
+        Assert.InRange(frame[0], 0.95f, 1f);
+        Assert.InRange(frame[1], 0f, 0.05f);
+        for (int i = 1; i < 5; i++) Advance();
+        Assert.Equal(0.50f, frame[0], 4);
+        Assert.Equal(0.50f, frame[1], 4);
+        motion.BeginBlend(frame);
+        Advance();
+        Assert.InRange(frame[1], 0.50f, 0.53f);
+        for (int i = 0; i < 10; i++) Advance();
+        Assert.Equal(1f, frame[1]);
+        frame[1] = 0.33f;
+        motion.Blend(frame, 0.032f);
+        Assert.Equal(0.33f, frame[1]);
+    }
+
+    [Theory]
+    [InlineData(0.016f, false)]
+    [InlineData(0.032f, true)]
+    [InlineData(0.072f, true)]
+    public void Stopping_SettlesMonotonicallyInHalfASecond_OnlyLostMediaFades(float dt, bool fadeOut)
+    {
+        var motion = new MusicSpectrumTransition();
+        float[] frame = new float[MusicSpectrumFft.BandCount];
+        Array.Fill(frame, 1f);
+        motion.BeginSettle();
+        float elapsed = 0f;
+        float level = 1f;
+        float rate;
+        do
+        {
+            rate = motion.AdvanceSettle(frame, dt, fadeOut);
+            Assert.InRange(rate, 0f, 1f);
+            if (elapsed == 0f) Assert.InRange(rate, 0f, 0.06f);
+            elapsed += dt;
+            Assert.InRange(frame[0], 0f, level);
+            level = frame[0];
+            Assert.Equal(fadeOut ? level : 1f, motion.Opacity, 4);
+            Assert.True(elapsed < 0.6f);
+        } while (rate < 1f);
+
+        Assert.InRange(elapsed, 0.49f, 0.501f + dt);
+        Assert.All(frame, band => Assert.Equal(0f, band));
+        Assert.Equal(fadeOut ? 0f : 1f, motion.Opacity);
+    }
+
+    [Fact]
+    public void MediaReturningDuringFade_ResumesFromCurrentLevelAndOpacity()
+    {
+        var motion = new MusicSpectrumTransition();
+        float[] frame = new float[MusicSpectrumFft.BandCount];
+        Array.Fill(frame, 1f);
+        motion.BeginSettle();
+        motion.AdvanceSettle(frame, 0.25f, fadeOut: true);
+        motion.BeginBlend(frame);
+        Array.Fill(frame, 1f);
+        motion.Blend(frame, 0.032f);
+        Assert.InRange(motion.Opacity, 0.50f, 0.53f);
+        Assert.InRange(frame[0], 0.50f, 0.53f);
+        motion.Reset();
+        Assert.Equal(1f, motion.Opacity);
+    }
+
     [Theory]
     [InlineData(85.0f, 0, 5)]      // Bass / kick fundamental -> low bands
     [InlineData(1100.0f, 10, 16)]  // Vocal / lead midrange -> mid bands
@@ -85,6 +163,41 @@ public sealed class MusicSpectrumFftTests
         Assert.False(fft.IsUsingProceduralFallback);
         Assert.Equal(0.0f, fft.FallbackBlend, precision: 3);
         Assert.True(bands.Max() > 0.55f);
+    }
+
+    [Fact]
+    public void ExplicitSimulatedMode_HasNoDeviceWarmupDelayOrRestartOnTrackChange()
+    {
+        var fft = new MusicSpectrumFft();
+        float[] bands = new float[MusicSpectrumFft.BandCount];
+        fft.ComputeSimulatedBands(0.032f, bands);
+        Assert.True(bands.Max() > 0.12f);
+        float first = bands[0];
+        fft.Reset();
+        fft.ComputeSimulatedBands(0.032f, bands);
+        Assert.NotEqual(first, bands[0]);
+        Assert.InRange(MathF.Abs(bands[0] - first), 0f, 0.05f);
+    }
+
+    [Fact]
+    public void LiveAudioOutro_StaysQuietDuringLongGapAndRetainsFallbackForUnavailableCapture()
+    {
+        var fft = new MusicSpectrumFft();
+        float[] pcm = GenerateSineWave(440, 0.6f, 48000, MusicSpectrumFft.FftSize);
+        float[] bands = new float[MusicSpectrumFft.BandCount];
+        fft.ComputeBands(pcm, 48000, true, true, 0.032f, bands);
+        Assert.True(bands.Max() > 0.5f);
+        Array.Clear(pcm);
+        for (int i = 0; i < 100; i++)
+        {
+            fft.ComputeBands(pcm, 48000, true, true, 0.032f, bands);
+            Assert.Equal(0f, bands.Max());
+        }
+        for (int i = 0; i < 25; i++)
+        {
+            fft.ComputeBands(pcm, 48000, true, false, 0.032f, bands);
+        }
+        Assert.True(fft.IsUsingProceduralFallback);
     }
 
     [Fact]
@@ -229,11 +342,11 @@ public sealed class MusicSpectrumFftTests
                 MusicSpectrumStyles.VinylRadialHalo));
             Assert.Equal(1, changed);
 
-            // Unknown value normalizes to Auto
+            // Invalid selections use the fresh-install default. Auto remains an explicit choice.
             Assert.True(MusicWidgetContextMenuBuilder.ApplySpectrumStyle(
                 settingsService,
                 "InvalidStyle"));
-            Assert.Equal(MusicSpectrumStyles.Auto, settingsService.Settings.MusicSpectrumStyle);
+            Assert.Equal(MusicSpectrumStyles.AuroraSilk, settingsService.Settings.MusicSpectrumStyle);
             Assert.Equal(2, changed);
         }
         finally

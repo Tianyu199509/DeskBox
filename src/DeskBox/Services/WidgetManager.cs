@@ -954,6 +954,11 @@ public sealed partial class WidgetManager
                 _settingsService.Settings,
                 IsDeleted);
 
+        if (GetFeatureWidgetEnabledState(WidgetKind.Music))
+        {
+            _ = RefreshMusicLyricsFoldersAsync();
+        }
+
         foreach (var unsupportedConfig in enabledConfigs.Where(widget => !_widgetRegistry.CanCreateWindow(widget.WidgetKind)))
         {
             string reason = _widgetRegistry.IsKnown(unsupportedConfig.WidgetKind)
@@ -2140,83 +2145,6 @@ public sealed partial class WidgetManager
             WidgetScreenCatalog.Capture(),
             boundScreenId)?.FriendlyName;
         return string.IsNullOrEmpty(friendlyName) ? null : friendlyName;
-    }
-
-    /// <summary>
-    /// Pins every widget surface (widgets and groups) to the monitor named by
-    /// <paramref name="stableId"/> and repositions all live windows onto it.
-    /// Returns the number of widget configs whose binding changed.
-    /// </summary>
-    public async Task<int> PinAllWidgetSurfacesToScreenAsync(string stableId)
-    {
-        if (string.IsNullOrWhiteSpace(stableId))
-        {
-            return 0;
-        }
-
-        EndRemovalGraceByUserAction?.Invoke();
-
-        var settings = _settingsService.Settings;
-        int changed = 0;
-        foreach (WidgetConfig widget in settings.Widgets)
-        {
-            if (widget.ScreenBindingMode != WidgetScreenBindingMode.Pinned ||
-                !string.Equals(widget.BoundScreenId, stableId, StringComparison.OrdinalIgnoreCase))
-            {
-                widget.ScreenBindingMode = WidgetScreenBindingMode.Pinned;
-                widget.BoundScreenId = stableId;
-                changed++;
-            }
-        }
-
-        foreach (WidgetGroupConfig group in settings.WidgetGroups)
-        {
-            group.ScreenBindingMode = WidgetScreenBindingMode.Pinned;
-            group.BoundScreenId = stableId;
-        }
-
-        await _settingsService.SaveAsync();
-
-        long generation = DateTimeOffset.UtcNow.UtcTicks;
-        IReadOnlyList<IDesktopWidgetWindow> windows = GetLoadedDesktopWindows();
-        foreach (IDesktopWidgetWindow window in windows)
-        {
-            window.BeginDisplayTopologyTransition(generation);
-        }
-
-        try
-        {
-            foreach (IDesktopWidgetWindow window in windows)
-            {
-                try
-                {
-                    window.RestoreBoundsForCurrentTopology();
-                }
-                catch (Exception ex)
-                {
-                    App.Log(
-                        $"[WidgetManager] Pin-all reposition failed for " +
-                        $"'{window.Identity.WidgetId}': {ex.Message}");
-                }
-            }
-        }
-        finally
-        {
-            foreach (IDesktopWidgetWindow window in windows)
-            {
-                window.EndDisplayTopologyTransition(generation);
-            }
-        }
-
-        foreach (IDesktopWidgetWindow window in windows)
-        {
-            CaptureCurrentTopologyLayout(window.Config);
-            // Batch move = one-shot user placement (spec task 1.7): each
-            // moved surface's entry becomes authoritative.
-            MarkSurfaceEntryAuthoritative(window.Config, stableIdOverride: stableId);
-        }
-
-        return changed;
     }
 
     /// <summary>

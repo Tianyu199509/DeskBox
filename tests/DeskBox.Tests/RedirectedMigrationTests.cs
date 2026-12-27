@@ -241,6 +241,24 @@ public sealed class RedirectedMigrationTests : IDisposable
         Assert.Null(service.LastDownloadedInstallerPath);
     }
 
+    [Fact]
+    public void OfficialInstallationCanUseLogicalOrPhysicalUserPathOnlyIfTheDirectoryIdMatches()
+    {
+        string logical = Path.Combine(_root, "Profile");
+        string actual = Path.Combine(_root, "Physical");
+        Link(logical, actual);
+        string app = Directory.CreateDirectory(Path.Combine(actual, "Programs", "DeskBox")).FullName;
+        string registered = Path.Combine(logical, "Programs", "DeskBox");
+        string KnownFolder(string p) => p.Replace(logical, actual, StringComparison.OrdinalIgnoreCase);
+        Assert.True(InstallationIdentity.SameInstallLocation(app, registered, KnownFolder));
+        Assert.True(InstallationIdentity.SameInstallLocation(registered, app, KnownFolder));
+        string different = Directory.CreateDirectory(Path.Combine(_root, "Another", "DeskBox")).FullName;
+        Assert.False(InstallationIdentity.SameInstallLocation(different, registered, _ => app));
+        string nested = Path.Combine(actual, "Programs", "link");
+        Link(nested, app);
+        Assert.False(InstallationIdentity.SameInstallLocation(app, nested, KnownFolder));
+    }
+
     private sealed class NoRequests : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

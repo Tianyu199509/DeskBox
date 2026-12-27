@@ -6,7 +6,7 @@ using Windows.System;
 
 namespace DeskBox.Services;
 
-public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, IHookRegistrationMaintenanceTarget
+public sealed partial class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, IHookRegistrationMaintenanceTarget
 {
     public const uint WmHotkey = 0x0312;
     private const uint WmReservedHotkey = 0x8442;
@@ -111,11 +111,13 @@ public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, I
 
         RefreshRegistrationCore(quiet: false, allowWhileSuspended: false);
         _initialAttachCompleted = true;
+        RestoreCaptureKeys();
     }
 
     public void Detach()
     {
         _initialAttachCompleted = false;
+        ReleaseCaptureKeys();
         Unregister();
         if (_isSubclassInstalled && _windowHandle != IntPtr.Zero)
         {
@@ -134,6 +136,7 @@ public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, I
         }
 
         RefreshRegistrationCore(quiet: false, allowWhileSuspended: false);
+        RestoreCaptureKeys();
     }
 
     /// <summary>
@@ -502,6 +505,7 @@ public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, I
     public void SuspendForRecording()
     {
         _suspendedForRecording = true;
+        ReleaseCaptureKeys();
         Unregister();
     }
 
@@ -908,6 +912,7 @@ public sealed class GlobalHotkeyService : IDisposable, IHookHealthProbeTarget, I
         UIntPtr uIdSubclass,
         UIntPtr dwRefData)
     {
+        if (message == WmHotkey && DispatchCaptureKey(wParam)) return IntPtr.Zero;
         if (message == WmHotkey && wParam == (UIntPtr)MainHotkeyId)
         {
             QueueHotkeyInvocation("registered", releaseStandardModifiers: true);

@@ -9,7 +9,11 @@
 use std::{
     collections::HashMap,
     io::{self, BufRead},
-    sync::{Arc, atomic::{AtomicU8, Ordering}, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -317,7 +321,9 @@ impl MediaServerState {
         }
 
         if self.other_selection.as_ref().is_some_and(|tracked| {
-            !snapshot.iter().any(|session| is_same_session(session, &tracked.session))
+            !snapshot
+                .iter()
+                .any(|session| is_same_session(session, &tracked.session))
         }) {
             self.other_selection.take();
         }
@@ -393,7 +399,10 @@ impl MediaServerState {
     fn resolve_session(
         &mut self,
         preferred_session_id: Option<&str>,
-    ) -> (Option<GlobalSystemMediaTransportControlsSession>, Option<String>) {
+    ) -> (
+        Option<GlobalSystemMediaTransportControlsSession>,
+        Option<String>,
+    ) {
         let preferred_clean = preferred_session_id
             .map(str::trim)
             .filter(|value| !value.is_empty())
@@ -432,9 +441,11 @@ impl MediaServerState {
             return (system_current, None);
         }
 
-        let system_current_listed = system_current
-            .as_ref()
-            .is_some_and(|sys| entries.iter().any(|entry| is_same_session(&entry.session, sys)));
+        let system_current_listed = system_current.as_ref().is_some_and(|sys| {
+            entries
+                .iter()
+                .any(|entry| is_same_session(&entry.session, sys))
+        });
 
         let mut candidate_entries: Vec<SessionEntry> = Vec::with_capacity(entries.len() + 1);
         let mut candidates: Vec<SystemSessionCandidate> = Vec::with_capacity(entries.len() + 1);
@@ -472,7 +483,10 @@ impl MediaServerState {
             return (None, None);
         };
         let selected = &candidate_entries[selected_idx];
-        (Some(selected.session.clone()), Some(selected.session_id.clone()))
+        (
+            Some(selected.session.clone()),
+            Some(selected.session_id.clone()),
+        )
     }
 
     fn attach_current_session(
@@ -570,6 +584,14 @@ impl MediaServerState {
             } else if pref.is_none() {
                 self.deferred_promotion_deadline =
                     Some(Instant::now() + DEFERRED_OBSERVED_PROMOTION_DELAY);
+            } else if !has_current
+                && !has_sessions
+                && previous.as_ref().is_some_and(|s| {
+                    build_candidate(s, false, true).state != PlaybackState::Playing
+                })
+            {
+                // Re-evaluate an idle smart selection when an already open peer starts.
+                emitted.push("sessions_changed");
             }
         }
 
@@ -620,7 +642,8 @@ impl MediaServerState {
     fn handle_command(&mut self, cmd: CommandRequest) -> String {
         match cmd.op.as_str() {
             "ping" => format!(r#"{{"type":"response","id":{},"ok":true}}"#, cmd.id),
-            "get_sessions" => self.handle_get_sessions(cmd.id),
+            "get_sessions" => self.handle_get_sessions(cmd.id, false),
+            "get_session_labels" => self.handle_get_sessions(cmd.id, true),
             "get_info" => self.handle_get_info(
                 cmd.id,
                 cmd.preferred_session_id.as_deref(),
@@ -631,12 +654,8 @@ impl MediaServerState {
                 cmd.preferred_session_id.as_deref(),
                 cmd.known_cover_fingerprint,
             ),
-            "get_timeline" => {
-                self.handle_get_timeline(cmd.id, cmd.preferred_session_id.as_deref())
-            }
-            "get_playback" => {
-                self.handle_get_playback(cmd.id, cmd.preferred_session_id.as_deref())
-            }
+            "get_timeline" => self.handle_get_timeline(cmd.id, cmd.preferred_session_id.as_deref()),
+            "get_playback" => self.handle_get_playback(cmd.id, cmd.preferred_session_id.as_deref()),
             "set_preferred" => {
                 self.handle_set_preferred(cmd.id, cmd.session_id.as_deref().unwrap_or_default())
             }
@@ -649,7 +668,10 @@ impl MediaServerState {
         }
     }
 
-    fn handle_get_sessions(&self, id: u64) -> String {
+    fn handle_get_sessions(&self, id: u64, with_labels: bool) -> String {
+        // Fetch titles only for an explicit picker open. Never switch the tracked
+        // session or request artwork just to label a menu.
+        let deadline = Instant::now() + Duration::from_millis(320);
         let system_current = self.manager.GetCurrentSession().ok();
         let entries = self.enumerate_session_entries();
         let mut json = format!(r#"{{"type":"response","id":{id},"ok":true,"sessions":["#);
@@ -674,12 +696,39 @@ impl MediaServerState {
                 json.push(',');
             }
             first = false;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let title = if with_labels && !remaining.is_zero() {
+                entry
+                    .session
+                    .TryGetMediaPropertiesAsync()
+                    .ok()
+                    .and_then(|op| {
+                        await_async_op(
+                            op,
+                            remaining.min(Duration::from_millis(100)),
+                            "session label",
+                        )
+                        .ok()
+                    })
+                    .and_then(|props| props.Title().ok())
+                    .map(|title| {
+                        title
+                            .to_string_lossy()
+                            .chars()
+                            .take(100)
+                            .collect::<String>()
+                    })
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
             json.push_str(&format!(
-                r#"{{"sessionId":{},"sourceAppUserModelId":{},"playbackState":{},"isSystemCurrent":{}}}"#,
+                r#"{{"sessionId":{},"sourceAppUserModelId":{},"playbackState":{},"isSystemCurrent":{},"title":{}}}"#,
                 json_string(&entry.session_id),
                 json_string(&source_app),
                 json_string(state.as_str()),
-                is_sys
+                is_sys,
+                json_string(&title)
             ));
         }
         json.push_str("]}");
@@ -731,7 +780,13 @@ impl MediaServerState {
             .unwrap_or_default();
         let artist = media_props
             .as_ref()
-            .and_then(|p| p.Artist().ok())
+            .and_then(|p| {
+                p.Artist()
+                    .ok()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| p.AlbumArtist().ok().filter(|s| !s.is_empty()))
+                    .or_else(|| p.Subtitle().ok())
+            })
             .map(|s| s.to_string_lossy())
             .unwrap_or_default();
         let album = media_props
@@ -768,7 +823,8 @@ impl MediaServerState {
         let thumb = reference
             .as_ref()
             .and_then(|r| read_thumbnail_payload(r, known_cover_fingerprint));
-        let thumbnail_read_failed = media_props.is_none() || (reference.is_some() && thumb.is_none());
+        let thumbnail_read_failed =
+            media_props.is_none() || (reference.is_some() && thumb.is_none());
 
         let mut thumb_fields = String::new();
         if let Some(payload) = thumb {
@@ -783,7 +839,9 @@ impl MediaServerState {
                 thumb_fields.push_str(&format!(r#","thumbnailBase64":{}"#, json_string(b64)));
             }
         } else {
-            thumb_fields.push_str(&format!(r#","thumbnailReadFailed":{thumbnail_read_failed}"#));
+            thumb_fields.push_str(&format!(
+                r#","thumbnailReadFailed":{thumbnail_read_failed}"#
+            ));
             thumb_fields.push_str(
                 r#","hasThumbnail":false,"thumbnailFingerprint":"0","thumbnailUnchanged":false"#,
             );
@@ -929,9 +987,20 @@ impl MediaServerState {
 
     fn handle_control(&mut self, cmd: &CommandRequest) -> String {
         let (session, resolved_id) = self.resolve_session(cmd.session_id.as_deref());
+        if let Some(expected) = cmd.session_id.as_deref().filter(|id| !id.is_empty())
+            && resolved_id.as_deref() != Some(expected)
+        {
+            return format!(
+                r#"{{"type":"response","id":{},"ok":true,"changed":false}}"#,
+                cmd.id
+            );
+        }
         self.attach_current_session(session.clone(), resolved_id);
         let Some(session) = session else {
-            return format!(r#"{{"type":"response","id":{},"ok":true,"changed":false}}"#, cmd.id);
+            return format!(
+                r#"{{"type":"response","id":{},"ok":true,"changed":false}}"#,
+                cmd.id
+            );
         };
 
         let action = cmd.action.as_deref().unwrap_or_default();
@@ -947,10 +1016,9 @@ impl MediaServerState {
                 "TryChangePlaybackPositionAsync",
                 session.TryChangePlaybackPositionAsync(cmd.position_ticks.max(0)),
             ),
-            "playback_mode" => apply_playback_mode(
-                &session,
-                cmd.playback_mode.as_deref().unwrap_or("normal"),
-            ),
+            "playback_mode" => {
+                apply_playback_mode(&session, cmd.playback_mode.as_deref().unwrap_or("normal"))
+            }
             _ => false,
         };
 
@@ -981,8 +1049,8 @@ struct ThumbnailPayload {
 pub(crate) fn run_media_session_server() -> Result<i32, String> {
     let _winrt_guard = WinRtInitGuard::initialize_mta()?;
 
-    let request_op = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
-        .map_err(|error| {
+    let request_op =
+        GlobalSystemMediaTransportControlsSessionManager::RequestAsync().map_err(|error| {
             format!(
                 "SMTC RequestAsync initiation failed: hr=0x{:08X} ({error})",
                 error.code().0 as u32
@@ -991,7 +1059,10 @@ pub(crate) fn run_media_session_server() -> Result<i32, String> {
     let manager = await_async_op(request_op, MANAGER_REQUEST_TIMEOUT, "RequestAsync")?;
 
     let (tx, rx) = mpsc::sync_channel::<LoopMessage>(32);
-    let signals = SignalInbox { tx: tx.clone(), flags: Arc::default() };
+    let signals = SignalInbox {
+        tx: tx.clone(),
+        flags: Arc::default(),
+    };
     let mut state = MediaServerState::new(manager, signals.clone());
 
     write_line(r#"{"type":"ready"}"#)?;
@@ -1053,9 +1124,7 @@ pub(crate) fn run_media_session_server() -> Result<i32, String> {
         };
         let recv_result = match next_deadline {
             Some(deadline) => rx.recv_timeout(deadline.saturating_duration_since(Instant::now())),
-            None => rx
-                .recv()
-                .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+            None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
         };
 
         match recv_result {
@@ -1063,14 +1132,12 @@ pub(crate) fn run_media_session_server() -> Result<i32, String> {
                 process_message(first_msg, &mut state, &mut shutting_down)?;
                 // Drain bursty messages so rapid WinRT callbacks coalesce cleanly.
                 for _ in 1..32 {
-                    if shutting_down { break; }
+                    if shutting_down {
+                        break;
+                    }
                     match rx.try_recv() {
                         Ok(next_msg) => {
-                            process_message(
-                                next_msg,
-                                &mut state,
-                                &mut shutting_down,
-                            )?;
+                            process_message(next_msg, &mut state, &mut shutting_down)?;
                         }
                         Err(mpsc::TryRecvError::Empty) => break,
                         Err(mpsc::TryRecvError::Disconnected) => {
@@ -1139,7 +1206,10 @@ fn process_message(
         LoopMessage::SignalsReady => {}
         LoopMessage::Command(cmd) => {
             if cmd.op == "shutdown" {
-                write_line(&format!(r#"{{"type":"response","id":{},"ok":true}}"#, cmd.id))?;
+                write_line(&format!(
+                    r#"{{"type":"response","id":{},"ok":true}}"#,
+                    cmd.id
+                ))?;
                 *shutting_down = true;
             } else {
                 let response = state.handle_command(cmd);
@@ -1193,18 +1263,12 @@ fn await_async_op<T: RuntimeType>(
         }),
         Err(_) => {
             let _ = op.Cancel();
-            Err(format!(
-                "{label} timed out after {}ms",
-                timeout.as_millis()
-            ))
+            Err(format!("{label} timed out after {}ms", timeout.as_millis()))
         }
     }
 }
 
-fn await_data_reader_load(
-    op: DataReaderLoadOperation,
-    timeout: Duration,
-) -> Result<u32, String> {
+fn await_data_reader_load(op: DataReaderLoadOperation, timeout: Duration) -> Result<u32, String> {
     let async_op: IAsyncOperation<u32> = op.cast().map_err(|error| {
         format!(
             "DataReaderLoadOperation cast failed: hr=0x{:08X} ({error})",
@@ -1259,8 +1323,16 @@ fn read_thumbnail_payload(
 
     let input = stream.GetInputStreamAt(0).ok()?;
     let reader = DataReader::CreateDataReader(&input).ok()?;
-    let mut bytes = Vec::with_capacity(if raw_size > 0 { raw_size as usize } else { 16 * 1024 });
-    let target_size = if raw_size > 0 { raw_size as usize } else { MAX_THUMBNAIL_BYTES as usize };
+    let mut bytes = Vec::with_capacity(if raw_size > 0 {
+        raw_size as usize
+    } else {
+        16 * 1024
+    });
+    let target_size = if raw_size > 0 {
+        raw_size as usize
+    } else {
+        MAX_THUMBNAIL_BYTES as usize
+    };
     const CHUNK_SIZE: u32 = 64 * 1024;
 
     while bytes.len() < target_size {
@@ -1646,8 +1718,7 @@ pub(crate) fn compute_thumbnail_fingerprint(bytes: &[u8]) -> u64 {
 }
 
 fn encode_base64(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     let mut i = 0;
     while i + 3 <= input.len() {
@@ -1946,7 +2017,10 @@ mod tests {
     #[test]
     fn repeated_signals_coalesce_even_when_commands_fill_the_channel() {
         let (tx, rx) = mpsc::sync_channel(1);
-        let inbox = SignalInbox { tx: tx.clone(), flags: Arc::default() };
+        let inbox = SignalInbox {
+            tx: tx.clone(),
+            flags: Arc::default(),
+        };
         tx.try_send(LoopMessage::Shutdown).unwrap();
         for _ in 0..5000 {
             inbox.post(SignalKind::SessionTimelinePropertiesChanged);
@@ -1954,8 +2028,11 @@ mod tests {
         }
         assert!(matches!(rx.try_recv(), Ok(LoopMessage::Shutdown)));
         assert!(rx.try_recv().is_err());
-        assert_eq!(inbox.take(), (1 << SignalKind::SessionTimelinePropertiesChanged as u8)
-            | (1 << SignalKind::SessionMediaPropertiesChanged as u8));
+        assert_eq!(
+            inbox.take(),
+            (1 << SignalKind::SessionTimelinePropertiesChanged as u8)
+                | (1 << SignalKind::SessionMediaPropertiesChanged as u8)
+        );
         inbox.post(SignalKind::CurrentSessionChanged);
         inbox.post(SignalKind::CurrentSessionChanged);
         assert!(matches!(rx.try_recv(), Ok(LoopMessage::SignalsReady)));

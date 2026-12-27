@@ -14,6 +14,8 @@ namespace DeskBox.Services;
 [JsonSerializable(
     typeof(DesktopSuppressionLedger),
     TypeInfoPropertyName = "SuppressionLedger")]
+[JsonSerializable(typeof(Dictionary<string, DesktopAutoOrganizationWatcher.PendingPublicShortcut>),
+    TypeInfoPropertyName = "PublicShortcutReviews")]
 internal sealed partial class DesktopRecoveryJsonContext : JsonSerializerContext
 {
 }

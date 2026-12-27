@@ -38,7 +38,8 @@ public enum TodoExportDateBasis
 public enum TodoExportFormat
 {
     Xlsx,
-    Csv
+    Csv,
+    Markdown
 }
 
 public sealed record TodoExportOptions
@@ -317,14 +318,13 @@ public static class TodoExportService
         ArgumentNullException.ThrowIfNull(localizationService);
 
         string fullPath = Path.GetFullPath(destinationPath);
-        TodoExportFormat effectiveFormat = string.Equals(
-            Path.GetExtension(fullPath),
-            ".csv",
-            StringComparison.OrdinalIgnoreCase)
-            ? TodoExportFormat.Csv
-            : string.Equals(Path.GetExtension(fullPath), ".xlsx", StringComparison.OrdinalIgnoreCase)
-                ? TodoExportFormat.Xlsx
-                : options.Format;
+        TodoExportFormat effectiveFormat = Path.GetExtension(fullPath).ToLowerInvariant() switch
+        {
+            ".csv" => TodoExportFormat.Csv,
+            ".md" => TodoExportFormat.Markdown,
+            ".xlsx" => TodoExportFormat.Xlsx,
+            _ => options.Format
+        };
 
         string tempPath = TodoExportFileOps.CreateStagedExportPath(fullPath);
 
@@ -338,7 +338,12 @@ public static class TodoExportService
                 bufferSize: 16384,
                 useAsync: true))
             {
-                if (effectiveFormat == TodoExportFormat.Csv)
+                if (effectiveFormat == TodoExportFormat.Markdown)
+                {
+                    await Task.Run(() => WriteChecklistAsync(fileStream, items, localizationService, cancellationToken),
+                        cancellationToken).ConfigureAwait(false);
+                }
+                else if (effectiveFormat == TodoExportFormat.Csv)
                 {
                     await WriteCsvAsync(fileStream, items, localizationService, now, cancellationToken)
                         .ConfigureAwait(false);
@@ -393,6 +398,61 @@ public static class TodoExportService
             WriteDetailsSheetXml(writer, items, localizationService, now));
         WriteXmlEntry(archive, "xl/worksheets/sheet2.xml", writer =>
             WriteSummarySheetXml(writer, items, options, localizationService, now));
+    }
+
+    // A human-readable local snapshot. Keep file paths, notes, attachment
+    // references and external IDs out of a checklist the user might share.
+    private static async Task WriteChecklistAsync(Stream output, IReadOnlyList<TodoItem> source,
+        LocalizationService localization, CancellationToken token)
+    {
+        static string Literal(string text)
+        {
+            var builder = new StringBuilder(text.Length);
+            foreach (char c in text)
+            {
+                if (c is '\n' or '\r' or '\t' or '\u2028' or '\u2029' || char.IsControl(c))
+                {
+                    if (builder.Length > 0 && builder[^1] != ' ') builder.Append(' ');
+                    continue;
+                }
+                if (c is '<' or '>' or '&') builder.Append(c == '<' ? "&lt;" : c == '>' ? "&gt;" : "&amp;");
+                else
+                {
+                    if (c is '\\' or '`' or '*' or '_' or '[' or ']' or '|' or '~') builder.Append('\\');
+                    builder.Append(c);
+                }
+            }
+            return builder.ToString().Trim();
+        }
+
+        using var writer = new StreamWriter(output, new UTF8Encoding(false), 16384, leaveOpen: true) { NewLine = "\n" };
+        await writer.WriteLineAsync("# " + localization.T("Todo.Title")).ConfigureAwait(false);
+        var groups = source.Where(item => !item.IsDeleted)
+            .GroupBy(item => item.DueDate?.LocalDateTime.Date)
+            .OrderBy(group => group.Key is null).ThenBy(group => group.Key);
+        foreach (var group in groups)
+        {
+            token.ThrowIfCancellationRequested();
+            string day = group.Key?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ??
+                localization.T("Todo.Filter.Undated");
+            await writer.WriteLineAsync("\n## " + day + "\n").ConfigureAwait(false);
+            foreach (var task in group.OrderBy(t => !t.HasDueTime).ThenBy(t => t.DueDate)
+                         .ThenByDescending(t => t.IsImportant).ThenBy(t => t.SortOrder))
+            {
+                token.ThrowIfCancellationRequested();
+                string due = task.HasDueTime && task.DueDate is { } when
+                    ? when.LocalDateTime.ToString("HH:mm ", CultureInfo.InvariantCulture) : "";
+                string title = (task.IsCompleted ? "- [x] " : "- [ ] ") + due +
+                    (task.IsImportant ? "★ " : "") + Literal(task.Text);
+                await writer.WriteLineAsync(title).ConfigureAwait(false);
+                foreach (var step in task.Steps.OrderBy(s => s.SortOrder))
+                {
+                    await writer.WriteLineAsync((step.IsCompleted ? "  - [x] " : "  - [ ] ") +
+                        Literal(step.Text)).ConfigureAwait(false);
+                }
+            }
+        }
+        await writer.FlushAsync(token).ConfigureAwait(false);
     }
 
     public static async Task WriteCsvAsync(

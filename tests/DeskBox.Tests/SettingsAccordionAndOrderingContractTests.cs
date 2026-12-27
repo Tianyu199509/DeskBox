@@ -661,22 +661,16 @@ public sealed class SettingsAccordionAndOrderingContractTests
         Assert.DoesNotContain("Settings.Update.AutoCheck", status, StringComparison.Ordinal);
     }
 
-    // Spec L2: the managed-storage section is no longer force-inserted at index 1.
     [Fact]
-    public void FileWidgetSection_ManagedStorage_InsertIsNotPinnedToIndexOne()
+    public void FileWidgetSection_DeclaresDesktopShortcutToggleInPlace()
     {
-        string source = ReadRepositoryFile(
-            "src/DeskBox/Views/SettingsSections/FileWidgetSettingsSection.xaml.cs");
+        string section = ReadRepositoryFile(
+            "src/DeskBox/Views/SettingsSections/FileWidgetSettingsSection.xaml");
+        string window = ReadRepositoryFile(SettingsWindowXaml);
 
-        Assert.DoesNotContain("Math.Min(1,", source, StringComparison.Ordinal);
-        Assert.Contains("AttachManagedStorageSection", source, StringComparison.Ordinal);
-        // The desktop-shortcut card must be detached from the storage panel
-        // before joining this panel: UIElementCollection.Add does not reparent
-        // and throws 0x800F1000 otherwise, aborting the first navigation.
-        Assert.Contains(
-            "storagePanel.Children.Remove(shortcutCard);",
-            source,
-            StringComparison.Ordinal);
+        Assert.Contains("x:Name=\"ManagedStorageDesktopShortcutToggle\"", section, StringComparison.Ordinal);
+        Assert.Contains("Toggled=\"ManagedStorageDesktopShortcutToggle_Toggled\"", section, StringComparison.Ordinal);
+        Assert.DoesNotContain("ManagedStorageDesktopShortcutToggle", window, StringComparison.Ordinal);
     }
 
     // Clock, background, rotation and calendar settings each have a named group.

@@ -41,30 +41,71 @@ public sealed class MusicSettingsEditorPilotTests : IDisposable
     }
 
     [Fact]
-    public void Defaults_EnableLyricsDisplayAndSynthesizedSpectrumOutOfTheBox()
+    public void Defaults_EnableLyricsAndLiveSilkSpectrum_InSettingsAndBothResetPaths()
     {
         (SettingsService settings, MusicSettingsViewModel editor) = CreateEditor(_root);
 
         Assert.True(settings.Settings.Music.MusicShowLyrics);
         Assert.True(settings.Settings.Music.MusicShowCapsuleLyrics);
-        Assert.False(settings.Settings.Music.MusicSpectrumLiveAudioCapture);
+        Assert.Equal(MusicSpectrumStyles.AuroraSilk, settings.Settings.Music.MusicSpectrumStyle);
+        Assert.True(settings.Settings.Music.MusicSpectrumLiveAudioCapture);
         Assert.True(editor.ShowLyrics);
         Assert.True(editor.ShowCapsuleLyrics);
         Assert.True(editor.IsSpectrumEnabled);
-        Assert.False(editor.SpectrumLiveAudioCapture);
+        Assert.Equal(MusicSpectrumStyles.AuroraSilk, editor.SpectrumStyle);
+        Assert.True(editor.SpectrumLiveAudioCapture);
 
+        editor.SpectrumLiveAudioCapture = false;
+        Assert.False(settings.Settings.Music.MusicSpectrumLiveAudioCapture);
         editor.SpectrumStyle = MusicSpectrumStyles.Off;
         Assert.False(editor.IsSpectrumEnabled);
-
-        editor.SpectrumLiveAudioCapture = true;
-        Assert.True(settings.Settings.Music.MusicSpectrumLiveAudioCapture);
 
         var coordinator = new FeatureWidgetsSettingsCoordinator(settings);
         coordinator.ResetMusicPresentationPreferences();
         editor.SyncPresentation();
-        Assert.False(settings.Settings.Music.MusicSpectrumLiveAudioCapture);
-        Assert.False(editor.SpectrumLiveAudioCapture);
+        Assert.Equal(MusicSpectrumStyles.AuroraSilk, editor.SpectrumStyle);
+        Assert.True(editor.SpectrumLiveAudioCapture);
         Assert.True(editor.IsSpectrumEnabled);
+
+        editor.SpectrumStyle = MusicSpectrumStyles.Auto;
+        editor.SpectrumLiveAudioCapture = false;
+        SettingsService.ApplyDefaultPreferences(settings.Settings);
+        editor.SyncPresentation();
+        Assert.Equal(MusicSpectrumStyles.AuroraSilk, editor.SpectrumStyle);
+        Assert.True(editor.SpectrumLiveAudioCapture);
+    }
+
+    [Fact]
+    public async Task Load_LegacySettingsWithoutSpectrumKeys_UsesLiveSilk()
+    {
+        Directory.CreateDirectory(_root);
+        await File.WriteAllTextAsync(Path.Combine(_root, "settings.json"),
+            """{"musicDisplayMode":"Cover","musicShowLyrics":false}""");
+        var settings = new SettingsService(_root);
+        await settings.LoadAsync();
+        var snapshot = new FeatureWidgetsSettingsCoordinator(settings).ReadMusicPresentation();
+        Assert.Equal(MusicDisplayModes.Cover, snapshot.DisplayMode);
+        Assert.False(snapshot.ShowLyrics);
+        Assert.Equal(MusicSpectrumStyles.AuroraSilk, snapshot.SpectrumStyle);
+        Assert.True(snapshot.SpectrumLiveAudioCapture);
+    }
+
+    [Theory]
+    [InlineData(MusicSpectrumStyles.Auto)]
+    [InlineData(MusicSpectrumStyles.Off)]
+    [InlineData(MusicSpectrumStyles.MatrixLed)]
+    public async Task Reload_PreservesSavedSpectrumSelectionAndDisabledCapture(string style)
+    {
+        (SettingsService settings, MusicSettingsViewModel editor) = CreateEditor(_root);
+        editor.SpectrumStyle = style;
+        editor.SpectrumLiveAudioCapture = false;
+        await settings.SaveAsync();
+
+        var reloaded = new SettingsService(_root);
+        await reloaded.LoadAsync();
+        var snapshot = new FeatureWidgetsSettingsCoordinator(reloaded).ReadMusicPresentation();
+        Assert.Equal(style, snapshot.SpectrumStyle);
+        Assert.False(snapshot.SpectrumLiveAudioCapture);
     }
 
     [Fact]

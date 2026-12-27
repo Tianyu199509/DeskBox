@@ -54,11 +54,13 @@ public sealed partial class QuickCaptureWidgetViewModel : ObservableObject, IDis
     private object[]? _cachedVisibleItemsSource;
     private readonly Dictionary<string, QuickCaptureItemViewModel> _itemViewModelCache = new(StringComparer.Ordinal);
 
-    public ObservableCollection<QuickCaptureItemViewModel> Items { get; } = [];
+    private readonly ContentListProjection<QuickCaptureItemViewModel> _visibleRows = [];
+    public ObservableCollection<QuickCaptureItemViewModel> Items => _visibleRows;
 
-    // ItemsControl.ItemsSource is object-valued at the WinRT ABI boundary.
-    // Keep the typed collection for product logic and project a concrete
-    // object array for runtime Binding in Native AOT builds.
+    public object PresentedRows => _visibleRows.Presentation;
+
+    // Keep an independent, memoized array for snapshot callers and for the
+    // native fallback on systems that cannot project collection notifications.
     public object[] VisibleItemsSource => _cachedVisibleItemsSource ??= Items.Cast<object>().ToArray();
 
     public WidgetConfig Config { get; }
@@ -116,6 +118,26 @@ public sealed partial class QuickCaptureWidgetViewModel : ObservableObject, IDis
             Config.Name = value;
             OnPropertyChanged(nameof(DisplayName));
         }
+    }
+
+    internal bool DenseList => Config.Metadata.GetValueOrDefault("Content.Density") == "Tight";
+    public double RowHeight => DenseList ? 34 : Math.Round(42 + LayoutDensityScale * 14);
+    public Thickness RowSpacing => new(10, DenseList ? 3 : Math.Round(4 + LayoutDensityScale * 5),
+        10, DenseList ? 3 : Math.Round(4 + LayoutDensityScale * 5));
+    public Thickness RowBleed => new(-RowSpacing.Left,-RowSpacing.Top,-RowSpacing.Right,-RowSpacing.Bottom);
+
+    internal void ToggleListDensity()
+    {
+        Config.Metadata["Content.Density"] = DenseList ? "Normal" : "Tight";
+        _settingsService?.SaveDebounced();
+        NotifyRowMetrics();
+    }
+
+    private void NotifyRowMetrics()
+    {
+        OnPropertyChanged(nameof(RowHeight));
+        OnPropertyChanged(nameof(RowSpacing));
+        OnPropertyChanged(nameof(RowBleed));
     }
 
     public string DisplayName => Config.IsDefaultTitle || string.IsNullOrWhiteSpace(Config.Name)
@@ -180,6 +202,8 @@ public sealed partial class QuickCaptureWidgetViewModel : ObservableObject, IDis
     public string SearchCancelText => _localizationService.T("Common.Cancel");
 
     public string InputPlaceholderText => _localizationService.T("QuickCapture.InputPlaceholder");
+
+    public string BuildTaskText => _localizationService.T("QuickCapture.ConvertToTodo");
 
     public string AddNoteText => _localizationService.T("QuickCapture.AddNote");
 
@@ -246,7 +270,8 @@ public sealed partial class QuickCaptureWidgetViewModel : ObservableObject, IDis
             ? Visibility.Visible
             : Visibility.Collapsed;
 
-    public string SearchScopeText => _localizationService.T("QuickCapture.SearchScope");
+    public string SearchScopeText => ShowArchived ? _localizationService.T("QuickCapture.ArchivedFilter")
+        : IsPinnedView ? PinnedTabLabelText : RecordsTabLabelText;
 
     public Visibility SearchScopeVisibility => HasSearchText ? Visibility.Visible : Visibility.Collapsed;
 
@@ -260,11 +285,13 @@ public sealed partial class QuickCaptureWidgetViewModel : ObservableObject, IDis
                 return;
             }
 
+            if (value == QuickCaptureViewMode.Pinned && ShowArchived) ShowArchived = false;
             if (!SetProperty(ref _selectedView, value))
             {
                 return;
             }
 
+            OnPropertyChanged(nameof(SearchScopeText));
             ScheduleCurrentViewSave();
             OnPropertyChanged(nameof(IsRecordsView));
             OnPropertyChanged(nameof(IsPinnedView));
@@ -349,6 +376,7 @@ public sealed partial class QuickCaptureWidgetViewModel : ObservableObject, IDis
                 OnPropertyChanged(nameof(RootPadding));
                 OnPropertyChanged(nameof(DetailPageMargin));
                 OnPropertyChanged(nameof(RootRowSpacing));
+                NotifyRowMetrics();
                 OnPropertyChanged(nameof(ItemPadding));
                 OnPropertyChanged(nameof(ItemMargin));
                 OnPropertyChanged(nameof(ItemChromeMargin));
@@ -559,6 +587,7 @@ public sealed partial class QuickCaptureWidgetViewModel : ObservableObject, IDis
 
     internal void ReleaseAttachmentThumbnails()
     {
+        _noteIndex = null;
         _cachedData = null;
         _lastProjectedData = null;
         _lastProjectedView = null;

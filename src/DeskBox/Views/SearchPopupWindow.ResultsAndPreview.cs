@@ -1353,7 +1353,7 @@ public sealed partial class SearchPopupWindow
         {
             if (_viewModel.ExecuteItem(item))
             {
-                HidePopup();
+                AutoHidePopup();
             }
         };
         flyout.Items.Add(openItem);
@@ -1368,7 +1368,7 @@ public sealed partial class SearchPopupWindow
             openAfterSaveTodoItem.Click += (_, _) =>
             {
                 _viewModel.InvokeAction($"quick-todo-open:{ctxTodoText}");
-                HidePopup();
+                AutoHidePopup();
             };
             flyout.Items.Add(openAfterSaveTodoItem);
             return flyout;
@@ -1384,7 +1384,7 @@ public sealed partial class SearchPopupWindow
             openAfterSaveNoteItem.Click += (_, _) =>
             {
                 _viewModel.InvokeAction($"quick-note-open:{ctxNoteText}");
-                HidePopup();
+                AutoHidePopup();
             };
             flyout.Items.Add(openAfterSaveNoteItem);
             return flyout;
@@ -1811,7 +1811,7 @@ public sealed partial class SearchPopupWindow
 
     private void OnViewModelActionRequested(object? sender, string actionId)
     {
-        HidePopup();
+        AutoHidePopup();
         ActionRequested?.Invoke(this, actionId);
     }
 

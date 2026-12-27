@@ -36,10 +36,12 @@ public sealed class CustomWidgetStudioPreferencesStore : IDisposable
     private long _lastObservedWriteTicks = -1;
     private long _lastSelfWriteTickMs;
 
-    private bool _hasSeenPickElementTip;
+    // Only older builds consume these flags. Preserve them on downgrade without
+    // creating obsolete tour state for new installations.
+    private bool? _legacyPickTip;
+    private bool? _legacyDirectTour;
+    private bool? _legacyAgentTour;
     private bool _hasSeenAgentMcpGuide;
-    private bool _hasSeenDirectStepTour;
-    private bool _hasSeenAgentStepTour;
     private string _preferredStudioChannel = string.Empty;
     private bool _locateOnDesktopAfterCommit = true;
     private string _preferredAiProviderId = string.Empty;
@@ -87,18 +89,6 @@ public sealed class CustomWidgetStudioPreferencesStore : IDisposable
 
     internal string FilePath => _filePath;
 
-    public bool HasSeenPickElementTip
-    {
-        get
-        {
-            lock (_gate)
-            {
-                EnsureLoadedLocked();
-                return _hasSeenPickElementTip;
-            }
-        }
-    }
-
     public bool HasSeenAgentMcpGuide
     {
         get
@@ -135,26 +125,6 @@ public sealed class CustomWidgetStudioPreferencesStore : IDisposable
         }
     }
 
-    public void MarkPickElementTipSeen()
-    {
-        bool changed = false;
-        lock (_gate)
-        {
-            EnsureLoadedLocked();
-            if (!_hasSeenPickElementTip)
-            {
-                _hasSeenPickElementTip = true;
-                SaveLocked();
-                changed = true;
-            }
-        }
-
-        if (changed)
-        {
-            RaisePreferencesChanged();
-        }
-    }
-
     public void MarkAgentMcpGuideSeen()
     {
         bool changed = false;
@@ -167,52 +137,6 @@ public sealed class CustomWidgetStudioPreferencesStore : IDisposable
                 SaveLocked();
                 changed = true;
             }
-        }
-
-        if (changed)
-        {
-            RaisePreferencesChanged();
-        }
-    }
-
-    public bool HasSeenChannelStepTour(string? channel)
-    {
-        string normalized = (channel ?? string.Empty).Trim().ToLowerInvariant();
-        lock (_gate)
-        {
-            EnsureLoadedLocked();
-            return normalized switch
-            {
-                ChannelDirect => _hasSeenDirectStepTour,
-                ChannelAgentMcp => _hasSeenAgentStepTour,
-                _ => false
-            };
-        }
-    }
-
-    public void MarkChannelStepTourSeen(string? channel)
-    {
-        string normalized = (channel ?? string.Empty).Trim().ToLowerInvariant();
-        bool changed = false;
-        lock (_gate)
-        {
-            EnsureLoadedLocked();
-            switch (normalized)
-            {
-                case ChannelDirect:
-                    if (_hasSeenDirectStepTour) return;
-                    _hasSeenDirectStepTour = true;
-                    break;
-                case ChannelAgentMcp:
-                    if (_hasSeenAgentStepTour) return;
-                    _hasSeenAgentStepTour = true;
-                    break;
-                default:
-                    return;
-            }
-
-            SaveLocked();
-            changed = true;
         }
 
         if (changed)
@@ -586,28 +510,14 @@ public sealed class CustomWidgetStudioPreferencesStore : IDisposable
                 JsonElement root = doc.RootElement;
                 if (root.ValueKind == JsonValueKind.Object)
                 {
-                    if (root.TryGetProperty("hasSeenPickElementTip", out JsonElement pickTipEl) &&
-                        pickTipEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                    {
-                        _hasSeenPickElementTip = pickTipEl.GetBoolean();
-                    }
+                    _legacyPickTip = ReadLegacyFlag(root, "hasSeenPickElementTip");
+                    _legacyDirectTour = ReadLegacyFlag(root, "hasSeenDirectStepTour");
+                    _legacyAgentTour = ReadLegacyFlag(root, "hasSeenAgentStepTour");
 
                     if (root.TryGetProperty("hasSeenStudioChannelOnboardingV1", out JsonElement mcpGuideEl) &&
                         mcpGuideEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
                     {
                         _hasSeenAgentMcpGuide = mcpGuideEl.GetBoolean();
-                    }
-
-                    if (root.TryGetProperty("hasSeenDirectStepTour", out JsonElement directTourEl) &&
-                        directTourEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                    {
-                        _hasSeenDirectStepTour = directTourEl.GetBoolean();
-                    }
-
-                    if (root.TryGetProperty("hasSeenAgentStepTour", out JsonElement agentTourEl) &&
-                        agentTourEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                    {
-                        _hasSeenAgentStepTour = agentTourEl.GetBoolean();
                     }
 
                     if (root.TryGetProperty("preferredStudioChannel", out JsonElement channelEl) &&
@@ -668,6 +578,11 @@ public sealed class CustomWidgetStudioPreferencesStore : IDisposable
         }
     }
 
+    private static bool? ReadLegacyFlag(JsonElement root, string key) =>
+        root.TryGetProperty(key, out var flag) && flag.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? flag.GetBoolean()
+            : null;
+
     private bool SaveLocked()
     {
         try
@@ -682,10 +597,10 @@ public sealed class CustomWidgetStudioPreferencesStore : IDisposable
             using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
             {
                 writer.WriteStartObject();
-                writer.WriteBoolean("hasSeenPickElementTip", _hasSeenPickElementTip);
+                if (_legacyPickTip is bool pick) writer.WriteBoolean("hasSeenPickElementTip", pick);
+                if (_legacyDirectTour is bool direct) writer.WriteBoolean("hasSeenDirectStepTour", direct);
+                if (_legacyAgentTour is bool agent) writer.WriteBoolean("hasSeenAgentStepTour", agent);
                 writer.WriteBoolean("hasSeenStudioChannelOnboardingV1", _hasSeenAgentMcpGuide);
-                writer.WriteBoolean("hasSeenDirectStepTour", _hasSeenDirectStepTour);
-                writer.WriteBoolean("hasSeenAgentStepTour", _hasSeenAgentStepTour);
                 writer.WriteString("preferredStudioChannel", _preferredStudioChannel);
                 writer.WriteBoolean("locateOnDesktopAfterCommit", _locateOnDesktopAfterCommit);
                 writer.WriteString("preferredAiProviderId", _preferredAiProviderId);

@@ -13,7 +13,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
         Guid.NewGuid().ToString("N"));
 
     [Fact]
-    public void ProductionInventory_IsFrozenAtFiftyFilesAndOneHundredFiftySixCalls()
+    public void ProductionInventory_MatchesTheReviewedSerializerCallsAndContexts()
     {
         var expected = new Dictionary<string, int>(StringComparer.Ordinal)
         {
@@ -32,8 +32,10 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             ["src/DeskBox/Services/DeskBoxDataBackupService.cs"] = 20,
             ["src/DeskBox/Services/DeskBoxDiagnosticsBundleService.cs"] = 1,
             ["src/DeskBox/Services/DesktopAutoOrganizationSuppressionRegistry.cs"] = 2,
+            ["src/DeskBox/Services/DesktopOrganization/DesktopAutoOrganizationWatcher.Public.cs"] = 2,
             ["src/DeskBox/Services/DesktopOrganization/DesktopIconPositionLedgerStore.cs"] = 2,
-            ["src/DeskBox/Services/DesktopOrganization/DesktopShortcutAutoUpdateService.cs"] = 4,
+            ["src/DeskBox/Services/DesktopOrganization/DesktopShortcutAutoUpdateService.cs"] = 2,
+            ["src/DeskBox/Services/Distribution/ProfileDocuments.cs"] = 2,
             ["src/DeskBox/Services/DesktopOrganizationHistoryStore.cs"] = 2,
             ["src/DeskBox/Services/DesktopOrganizationRecoveryStore.cs"] = 2,
             ["src/DeskBox/Services/FeedbackService.cs"] = 6,
@@ -105,8 +107,8 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             Assert.Equal(expectedCount, actual[path]);
         }
 
-        Assert.Equal(50, actual.Count);
-        Assert.Equal(156, actual.Values.Sum());
+        Assert.Equal(52, actual.Count);
+        Assert.Equal(158, actual.Values.Sum());
 
         string[] expectedContextOwners =
         [
@@ -122,6 +124,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             "src/DeskBox/Services/DesktopOrganization/DesktopShortcutAutoUpdateService.cs",
             "src/DeskBox/Services/DesktopOrganizationHistoryStore.cs",
             "src/DeskBox/Services/DesktopOrganizationRecoveryStore.cs",
+            "src/DeskBox/Services/Distribution/ProfileDocuments.cs",
             "src/DeskBox/Services/FeedbackService.cs",
             "src/DeskBox/Services/FileDisplay/FileTagCatalog.cs",
             "src/DeskBox/Services/GlanceImageService.cs",
@@ -159,7 +162,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             .Order()
             .ToArray();
 
-        Assert.Equal(40, actualContextOwners.Length);
+        Assert.Equal(41, actualContextOwners.Length);
         Assert.Equal(expectedContextOwners, actualContextOwners);
         string tagSource = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Services/FileDisplay/FileTagCatalog.cs"));
         Assert.Equal(2, Regex.Matches(tagSource, Regex.Escape("FileTagJson.Default.FileTagCatalog")).Count);
@@ -341,15 +344,19 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
         string searchHistory = ReadSource("src/DeskBox/Services/SearchHistoryService.cs");
         string desktopRecovery = ReadSource(
             "src/DeskBox/Services/DesktopOrganizationRecoveryStore.cs");
+        string publicShortcuts = ReadSource(
+            "src/DeskBox/Services/DesktopOrganization/DesktopAutoOrganizationWatcher.Public.cs");
         string allPhaseThreeASources = string.Join(
             Environment.NewLine,
             searchHistory,
-            desktopRecovery);
+            desktopRecovery,
+            publicShortcuts);
 
         var expectedTypeInfoReferences = new Dictionary<string, int>(StringComparer.Ordinal)
         {
             ["SearchHistoryJsonContext.Default.PersistedData"] = 2,
-            ["DesktopRecoveryJsonContext.Default.RecoveryJournal"] = 2
+            ["DesktopRecoveryJsonContext.Default.RecoveryJournal"] = 2,
+            ["DesktopRecoveryJsonContext.Default.PublicShortcutReviews"] = 2
         };
         foreach ((string reference, int expectedCount) in expectedTypeInfoReferences)
         {
@@ -360,7 +367,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
                     Regex.Escape(reference) + @"\b").Count);
         }
 
-        Assert.Equal(4, expectedTypeInfoReferences.Values.Sum());
+        Assert.Equal(6, expectedTypeInfoReferences.Values.Sum());
         Assert.DoesNotContain("JsonSerializerOptions", allPhaseThreeASources, StringComparison.Ordinal);
         Assert.DoesNotContain("JsonStringEnumConverter", allPhaseThreeASources, StringComparison.Ordinal);
 

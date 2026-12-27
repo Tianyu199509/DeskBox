@@ -2,7 +2,13 @@
   "schemaVersion": 1,
   "id": "deskbox.countdown",
   "name": "${$i18n.widgetName}",
-  "version": "1.0.1",
+  "version": "2.0.0",
+  "minAppVersion": "1.6.5",
+  "requiredFeatures": [
+    "countdown.draft",
+    "design",
+    "visual.icon"
+  ],
   "author": "DeskBox",
   "origin": "official",
   "description": "${$i18n.widgetDescription}",
@@ -13,7 +19,7 @@
   },
   "defaultSize": {
     "width": 344,
-    "height": 356
+    "height": 398
   },
   "settings": [
     {
@@ -172,10 +178,15 @@
     "draftRepeat": "none",
     "draftWeekendRule": "none",
     "draftPinned": false,
-    "draftLunarYear": "2026",
+    "draftLunarYear": "",
     "draftLunarMonth": "01",
     "draftLunarDay": "01",
-    "draftLunarLeap": false
+    "draftLunarLeap": false,
+    "eventFilter": "all",
+    "searchOpen": false,
+    "eventQuery": "",
+    "confirmDelete": false,
+    "editingOriginalTitle": ""
   },
   "collections": {
     "events": {
@@ -216,8 +227,8 @@
     "main": {
       "type": "ModuleStack",
       "bind": "settings.modules",
-      "spacing": 8,
-      "padding": "12,12,12,10",
+      "spacing": 7,
+      "padding": "10",
       "children": [
         "hero",
         "event_list_module",
@@ -227,7 +238,7 @@
     "hero": {
       "type": "Card",
       "tone": "subtle",
-      "padding": "12,10,12,10",
+      "padding": "11,9",
       "spacing": 8,
       "children": [
         "hero_content_grid",
@@ -237,9 +248,9 @@
     "hero_content_grid": {
       "type": "Grid",
       "when": "${$countdown.hasHero}",
-      "columns": "76,*",
+      "columns": "66,*",
       "rows": "Auto",
-      "columnSpacing": 12,
+      "columnSpacing": 8,
       "children": [
         "hero_days_card",
         "hero_details_stack"
@@ -248,8 +259,8 @@
     "hero_days_card": {
       "type": "Card",
       "column": 0,
-      "tone": "default",
-      "padding": "8,7,8,7",
+      "tone": "accent",
+      "padding": "4,7",
       "spacing": 1,
       "verticalAlignment": "center",
       "children": [
@@ -262,18 +273,18 @@
       "type": "Text",
       "text": "${$countdown.hero.statusWord}",
       "style": "caption",
-      "color": "${$countdown.hero.tone}",
+      "color": "default",
       "fontWeight": "semiBold",
       "horizontalAlignment": "center",
       "maxLines": 1
     },
     "hero_days_number": {
       "type": "Text",
-      "text": "${$countdown.hero.isToday ? '0' : $countdown.hero.days}",
+      "text": "${$countdown.hero.isToday ? '✓' : $countdown.hero.days}",
       "fontFamily": "mono",
-      "fontSize": 28,
+      "fontSize": "${$countdown.hero.days >= 10000 ? 17 : ($countdown.hero.days >= 1000 ? 22 : 29)}",
       "fontWeight": "bold",
-      "color": "${$countdown.hero.isToday ? 'accent' : 'default'}",
+      "color": "${$countdown.hero.tone}",
       "horizontalAlignment": "center",
       "maxLines": 1
     },
@@ -281,14 +292,15 @@
       "type": "Text",
       "text": "${$i18n.daysUnitShort}",
       "style": "caption",
-      "color": "muted",
+      "color": "secondary",
       "horizontalAlignment": "center",
-      "maxLines": 1
+      "maxLines": 1,
+      "when": "${!$countdown.hero.isToday}"
     },
     "hero_details_stack": {
       "type": "Stack",
       "column": 1,
-      "spacing": 5,
+      "spacing": 4,
       "verticalAlignment": "center",
       "children": [
         "hero_header_grid",
@@ -308,41 +320,29 @@
       ]
     },
     "hero_title_row": {
-      "type": "Stack",
+      "type": "Grid",
       "column": 0,
-      "orientation": "horizontal",
-      "spacing": 6,
+      "columns": "*",
       "verticalAlignment": "center",
       "children": [
-        "hero_title_text",
-        "hero_lunar_badge",
-        "hero_yearly_badge"
+        "hero_title_text"
       ]
     },
     "hero_title_text": {
       "type": "Text",
       "text": "${$countdown.hero.title}",
-      "style": "subtitle",
+      "style": "title",
       "maxLines": 1,
-      "verticalAlignment": "center"
-    },
-    "hero_lunar_badge": {
-      "type": "Badge",
-      "when": "${$countdown.hero.isLunar == 'true'}",
-      "text": "${$i18n.optLunar}",
-      "tone": "cyan"
-    },
-    "hero_yearly_badge": {
-      "type": "Badge",
-      "when": "${$countdown.hero.isLunar != 'true' && $countdown.hero.recurrence == 'yearly'}",
-      "text": "${$i18n.optRepeatYearly}",
-      "tone": "subtle"
+      "verticalAlignment": "center",
+      "fontSize": 15,
+      "fontWeight": "semiBold",
+      "tooltip": "${$countdown.hero.title}"
     },
     "hero_actions_row": {
       "type": "Stack",
       "column": 1,
       "orientation": "horizontal",
-      "spacing": 2,
+      "spacing": 0,
       "verticalAlignment": "center",
       "children": [
         "btn_pin_hero",
@@ -355,7 +355,7 @@
       "when": "${$countdown.hero.id != ''}",
       "icon": "pin",
       "size": 24,
-      "variant": "subtle",
+      "variant": "${$countdown.hero.isPinned ? 'standard' : 'subtle'}",
       "tooltip": "${$countdown.hero.isPinned == 'true' ? $i18n.unpinTooltip : $i18n.pinTooltip}",
       "onClick": {
         "type": "countdown.pin",
@@ -377,6 +377,11 @@
         },
         {
           "type": "state.set",
+          "key": "editingOriginalTitle",
+          "value": "${$countdown.hero.title}"
+        },
+        {
+          "type": "state.set",
           "key": "draftTitle",
           "value": "${$countdown.hero.title}"
         },
@@ -388,7 +393,7 @@
         {
           "type": "state.set",
           "key": "draftEmoji",
-          "value": "📅"
+          "value": "${$countdown.hero.emoji}"
         },
         {
           "type": "state.set",
@@ -403,42 +408,47 @@
         {
           "type": "state.set",
           "key": "draftCalendar",
-          "value": "${$countdown.hero.isLunar == 'true' ? 'lunar' : 'solar'}"
+          "value": "${$countdown.hero.calendar}"
         },
         {
           "type": "state.set",
           "key": "draftRepeat",
-          "value": "${$countdown.hero.recurrence != '' ? $countdown.hero.recurrence : 'none'}"
+          "value": "${$countdown.hero.repeat}"
         },
         {
           "type": "state.set",
           "key": "draftWeekendRule",
-          "value": "${$countdown.hero.weekendRule != '' ? $countdown.hero.weekendRule : 'none'}"
+          "value": "${$countdown.hero.weekendRule}"
         },
         {
           "type": "state.set",
           "key": "draftPinned",
-          "value": "${$countdown.hero.isPinned == 'true'}"
+          "value": "${$countdown.hero.isPinned}"
         },
         {
           "type": "state.set",
           "key": "draftLunarYear",
-          "value": "${$countdown.hero.lunarYear != '' ? $countdown.hero.lunarYear : '2026'}"
+          "value": "${$countdown.hero.lunarYear}"
         },
         {
           "type": "state.set",
           "key": "draftLunarMonth",
-          "value": "${$countdown.hero.lunarMonth != '' ? $countdown.hero.lunarMonth : '01'}"
+          "value": "${$countdown.hero.lunarMonth}"
         },
         {
           "type": "state.set",
           "key": "draftLunarDay",
-          "value": "${$countdown.hero.lunarDay != '' ? $countdown.hero.lunarDay : '01'}"
+          "value": "${$countdown.hero.lunarDay}"
         },
         {
           "type": "state.set",
           "key": "draftLunarLeap",
-          "value": "${$countdown.hero.isLunarLeap == 'true'}"
+          "value": "${$countdown.hero.isLunarLeap}"
+        },
+        {
+          "type": "state.set",
+          "key": "confirmDelete",
+          "value": false
         }
       ],
       "popover": "addEventPop"
@@ -457,13 +467,18 @@
         },
         {
           "type": "state.set",
+          "key": "editingOriginalTitle",
+          "value": ""
+        },
+        {
+          "type": "state.set",
           "key": "draftTitle",
           "value": ""
         },
         {
           "type": "state.set",
           "key": "draftDate",
-          "value": ""
+          "value": "${$time.date}"
         },
         {
           "type": "state.set",
@@ -503,7 +518,7 @@
         {
           "type": "state.set",
           "key": "draftLunarYear",
-          "value": "2026"
+          "value": ""
         },
         {
           "type": "state.set",
@@ -519,16 +534,23 @@
           "type": "state.set",
           "key": "draftLunarLeap",
           "value": false
+        },
+        {
+          "type": "state.set",
+          "key": "confirmDelete",
+          "value": false
         }
       ],
-      "popover": "addEventPop"
+      "popover": "addEventPop",
+      "when": "${$settings.modules.includes('list:0')}"
     },
     "hero_subtitle_text": {
       "type": "Text",
-      "text": "${$countdown.hero.subtitle}",
+      "text": "${$countdown.hero.category != '' && $countdown.hero.category != $countdown.hero.title ? $countdown.hero.category + ' · ' : ''}${$countdown.hero.baseSubtitle}",
       "style": "caption",
       "color": "secondary",
-      "maxLines": 1
+      "maxLines": 2,
+      "tooltip": "${$countdown.hero.subtitle}"
     },
     "hero_milestone_text": {
       "type": "Text",
@@ -541,9 +563,10 @@
     "hero_progress_bar": {
       "type": "ProgressBar",
       "progress": "${$countdown.hero.progress}",
-      "color": "accent",
+      "color": "${$countdown.hero.tone}",
       "warningThreshold": 999,
-      "dangerThreshold": 999
+      "dangerThreshold": 999,
+      "height": 5
     },
     "hero_empty_stack": {
       "type": "Stack",
@@ -571,11 +594,16 @@
       "type": "Button",
       "icon": "add",
       "text": "${$i18n.addFirstBtn}",
-      "variant": "standard",
+      "variant": "accent",
       "onClick": [
         {
           "type": "state.set",
           "key": "editingEventId",
+          "value": ""
+        },
+        {
+          "type": "state.set",
+          "key": "editingOriginalTitle",
           "value": ""
         },
         {
@@ -586,7 +614,7 @@
         {
           "type": "state.set",
           "key": "draftDate",
-          "value": ""
+          "value": "${$time.date}"
         },
         {
           "type": "state.set",
@@ -626,7 +654,7 @@
         {
           "type": "state.set",
           "key": "draftLunarYear",
-          "value": "2026"
+          "value": ""
         },
         {
           "type": "state.set",
@@ -642,6 +670,11 @@
           "type": "state.set",
           "key": "draftLunarLeap",
           "value": false
+        },
+        {
+          "type": "state.set",
+          "key": "confirmDelete",
+          "value": false
         }
       ],
       "popover": "addEventPop"
@@ -651,31 +684,34 @@
       "type": "Stack",
       "spacing": 5,
       "children": [
+        "event_list_tools",
+        "event_search_input",
         "secondary_events_list"
       ]
     },
     "secondary_events_list": {
       "type": "List",
-      "items": "$countdown.secondaryItems",
-      "maxHeight": 168,
-      "spacing": 5,
+      "items": "$countdown.items",
+      "maxHeight": 158,
+      "spacing": 4,
       "emptyState": {
         "icon": "calendar",
-        "title": "${$i18n.emptyListTitle}",
-        "subtitle": "${$i18n.emptyListSub}"
+        "title": "${state.eventFilter == 'all' && state.eventQuery.trim() == '' ? $i18n.emptyListTitle : $i18n.noMatches}",
+        "subtitle": "${state.eventFilter == 'all' && state.eventQuery.trim() == '' ? $i18n.emptyListSub : $i18n.searchHint}"
       },
       "hoverActions": [
         "btn_pin_event",
         "btn_delete_event"
       ],
-      "itemTemplate": "secondary_event_item"
+      "itemTemplate": "secondary_event_item",
+      "filter": "${($settings.modules.includes('hero:0') || $item.id != $countdown.hero.id || state.eventFilter != 'all' || state.eventQuery.trim() != '') && (state.eventFilter == 'all' || (state.eventFilter == 'soon' && !$item.isCountUp && $item.days <= $settings.urgentDays) || (state.eventFilter == 'past' && $item.isCountUp)) && (state.eventQuery.trim() == '' || $item.title.toLowerCase().includes(state.eventQuery.trim().toLowerCase()) || $item.category.toLowerCase().includes(state.eventQuery.trim().toLowerCase()))}"
     },
     "btn_pin_event": {
       "type": "IconButton",
       "icon": "pin",
       "size": 22,
       "variant": "subtle",
-      "tooltip": "${$i18n.pinTooltip}",
+      "tooltip": "${$item.isPinned ? $i18n.unpinTooltip : $i18n.pinTooltip}",
       "onClick": {
         "type": "countdown.pin",
         "targetId": "${$item.id}"
@@ -687,24 +723,16 @@
       "size": 22,
       "variant": "subtle",
       "tooltip": "${$i18n.deleteTooltip}",
-      "onClick": {
-        "type": "countdown.delete",
-        "targetId": "${$item.id}"
-      }
-    },
-    "secondary_event_item": {
-      "type": "Card",
-      "tone": "subtle",
-      "padding": "0",
-      "background": "transparent",
-      "borderWidth": "0",
-      "horizontalAlignment": "stretch",
-      "popover": "addEventPop",
       "onClick": [
         {
           "type": "state.set",
           "key": "editingEventId",
           "value": "${$item.id}"
+        },
+        {
+          "type": "state.set",
+          "key": "editingOriginalTitle",
+          "value": "${$item.title}"
         },
         {
           "type": "state.set",
@@ -724,12 +752,12 @@
         {
           "type": "state.set",
           "key": "draftKind",
-          "value": ""
+          "value": "${$item.kind}"
         },
         {
           "type": "state.set",
           "key": "draftCategory",
-          "value": ""
+          "value": "${$item.category}"
         },
         {
           "type": "state.set",
@@ -749,27 +777,124 @@
         {
           "type": "state.set",
           "key": "draftPinned",
-          "value": "${$item.isPinned == 'true'}"
+          "value": "${$item.isPinned}"
         },
         {
           "type": "state.set",
           "key": "draftLunarYear",
-          "value": "${$item.lunarYear != '' ? $item.lunarYear : '2026'}"
+          "value": "${$item.lunarYear}"
         },
         {
           "type": "state.set",
           "key": "draftLunarMonth",
-          "value": "${$item.lunarMonth != '' ? $item.lunarMonth : '01'}"
+          "value": "${$item.lunarMonth}"
         },
         {
           "type": "state.set",
           "key": "draftLunarDay",
-          "value": "${$item.lunarDay != '' ? $item.lunarDay : '01'}"
+          "value": "${$item.lunarDay}"
         },
         {
           "type": "state.set",
           "key": "draftLunarLeap",
-          "value": "${$item.isLunarLeap == 'true'}"
+          "value": "${$item.isLunarLeap}"
+        },
+        {
+          "type": "state.set",
+          "key": "confirmDelete",
+          "value": true
+        }
+      ],
+      "popover": "addEventPop"
+    },
+    "secondary_event_item": {
+      "type": "Card",
+      "tone": "subtle",
+      "padding": "0",
+      "background": "transparent",
+      "borderWidth": "0",
+      "horizontalAlignment": "stretch",
+      "popover": "addEventPop",
+      "onClick": [
+        {
+          "type": "state.set",
+          "key": "editingEventId",
+          "value": "${$item.id}"
+        },
+        {
+          "type": "state.set",
+          "key": "editingOriginalTitle",
+          "value": "${$item.title}"
+        },
+        {
+          "type": "state.set",
+          "key": "draftTitle",
+          "value": "${$item.title}"
+        },
+        {
+          "type": "state.set",
+          "key": "draftDate",
+          "value": "${$item.rawDate}"
+        },
+        {
+          "type": "state.set",
+          "key": "draftEmoji",
+          "value": "${$item.emoji}"
+        },
+        {
+          "type": "state.set",
+          "key": "draftKind",
+          "value": "${$item.kind}"
+        },
+        {
+          "type": "state.set",
+          "key": "draftCategory",
+          "value": "${$item.category}"
+        },
+        {
+          "type": "state.set",
+          "key": "draftCalendar",
+          "value": "${$item.calendar}"
+        },
+        {
+          "type": "state.set",
+          "key": "draftRepeat",
+          "value": "${$item.repeat}"
+        },
+        {
+          "type": "state.set",
+          "key": "draftWeekendRule",
+          "value": "${$item.weekendRule}"
+        },
+        {
+          "type": "state.set",
+          "key": "draftPinned",
+          "value": "${$item.isPinned}"
+        },
+        {
+          "type": "state.set",
+          "key": "draftLunarYear",
+          "value": "${$item.lunarYear}"
+        },
+        {
+          "type": "state.set",
+          "key": "draftLunarMonth",
+          "value": "${$item.lunarMonth}"
+        },
+        {
+          "type": "state.set",
+          "key": "draftLunarDay",
+          "value": "${$item.lunarDay}"
+        },
+        {
+          "type": "state.set",
+          "key": "draftLunarLeap",
+          "value": "${$item.isLunarLeap}"
+        },
+        {
+          "type": "state.set",
+          "key": "confirmDelete",
+          "value": false
         }
       ],
       "children": [
@@ -781,7 +906,7 @@
       "horizontalAlignment": "stretch",
       "columns": "Auto,*,Auto",
       "rows": "Auto",
-      "columnSpacing": 10,
+      "columnSpacing": 8,
       "children": [
         "event_item_dot",
         "event_item_text_stack",
@@ -789,11 +914,11 @@
       ]
     },
     "event_item_dot": {
-      "type": "Text",
+      "type": "Icon",
       "column": 0,
-      "text": "●",
-      "fontSize": 10,
-      "color": "${$item.isUrgent == 'true' ? 'danger' : ($item.isCountUp == 'true' ? 'emerald' : 'accent')}",
+      "icon": "${$item.emoji}",
+      "size": 15,
+      "color": "${$item.days == 0 ? 'success' : ($item.tone == 'accent' ? 'cyan' : $item.tone)}",
       "verticalAlignment": "center"
     },
     "event_item_text_stack": {
@@ -810,21 +935,24 @@
       "type": "Text",
       "text": "${$item.title}",
       "style": "bodyStrong",
-      "maxLines": 1
+      "maxLines": 1,
+      "tooltip": "${$item.title}"
     },
     "event_item_subtitle": {
       "type": "Text",
-      "text": "${$item.subtitle}",
+      "text": "${$item.category != '' && $item.category != $item.title ? $item.category + ' · ' : ''}${$item.subtitle}",
       "style": "caption",
-      "color": "muted",
-      "maxLines": 1
+      "color": "secondary",
+      "maxLines": 1,
+      "tooltip": "${$item.heroSubtitle}"
     },
     "event_item_delta_badge": {
       "type": "Badge",
       "column": 2,
       "text": "${$item.deltaText}",
-      "tone": "${$item.isUrgent == 'true' ? 'danger' : ($item.isCountUp == 'true' ? 'emerald' : 'accent')}",
-      "verticalAlignment": "center"
+      "tone": "${$item.days == 0 ? 'success' : ($item.tone == 'accent' ? 'cyan' : $item.tone)}",
+      "verticalAlignment": "center",
+      "variant": "pill"
     },
     "year_progress_module": {
       "id": "yearProgress",
@@ -847,10 +975,10 @@
       ]
     },
     "footer_left_row": {
-      "type": "Stack",
+      "type": "Grid",
       "column": 0,
-      "orientation": "horizontal",
-      "spacing": 6,
+      "columns": "Auto,*",
+      "columnSpacing": 5,
       "verticalAlignment": "center",
       "children": [
         "footer_holiday_icon",
@@ -863,7 +991,8 @@
       "when": "${$countdown.hasHoliday && $settings.showNextHoliday != 'false'}",
       "text": "🏖️",
       "style": "caption",
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "column": 0
     },
     "footer_holiday_text": {
       "type": "Text",
@@ -872,72 +1001,72 @@
       "style": "caption",
       "color": "secondary",
       "maxLines": 1,
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "column": 1,
+      "tooltip": "${$countdown.holiday.subtitle}"
     },
     "footer_workday_text": {
       "type": "Text",
       "when": "${!$countdown.hasHoliday || $settings.showNextHoliday == 'false'}",
-      "text": "${$countdown.work.title} · ${$countdown.work.summary}",
+      "text": "${$countdown.work.summary}",
+      "tooltip": "${$countdown.work.title} · ${$countdown.work.range}",
       "style": "caption",
       "color": "secondary",
-      "maxLines": 1,
-      "verticalAlignment": "center"
+      "maxLines": 2,
+      "verticalAlignment": "center",
+      "column": 1
     },
     "footer_year_percent_text": {
       "type": "Text",
       "column": 1,
       "text": "${$settings.progressScope == 'month' ? t('monthProgressShort', $countdown.month.percent) : t('yearProgressShort', $countdown.year.percent)}",
       "style": "caption",
-      "color": "muted",
+      "color": "secondary",
       "verticalAlignment": "center"
     },
     "pop_add_event_body": {
       "type": "Stack",
-      "padding": "12",
-      "spacing": 8,
+      "padding": "10",
+      "spacing": 5,
       "children": [
-        "input_event_title",
-        "picker_solar_date",
-        "lunar_date_section",
-        "seg_calendar_type",
-        "seg_repeat_mode",
-        "weekend_rule_section",
-        "btn_save_event",
-        "btn_delete_editing_event"
+        "event_editor_fields",
+        "event_delete_confirmation",
+        "btn_save_event"
       ]
     },
     "input_event_title": {
       "type": "Input",
       "bind": "state.draftTitle",
-      "placeholder": "${$i18n.popTitlePlaceholder}"
+      "placeholder": "${$i18n.popTitlePlaceholder}",
+      "column": 1
     },
     "picker_solar_date": {
       "type": "DatePicker",
       "when": "${state.draftCalendar != 'lunar'}",
-      "bind": "state.draftDate",
-      "value": "${state.draftDate != '' ? state.draftDate : $time.date}"
+      "bind": "state.draftDate"
     },
     "lunar_date_section": {
       "type": "Stack",
       "when": "${state.draftCalendar == 'lunar'}",
       "spacing": 6,
       "children": [
-        "lunar_current_date_text",
         "lunar_selectors_grid",
-        "toggle_lunar_leap"
+        "lunar_preview_row"
       ]
     },
     "lunar_current_date_text": {
       "type": "Text",
-      "when": "${state.editingEventId != '' && state.draftDate != '' && state.draftLunarMonth == ''}",
-      "text": "${$i18n.lunarCurrentDatePrefix}: ${state.draftDate}",
+      "when": "${$countdown.draft.validDate}",
+      "text": "${$i18n.optSolar} · ${$countdown.draft.solarDate}",
       "style": "caption",
       "color": "secondary",
-      "maxLines": 1
+      "maxLines": 1,
+      "column": 0,
+      "verticalAlignment": "center"
     },
     "lunar_selectors_grid": {
       "type": "Grid",
-      "columns": "80,*,*",
+      "columns": "74,*,*",
       "rows": "Auto",
       "columnSpacing": 6,
       "children": [
@@ -947,320 +1076,11 @@
       ]
     },
     "select_lunar_year": {
-      "type": "Select",
+      "type": "Input",
       "column": 0,
       "bind": "state.draftLunarYear",
       "placeholder": "${$i18n.lunarYearLabel}",
-      "options": [
-        {
-          "value": "1960",
-          "label": "1960"
-        },
-        {
-          "value": "1961",
-          "label": "1961"
-        },
-        {
-          "value": "1962",
-          "label": "1962"
-        },
-        {
-          "value": "1963",
-          "label": "1963"
-        },
-        {
-          "value": "1964",
-          "label": "1964"
-        },
-        {
-          "value": "1965",
-          "label": "1965"
-        },
-        {
-          "value": "1966",
-          "label": "1966"
-        },
-        {
-          "value": "1967",
-          "label": "1967"
-        },
-        {
-          "value": "1968",
-          "label": "1968"
-        },
-        {
-          "value": "1969",
-          "label": "1969"
-        },
-        {
-          "value": "1970",
-          "label": "1970"
-        },
-        {
-          "value": "1971",
-          "label": "1971"
-        },
-        {
-          "value": "1972",
-          "label": "1972"
-        },
-        {
-          "value": "1973",
-          "label": "1973"
-        },
-        {
-          "value": "1974",
-          "label": "1974"
-        },
-        {
-          "value": "1975",
-          "label": "1975"
-        },
-        {
-          "value": "1976",
-          "label": "1976"
-        },
-        {
-          "value": "1977",
-          "label": "1977"
-        },
-        {
-          "value": "1978",
-          "label": "1978"
-        },
-        {
-          "value": "1979",
-          "label": "1979"
-        },
-        {
-          "value": "1980",
-          "label": "1980"
-        },
-        {
-          "value": "1981",
-          "label": "1981"
-        },
-        {
-          "value": "1982",
-          "label": "1982"
-        },
-        {
-          "value": "1983",
-          "label": "1983"
-        },
-        {
-          "value": "1984",
-          "label": "1984"
-        },
-        {
-          "value": "1985",
-          "label": "1985"
-        },
-        {
-          "value": "1986",
-          "label": "1986"
-        },
-        {
-          "value": "1987",
-          "label": "1987"
-        },
-        {
-          "value": "1988",
-          "label": "1988"
-        },
-        {
-          "value": "1989",
-          "label": "1989"
-        },
-        {
-          "value": "1990",
-          "label": "1990"
-        },
-        {
-          "value": "1991",
-          "label": "1991"
-        },
-        {
-          "value": "1992",
-          "label": "1992"
-        },
-        {
-          "value": "1993",
-          "label": "1993"
-        },
-        {
-          "value": "1994",
-          "label": "1994"
-        },
-        {
-          "value": "1995",
-          "label": "1995"
-        },
-        {
-          "value": "1996",
-          "label": "1996"
-        },
-        {
-          "value": "1997",
-          "label": "1997"
-        },
-        {
-          "value": "1998",
-          "label": "1998"
-        },
-        {
-          "value": "1999",
-          "label": "1999"
-        },
-        {
-          "value": "2000",
-          "label": "2000"
-        },
-        {
-          "value": "2001",
-          "label": "2001"
-        },
-        {
-          "value": "2002",
-          "label": "2002"
-        },
-        {
-          "value": "2003",
-          "label": "2003"
-        },
-        {
-          "value": "2004",
-          "label": "2004"
-        },
-        {
-          "value": "2005",
-          "label": "2005"
-        },
-        {
-          "value": "2006",
-          "label": "2006"
-        },
-        {
-          "value": "2007",
-          "label": "2007"
-        },
-        {
-          "value": "2008",
-          "label": "2008"
-        },
-        {
-          "value": "2009",
-          "label": "2009"
-        },
-        {
-          "value": "2010",
-          "label": "2010"
-        },
-        {
-          "value": "2011",
-          "label": "2011"
-        },
-        {
-          "value": "2012",
-          "label": "2012"
-        },
-        {
-          "value": "2013",
-          "label": "2013"
-        },
-        {
-          "value": "2014",
-          "label": "2014"
-        },
-        {
-          "value": "2015",
-          "label": "2015"
-        },
-        {
-          "value": "2016",
-          "label": "2016"
-        },
-        {
-          "value": "2017",
-          "label": "2017"
-        },
-        {
-          "value": "2018",
-          "label": "2018"
-        },
-        {
-          "value": "2019",
-          "label": "2019"
-        },
-        {
-          "value": "2020",
-          "label": "2020"
-        },
-        {
-          "value": "2021",
-          "label": "2021"
-        },
-        {
-          "value": "2022",
-          "label": "2022"
-        },
-        {
-          "value": "2023",
-          "label": "2023"
-        },
-        {
-          "value": "2024",
-          "label": "2024"
-        },
-        {
-          "value": "2025",
-          "label": "2025"
-        },
-        {
-          "value": "2026",
-          "label": "2026"
-        },
-        {
-          "value": "2027",
-          "label": "2027"
-        },
-        {
-          "value": "2028",
-          "label": "2028"
-        },
-        {
-          "value": "2029",
-          "label": "2029"
-        },
-        {
-          "value": "2030",
-          "label": "2030"
-        },
-        {
-          "value": "2031",
-          "label": "2031"
-        },
-        {
-          "value": "2032",
-          "label": "2032"
-        },
-        {
-          "value": "2033",
-          "label": "2033"
-        },
-        {
-          "value": "2034",
-          "label": "2034"
-        },
-        {
-          "value": "2035",
-          "label": "2035"
-        },
-        {
-          "value": "2036",
-          "label": "2036"
-        }
-      ]
+      "dir": "ltr"
     },
     "select_lunar_month": {
       "type": "Select",
@@ -1448,8 +1268,9 @@
     },
     "toggle_lunar_leap": {
       "type": "Toggle",
+      "column": 1,
       "bind": "state.draftLunarLeap",
-      "label": "${$i18n.lunarLeapLabel}"
+      "title": "${$i18n.lunarLeapLabel}"
     },
     "seg_calendar_type": {
       "type": "Segmented",
@@ -1463,6 +1284,39 @@
           "value": "lunar",
           "label": "${$i18n.optLunar}"
         }
+      ],
+      "column": 0,
+      "onChange": [
+        {
+          "type": "state.set",
+          "key": "draftLunarYear",
+          "value": "${$countdown.draft.lunarYear}",
+          "guard": "${$value == 'lunar'}"
+        },
+        {
+          "type": "state.set",
+          "key": "draftLunarMonth",
+          "value": "${$countdown.draft.lunarMonth}",
+          "guard": "${$value == 'lunar'}"
+        },
+        {
+          "type": "state.set",
+          "key": "draftLunarDay",
+          "value": "${$countdown.draft.lunarDay}",
+          "guard": "${$value == 'lunar'}"
+        },
+        {
+          "type": "state.set",
+          "key": "draftLunarLeap",
+          "value": "${$countdown.draft.isLunarLeap}",
+          "guard": "${$value == 'lunar'}"
+        },
+        {
+          "type": "state.set",
+          "key": "draftDate",
+          "value": "${$countdown.draft.lunarSolarDate}",
+          "guard": "${$value == 'solar'}"
+        }
       ]
     },
     "seg_repeat_mode": {
@@ -1474,18 +1328,22 @@
           "label": "${$i18n.optRepeatOnce}"
         },
         {
-          "value": "yearly",
-          "label": "${$i18n.optRepeatYearly}"
+          "value": "weekly",
+          "label": "${$i18n.repeatWeekly}"
         },
         {
           "value": "monthly",
           "label": "${$i18n.optRepeatMonthly}"
+        },
+        {
+          "value": "yearly",
+          "label": "${$i18n.optRepeatYearly}"
         }
       ]
     },
     "weekend_rule_section": {
       "type": "Stack",
-      "when": "${state.draftRepeat == 'monthly'}",
+      "when": "${state.draftRepeat == 'monthly' && state.draftCalendar == 'solar'}",
       "spacing": 4,
       "children": [
         "weekend_rule_label",
@@ -1518,55 +1376,203 @@
     },
     "btn_save_event": {
       "type": "Button",
-      "icon": "check",
-      "text": "${$i18n.popSaveBtn}",
-      "variant": "standard",
+      "icon": "${state.confirmDelete ? 'close' : 'check'}",
+      "text": "${state.confirmDelete ? $i18n.cancel : $i18n.popSaveBtn}",
+      "variant": "accent",
       "horizontalAlignment": "stretch",
       "onClick": [
         {
-          "type": "state.set",
-          "guard": "${state.draftTitle != '' && state.draftCalendar == 'lunar' && state.draftLunarYear == ''}",
-          "key": "draftLunarYear",
-          "value": "2026"
-        },
-        {
-          "type": "state.set",
-          "guard": "${state.draftTitle != '' && state.draftCalendar == 'lunar' && state.draftLunarMonth != '' && state.draftLunarDay == ''}",
-          "key": "draftLunarDay",
-          "value": "01"
-        },
-        {
-          "type": "state.set",
-          "guard": "${state.draftTitle != '' && state.draftCalendar == 'lunar' && state.draftLunarDay != '' && state.draftLunarMonth == ''}",
-          "key": "draftLunarMonth",
-          "value": "01"
-        },
-        {
-          "type": "state.set",
-          "guard": "${state.draftTitle != '' && state.draftCalendar == 'lunar' && state.draftLunarMonth != '' && state.draftLunarDay != ''}",
-          "key": "draftDate",
-          "value": "${state.draftLunarYear}-${state.draftLunarMonth}-${state.draftLunarDay}"
-        },
-        {
           "type": "countdown.upsert",
-          "guard": "${state.draftTitle != ''}",
+          "guard": "${!state.confirmDelete && state.draftTitle.trim() != '' && (state.draftCalendar != 'lunar' || state.draftLunarYear.trim().length == 4) && $countdown.draft.validDate && (state.editingEventId != '' || collections.events.count < 200)}",
           "targetId": "${state.editingEventId}",
           "item": {
-            "title": "${state.draftTitle}",
-            "date": "${state.draftDate != '' ? state.draftDate : $time.date}",
+            "title": "${state.draftTitle.trim()}",
+            "date": "${$countdown.draft.rawDate}",
             "emoji": "${state.draftEmoji}",
             "kind": "${state.draftKind}",
-            "category": "${state.draftCategory}",
+            "category": "${state.draftCategory.trim()}",
             "calendar": "${state.draftCalendar}",
             "repeat": "${state.draftRepeat}",
-            "weekendRule": "${state.draftWeekendRule}",
+            "weekendRule": "${state.draftRepeat == 'monthly' && state.draftCalendar == 'solar' ? state.draftWeekendRule : 'none'}",
             "pinned": "${state.draftPinned}",
-            "lunarLeap": "${state.draftLunarLeap}"
-          }
+            "lunarLeap": "${state.draftCalendar == 'lunar' && state.draftLunarLeap}"
+          },
+          "mode": "strict",
+          "then": [
+            {
+              "type": "state.set",
+              "key": "editingEventId",
+              "value": ""
+            },
+            {
+              "type": "state.set",
+              "key": "draftTitle",
+              "value": ""
+            },
+            {
+              "type": "state.set",
+              "key": "editingOriginalTitle",
+              "value": ""
+            },
+            {
+              "type": "state.set",
+              "key": "eventFilter",
+              "value": "all"
+            },
+            {
+              "type": "state.set",
+              "key": "eventQuery",
+              "value": ""
+            },
+            {
+              "type": "state.set",
+              "key": "searchOpen",
+              "value": false
+            },
+            {
+              "type": "popover.close",
+              "popoverId": "addEventPop"
+            }
+          ]
         },
+        {
+          "type": "state.set",
+          "key": "confirmDelete",
+          "value": false,
+          "guard": "${state.confirmDelete}"
+        }
+      ],
+      "enabledWhen": "${state.confirmDelete || (state.draftTitle.trim() != '' && (state.draftCalendar != 'lunar' || state.draftLunarYear.trim().length == 4) && $countdown.draft.validDate && (state.editingEventId != '' || collections.events.count < 200))}"
+    },
+    "btn_delete_editing_event": {
+      "type": "IconButton",
+      "column": 1,
+      "when": "${state.editingEventId != ''}",
+      "icon": "delete",
+      "size": 30,
+      "tooltip": "${$i18n.deleteTooltip}",
+      "variant": "subtle",
+      "onClick": [
+        {
+          "type": "state.set",
+          "key": "confirmDelete",
+          "value": true
+        }
+      ]
+    },
+    "pop_time_progress_body": {
+      "type": "Stack",
+      "padding": "12",
+      "spacing": 10,
+      "children": [
+        "select_progress_scope",
+        "progress_row_workday",
+        "progress_row_week",
+        "progress_row_month",
+        "progress_row_year"
+      ]
+    },
+    "progress_row_year": {
+      "type": "ProgressRow",
+      "title": "${$countdown.year.title}",
+      "value": "${$countdown.year.summary}",
+      "progress": "${$countdown.year.percent}",
+      "warningThreshold": 999,
+      "dangerThreshold": 999,
+      "when": "${$settings.progressScope == 'year' || $settings.progressScope == 'both' || $settings.progressScope == 'workAndYear' || $settings.progressScope == 'allFour'}"
+    },
+    "progress_row_month": {
+      "type": "ProgressRow",
+      "title": "${$countdown.month.title}",
+      "value": "${$countdown.month.summary}",
+      "progress": "${$countdown.month.percent}",
+      "warningThreshold": 999,
+      "dangerThreshold": 999,
+      "when": "${$settings.progressScope == 'month' || $settings.progressScope == 'both' || $settings.progressScope == 'allFour'}"
+    },
+    "progress_row_week": {
+      "type": "ProgressRow",
+      "title": "${$countdown.week.title}",
+      "value": "${$countdown.week.summary}",
+      "progress": "${$countdown.week.percent}",
+      "warningThreshold": 999,
+      "dangerThreshold": 999,
+      "when": "${$settings.progressScope == 'allFour'}"
+    },
+    "progress_row_workday": {
+      "type": "ProgressRow",
+      "title": "${$countdown.work.title}",
+      "value": "${$countdown.work.summary}",
+      "progress": "${$countdown.work.percent}",
+      "warningThreshold": 999,
+      "dangerThreshold": 999,
+      "when": "${$settings.progressScope == 'workAndYear' || $settings.progressScope == 'allFour'}"
+    },
+    "event_list_tools": {
+      "type": "Grid",
+      "columns": "*,Auto,Auto",
+      "columnSpacing": 4,
+      "children": [
+        "event_filter_tabs",
+        "btn_toggle_event_search",
+        "btn_new_list_event"
+      ]
+    },
+    "event_filter_tabs": {
+      "type": "Segmented",
+      "column": 0,
+      "bind": "state.eventFilter",
+      "options": [
+        {
+          "value": "all",
+          "label": "${$i18n.filterAll}"
+        },
+        {
+          "value": "soon",
+          "label": "${$i18n.filterSoon}"
+        },
+        {
+          "value": "past",
+          "label": "${$i18n.filterPast}"
+        }
+      ]
+    },
+    "btn_toggle_event_search": {
+      "type": "IconButton",
+      "column": 1,
+      "size": 27,
+      "icon": "${state.searchOpen ? 'close' : 'search'}",
+      "variant": "subtle",
+      "tooltip": "${$i18n.searchPlaceholder}",
+      "onClick": [
+        {
+          "type": "state.set",
+          "key": "eventQuery",
+          "value": ""
+        },
+        {
+          "type": "state.toggle",
+          "key": "searchOpen"
+        }
+      ]
+    },
+    "btn_new_list_event": {
+      "type": "IconButton",
+      "column": 2,
+      "size": 27,
+      "icon": "add",
+      "variant": "accent",
+      "tooltip": "${$i18n.addEventTooltip}",
+      "popover": "addEventPop",
+      "onClick": [
         {
           "type": "state.set",
           "key": "editingEventId",
+          "value": ""
+        },
+        {
+          "type": "state.set",
+          "key": "editingOriginalTitle",
           "value": ""
         },
         {
@@ -1577,7 +1583,7 @@
         {
           "type": "state.set",
           "key": "draftDate",
-          "value": ""
+          "value": "${$time.date}"
         },
         {
           "type": "state.set",
@@ -1617,7 +1623,7 @@
         {
           "type": "state.set",
           "key": "draftLunarYear",
-          "value": "2026"
+          "value": ""
         },
         {
           "type": "state.set",
@@ -1635,97 +1641,349 @@
           "value": false
         },
         {
-          "type": "popover.close",
-          "popoverId": "addEventPop"
+          "type": "state.set",
+          "key": "confirmDelete",
+          "value": false
         }
       ]
     },
-    "btn_delete_editing_event": {
+    "event_search_input": {
+      "type": "Input",
+      "when": "${state.searchOpen}",
+      "bind": "state.eventQuery",
+      "placeholder": "${$i18n.searchPlaceholder}"
+    },
+    "event_editor_fields": {
+      "type": "Stack",
+      "when": "${!state.confirmDelete}",
+      "spacing": 5,
+      "children": [
+        "event_title_row",
+        "quick_event_presets",
+        "event_category_row",
+        "calendar_control_grid",
+        "picker_solar_date",
+        "lunar_date_section",
+        "seg_repeat_mode",
+        "weekend_rule_section",
+        "pin_and_remove",
+        "draft_status_text"
+      ]
+    },
+    "quick_event_presets": {
+      "type": "Grid",
+      "columns": "*,*,*",
+      "columnSpacing": 5,
+      "when": "${state.editingEventId == ''}",
+      "children": [
+        "preset_birthday",
+        "preset_anniversary",
+        "preset_payday"
+      ]
+    },
+    "preset_birthday": {
       "type": "Button",
-      "when": "${state.editingEventId != ''}",
-      "icon": "delete",
+      "column": 0,
+      "icon": "🎂",
+      "text": "${$i18n.birthday}",
+      "padding": "3,5",
+      "horizontalAlignment": "stretch",
+      "variant": "${state.draftKind == 'birthday' ? 'standard' : 'subtle'}",
+      "tooltip": "${$i18n.birthday}",
+      "onClick": [
+        {
+          "type": "state.set",
+          "key": "draftTitle",
+          "value": "${$i18n.birthday}",
+          "guard": "${state.draftTitle.trim() == '' || state.draftTitle == $i18n.birthday || state.draftTitle == $i18n.anniversary || state.draftTitle == $i18n.payday}"
+        },
+        {
+          "type": "state.set",
+          "key": "draftCategory",
+          "value": "${$i18n.birthday}",
+          "guard": "${state.draftCategory.trim() == '' || state.draftCategory == $i18n.birthday || state.draftCategory == $i18n.anniversary || state.draftCategory == $i18n.payday}"
+        },
+        {
+          "type": "state.set",
+          "key": "draftKind",
+          "value": "birthday"
+        },
+        {
+          "type": "state.set",
+          "key": "draftEmoji",
+          "value": "🎂"
+        },
+        {
+          "type": "state.set",
+          "key": "draftRepeat",
+          "value": "yearly"
+        },
+        {
+          "type": "state.set",
+          "key": "draftWeekendRule",
+          "value": "none"
+        }
+      ]
+    },
+    "preset_anniversary": {
+      "type": "Button",
+      "column": 1,
+      "icon": "🎉",
+      "text": "${$i18n.anniversary}",
+      "padding": "3,5",
+      "horizontalAlignment": "stretch",
+      "variant": "${state.draftKind == 'anniversary' ? 'standard' : 'subtle'}",
+      "tooltip": "${$i18n.anniversary}",
+      "onClick": [
+        {
+          "type": "state.set",
+          "key": "draftTitle",
+          "value": "${$i18n.anniversary}",
+          "guard": "${state.draftTitle.trim() == '' || state.draftTitle == $i18n.birthday || state.draftTitle == $i18n.anniversary || state.draftTitle == $i18n.payday}"
+        },
+        {
+          "type": "state.set",
+          "key": "draftCategory",
+          "value": "${$i18n.anniversary}",
+          "guard": "${state.draftCategory.trim() == '' || state.draftCategory == $i18n.birthday || state.draftCategory == $i18n.anniversary || state.draftCategory == $i18n.payday}"
+        },
+        {
+          "type": "state.set",
+          "key": "draftKind",
+          "value": "anniversary"
+        },
+        {
+          "type": "state.set",
+          "key": "draftEmoji",
+          "value": "🎉"
+        },
+        {
+          "type": "state.set",
+          "key": "draftRepeat",
+          "value": "none"
+        },
+        {
+          "type": "state.set",
+          "key": "draftWeekendRule",
+          "value": "none"
+        }
+      ]
+    },
+    "preset_payday": {
+      "type": "Button",
+      "column": 2,
+      "icon": "💰",
+      "text": "${$i18n.payday}",
+      "padding": "3,5",
+      "horizontalAlignment": "stretch",
+      "variant": "${state.draftKind == 'payday' ? 'standard' : 'subtle'}",
+      "tooltip": "${$i18n.payday}",
+      "onClick": [
+        {
+          "type": "state.set",
+          "key": "draftTitle",
+          "value": "${$i18n.payday}",
+          "guard": "${state.draftTitle.trim() == '' || state.draftTitle == $i18n.birthday || state.draftTitle == $i18n.anniversary || state.draftTitle == $i18n.payday}"
+        },
+        {
+          "type": "state.set",
+          "key": "draftCategory",
+          "value": "${$i18n.payday}",
+          "guard": "${state.draftCategory.trim() == '' || state.draftCategory == $i18n.birthday || state.draftCategory == $i18n.anniversary || state.draftCategory == $i18n.payday}"
+        },
+        {
+          "type": "state.set",
+          "key": "draftKind",
+          "value": "payday"
+        },
+        {
+          "type": "state.set",
+          "key": "draftEmoji",
+          "value": "💰"
+        },
+        {
+          "type": "state.set",
+          "key": "draftRepeat",
+          "value": "monthly"
+        },
+        {
+          "type": "state.set",
+          "key": "draftWeekendRule",
+          "value": "none"
+        },
+        {
+          "type": "state.set",
+          "key": "draftDate",
+          "value": "${$countdown.draft.lunarSolarDate}",
+          "guard": "${state.draftCalendar == 'lunar'}"
+        },
+        {
+          "type": "state.set",
+          "key": "draftCalendar",
+          "value": "solar"
+        }
+      ]
+    },
+    "event_category_input": {
+      "type": "Input",
+      "bind": "state.draftCategory",
+      "placeholder": "${$i18n.categoryPlaceholder}",
+      "column": 1
+    },
+    "calendar_control_grid": {
+      "type": "Grid",
+      "columns": "*,Auto",
+      "columnSpacing": 6,
+      "children": [
+        "seg_calendar_type",
+        "calendar_range_label"
+      ]
+    },
+    "calendar_range_label": {
+      "type": "Text",
+      "column": 1,
+      "text": "1902–2099",
+      "style": "caption",
+      "verticalAlignment": "center",
+      "color": "secondary",
+      "dir": "ltr"
+    },
+    "lunar_preview_row": {
+      "type": "Grid",
+      "columns": "*,Auto",
+      "columnSpacing": 8,
+      "children": [
+        "lunar_current_date_text",
+        "toggle_lunar_leap"
+      ]
+    },
+    "switch_pin_event": {
+      "type": "Toggle",
+      "title": "${$i18n.pinTooltip}",
+      "bind": "state.draftPinned",
+      "column": 0
+    },
+    "draft_status_text": {
+      "type": "Text",
+      "text": "${state.editingEventId == '' && collections.events.count >= 200 ? $i18n.fullCalendarError : (!$countdown.draft.validDate || (state.draftCalendar == 'lunar' && state.draftLunarYear.trim().length != 4) ? (state.draftCalendar == 'lunar' ? $i18n.invalidLunarError : $i18n.invalidDateError) : (state.draftTitle.trim() == '' ? $i18n.emptyTitleError : t('targetDateFmt', $countdown.draft.nextDate)))}",
+      "style": "caption",
+      "maxLines": 3,
+      "color": "${(state.draftTitle.trim() != '' && (state.draftCalendar != 'lunar' || state.draftLunarYear.trim().length == 4) && $countdown.draft.validDate && (state.editingEventId != '' || collections.events.count < 200)) ? 'emerald' : 'warning'}"
+    },
+    "event_delete_confirmation": {
+      "type": "Stack",
+      "when": "${state.confirmDelete}",
+      "spacing": 10,
+      "children": [
+        "txt_delete_heading",
+        "txt_delete_event_title",
+        "btn_confirm_delete"
+      ]
+    },
+    "txt_delete_heading": {
+      "type": "Text",
+      "text": "${$i18n.deletePrompt}",
+      "style": "bodyStrong",
+      "maxLines": 3
+    },
+    "txt_delete_event_title": {
+      "type": "Text",
+      "text": "${state.editingOriginalTitle}",
+      "style": "subtitle",
+      "maxLines": 3
+    },
+    "btn_confirm_delete": {
+      "type": "Button",
       "text": "${$i18n.deleteTooltip}",
       "variant": "danger",
       "horizontalAlignment": "stretch",
       "onClick": [
         {
           "type": "countdown.delete",
-          "guard": "${state.editingEventId != ''}",
-          "targetId": "${state.editingEventId}"
-        },
-        {
-          "type": "state.set",
-          "key": "editingEventId",
-          "value": ""
-        },
-        {
-          "type": "state.set",
-          "key": "draftTitle",
-          "value": ""
-        },
-        {
-          "type": "state.set",
-          "key": "draftDate",
-          "value": ""
-        },
-        {
-          "type": "state.set",
-          "key": "draftKind",
-          "value": ""
-        },
-        {
-          "type": "state.set",
-          "key": "draftCategory",
-          "value": ""
-        },
-        {
-          "type": "popover.close",
-          "popoverId": "addEventPop"
+          "targetId": "${state.editingEventId}",
+          "guard": "${state.confirmDelete && state.editingEventId != ''}",
+          "then": [
+            {
+              "type": "state.set",
+              "key": "editingEventId",
+              "value": ""
+            },
+            {
+              "type": "state.set",
+              "key": "draftTitle",
+              "value": ""
+            },
+            {
+              "type": "state.set",
+              "key": "editingOriginalTitle",
+              "value": ""
+            },
+            {
+              "type": "state.set",
+              "key": "confirmDelete",
+              "value": false
+            },
+            {
+              "type": "popover.close",
+              "popoverId": "addEventPop"
+            }
+          ]
         }
       ]
     },
-    "pop_time_progress_body": {
-      "type": "Stack",
-      "padding": "12",
-      "spacing": 10,
+    "select_progress_scope": {
+      "type": "Select",
+      "bind": "$settings.progressScope",
+      "horizontalAlignment": "stretch"
+    },
+    "event_title_row": {
+      "type": "Grid",
+      "columns": "54,*",
+      "columnSpacing": 5,
       "children": [
-        "progress_row_year",
-        "progress_row_month",
-        "progress_row_week",
-        "progress_row_workday"
+        "event_title_label",
+        "input_event_title"
       ]
     },
-    "progress_row_year": {
-      "type": "ProgressRow",
-      "title": "${$countdown.year.title}",
-      "value": "${$countdown.year.summary}",
-      "progress": "${$countdown.year.percent}",
-      "warningThreshold": 999,
-      "dangerThreshold": 999
+    "event_title_label": {
+      "type": "Text",
+      "column": 0,
+      "text": "${$i18n.eventName}",
+      "style": "bodyStrong",
+      "maxLines": 2,
+      "verticalAlignment": "center"
     },
-    "progress_row_month": {
-      "type": "ProgressRow",
-      "title": "${$countdown.month.title}",
-      "value": "${$countdown.month.summary}",
-      "progress": "${$countdown.month.percent}",
-      "warningThreshold": 999,
-      "dangerThreshold": 999
+    "event_category_row": {
+      "type": "Grid",
+      "columns": "54,*",
+      "columnSpacing": 5,
+      "children": [
+        "event_category_label",
+        "event_category_input"
+      ]
     },
-    "progress_row_week": {
-      "type": "ProgressRow",
-      "title": "${$countdown.week.title}",
-      "value": "${$countdown.week.summary}",
-      "progress": "${$countdown.week.percent}",
-      "warningThreshold": 999,
-      "dangerThreshold": 999
+    "event_category_label": {
+      "type": "Text",
+      "column": 0,
+      "text": "${$i18n.categoryName}",
+      "style": "bodyStrong",
+      "maxLines": 2,
+      "verticalAlignment": "center"
     },
-    "progress_row_workday": {
-      "type": "ProgressRow",
-      "title": "${$countdown.work.title}",
-      "value": "${$countdown.work.summary}",
-      "progress": "${$countdown.work.percent}",
-      "warningThreshold": 999,
-      "dangerThreshold": 999
+    "pin_and_remove": {
+      "type": "Grid",
+      "columns": "*,Auto",
+      "columnSpacing": 8,
+      "children": [
+        "switch_pin_event",
+        "btn_delete_editing_event"
+      ]
     }
+  },
+  "design": {
+    "accent": "rose",
+    "corners": "soft",
+    "typography": "numeric",
+    "motion": "system"
   }
 }

@@ -57,9 +57,9 @@ public sealed partial class TodoWidgetViewModel
             dueDate = _draftDueDate;
             hasDueTime = DraftHasDueTime;
         }
-        else if (!ScheduleDraft.CanChooseDate && (SelectedFilter == TodoFilter.Today || hasRecurrence))
+        else if (!ScheduleDraft.CanChooseDate && (ContextDate.HasValue || hasRecurrence))
         {
-            dueDate = TodoWidgetStore.NormalizeAllDayDueDate(_clock());
+            dueDate = ContextDate ?? TodoWidgetStore.NormalizeAllDayDueDate(_clock());
             hasDueTime = false;
         }
         else
@@ -247,6 +247,8 @@ public sealed partial class TodoWidgetViewModel
             return false;
         }
 
+        if (FindPromotedTask(itemId,stepId) is { } linked)
+            return await SetCompletedAsync(linked.Id, isCompleted);
         step.IsCompleted = isCompleted;
         item.UpdatedAt = CurrentUtcNow;
         item.RefreshDetailProperties();
@@ -459,6 +461,45 @@ public sealed partial class TodoWidgetViewModel
         item.RefreshDetailProperties();
         await SaveAsync();
         return attachmentViewModel;
+    }
+
+    internal async Task<bool> RepairAttachmentAsync(string taskId, TodoAttachment expected, string path)
+    {
+        var row = FindItem(taskId);
+        if (row is null || !row.Item.Attachments.Any(a => a.Id == expected.Id && a.FilePath == expected.FilePath))
+            return false;
+        var replacement = await AttachmentStorageService.RecoverMissingPathAsync(expected, path, _store.AttachmentDirectory);
+        if (replacement is null) return false;
+        await _persistenceGate.WaitAsync();
+        try
+        {
+            if (_isDisposed || FindItem(taskId) != row) return false;
+            int i = row.Item.Attachments.FindIndex(a => a.Id == expected.Id && a.FilePath == expected.FilePath);
+            if (i < 0 || i >= row.Attachments.Count || row.Attachments[i].Id != expected.Id ||
+                row.Item.Attachments.Any(a => string.Equals(a.FilePath, replacement.FilePath, StringComparison.OrdinalIgnoreCase)))
+                return false;
+            var previous = row.Item.Attachments[i];
+            var stamp = row.UpdatedAt;
+            row.Item.Attachments[i] = replacement;
+            row.UpdatedAt = CurrentUtcNow;
+            try { await PersistCurrentAsync([], false); }
+            catch
+            {
+                if (i < row.Item.Attachments.Count && row.Item.Attachments[i] == replacement)
+                {
+                    row.Item.Attachments[i] = previous;
+                    row.UpdatedAt = stamp;
+                }
+                throw;
+            }
+            if (i < row.Attachments.Count && row.Attachments[i].Id == expected.Id)
+            {
+                row.Attachments[i] = new TodoAttachmentViewModel(replacement, PreviewCacheScope);
+                row.RefreshDetailProperties();
+            }
+            return true;
+        }
+        finally { _persistenceGate.Release(); }
     }
 
     public async Task<bool> DeleteAttachmentAsync(

@@ -213,6 +213,7 @@ public sealed partial class TodoWidgetViewModel
 
     public async Task<bool> MoveItemAsync(string itemId, int targetVisibleIndex)
     {
+        if (IsCalendarOrder) return false;
         var item = FindItem(itemId);
         if (item is null || targetVisibleIndex < 0 || item.IsRecurringHistoryChild)
         {
@@ -454,18 +455,50 @@ public sealed partial class TodoWidgetViewModel
 
     public Task<int> RollOverdueToTodayAsync() => RescheduleOverdueToTodayAsync();
 
-    public async Task<int> RescheduleOverdueToTodayAsync()
-    {
-        var targets = Items
-            .Where(item => IsOverdueFromPreviousDays(item) && MatchesActiveColorFilter(item))
-            .ToList();
-        if (targets.Count == 0)
-        {
-            return 0;
-        }
+    internal sealed record OverdueChoice(string Id, string Text, DateTimeOffset Due, bool Timed, DateTimeOffset Updated);
 
+    private bool IsInOverdueScope(TodoItemViewModel row) =>
+        IsOverdueFromPreviousDays(row) && MatchesActiveColorFilter(row) && MatchesSearchQuery(row) &&
+        !IsDeferredFutureOccurrence(row);
+
+    internal IReadOnlyList<OverdueChoice> PreviewOverdue() =>
+        Items.Where(IsInOverdueScope)
+            .Select(row => new OverdueChoice(row.Id, row.Text, row.DueDate!.Value, row.HasDueTime, row.UpdatedAt))
+            .OrderBy(row => row.Due).ToArray();
+
+    private void NotifyOverdueScope()
+    {
+        OnPropertyChanged(nameof(TodayOverdueCount));
+        OnPropertyChanged(nameof(ShowTodayOverdueSection));
+        OnPropertyChanged(nameof(TodayOverdueBarVisibility));
+        OnPropertyChanged(nameof(TodayOverdueHeaderText));
+        OnPropertyChanged(nameof(OverdueTabSummaryText));
+    }
+
+    public Task<int> RescheduleOverdueToTodayAsync() => RescheduleOverdueAsync(PreviewOverdue(), null);
+
+    internal async Task<int> RescheduleOverdueAsync(IReadOnlyList<OverdueChoice> selection, DateTime? date)
+    {
+        if (selection.Count == 0 || _store.IsReadOnly) return 0;
+        var confirmed = selection.ToDictionary(row => row.Id, StringComparer.Ordinal);
+        await _persistenceGate.WaitAsync();
+        try
+        {
+            var targets = Items.Where(row => confirmed.TryGetValue(row.Id, out var old) &&
+                row.UpdatedAt == old.Updated && old.Due == row.DueDate && old.Timed == row.HasDueTime &&
+                IsInOverdueScope(row)).ToList();
+            if (targets.Count != selection.Count) return 0;
+            return await CommitDateChangeAsync(targets, date);
+        }
+        finally { _persistenceGate.Release(); }
+    }
+
+    private async Task<int> CommitDateChangeAsync(List<TodoItemViewModel> targets, DateTime? date,
+        bool skipOccurrence = false, bool manualMove = false)
+    {
         DateTimeOffset now = _clock().ToLocalTime();
         DateTimeOffset utcNow = now.ToUniversalTime();
+        var previousVersions = targets.Select(row => row.UpdatedAt).ToArray();
         var modifiedEntries = new List<TodoUndoModifiedEntry>(targets.Count);
 
         foreach (TodoItemViewModel item in targets)
@@ -476,64 +509,79 @@ public sealed partial class TodoWidgetViewModel
                 item.HasDueTime,
                 item.Item.ReminderDismissedForDueDate,
                 item.SnoozedUntil,
-                item.Recurrence?.Clone()));
+                item.Recurrence?.Clone(),
+                PreviousSnoozeLastNotifiedAt: item.Item.SnoozeLastNotifiedAt,
+                PreviousReminderLastNotifiedAt: item.Item.ReminderLastNotifiedAt,
+                AppliedAt: utcNow));
 
-            DateTime todayDate = TodoRecurrenceService.ScheduleDate(item.Item, now);
+            DateTime todayDate = date?.Date ?? TodoRecurrenceService.ScheduleDate(item.Item, now);
             bool keepExplicitTime = item.HasDueTime && item.DueDate is not null;
-            DateTimeOffset nextDueDate;
-            if (keepExplicitTime)
-            {
-                DateTimeOffset localOld = item.DueDate!.Value.ToLocalTime();
-                TimeZoneInfo localZone = TimeZoneInfo.Local;
-                DateTime unspecifiedToday = new(
-                    todayDate.Year,
-                    todayDate.Month,
-                    todayDate.Day,
-                    localOld.Hour,
-                    localOld.Minute,
-                    localOld.Second,
-                    DateTimeKind.Unspecified);
-                if (localZone.IsInvalidTime(unspecifiedToday))
-                {
-                    unspecifiedToday = unspecifiedToday.AddHours(1);
-                }
-
-                nextDueDate = new DateTimeOffset(unspecifiedToday, localZone.GetUtcOffset(unspecifiedToday));
-            }
-            else
-            {
-                nextDueDate = TodoWidgetStore.NormalizeAllDayDueDate(new DateTimeOffset(todayDate));
-            }
+            DateTimeOffset nextDueDate = ProjectDueDate(item, todayDate);
 
             item.Item.ReminderDismissedForDueDate = null;
+            item.Item.ReminderLastNotifiedAt = null;
+            item.Item.SnoozeLastNotifiedAt = null;
             item.SnoozedUntil = null;
             item.DueDate = nextDueDate;
             item.HasDueTime = keepExplicitTime;
-            if (item.Recurrence is not null)
+            if (!skipOccurrence && item.Recurrence is not null)
             {
-                item.Recurrence = new TodoRecurrence
-                {
-                    Mode = item.Recurrence.Mode,
-                    IntervalDays = item.Recurrence.IntervalDays,
-                    DayStartHour = item.Recurrence.DayStartHour,
-                    WeekdayMask = item.Recurrence.WeekdayMask,
-                    AnchorDueDate = nextDueDate
-                };
+                var rule = item.Recurrence.Clone();
+                rule.AnchorDueDate = nextDueDate;
+                item.Recurrence = rule;
             }
 
             item.UpdatedAt = utcNow;
         }
 
+        try { await PersistCurrentAsync([], insertAtTop: false); }
+        catch
+        {
+            for (int i = 0; i < targets.Count; i++)
+            {
+                if (targets[i].UpdatedAt != utcNow) continue;
+                RestoreOverdue(targets[i], modifiedEntries[i]);
+                targets[i].UpdatedAt = previousVersions[i];
+            }
+            RefreshVisibleItems();
+            RefreshCountProperties();
+            throw;
+        }
         _undoSnapshot = new TodoUndoSnapshot(
             [],
-            _localizationService.Format("Todo.Overdue.Rescheduled", modifiedEntries.Count),
+            skipOccurrence ? _localizationService.T("Content.SkipOne") :
+            manualMove ? _localizationService.Format("Todo.Overdue.Moved", modifiedEntries.Count) :
+            _localizationService.Format(date is null || date.Value.Date == now.Date
+                ? "Todo.Overdue.Rescheduled" : "Todo.Overdue.Moved", modifiedEntries.Count),
             modifiedEntries);
         RefreshVisibleItems();
         RefreshCountProperties();
         RefreshUndoProperties();
-        await SaveAsync();
         return modifiedEntries.Count;
     }
+
+    private static void RestoreOverdue(TodoItemViewModel row, TodoUndoModifiedEntry mod)
+    {
+        row.DueDate = mod.PreviousDueDate;
+        row.HasDueTime = mod.PreviousHasDueTime;
+        row.Recurrence = mod.PreviousRecurrence?.Clone();
+        row.SnoozedUntil = mod.PreviousSnoozedUntil;
+        row.Item.ReminderDismissedForDueDate = mod.PreviousReminderDismissedForDueDate;
+        row.Item.SnoozeLastNotifiedAt = mod.PreviousSnoozeLastNotifiedAt;
+        row.Item.ReminderLastNotifiedAt = mod.PreviousReminderLastNotifiedAt;
+    }
+
+    private Dictionary<string, TodoItem>? SnapshotGeneratedItems(IReadOnlyList<string>? ids)
+    {
+        if (ids is not { Count: > 0 }) return null;
+        var requested = ids.ToHashSet(StringComparer.Ordinal);
+        return Items.Where(row => requested.Contains(row.Id))
+            .ToDictionary(row => row.Id, row => TodoWidgetStore.CloneItem(row.Item), StringComparer.Ordinal);
+    }
+
+    private static bool CanRetract(TodoItem row, TodoItem saved) =>
+        row.UpdatedAt == saved.UpdatedAt && row.IsCompleted == saved.IsCompleted &&
+        (row.LinkedNoteIds ?? []).SequenceEqual(saved.LinkedNoteIds ?? []) && SameEditableFields(row, saved);
 
     public async Task<bool> UndoLastActionAsync()
     {
@@ -548,7 +596,9 @@ public sealed partial class TodoWidgetViewModel
             foreach (string retractId in retractIds)
             {
                 TodoItemViewModel? addedItem = FindItem(retractId);
-                if (addedItem is null)
+                if (addedItem is null || addedItem.IsEditing ||
+                    (_undoSnapshot.AddedSnapshots?.TryGetValue(retractId, out var saved) == true &&
+                     !CanRetract(addedItem.Item, saved)))
                 {
                     continue;
                 }
@@ -576,6 +626,13 @@ public sealed partial class TodoWidgetViewModel
                     continue;
                 }
 
+                if (mod.AppliedAt is { } applied)
+                {
+                    if (applied != item.UpdatedAt) continue;
+                    RestoreOverdue(item, mod);
+                    item.UpdatedAt = utcNow;
+                    continue;
+                }
                 item.DueDate = mod.PreviousDueDate;
                 item.HasDueTime = mod.PreviousHasDueTime;
                 item.Item.ReminderDismissedForDueDate = mod.PreviousReminderDismissedForDueDate;

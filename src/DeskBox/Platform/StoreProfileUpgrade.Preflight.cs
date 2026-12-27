@@ -38,6 +38,16 @@ internal static partial class StoreProfileUpgrade
             }
         }
         if (!preflight) return;
+        long bytes = 0;
+        foreach (string entry in RequiredEntries(from))
+        {
+            string path = Path.Combine(from, entry);
+            if (!Attributes(path).HasFlag(FileAttributes.Directory))
+                bytes = checked(bytes + new FileInfo(path).Length);
+        }
+        var volume = new DriveInfo(Path.GetPathRoot(StoreMigrationPaths.Physical(target))!);
+        if (volume.AvailableFreeSpace < checked(bytes + 16L * 1024 * 1024))
+            throw new IOException("Not enough disk space to switch profiles.", unchecked((int)0x80070070));
 
         string layout = Path.Combine(from, "widget-layout.json");
         bool layoutBroken = (Exists(layout) || Exists(layout + ".bak")) &&
@@ -47,6 +57,8 @@ internal static partial class StoreProfileUpgrade
         if ((layoutBroken || settingsBroken) && !HasRecoveryCandidate(source, recovery))
             throw new InvalidDataException("The selected profile requires recovery.")
                 { Data = { ["StoreEntry"] = layoutBroken ? "widget-layout.json" : "settings.json" } };
+
+        DeskBoxDataBackupService.CheckFeatureDocuments(from, repairStage: false);
 
         // Probe required payloads before asking Direct to close. Optional files
         // such as a locked .bak with a usable primary must not block a handoff.

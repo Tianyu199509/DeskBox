@@ -147,7 +147,9 @@ internal static class ShortcutAutoUpdateFileOps
 
     public static void ReplaceShortcutAtomically(
         string sourceShortcutPath,
-        string targetShortcutPath)
+        string targetShortcutPath,
+        bool overwrite = true,
+        Func<bool>? verifyTarget = null)
     {
         string fullTarget = Path.GetFullPath(targetShortcutPath);
         string parentDir = Path.GetDirectoryName(fullTarget)
@@ -163,8 +165,10 @@ internal static class ShortcutAutoUpdateFileOps
             // Public Desktop MSI shortcuts frequently carry FileAttributes.ReadOnly;
             // strip it on the staged copy so widget shortcuts stay user-mutable and undoable.
             ClearReadOnlyIfPresent(tempSibling);
-            ClearReadOnlyIfPresent(fullTarget);
-            File.Move(tempSibling, fullTarget, overwrite: true);
+            if (verifyTarget?.Invoke() == false)
+                throw new IOException("The shortcut changed during replacement.");
+            if (overwrite) ClearReadOnlyIfPresent(fullTarget);
+            File.Move(tempSibling, fullTarget, overwrite);
         }
         finally
         {
@@ -206,36 +210,14 @@ internal static class ShortcutAutoUpdateFileOps
     public static bool TryRestoreShortcutToPath(
         string backupFilePath,
         string destinationShortcutPath,
-        out bool accessDenied)
+        out bool accessDenied,
+        bool overwrite = true)
     {
         accessDenied = false;
         try
         {
-            ReplaceShortcutAtomically(backupFilePath, destinationShortcutPath);
+            ReplaceShortcutAtomically(backupFilePath, destinationShortcutPath, overwrite);
             return true;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            accessDenied = true;
-            return false;
-        }
-    }
-
-    public static bool TryDeleteDesktopShortcutSilent(
-        string desktopShortcutPath,
-        out bool accessDenied)
-    {
-        accessDenied = false;
-        if (string.IsNullOrWhiteSpace(desktopShortcutPath) ||
-            !File.Exists(desktopShortcutPath))
-        {
-            return true;
-        }
-
-        try
-        {
-            File.Delete(desktopShortcutPath);
-            return !File.Exists(desktopShortcutPath);
         }
         catch (UnauthorizedAccessException)
         {

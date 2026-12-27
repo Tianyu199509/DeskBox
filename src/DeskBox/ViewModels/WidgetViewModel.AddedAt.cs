@@ -34,13 +34,14 @@ public partial class WidgetViewModel
         EnsureAddedAtDictionaryComparer();
         bool isLegacySeed = !Config.FileAddedAtTrackingInitialized;
         bool changed = false;
-        var currentPaths = items
-            .Select(item => item.Path)
-            .Where(path => !string.IsNullOrWhiteSpace(path))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
+        // Capture only the previous ledger. A first reveal has no stale
+        // paths and needs neither a second path set nor a pruning sweep.
+        var stale = Config.FileAddedAtByPath.Count == 0 ? null :
+            new HashSet<string>(Config.FileAddedAtByPath.Keys, StringComparer.OrdinalIgnoreCase);
+        Config.FileAddedAtByPath.EnsureCapacity(items.Count);
         foreach (var item in items)
         {
+            stale?.Remove(item.Path);
             if (Config.FileAddedAtByPath.TryGetValue(item.Path, out DateTimeOffset addedAt))
             {
                 item.AddedAt = addedAt;
@@ -55,16 +56,15 @@ public partial class WidgetViewModel
             changed = true;
         }
 
-        foreach (string stalePath in Config.FileAddedAtByPath.Keys
-                     .Where(path => !currentPaths.Contains(path) &&
-                                    (scopedDirectories is null ||
-                                     scopedDirectories.Contains(
-                                         NormalizeAddedAtDirectoryKey(
-                                             Path.GetDirectoryName(path)))))
-                     .ToArray())
+        if (stale is not null)
         {
-            Config.FileAddedAtByPath.Remove(stalePath);
-            changed = true;
+            foreach (string path in stale)
+            {
+                if (scopedDirectories is not null &&
+                    !scopedDirectories.Contains(NormalizeAddedAtDirectoryKey(Path.GetDirectoryName(path)))) continue;
+                Config.FileAddedAtByPath.Remove(path);
+                changed = true;
+            }
         }
 
         if (!Config.FileAddedAtTrackingInitialized)

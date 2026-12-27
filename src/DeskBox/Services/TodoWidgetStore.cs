@@ -8,6 +8,7 @@ namespace DeskBox.Services;
     GenerationMode = JsonSourceGenerationMode.Metadata,
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     UseStringEnumConverter = true,
+    DefaultBufferSize = 65536,
     WriteIndented = true)]
 [JsonSerializable(
     typeof(TodoWidgetData),
@@ -123,7 +124,14 @@ public sealed class TodoWidgetStore
     private bool _hasUnparseableFutureSchema;
     internal bool IsReadOnly => _hasUnparseableFutureSchema;
 
-    public async Task SaveAsync(TodoWidgetData data)
+    public Task SaveAsync(TodoWidgetData data) => SaveCoreAsync(data, owned: false);
+
+    // Only for callers transferring exclusive ownership of a deep copy. The
+    // deserialized read-only cache can adopt it, avoiding a second full graph.
+    internal Task SaveOwnedSnapshotAsync(TodoWidgetData snapshot) =>
+        Task.Run(() => SaveCoreAsync(snapshot, owned: true));
+
+    private async Task SaveCoreAsync(TodoWidgetData data, bool owned)
     {
         if (_hasUnparseableFutureSchema)
         {
@@ -133,6 +141,7 @@ public sealed class TodoWidgetStore
 
         data = Normalize(data, currentDataDirectory: TryInferDataDirectoryFromStorePath(_storePath));
         data.Version = 4;
+        var document = ForLegacyReaders(data);
         // Stream the UTF-8 directly into the temp file instead of paying the
         // transient whole-document string on every save.
         await ResilientJsonStore.SaveAsync(
@@ -146,12 +155,32 @@ public sealed class TodoWidgetStore
                     FileShare.None);
                 await JsonSerializer.SerializeAsync(
                     stream,
-                    data,
+                    document,
                     TodoJsonContext.Default.StoreData);
             }).ConfigureAwait(false);
 
-        UpdateSnapshotCacheAfterLoad(_storePath, CloneData(data));
-        StoreChanged?.Invoke(_storePath, _widgetId);
+        UpdateSnapshotCacheAfterLoad(_storePath, owned ? data : CloneData(data));
+        try { StoreChanged?.Invoke(_storePath, _widgetId); }
+        catch (Exception error) { App.Log($"[Todo] Post-commit notification failed hr=0x{error.HResult:X8}"); }
+    }
+
+    // v3 (1.5.9) removes every empty title before checking isDeleted. Put a
+    // constant, content-free marker on disk only so a downgrade cannot discard
+    // deletion history. v4 strips the marker on read and caches empty stubs.
+    private static TodoWidgetData ForLegacyReaders(TodoWidgetData data)
+    {
+        List<TodoItem>? rows = null;
+        for (int i = 0; i < data.Items.Count; i++)
+        {
+            TodoItem row = data.Items[i];
+            if (!row.IsDeleted) continue;
+            rows ??= new List<TodoItem>(data.Items);
+            var marker = CloneItem(row);
+            StripTombstonePayload(marker);
+            marker.Text = "[deleted]";
+            rows[i] = marker;
+        }
+        return rows is null ? data : new TodoWidgetData { Version = data.Version, Items = rows };
     }
 
     private static bool HasPersistedHasDueTimeProperty(string json)
@@ -254,8 +283,9 @@ public sealed class TodoWidgetStore
             item.Notes = string.IsNullOrWhiteSpace(item.Notes) ? null : item.Notes;
             item.Steps ??= [];
             item.Attachments ??= [];
-            NormalizeSteps(item.Steps);
-            AttachmentStorageService.NormalizeAttachments(item.Attachments, currentDataDirectory);
+            if (item.Steps.Count != 0) NormalizeSteps(item.Steps);
+            if (item.Attachments.Count != 0)
+                AttachmentStorageService.NormalizeAttachments(item.Attachments, currentDataDirectory);
             item.ReminderOffsetMinutes = TodoReminderOptions.NormalizeOffsetMinutes(item.ReminderOffsetMinutes);
             item.GeneratedNextItemId = string.IsNullOrWhiteSpace(item.GeneratedNextItemId)
                 ? null
@@ -322,13 +352,15 @@ public sealed class TodoWidgetStore
             fallbackSortOrder++;
         }
 
-        data.Items = data.Items
-            .Where(item => item is not null && (item.IsDeleted || !string.IsNullOrWhiteSpace(item.Text)))
-            .GroupBy(item => item.Id, StringComparer.Ordinal)
-            .Select(group => group.First())
-            .OrderBy(item => item.SortOrder)
-            .ThenByDescending(item => item.UpdatedAt)
-            .ToList();
+        // The editor already emits a dense, ordered snapshot. Keep the full
+        // repair path for legacy ordering, duplicate IDs and invalid records.
+        if (!IsOrderedSnapshot(data.Items))
+            data.Items = data.Items
+                .Where(item => item is not null && (item.IsDeleted || !string.IsNullOrWhiteSpace(item.Text)))
+                .DistinctBy(item => item.Id, StringComparer.Ordinal)
+                .OrderBy(item => item.SortOrder)
+                .ThenByDescending(item => item.UpdatedAt)
+                .ToList();
 
         BackfillGeneratedOccurrenceFlags(data.Items);
         NormalizeRecurrenceSeriesIds(data.Items);
@@ -594,6 +626,18 @@ public sealed class TodoWidgetStore
         }
     }
 
+    private static bool IsOrderedSnapshot(List<TodoItem> items)
+    {
+        var ids = new HashSet<string>(items.Count, StringComparer.Ordinal);
+        for (int i = 0; i < items.Count; i++)
+        {
+            var row = items[i];
+            if (row is null || (!row.IsDeleted && string.IsNullOrWhiteSpace(row.Text)) ||
+                row.SortOrder != i || !ids.Add(row.Id)) return false;
+        }
+        return true;
+    }
+
     private static void NormalizeSortOrders(List<TodoItem> items)
     {
         for (int index = 0; index < items.Count; index++)
@@ -789,6 +833,7 @@ public sealed class TodoWidgetStore
         item.Steps = [];
         item.Notes = null;
         item.LinkedNoteIds = null;
+        item.ChecklistSourceFingerprint = null;
         item.Attachments = [];
         item.CompletedAt = null;
         item.ReminderOffsetMinutes = null;
@@ -807,46 +852,7 @@ public sealed class TodoWidgetStore
         };
     }
 
-    internal static TodoItem CloneItem(TodoItem item)
-    {
-        return new TodoItem
-        {
-            Id = item.Id,
-            ExternalId = item.ExternalId,
-            ExternalSource = item.ExternalSource,
-            Text = item.Text,
-            IsCompleted = item.IsCompleted,
-            IsImportant = item.IsImportant,
-            ColorMarker = item.ColorMarker,
-            DueDate = item.DueDate,
-            HasDueTime = item.HasDueTime,
-            Recurrence = item.Recurrence?.Clone(),
-            Steps = (item.Steps ?? []).Select(step => new TodoStep
-            {
-                Id = step.Id,
-                Text = step.Text,
-                IsCompleted = step.IsCompleted,
-                SortOrder = step.SortOrder
-            }).ToList(),
-            Notes = item.Notes,
-            LinkedNoteIds = item.LinkedNoteIds?.ToList(),
-            Attachments = (item.Attachments ?? []).Select(attachment => attachment.Clone()).ToList(),
-            CompletedAt = item.CompletedAt,
-            ReminderLastNotifiedAt = item.ReminderLastNotifiedAt,
-            ReminderDismissedForDueDate = item.ReminderDismissedForDueDate,
-            ReminderOffsetMinutes = item.ReminderOffsetMinutes,
-            SnoozedUntil = item.SnoozedUntil,
-            SnoozeLastNotifiedAt = item.SnoozeLastNotifiedAt,
-            RecurrenceSeriesId = item.RecurrenceSeriesId,
-            GeneratedNextItemId = item.GeneratedNextItemId,
-            IsGeneratedOccurrence = item.IsGeneratedOccurrence,
-            SortOrder = item.SortOrder,
-            CreatedAt = item.CreatedAt,
-            UpdatedAt = item.UpdatedAt,
-            DeviceId = item.DeviceId,
-            IsDeleted = item.IsDeleted
-        };
-    }
+    internal static TodoItem CloneItem(TodoItem item) => item.CloneForStorage();
 
     private static string NormalizeStoreCacheKey(string storePath) =>
         Path.GetFullPath(storePath);

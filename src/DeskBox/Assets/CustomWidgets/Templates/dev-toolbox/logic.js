@@ -1,4 +1,4 @@
-// DeskBox Official Template: Developer Toolbox (v1.0.0)
+// DeskBox Official Template: Developer Toolbox (v2.0.0)
 // Pure ES2023 runtime logic for QuickJS (zero external dependencies)
 
 let _uuidSeq = 0;
@@ -37,12 +37,30 @@ function getArgVal(ctx, arg, key) {
   return '';
 }
 
+// Count without constructing a byte array or splitting the whole document.
+// Clipboard snapshots may have up to 65,536 UTF-16 code units.
+function measureText(s) {
+  let chars = 0, bytes = 0, lines = s.length ? 1 : 0;
+  for (let i = 0; i < s.length; i++) {
+    const cp = s.charCodeAt(i);
+    chars++;
+    if (cp === 13 || (cp === 10 && s.charCodeAt(i - 1) !== 13)) lines++;
+    if (cp < 0x80) bytes++;
+    else if (cp < 0x800) bytes += 2;
+    else if (cp >= 0xd800 && cp <= 0xdbff && (s.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+      bytes += 4;
+      i++;
+    } else bytes += 3;
+  }
+  return { chars, bytes, lines };
+}
+
 function utf8ToBytes(str) {
   const s = String(str || '');
   const out = [];
   for (let i = 0; i < s.length; i++) {
     let code = s.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff && i + 1 < s.length) {
+    if (code >= 0xd800 && code <= 0xdbff) {
       const next = s.charCodeAt(i + 1);
       if (next >= 0xdc00 && next <= 0xdfff) {
         const cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
@@ -126,7 +144,7 @@ function decodeBase64Strict(raw) {
   while (clean.length % 4 !== 0) clean += '=';
   try {
     const bin = atob(clean);
-    const bytes = new Array(bin.length);
+    const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     const decoded = bytesToUtf8(bytes);
     if (!decoded.valid) return { ok: false, text: '' };
@@ -330,6 +348,38 @@ function tryParseJson(raw) {
   }
 }
 
+// Validate with the engine, then change whitespace only. Reserializing a parsed
+// object would round large IDs, reorder integer keys and drop repeated keys.
+function formatJsonTokens(raw, indent) {
+  let depth = 0;
+  let quoted = false;
+  let result = '';
+  let prev = '';
+  const newline = () => indent ? '\n' + ' '.repeat(depth * indent) : '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (quoted) {
+      result += ch;
+      if (ch === '\\') result += raw[++i];
+      else if (ch === '"') quoted = false;
+      continue;
+    }
+    if (' \t\r\n'.includes(ch)) continue;
+    const closes = ch === '}' || ch === ']';
+    const afterOpen = prev === '{' || prev === '[';
+    if (closes) depth--;
+    if ((closes && !afterOpen) || (!closes && (afterOpen || prev === ','))) result += newline();
+    result += ch;
+    if (ch === '{' || ch === '[') depth++;
+    if (ch === ':' && indent) result += ' ';
+    if (ch === '"') quoted = true;
+    prev = ch;
+    // Avoid a quadratic indent expansion in the memory-limited sandbox.
+    if (result.length > 128 * 1024) return null;
+  }
+  return result;
+}
+
 function locateJsonError(src) {
   const s = String(src || '');
   const n = s.length;
@@ -340,7 +390,8 @@ function locateJsonError(src) {
   function adv(count = 1) {
     for (let k = 0; k < count && pos < n; k++) {
       const ch = s[pos++];
-      if (ch === '\n') {
+      if (ch === '\r' || ch === '\n') {
+        if (ch === '\n' && s[pos - 2] === '\r') continue;
         line++;
         col = 1;
       } else {
@@ -419,7 +470,8 @@ function locateJsonError(src) {
     return null;
   }
 
-  function parseValue() {
+  function parseValue(depth = 0) {
+    if (depth > 100) return fail('errJsonSyntax');
     skipWs();
     if (pos >= n) return fail('errJsonUnexpectedEof');
     const ch = s[pos];
@@ -437,7 +489,7 @@ function locateJsonError(src) {
         skipWs();
         if (pos >= n || s[pos] !== ':') return fail('errJsonMissingColon');
         adv(1);
-        const vErr = parseValue();
+        const vErr = parseValue(depth + 1);
         if (vErr) return vErr;
         skipWs();
         if (pos >= n) return fail('errJsonUnexpectedEof');
@@ -455,7 +507,7 @@ function locateJsonError(src) {
         skipWs();
         if (pos >= n) return fail('errJsonUnexpectedEof');
         if (s[pos] === ']' || s[pos] === '}') return fail('errJsonTrailingComma');
-        const vErr = parseValue();
+        const vErr = parseValue(depth + 1);
         if (vErr) return vErr;
         skipWs();
         if (pos >= n) return fail('errJsonUnexpectedEof');
@@ -532,7 +584,7 @@ function parseHexColor(raw) {
 
 function parseTimestampMs(raw) {
   const s = String(raw || '').trim();
-  if (!/^-?\d{10,13}$/.test(s)) return null;
+  if (!/^-?(?:\d{10}|\d{13})$/.test(s)) return null;
   const num = Number(s);
   if (!Number.isFinite(num)) return null;
   if (s.length <= 10 || (s[0] === '-' && s.length <= 11)) {
@@ -544,20 +596,27 @@ function parseTimestampMs(raw) {
 function parseDateMs(raw) {
   const s = String(raw || '').trim();
   if (!s) return null;
-  if (/^-?\d{10,13}$/.test(s)) return parseTimestampMs(s);
-  const normalized = /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?$/.test(s) ? s.replace(' ', 'T') : s;
+  if (/^-?\d+$/.test(s)) return parseTimestampMs(s);
+  const normalized = /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?$/.test(s) ? s.replace(/\s+/, 'T') : s;
+  const date = /^(\d{4})-(\d{2})-(\d{2})(?:T|$)/.exec(normalized);
+  if (date) {
+    const y = Number(date[1]), m = Number(date[2]), day = Number(date[3]);
+    if (m < 1 || m > 12 || day < 1 || day > new Date(Date.UTC(y, m, 0)).getUTCDate()) return null;
+  }
   const parsed = Date.parse(normalized);
   return Number.isFinite(parsed) ? parsed : null;
 }
 
 function formatLocalDateTime(ms) {
   const d = new Date(ms);
+  const fraction = d.getMilliseconds();
+  if (fraction) return formatLocalDateTime(ms - fraction) + '.' + pad3(fraction);
   return `${pad4(d.getFullYear())}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
 }
 
 function parseJwtParts(raw, indentSpaces) {
   const s = String(raw || '').trim();
-  const parts = s.split('.');
+  const parts = s.split('.', 4);
   if (parts.length !== 3 || !parts[0] || !parts[1]) return null;
   if (!/^[A-Za-z0-9_-]+$/.test(parts[0]) || !/^[A-Za-z0-9_-]+$/.test(parts[1]) || !/^[A-Za-z0-9_-]*$/.test(parts[2])) {
     return null;
@@ -567,7 +626,9 @@ function parseJwtParts(raw, indentSpaces) {
   if (!hDec.ok || !pDec.ok) return null;
   const hJson = tryParseJson(hDec.text);
   const pJson = tryParseJson(pDec.text);
-  if (!hJson.ok || !pJson.ok || typeof hJson.value !== 'object' || typeof pJson.value !== 'object') {
+  if (!hJson.ok || !pJson.ok || !hJson.value || !pJson.value ||
+      typeof hJson.value !== 'object' || typeof pJson.value !== 'object' ||
+      Array.isArray(hJson.value) || Array.isArray(pJson.value)) {
     return null;
   }
   const indent = indentSpaces === 4 ? 4 : 2;
@@ -575,8 +636,8 @@ function parseJwtParts(raw, indentSpaces) {
     token: s,
     headerObj: hJson.value,
     payloadObj: pJson.value,
-    headerPretty: JSON.stringify(hJson.value, null, indent),
-    payloadPretty: JSON.stringify(pJson.value, null, indent)
+    headerPretty: formatJsonTokens(hDec.text, indent) ?? hDec.text,
+    payloadPretty: formatJsonTokens(pDec.text, indent) ?? pDec.text
   };
 }
 
@@ -593,6 +654,7 @@ function formatDurationCompact(ctx, ms) {
 function classifyText(raw) {
   const s = String(raw || '').trim();
   if (!s) return 'empty';
+  if (s.length > 65536) return 'text';
   if (parseHexColor(s)) return 'hexColor';
   if (parseJwtParts(s, 2)) return 'jwt';
   if ((s[0] === '{' || s[0] === '[')) {
@@ -610,7 +672,7 @@ function classifyText(raw) {
     } catch (_) {
     }
   }
-  if (s.length >= 8 && s.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(s)) {
+  if (s.length >= 8 && s.length <= 8192 && s.length % 4 !== 1 && /^[A-Za-z0-9+/_-]+={0,2}$/.test(s)) {
     const d = decodeBase64Strict(s);
     if (d.ok && !/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(d.text)) return 'base64';
   }
@@ -660,6 +722,57 @@ function kindToPrimaryOp(kind) {
   }
 }
 
+function normalizeTab(tab) {
+  if (tab === 'time') return 'gen';
+  return ['daily', 'encode', 'json', 'gen'].includes(tab) ? tab : 'daily';
+}
+
+function tabForKind(kind, fallback) {
+  switch (kind) {
+    case 'json': case 'unicodeEscape': case 'jwt': return 'json';
+    case 'base64': case 'urlEncoded': case 'url': return 'encode';
+    case 'timestamp': case 'hexColor': return 'gen';
+    default: return normalizeTab(fallback);
+  }
+}
+
+function suggestedOp(state, draft, kind) {
+  if (!draft.trim()) return 'sample';
+  if (kind === 'json' && /[\r\n]/.test(draft.trim())) return 'jsonMinify';
+  if (kind === 'hexColor') return 'hexInspect';
+  if (kind === 'timestamp' || /^\d{4}-\d\d-\d\d(?:[ T]|$)/.test(draft.trim())) return 'smartTime';
+  if (kind === 'url') return /%[a-f\d]{2}/i.test(draft) ? 'urlDecode' : 'urlEncode';
+  if (isStructuredKind(kind)) return kindToPrimaryOp(kind);
+  if (state.activeTab === 'json') return 'jsonPretty';
+  if (state.activeTab === 'encode') return 'base64Encode';
+  if (state.activeTab === 'gen') return 'sha256';
+  if (/[\r\n]/.test(draft)) {
+    const lines = draft.slice(0, 8192).split(/\r\n?|\n/).map(s => s.trim()).filter(Boolean);
+    if (new Set(lines).size < lines.length) return 'dedupeLines';
+  }
+  return /[ \t]{2,}|^\s|\s$/.test(draft) ? 'cleanWhitespace' : 'wordStats';
+}
+
+// Only a non-secret UI comparison key is needed for ignoring a clipboard entry.
+// Never persist its text just because the user dismissed a suggestion.
+function clipIdentity(text) {
+  let tag = 0;
+  for (let i = 0; i < text.length; i++) tag = (Math.imul(tag, 31) + text.charCodeAt(i)) | 0;
+  return 'clip:' + text.length + ':' + (tag >>> 0);
+}
+
+function clipboardOffer(ctx) {
+  const state = ctx.state;
+  const clip = ctx.env.clipboard || {};
+  const text = String(clip.text || '');
+  const kind = (clip.kind && clip.kind !== 'empty') ? String(clip.kind) : classifyText(text);
+  const eligible = String(ctx.settings.enableClipboardSniffer ?? 'true') !== 'false' &&
+    !state.draft && !state.errorMsg && Boolean(clip.hasText) && !!text.trim() && isStructuredKind(kind);
+  const tag = eligible ? clipIdentity(text) : '';
+  const show = eligible && ![state.lastSelfCopied, state.dismissedClip].some(value => value === text || value === tag);
+  return { text, kind, show };
+}
+
 function isStructuredKind(kind) {
   return kind === 'json' ||
     kind === 'jwt' ||
@@ -670,17 +783,23 @@ function isStructuredKind(kind) {
     kind === 'hexColor';
 }
 
-function parseHistory(state) {
+function parseHistory(state, key = 'historyJson') {
   try {
-    const arr = JSON.parse(state.historyJson || '[]');
-    return Array.isArray(arr) ? arr : [];
+    const arr = JSON.parse(state[key] || '[]');
+    return Array.isArray(arr) ? arr.filter(s => s && typeof s.text === 'string').slice(-6) : [];
   } catch (_) {
     return [];
   }
 }
 
-function saveHistory(state, arr) {
-  state.historyJson = JSON.stringify(arr.slice(-6));
+function saveHistory(state, arr, key = 'historyJson') {
+  const bounded = arr.slice(-6);
+  let raw = JSON.stringify(bounded);
+  while (raw.length > 96 * 1024 && bounded.length > 1) {
+    bounded.shift();
+    raw = JSON.stringify(bounded);
+  }
+  state[key] = raw;
 }
 
 function snapshotCurrent(ctx) {
@@ -688,7 +807,7 @@ function snapshotCurrent(ctx) {
   return {
     text: String(state.draft || ''),
     label: String(state.stepLabel || '') || ctx.t('stepInput'),
-    tab: String(state.activeTab || 'json'),
+    tab: normalizeTab(state.activeTab),
     jwtMode: String(state.jwtMode || 'false'),
     jwtView: String(state.jwtView || 'payload'),
     jwtToken: String(state.jwtToken || ''),
@@ -699,6 +818,7 @@ function snapshotCurrent(ctx) {
 
 function pushHistory(ctx) {
   const state = ctx.state || {};
+  state.redoJson = '[]';
   const draft = String(state.draft || '');
   if (!draft) return;
   const arr = parseHistory(state);
@@ -720,8 +840,8 @@ function resolveAutoCopyEnabled(ctx) {
 function performCopy(ctx, text) {
   const s = String(text || '');
   if (!s) return;
-  ctx.state.lastSelfCopied = s;
-  ctx.ui.copy(s);
+  if (ctx.ui.copy(s) === false) return;
+  ctx.state.lastSelfCopied = clipIdentity(s);
   const seq = parseInt(ctx.state.copySeq || '0', 10) || 0;
   ctx.state.copySeq = String(seq + 1);
 }
@@ -788,7 +908,18 @@ const OP_LABEL_KEYS = {
   toggleCase: 'actCaseToggle',
   dedupeLines: 'actDedupeLines',
   smartTime: 'actSmartTime',
-  genPassword: 'actGenPassword',
+  jsonEscape: 'actJsonEscape',
+  jsonUnescape: 'actJsonUnescape',
+  unicodeEscape: 'actUnicodeEncode',
+  htmlEncode: 'actHtmlEncode',
+  htmlDecode: 'actHtmlDecode',
+  sortAsc: 'actSortAsc',
+  sortDesc: 'actSortDesc',
+  nowSec: 'actNowSec',
+  nowMs: 'actNowMs',
+  uuidv4: 'actUuidV4',
+  uuidNodash: 'actUuidCompact',
+  md5: 'actMd5',
   hexInspect: 'actHexInspect'
 };
 
@@ -835,15 +966,29 @@ function buildStructuredRows(ctx, kind, rawDraft) {
 
 function buildTextStatsReport(ctx, src) {
   const s = String(src || '');
-  const bytes = utf8ToBytes(s).length;
-  const lines = s.length === 0 ? 0 : s.split(/\r?\n/).length;
-  const words = s.trim() ? s.trim().split(/\s+/).length : 0;
+  const { chars, bytes, lines } = measureText(s);
+  const words = (s.match(/\S+/g) || []).length;
   return [
-    `${ctx.t('statChars')}: ${s.length}`,
+    `${ctx.t('statChars')}: ${chars}`,
     `${ctx.t('statBytes')}: ${bytes} B`,
     `${ctx.t('statLines')}: ${lines}`,
     `${ctx.t('statWords')}: ${words}`
   ].join('\n');
+}
+
+// Failed scripts cannot return a message to the widget. Reject expensive
+// operations before mutating the draft, history or clipboard. The thresholds
+// reserve space for the QuickJS host's 4 MiB heap and 512 KiB output delta.
+function exceedsTransformBudget(op, input, metrics) {
+  if (input.length > 65536) return true;
+  if (op === 'wordStats' || op === 'wordCount') return false;
+  if (['sha256', 'md5', 'base64Encode', 'urlEncode', 'unicodeEscape'].includes(op)) {
+    return metrics.bytes > 24576;
+  }
+  if (['cleanWhitespace', 'dedupeLines', 'sortAsc', 'sortDesc'].includes(op) && metrics.lines > 8192) return true;
+  if (['jwtDecode', 'jwtHeader', 'jwtPayload', 'jsonPretty', 'jsonMinify'].includes(op)) return metrics.bytes > 32768;
+  if (['htmlEncode', 'jsonEscape', 'base64Decode'].includes(op)) return metrics.bytes > 49152;
+  return metrics.bytes > 98304;
 }
 
 function executeOpOnCurrent(ctx, op, rawInput, triggerAutoCopy) {
@@ -853,12 +998,21 @@ function executeOpOnCurrent(ctx, op, rawInput, triggerAutoCopy) {
   const indent = String(settings.jsonIndent || '2') === '4' ? 4 : 2;
   const uuidUpper = String(settings.uuidCase || 'lower') === 'upper';
 
+  if (rawInput.length > 8192) {
+    const metrics = rawInput.length <= 65536 ? measureText(rawInput) : null;
+    if (exceedsTransformBudget(op, rawInput, metrics)) {
+      bumpError(state, ctx.t('errTooLarge'), -1);
+      projectComputed(ctx, rawInput === state.draft ? metrics : null);
+      return false;
+    }
+  }
+
   const requiresInput =
     op !== 'nowSec' &&
     op !== 'nowMs' &&
     op !== 'uuidv7' &&
     op !== 'uuidv4' &&
-    op !== 'uuidNodash' && op !== 'genPassword' && !(op === 'smartTime' && !String(rawInput || '').trim());
+    op !== 'uuidNodash' && !(op === 'smartTime' && !String(rawInput || '').trim());
 
   if (requiresInput && !String(rawInput || '').trim() && op !== 'wordCount') {
     bumpError(state, ctx.t('errEmptyInput'), -1);
@@ -884,9 +1038,12 @@ function executeOpOnCurrent(ctx, op, rawInput, triggerAutoCopy) {
       projectComputed(ctx);
       return false;
     }
-    nextText = op === 'jsonPretty'
-      ? JSON.stringify(parsed.value, null, indent)
-      : JSON.stringify(parsed.value);
+    nextText = formatJsonTokens(rawInput, op === 'jsonPretty' ? indent : 0);
+    if (nextText === null) {
+      bumpError(state, ctx.t('errTooLarge'), -1);
+      projectComputed(ctx);
+      return false;
+    }
   } else if (op === 'unicodeUnescape') {
     nextText = unicodeUnescapeText(rawInput);
   } else if (op === 'unicodeEscape') {
@@ -926,7 +1083,13 @@ function executeOpOnCurrent(ctx, op, rawInput, triggerAutoCopy) {
     }
     nextText = dec.text;
   } else if (op === 'urlEncode') {
-    nextText = encodeURIComponent(rawInput);
+    try {
+      nextText = encodeURIComponent(rawInput);
+    } catch (_) {
+      bumpError(state, ctx.t('errInvalidUrlEnc'), -1);
+      projectComputed(ctx);
+      return false;
+    }
   } else if (op === 'urlDecode') {
     try {
       nextText = decodeURIComponent(String(rawInput).replace(/\+/g, ' '));
@@ -967,6 +1130,7 @@ function executeOpOnCurrent(ctx, op, rawInput, triggerAutoCopy) {
     }
     nextText = formatLocalDateTime(ms);
     nextStructKind = 'timestamp';
+    nextKvUnit = rawInput.trim().replace(/^-/, '').length === 13 ? 'ms' : 's';
   } else if (op === 'dateToTs') {
     const ms = parseDateMs(rawInput);
     if (ms === null) {
@@ -1006,7 +1170,7 @@ function executeOpOnCurrent(ctx, op, rawInput, triggerAutoCopy) {
     nextText = buildTextStatsReport(ctx, rawInput);
   } else if (op === 'cleanWhitespace') {
     nextText = String(rawInput || '')
-      .split(/\r?\n/)
+      .split(/\r\n?|\n/)
       .map((line) => line.replace(/[ \t]+/g, ' ').trim())
       .filter((line) => line.length > 0)
       .join('\n');
@@ -1016,7 +1180,7 @@ function executeOpOnCurrent(ctx, op, rawInput, triggerAutoCopy) {
   } else if (op === 'dedupeLines') {
     const seen = new Set();
     const kept = [];
-    for (const line of String(rawInput || '').split(/\r?\n/)) {
+    for (const line of String(rawInput || '').split(/\r\n?|\n/)) {
       const t = line.trim();
       if (t && !seen.has(t)) {
         seen.add(t);
@@ -1024,12 +1188,21 @@ function executeOpOnCurrent(ctx, op, rawInput, triggerAutoCopy) {
       }
     }
     nextText = kept.join('\n');
+  } else if (op === 'sortAsc' || op === 'sortDesc') {
+    const separator = (rawInput.match(/\r\n?|\n/) || ['\n'])[0];
+    const lines = rawInput.split(/\r\n?|\n/);
+    const trailingBreak = lines[lines.length - 1] === '';
+    if (trailingBreak) lines.pop();
+    lines.sort();
+    if (op === 'sortDesc') lines.reverse();
+    if (trailingBreak) lines.push('');
+    nextText = lines.join(separator);
   } else if (op === 'smartTime') {
     const trimmedTs = String(rawInput || '').trim();
     if (!trimmedTs) {
-      const sec = Math.floor(nowMs / 1000);
-      nextText = formatLocalDateTime(nowMs) + ' (' + String(sec) + ')';
-    } else if (/^-?\d{10,13}$/.test(trimmedTs)) {
+      nextText = String(Math.floor(nowMs / 1000));
+      nextKvUnit = 's';
+    } else if (/^-?\d+$/.test(trimmedTs)) {
       const ms = parseTimestampMs(trimmedTs);
       if (ms === null) {
         bumpError(state, ctx.t('errInvalidTimestamp'), -1);
@@ -1037,6 +1210,7 @@ function executeOpOnCurrent(ctx, op, rawInput, triggerAutoCopy) {
         return false;
       }
       nextText = formatLocalDateTime(ms);
+      nextKvUnit = trimmedTs.replace(/^-/, '').length === 13 ? 'ms' : 's';
     } else {
       const ms = parseDateMs(trimmedTs);
       if (ms === null) {
@@ -1044,20 +1218,23 @@ function executeOpOnCurrent(ctx, op, rawInput, triggerAutoCopy) {
         projectComputed(ctx);
         return false;
       }
-      nextText = String(Math.floor(ms / 1000));
+      nextKvUnit = /\.\d{1,3}/.test(trimmedTs) || (state.structKind === 'timestamp' && state.kvUnit === 'ms') ? 'ms' : 's';
+      nextText = String(nextKvUnit === 'ms' ? ms : Math.floor(ms / 1000));
     }
-  } else if (op === 'genPassword') {
-    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%&*';
-    const rnd = nextRandomBytes(nowMs);
-    let pwd = '';
-    for (let i = 0; i < 16; i++) {
-      pwd += alphabet[rnd[i] % alphabet.length];
-    }
-    nextText = pwd;
+    nextStructKind = 'timestamp';
+  } else {
+    // Unknown operations must never replace the clipboard with the input.
+    projectComputed(ctx);
+    return false;
   }
 
+  if (nextText.length > 65536) {
+    bumpError(state, ctx.t('errTooLarge'), -1);
+    projectComputed(ctx);
+    return false;
+  }
   const prevDraft = String(state.draft || '');
-  if (prevDraft && (prevDraft !== nextText || op === 'jwtDecode' || op === 'tsToDate' || op === 'hexInspect')) {
+  if (prevDraft !== nextText || op === 'jwtDecode' || op === 'tsToDate' || op === 'hexInspect') {
     pushHistory(ctx);
   }
 
@@ -1081,37 +1258,26 @@ function executeOpOnCurrent(ctx, op, rawInput, triggerAutoCopy) {
   return true;
 }
 
-function projectComputed(ctx) {
+function projectComputed(ctx, priorMetrics) {
   const state = (ctx && ctx.state) || {};
   const settings = (ctx && ctx.settings) || {};
   const env = (ctx && ctx.env) || {};
-  const clip = env.clipboard || {};
   const nowMs = env.nowMs || Date.now();
   const c = (ctx && ctx.computed) || (ctx.computed = {});
 
   const draft = String(state.draft || '');
   const hasDraft = draft.length > 0;
-  const isEditing = String(state.editing || 'false') === 'true';
   const isJwtMode = String(state.jwtMode || 'false') === 'true' && Boolean(state.jwtToken);
   const jwtView = String(state.jwtView || 'payload');
   const autoCopy = resolveAutoCopyEnabled(ctx);
 
   // 1. Clipboard sniffer handoff (non-intrusive, loop-protected)
-  const snifferOn = String(settings.enableClipboardSniffer ?? 'true') !== 'false';
-  const clipRaw = String(clip.text || '');
-  const clipTrimmed = clipRaw.trim();
-  const clipKind = (clip.kind && clip.kind !== 'empty') ? String(clip.kind) : classifyText(clipRaw);
-  const showClip = snifferOn &&
-    Boolean(clip.hasText) &&
-    clipTrimmed.length > 0 &&
-    clipRaw !== draft &&
-    clipRaw !== String(state.lastSelfCopied || '') &&
-    clipRaw !== String(state.dismissedClip || '');
-
+  const offer = clipboardOffer(ctx);
+  const showClip = offer.show;
+  const clipKind = offer.kind;
   c.showClipBanner = showClip ? 'true' : 'false';
   c.clipKindLabel = kindToLabel(ctx, clipKind);
-  const previewSrc = String(clip.preview || clipTrimmed.replace(/[\r\n]+/g, ' '));
-  c.clipPreview = previewSrc.length > 48 ? previewSrc.slice(0, 47) + '…' : previewSrc;
+  c.clipPreview = showClip ? ctx.t('stepClipboard') + ' · ' + measureText(offer.text).bytes + ' B' : '';
   c.clipLoadLabel = isStructuredKind(clipKind) ? ctx.t('clipLoadAndParse') : ctx.t('clipPasteOnly');
 
   // 2. JWT Live Status (against nowMs)
@@ -1155,7 +1321,8 @@ function projectComputed(ctx) {
   // 3. Breadcrumb & Undo
   const history = parseHistory(state);
   c.canUndo = history.length > 0 ? 'true' : 'false';
-  c.canClear = hasDraft || Boolean(state.errorMsg) ? 'true' : 'false';
+  c.canRedo = parseHistory(state, 'redoJson').length > 0 ? 'true' : 'false';
+  c.canClear = hasDraft || Boolean(state.errorMsg) || history.length || c.canRedo === 'true' ? 'true' : 'false';
 
   const trailSlice = history.slice(Math.max(0, history.length - 2));
   c.hasTrail0 = trailSlice.length >= 1 ? 'true' : 'false';
@@ -1165,13 +1332,22 @@ function projectComputed(ctx) {
   c.currentStepLabel = String(state.stepLabel || '') || (hasDraft ? ctx.t('stepEdited') : ctx.t('stepInput'));
 
   // 4. Structured summary & Display Code States
-  const structKind = String(state.structKind || '');
-  const structured = (!isEditing && !isJwtMode && hasDraft && structKind)
-    ? buildStructuredRows(ctx, structKind, draft)
-    : null;
+  const draftKind = isJwtMode ? 'jwt' : classifyText(draft);
+  const structKind = state.structKind || draftKind;
+  const structured = !isJwtMode && hasDraft ? buildStructuredRows(ctx, structKind, draft) : null;
+  const primary = suggestedOp(state, draft, draftKind);
+  c.primaryLabel = primary === 'sample' ? ctx.t('loadSample') : opStepLabel(ctx, primary);
+  c.primaryIcon = primary === 'sample' ? 'code' : primary === 'hexInspect' ? 'expand' : 'play';
+  c.primaryTip = c.primaryLabel + '   Ctrl + Enter';
+  c.kindLabel = hasDraft ? kindToBadgeShort(draftKind) : '';
+  c.hasDetails = structured ? 'true' : 'false';
+  c.detailRows = structured ? structured.rows : [];
+  c.hasSwatch = structured ? structured.hasSwatch : 'false';
+  c.swatch = structured && structured.swatchHex ? structured.swatchHex : 'accent';
   c.hasDraft = hasDraft ? 'true' : 'false';
   c.canCopy = hasDraft ? 'true' : 'false';
-  c.displayCode = hasDraft ? draft : ctx.t('workspacePlaceholder');
+  c.copyTip = hasDraft && offer.text === draft && state.lastSelfCopied === clipIdentity(draft)
+    ? ctx.t('copiedBtn') : ctx.t('copyBtn');
   c.displayCodeColor = hasDraft ? 'default' : 'muted';
   c.displayLanguage = (!hasDraft || (isJwtMode && jwtView === 'raw')) ? 'plain' : 'auto';
 
@@ -1181,26 +1357,24 @@ function projectComputed(ctx) {
   c.errorMsg = String(state.errorMsg || '');
   c.hasErrorOffset = (parseInt(state.errorOffset ?? '-1', 10) >= 0) ? 'true' : 'false';
 
-  if (hasDraft) {
-    const byteLen = utf8ToBytes(draft).length;
-    const lineCount = draft.split(/\r?\n/).length;
-    c.statusMetrics = formatVars(ctx.t('metricsFmt'), { chars: draft.length, bytes: byteLen, lines: lineCount });
+  const metrics = priorMetrics || (draft.length <= 65536 ? measureText(draft) : { bytes: 0 });
+  const byteLen = metrics.bytes;
+  if (draft.length > 65536) {
+    c.statusMetrics = ctx.t('errTooLarge');
+  } else if (hasDraft) {
+    c.statusMetrics = formatVars(ctx.t('metricsFmt'), metrics);
   } else {
     c.statusMetrics = ctx.t('metricsEmpty');
   }
 
   c.autoCopyEnabled = autoCopy ? 'true' : 'false';
   c.autoCopyLabel = autoCopy ? ctx.t('autoCopyOn') : ctx.t('autoCopyOff');
-  const stepText = String(state.stepLabel || '');
-  c.showCopiedBadge = (!hasError && hasDraft && parseInt(state.copySeq || '0', 10) > 0) ? 'true' : 'false';
-  if (hasError) {
-    c.resultSummaryText = String(state.errorMsg || '');
-  } else if (hasDraft && stepText) {
-    c.resultSummaryText = stepText + ' · ' + c.statusMetrics;
-  } else if (hasDraft) {
-    c.resultSummaryText = c.statusMetrics;
-  } else {
-    c.resultSummaryText = ctx.t('resultIdleHint');
+  c.resultSummaryText = !hasDraft ? ctx.t('resultIdleHint')
+    : structured ? structured.rows[structKind === 'hexColor' ? 1 : 2].value
+    : c.statusMetrics;
+  c.summaryTip = structured ? c.resultSummaryText + '\n' + c.statusMetrics : c.resultSummaryText;
+  if (hasDraft && byteLen && Number(env.windowWidth || 344) < 334) {
+    c.resultSummaryText = byteLen < 10000 ? byteLen + ' B' : Math.round(byteLen / 1024) + ' KB';
   }
 
   // 7. Dual-mode Desktop Capsule
@@ -1210,7 +1384,6 @@ function projectComputed(ctx) {
     c.capsuleSummary = String(state.errorMsg || '').slice(0, 36);
     c.capsuleActionTooltip = ctx.t('capsuleParseCopyTip');
   } else if (hasDraft) {
-    const draftKind = isJwtMode ? 'jwt' : classifyText(draft);
     c.capsuleBadge = kindToBadgeShort(draftKind);
     c.capsuleBadgeWarning = jwtExpired ? 'true' : 'false';
     if (isJwtMode) {
@@ -1218,10 +1391,9 @@ function projectComputed(ctx) {
     } else if (structured) {
       c.capsuleSummary = `${structured.rows[2].value} (${structured.rows[0].value})`.slice(0, 38);
     } else {
-      const compact = draft.trim().replace(/[\r\n]+/g, ' ');
-      c.capsuleSummary = compact.length > 34 ? compact.slice(0, 33) + '…' : compact;
+      c.capsuleSummary = c.currentStepLabel + ' · ' + c.statusMetrics;
     }
-    c.capsuleActionTooltip = ctx.t('capsuleParseCopyTip');
+    c.capsuleActionTooltip = !isJwtMode && isStructuredKind(draftKind) ? ctx.t('capsuleParseCopyTip') : ctx.t('copyBtn');
   } else if (showClip) {
     c.capsuleBadge = kindToBadgeShort(clipKind);
     c.capsuleBadgeWarning = 'false';
@@ -1241,9 +1413,13 @@ function projectComputed(ctx) {
 
 export function onInit(ctx) {
   const state = (ctx && ctx.state) || {};
-  if (!state.activeTab) state.activeTab = 'daily';
+  state.activeTab = normalizeTab(state.activeTab);
   if (!state.editing) state.editing = 'false';
   if (!state.historyJson) state.historyJson = '[]';
+  if (!state.redoJson) state.redoJson = '[]';
+  for (const key of ['dismissedClip', 'lastSelfCopied']) {
+    if (state[key] && !/^clip:\d+:\d+$/.test(state[key])) state[key] = clipIdentity(String(state[key]));
+  }
   if (!state.jwtView) state.jwtView = 'payload';
   if (!state.kvUnit) state.kvUnit = 's';
   projectComputed(ctx);
@@ -1253,22 +1429,32 @@ export function onTick(ctx) {
   projectComputed(ctx);
 }
 
+export function onSourceData(ctx) {
+  projectComputed(ctx);
+}
+
+function resetModes(state) {
+  state.editing = 'false';
+  state.jwtMode = 'false';
+  state.jwtToken = '';
+  state.jwtHeaderJson = '';
+  state.jwtPayloadJson = '';
+  state.jwtView = 'payload';
+  state.structKind = '';
+  state.redoJson = '[]';
+  clearErrors(state);
+}
+
 export function onDraftChange(ctx) {
   const state = (ctx && ctx.state) || {};
-  state.jwtMode = 'false';
-  state.structKind = '';
-  clearErrors(state);
-  if (!String(state.draft || '')) {
-    state.stepLabel = '';
-  } else if (!state.stepLabel) {
-    state.stepLabel = ctx.t('stepInput');
-  }
+  resetModes(state);
+  state.stepLabel = state.draft ? ctx.t('stepEdited') : '';
   projectComputed(ctx);
 }
 
 export function switchTab(ctx, arg) {
   const tab = getArgVal(ctx, arg, 'tab') || (ctx.event && ctx.event.value) || 'json';
-  ctx.state.activeTab = String(tab);
+  ctx.state.activeTab = normalizeTab(tab);
   projectComputed(ctx);
 }
 
@@ -1280,48 +1466,35 @@ export function focusError(ctx) {
   projectComputed(ctx);
 }
 
+function importClipboard(ctx, parse) {
+  const { text, kind } = clipboardOffer(ctx);
+  const state = ctx.state;
+  if (!text) {
+    bumpError(state, ctx.t('errClipboardEmpty'), -1);
+    projectComputed(ctx);
+    return false;
+  }
+  if (state.draft !== text) pushHistory(ctx);
+  resetModes(state);
+  state.draft = text;
+  state.dismissedClip = clipIdentity(text);
+  state.activeTab = tabForKind(kind, state.activeTab);
+  if (parse && isStructuredKind(kind)) {
+    state.stepLabel = ctx.t('stepClipboard');
+    return executeOpOnCurrent(ctx, kindToPrimaryOp(kind), text, false);
+  }
+  state.stepLabel = ctx.t('stepPasted');
+  projectComputed(ctx);
+  return true;
+}
+
 export function loadClipboard(ctx) {
-  const state = ctx.state || {};
-  const clip = (ctx.env && ctx.env.clipboard) || {};
-  const rawClip = String(clip.text || '');
-  if (!rawClip.trim()) {
-    projectComputed(ctx);
-    return;
-  }
-
-  clearErrors(state);
-  state.editing = 'false';
-  state.dismissedClip = rawClip;
-  state.historyJson = '[]';
-
-  const kind = (clip.kind && clip.kind !== 'empty') ? String(clip.kind) : classifyText(rawClip);
-  if (!isStructuredKind(kind)) {
-    // Plain text / URL / bare numbers are pasted quietly without unsolicited formatting or errors
-    state.draft = rawClip;
-    state.stepLabel = ctx.t('stepPasted');
-    state.jwtMode = 'false';
-    state.structKind = '';
-    projectComputed(ctx);
-    return;
-  }
-
-  if (kind === 'json' || kind === 'unicodeEscape') {
-    state.activeTab = 'json';
-  } else if (kind === 'jwt' || kind === 'base64' || kind === 'urlEncoded') {
-    state.activeTab = 'encode';
-  } else if (kind === 'timestamp' || kind === 'hexColor') {
-    state.activeTab = 'time';
-  }
-
-  state.draft = rawClip;
-  state.stepLabel = ctx.t('stepClipboard');
-  const op = kindToPrimaryOp(kind);
-  executeOpOnCurrent(ctx, op, rawClip, false);
+  importClipboard(ctx, true);
 }
 
 export function dismissClipboard(ctx) {
   const clip = (ctx.env && ctx.env.clipboard) || {};
-  ctx.state.dismissedClip = String(clip.text || '');
+  ctx.state.dismissedClip = clipIdentity(String(clip.text || ''));
   projectComputed(ctx);
 }
 
@@ -1332,23 +1505,45 @@ export function runTransform(ctx, arg) {
     return;
   }
   const src = (ctx.state && ctx.state.draft) || '';
+  if (op === 'genPassword') {
+    ctx.dispatch({ type: 'text.transform', format: 'securePassword', mode: 'copy' });
+    return;
+  }
   executeOpOnCurrent(ctx, String(op), String(src), true);
 }
 
 export function runPrimary(ctx) {
   const state = ctx.state || {};
   const src = String(state.draft || '');
-  if (!src.trim()) {
+  if (state.jwtMode === 'true') {
+    copyCurrent(ctx);
+    return;
+  }
+  const kind = classifyText(src);
+  const op = suggestedOp(state, src, kind);
+  if (op === 'sample') {
+    const samples = {
+      daily: 'DeskBox\nFluent UI\nDeskBox\nQuickJS',
+      encode: 'DeskBox%20%F0%9F%9B%A0%EF%B8%8F%20%2B%20WinUI',
+      json: '{"name":"DeskBox","version":"2.0","ready":true}',
+      gen: String(ctx.env.nowMs || Date.now())
+    };
+    pushHistory(ctx);
+    resetModes(state);
+    state.draft = samples[normalizeTab(state.activeTab)];
+    state.stepLabel = ctx.t('loadSample');
     projectComputed(ctx);
     return;
   }
-  const kind = state.jwtMode === 'true' ? 'jwt' : classifyText(src);
-  const op = kindToPrimaryOp(kind);
-  if (op === 'wordCount' && state.activeTab === 'json') {
-    executeOpOnCurrent(ctx, 'jsonPretty', src, true);
+  if (op === 'hexInspect') {
+    ctx.dispatch({ type: 'popover.open', popoverId: 'expandPop' });
     return;
   }
-  executeOpOnCurrent(ctx, op, src, true);
+  const oldTab = state.activeTab;
+  if (executeOpOnCurrent(ctx, op, src, true)) {
+    state.activeTab = tabForKind(kind, oldTab);
+    if (state.activeTab !== oldTab) projectComputed(ctx);
+  }
 }
 
 export function undoStep(ctx) {
@@ -1358,8 +1553,28 @@ export function undoStep(ctx) {
     projectComputed(ctx);
     return;
   }
+  rewind(ctx, arr, arr.length - 1);
+}
+
+function rewind(ctx, arr, index) {
+  const redo = parseHistory(ctx.state, 'redoJson');
+  redo.push(snapshotCurrent(ctx), ...arr.slice(index + 1).reverse());
+  saveHistory(ctx.state, redo, 'redoJson');
+  saveHistory(ctx.state, arr.slice(0, index));
+  restoreSnapshot(ctx, arr[index]);
+}
+
+export function redoStep(ctx) {
+  const arr = parseHistory(ctx.state, 'redoJson');
+  if (arr.length === 0) {
+    projectComputed(ctx);
+    return;
+  }
   const snap = arr.pop();
-  saveHistory(state, arr);
+  const undo = parseHistory(ctx.state);
+  undo.push(snapshotCurrent(ctx));
+  saveHistory(ctx.state, undo);
+  saveHistory(ctx.state, arr, 'redoJson');
   restoreSnapshot(ctx, snap);
 }
 
@@ -1377,19 +1592,19 @@ export function jumpHistory(ctx, arg) {
     projectComputed(ctx);
     return;
   }
-  const snap = arr[actualIdx];
-  saveHistory(state, arr.slice(0, actualIdx));
-  restoreSnapshot(ctx, snap);
+  rewind(ctx, arr, actualIdx);
 }
 
 function restoreSnapshot(ctx, snap) {
   const state = ctx.state || {};
   state.draft = snap.text || '';
   state.stepLabel = snap.label || '';
-  if (snap.tab) state.activeTab = snap.tab;
+  if (snap.tab) state.activeTab = normalizeTab(snap.tab);
   state.jwtMode = snap.jwtMode || 'false';
   state.jwtView = snap.jwtView || 'payload';
   state.jwtToken = snap.jwtToken || '';
+  state.jwtHeaderJson = '';
+  state.jwtPayloadJson = '';
   state.structKind = snap.structKind || '';
   state.kvUnit = snap.kvUnit || 's';
   state.editing = 'false';
@@ -1410,14 +1625,7 @@ export function clearWorkspace(ctx) {
   state.draft = '';
   state.stepLabel = '';
   state.historyJson = '[]';
-  state.editing = 'false';
-  state.jwtMode = 'false';
-  state.jwtView = 'payload';
-  state.jwtToken = '';
-  state.jwtHeaderJson = '';
-  state.jwtPayloadJson = '';
-  state.structKind = '';
-  clearErrors(state);
+  resetModes(state);
   projectComputed(ctx);
 }
 
@@ -1469,66 +1677,33 @@ export function toggleAutoCopy(ctx) {
 
 export function runCapsuleAction(ctx) {
   const state = ctx.state || {};
-  const clip = (ctx.env && ctx.env.clipboard) || {};
   const settings = ctx.settings || {};
   const nowMs = (ctx.env && ctx.env.nowMs) || Date.now();
-  const snifferOn = String(settings.enableClipboardSniffer ?? 'true') !== 'false';
   const uuidUpper = String(settings.uuidCase || 'lower') === 'upper';
 
   const draft = String(state.draft || '');
-  if (draft.trim().length > 0) {
-    const kind = state.jwtMode === 'true' ? 'jwt' : classifyText(draft);
-    if (isStructuredKind(kind)) {
-      if (executeOpOnCurrent(ctx, kindToPrimaryOp(kind), draft, false)) {
-        performCopy(ctx, ctx.state.draft);
-        projectComputed(ctx);
-        return;
-      }
-    }
-    performCopy(ctx, draft);
-    projectComputed(ctx);
+  if (draft) {
+    const kind = classifyText(draft);
+    if (state.jwtMode !== 'true' && isStructuredKind(kind) &&
+        !executeOpOnCurrent(ctx, kindToPrimaryOp(kind), draft, false)) return;
+    copyCurrent(ctx);
     return;
   }
 
-  const clipRaw = String(clip.text || '');
-  if (snifferOn && clip.hasText && clipRaw.trim().length > 0 && clipRaw !== String(state.lastSelfCopied || '')) {
-    const clipKind = (clip.kind && clip.kind !== 'empty') ? String(clip.kind) : classifyText(clipRaw);
-    if (isStructuredKind(clipKind)) {
-      state.dismissedClip = clipRaw;
-      if (executeOpOnCurrent(ctx, kindToPrimaryOp(clipKind), clipRaw, false)) {
-        performCopy(ctx, ctx.state.draft);
-        projectComputed(ctx);
-        return;
-      }
-    }
-    performCopy(ctx, clipRaw);
-    projectComputed(ctx);
+  if (clipboardOffer(ctx).show) {
+    if (importClipboard(ctx, true)) copyCurrent(ctx);
     return;
   }
 
   // Idle mode: generate a fresh RFC 9562 UUID v7 and copy cleanly
   const uuid = genUuidV7(nowMs, uuidUpper, false);
+  resetModes(state);
   state.draft = uuid;
   state.stepLabel = ctx.t('actUuidV7');
-  state.jwtMode = 'false';
-  state.structKind = '';
-  state.editing = 'false';
-  clearErrors(state);
   performCopy(ctx, uuid);
   projectComputed(ctx);
 }
 
 export function pasteClipboard(ctx) {
-  const clip = (ctx.env && ctx.env.clipboard) || {};
-  const rawClip = String(clip.text || '');
-  if (!rawClip) {
-    projectComputed(ctx);
-    return;
-  }
-  clearErrors(ctx.state);
-  ctx.state.draft = rawClip;
-  ctx.state.stepLabel = ctx.t('stepPasted');
-  ctx.state.jwtMode = 'false';
-  ctx.state.structKind = '';
-  projectComputed(ctx);
+  importClipboard(ctx, false);
 }

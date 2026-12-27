@@ -62,6 +62,7 @@ public sealed record CustomWidgetSystemMetricsSnapshot
     public string NetDownText { get; init; } = "0 KB/s";
     public string NetUpText { get; init; } = "0 KB/s";
     public IReadOnlyList<double> NetHistory { get; init; } = [];
+    public IReadOnlyList<double> NetUploadHistory { get; init; } = [];
 
     public int BatteryPercent { get; init; } = 100;
     public bool BatteryOnAc { get; init; } = true;
@@ -90,6 +91,8 @@ public sealed record CustomWidgetSystemMetricsSnapshot
         {
             "cpu.percent" => Math.Round(CpuPercent).ToString(CultureInfo.InvariantCulture),
             "cpu.percentExact" => CpuPercent.ToString("0.0", CultureInfo.InvariantCulture),
+            "cpu.average" => HistoryPercent(CpuHistory, CpuPercent, peak: false),
+            "cpu.peak" => HistoryPercent(CpuHistory, CpuPercent, peak: true),
 
             "memory.percent" or "mem.percent" or "ram.percent" => Math.Round(MemoryPercent).ToString(CultureInfo.InvariantCulture),
             "memory.usedGb" or "mem.usedGb" or "ram.usedGb" => MemoryUsedGb.ToString("0.0", CultureInfo.InvariantCulture),
@@ -126,6 +129,8 @@ public sealed record CustomWidgetSystemMetricsSnapshot
                     disk.FreeGb.ToString("0", CultureInfo.InvariantCulture),
                     disk.Percent.ToString("0", CultureInfo.InvariantCulture)),
 
+            "net.downPeak" => PeakRate(NetHistory),
+            "net.upPeak" => PeakRate(NetUploadHistory),
             "net.downText" or "network.downText" => NetDownText,
             "net.upText" or "network.upText" => NetUpText,
             "net.summaryText" or "network.summaryText" => $"↓ {NetDownText}  ↑ {NetUpText}",
@@ -150,6 +155,33 @@ public sealed record CustomWidgetSystemMetricsSnapshot
 
             _ => string.Empty
         };
+    }
+
+    // The history is already bounded by the sampler. Do not infer a time
+    // window from the refresh setting, which other widgets can influence.
+    private static string HistoryPercent(IReadOnlyList<double> samples, double current, bool peak)
+    {
+        double result = 0;
+        int count = 0;
+        for (int i = 0; i < samples.Count; ++i)
+        {
+            if (!double.IsFinite(samples[i])) continue;
+            double value = Math.Clamp(samples[i], 0, 100);
+            result = peak ? Math.Max(result, value) : result + value;
+            count++;
+        }
+        if (count == 0) result = double.IsFinite(current) ? Math.Clamp(current, 0, 100) : 0;
+        else if (!peak) result /= count;
+        return Math.Round(result).ToString(CultureInfo.InvariantCulture);
+    }
+
+    private static string PeakRate(IReadOnlyList<double> samples)
+    {
+        if (samples.Count == 0) return "—";
+        double peak = 0;
+        for (int i = 0; i < samples.Count; ++i)
+            if (double.IsFinite(samples[i])) peak = Math.Max(peak, samples[i]);
+        return CustomWidgetSystemMetricsSource.FormatRate(peak * (1024d * 1024 / 8));
     }
 
     private string ResolveUptimeText(string culture) =>
@@ -197,7 +229,7 @@ public sealed record CustomWidgetSystemMetricsSnapshot
         }
         if (path.Contains("net", StringComparison.OrdinalIgnoreCase))
         {
-            return NetHistory;
+            return path.Contains("net.upHistory", StringComparison.OrdinalIgnoreCase) ? NetUploadHistory : NetHistory;
         }
         return [];
     }
@@ -238,6 +270,7 @@ public sealed class CustomWidgetSystemMetricsSource
     private readonly List<double> _memoryHistory = new(HistoryCapacity);
     private readonly List<double> _gpuHistory = new(HistoryCapacity);
     private readonly List<double> _netHistory = new(HistoryCapacity);
+    private readonly List<double> _netUploadHistory = new(HistoryCapacity);
     private readonly Dictionary<string, CustomWidgetDiskMetrics> _cachedDisks =
         new(StringComparer.OrdinalIgnoreCase);
     private IReadOnlyDictionary<string, CustomWidgetDiskMetrics> _immutableDiskSnapshot =
@@ -258,13 +291,10 @@ public sealed class CustomWidgetSystemMetricsSource
     private Timer? _timer;
     private int _currentIntervalMs = 2000;
     private bool _hasCpuBaseline;
-    private bool _hasNetBaseline;
     private ulong _prevIdleTicks;
     private ulong _prevTotalTicks;
     private ulong _prevProcSystemTotalTicks;
-    private long _prevNetBytesReceived;
-    private long _prevNetBytesSent;
-    private long _prevNetTimestampTicks;
+    private readonly WidgetNetworkThroughput _network = new();
     private long? _lastAllUnsubscribedTick;
     private long? _lastGpuUnsubscribedTick;
     private int _diskSampleTickCounter;
@@ -391,6 +421,7 @@ public sealed class CustomWidgetSystemMetricsSource
                     _memoryHistory.Clear();
                     _gpuHistory.Clear();
                     _netHistory.Clear();
+                    _netUploadHistory.Clear();
                 }
 
                 _lastAllUnsubscribedTick = null;
@@ -461,7 +492,7 @@ public sealed class CustomWidgetSystemMetricsSource
                 _timer = null;
                 _lastAllUnsubscribedTick = _tickProvider();
                 _hasCpuBaseline = false;
-                _hasNetBaseline = false;
+                _network.Reset();
             }
             else
             {
@@ -575,11 +606,8 @@ public sealed class CustomWidgetSystemMetricsSource
             _hasCpuBaseline = false;
         }
 
-        (long rx, long tx) = ReadTotalNetworkBytes();
-        _prevNetBytesReceived = rx;
-        _prevNetBytesSent = tx;
-        _prevNetTimestampTicks = Environment.TickCount64;
-        _hasNetBaseline = true;
+        _network.Reset();
+        _ = SampleNetworkThroughput();
         _diskSampleTickCounter = 0;
     }
 
@@ -616,10 +644,13 @@ public sealed class CustomWidgetSystemMetricsSource
             SampleFixedDisks();
         }
 
-        (string netDown, string netUp, double downMbps, bool hasNetDelta) = SampleNetworkThroughput();
+        (string netDown, string netUp, double downMbps, double upMbps, bool hasNetDelta) = SampleNetworkThroughput();
         if (hasNetDelta)
         {
-            AppendHistory(_netHistory, Math.Clamp(downMbps, 0, 100));
+            // Both series use the same sample. Preserve sub-megabit activity and
+            // fast links, letting the chart scale to the actual range.
+            AppendHistory(_netHistory, downMbps, precision: 4);
+            AppendHistory(_netUploadHistory, upMbps, precision: 4);
         }
 
         (bool hasBattery, bool onAc, int batteryPct) = SampleBattery();
@@ -694,6 +725,7 @@ public sealed class CustomWidgetSystemMetricsSource
             NetDownText = netDown,
             NetUpText = netUp,
             NetHistory = _netHistory.Count == 0 ? [] : _netHistory.ToArray(),
+            NetUploadHistory = _netUploadHistory.Count == 0 ? [] : _netUploadHistory.ToArray(),
             HasBattery = hasBattery,
             BatteryOnAc = onAc,
             BatteryPercent = batteryPct,
@@ -1019,69 +1051,43 @@ public sealed class CustomWidgetSystemMetricsSource
         }
     }
 
-    private (string DownText, string UpText, double DownMbps, bool HasDelta) SampleNetworkThroughput()
+    private (string DownText, string UpText, double DownMbps, double UpMbps, bool HasDelta) SampleNetworkThroughput()
     {
-        long nowTicks = Environment.TickCount64;
-        (long rx, long tx) = ReadTotalNetworkBytes();
-
-        if (!_hasNetBaseline)
+        long now = Environment.TickCount64;
+        if (!_network.IsDue(now))
+            return (_latest.NetDownText, _latest.NetUpText, 0, 0, false);
+        if (!TryReadNetworkCounters(_network.Pending))
         {
-            _prevNetBytesReceived = rx;
-            _prevNetBytesSent = tx;
-            _prevNetTimestampTicks = nowTicks;
-            _hasNetBaseline = true;
-            return (FormatRate(0), FormatRate(0), 0, false);
+            _network.Reset();
+            return ("—", "—", 0, 0, false);
         }
-
-        long rawElapsedMs = nowTicks - _prevNetTimestampTicks;
-        if (rawElapsedMs < 100)
-        {
-            return (
-                string.IsNullOrEmpty(_latest.NetDownText) ? FormatRate(0) : _latest.NetDownText,
-                string.IsNullOrEmpty(_latest.NetUpText) ? FormatRate(0) : _latest.NetUpText,
-                0,
-                false);
-        }
-
-        long rxDelta = Math.Max(0, rx - _prevNetBytesReceived);
-        long txDelta = Math.Max(0, tx - _prevNetBytesSent);
-        _prevNetBytesReceived = rx;
-        _prevNetBytesSent = tx;
-        _prevNetTimestampTicks = nowTicks;
-
-        double downBytesPerSec = (rxDelta * 1000.0) / rawElapsedMs;
-        double upBytesPerSec = (txDelta * 1000.0) / rawElapsedMs;
-        double downMbps = (downBytesPerSec * 8.0) / (1024.0 * 1024.0);
-        return (FormatRate(downBytesPerSec), FormatRate(upBytesPerSec), downMbps, true);
+        var (down, up, hasDelta) = _network.Commit(now);
+        const double toMegabits = 8.0 / (1024.0 * 1024.0);
+        return (FormatRate(down), FormatRate(up), down * toMegabits, up * toMegabits, hasDelta);
     }
 
-    private static (long Received, long Sent) ReadTotalNetworkBytes()
+    private static bool TryReadNetworkCounters(Dictionary<Guid, (ulong Received, ulong Sent)> counters)
     {
-        if (CustomWidgetNativeMetrics.TryReadActiveNetworkTotals(out long nativeRx, out long nativeTx))
-        {
-            return (nativeRx, nativeTx);
-        }
+        if (CustomWidgetNativeMetrics.TryReadActiveNetworkTotals(out _, out _, counters)) return true;
+        counters.Clear();
         try
         {
-            long rx = 0;
-            long tx = 0;
             foreach (NetworkInterface nic in NetworkInterface.GetAllNetworkInterfaces())
             {
                 if (nic.OperationalStatus != OperationalStatus.Up ||
-                    nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
-                {
+                    nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel ||
+                    !Guid.TryParse(nic.Id, out Guid id) || id == Guid.Empty)
                     continue;
-                }
 
                 IPv4InterfaceStatistics stats = nic.GetIPv4Statistics();
-                rx += stats.BytesReceived;
-                tx += stats.BytesSent;
+                counters[id] = ((ulong)Math.Max(stats.BytesReceived, 0), (ulong)Math.Max(stats.BytesSent, 0));
             }
-            return (rx, tx);
+            return true;
         }
-        catch
+        catch (Exception ex) when (ex is NetworkInformationException or PlatformNotSupportedException
+            or InvalidOperationException or System.Net.Sockets.SocketException)
         {
-            return (0, 0);
+            return false;
         }
     }
 
@@ -1098,7 +1104,7 @@ public sealed class CustomWidgetSystemMetricsSource
         return (hasBattery, onAc, pct);
     }
 
-    private static string FormatRate(double bytesPerSec)
+    internal static string FormatRate(double bytesPerSec)
     {
         const double Kb = 1024.0;
         const double Mb = 1024.0 * 1024.0;
@@ -1137,13 +1143,13 @@ public sealed class CustomWidgetSystemMetricsSource
             Math.Max(1, span.Minutes));
     }
 
-    private static void AppendHistory(List<double> list, double value)
+    private static void AppendHistory(List<double> list, double value, int precision = 1)
     {
         if (list.Count >= HistoryCapacity)
         {
             list.RemoveAt(0);
         }
-        list.Add(Math.Round(value, 1));
+        list.Add(Math.Round(value, precision));
     }
 
     private static bool TryGetCpuTimes(out ulong idleTicks, out ulong totalTicks)

@@ -12,6 +12,110 @@ namespace DeskBox.Tests;
 public sealed class MusicPlaybackSyncRegressionTests
 {
     [Fact]
+    public async Task PinWaitsForPlayerAndRebindsWithoutControllingTheBrowser()
+    {
+        var player = new FakeMusicSessionController
+        {
+            PlaybackState = MusicPlaybackState.Playing, ThumbnailBytes = [7, 8],
+            SourceApp = "Spotify.exe", SessionId = "spotify-0"
+        };
+        using var vm = CreateReadyMusicViewModel(player);
+        Assert.True(await vm.SelectSessionAsync(player.SessionId));
+        Assert.Equal("Spotify.exe", vm.PinnedApp);
+        player.SourceApp = "chrome.exe";
+        player.SessionId = "browser";
+        player.Title = "Browser video";
+        await vm.RefreshAsync();
+        Assert.Null(vm.PreferredSessionId);
+        Assert.False(vm.HasPlayableMedia);
+        await vm.TogglePlayPauseAsync();
+        Assert.Equal(0, player.PlayCallCount + player.PauseCallCount);
+        player.SourceApp = "Spotify.exe";
+        player.SessionId = "spotify-1";
+        player.Title = "Back again";
+        await vm.RefreshAsync();
+        Assert.Equal("spotify-1", vm.PreferredSessionId);
+        Assert.Equal("Back again", vm.Title);
+        Assert.True(await vm.SelectSessionAsync((string?)null));
+        Assert.True(vm.IsFollowingSystemSession);
+        Assert.Empty(vm.PinnedApp);
+        Assert.Null(vm.PreferredSessionId);
+    }
+
+    [Fact]
+    public async Task SourceSwitch_DiscardsStaleVolumeReadAndQueuedWrites()
+    {
+        var player = new FakeMusicSessionController { SourceApp = "Spotify.exe", SessionId = "s", ThumbnailBytes = [1] };
+        var volume = new FakeMusicVolumeController { ReadDelayMs = 150, HasSessionVolume = true };
+        using var vm = CreateReadyMusicViewModel(player, volume);
+        var stale = vm.RefreshVolumeAsync();
+        player.SourceApp = "Tidal.exe";
+        player.SessionId = "t";
+        await vm.RefreshAsync();
+        volume.ReadDelayMs = 0;
+        Assert.True(await vm.RefreshVolumeAsync());
+        Assert.False(await stale);
+        Assert.True(vm.HasSessionVolume);
+        var block = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        volume.Gate = block.Task;
+        var write = vm.SetSessionVolumeAsync(0.4);
+        await vm.SetSessionVolumeAsync(0.8);
+        player.SourceApp = "Spotify.exe";
+        player.SessionId = "s2";
+        await vm.RefreshAsync();
+        block.SetResult(true);
+        await write;
+        Assert.Equal(1, volume.SetSessionVolumeCallCount);
+        Assert.Equal("Tidal.exe", volume.LastWriteApp);
+        Assert.False(vm.HasSessionVolume);
+        Assert.Equal(0, volume.SetSystemVolumeCallCount);
+    }
+
+    [Fact]
+    public async Task PendingCoverRetry_DoesNotRefreshHiddenPlayerAndRecoversOnReveal()
+    {
+        var player = new FakeMusicSessionController { ThumbnailBytes = null };
+        using var vm = CreateReadyMusicViewModel(player);
+        int visibleReads = player.GetCurrentSessionInfoCallCount;
+        Assert.True(visibleReads > 0);
+        vm.OnWindowVisibilityChanged(false);
+        player.Title = "Changed while hidden";
+        player.ThumbnailBytes = [5, 7, 9];
+        await Task.Delay(450);
+        Assert.Equal(visibleReads, player.GetCurrentSessionInfoCallCount);
+
+        vm.OnWindowVisibilityChanged(true);
+        vm.OnWindowRevealCompleted();
+        Assert.Equal(player.Title, vm.Title);
+        Assert.True(vm.HasAppliedCoverForCurrentTrackForTesting);
+    }
+
+    [Fact]
+    public async Task PlayingThroughTrackChange_NotifiesSpectrumOnlyForNewTrack()
+    {
+        var player = new FakeMusicSessionController { PlaybackState = MusicPlaybackState.Playing };
+        using var vm = CreateReadyMusicViewModel(player);
+        await vm.RefreshAsync();
+        string? first = vm.TrackIdentity;
+        int changes = 0;
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(vm.TrackIdentity)) changes++;
+        };
+        player.Position += TimeSpan.FromSeconds(2);
+        player.ThumbnailBytes = [1, 2, 3];
+        await vm.RefreshAsync();
+        Assert.Equal(0, changes);
+        player.Title = "Another song";
+        player.Artist = "Another artist";
+        await vm.RefreshAsync();
+        await vm.RefreshAsync();
+        Assert.True(vm.IsPlaying);
+        Assert.NotEqual(first, vm.TrackIdentity);
+        Assert.Equal(1, changes);
+    }
+
+    [Fact]
     public async Task EmptyPlayingSession_DisablesSpectrumAndClockAndRecoversWithoutPlaybackStateChange()
     {
         var player = new FakeMusicSessionController
@@ -1204,6 +1308,8 @@ public sealed class MusicPlaybackSyncRegressionTests
         public bool HasSystemVolume { get; set; } = true;
         public bool HasSessionVolume { get; set; }
         public double SessionVolume { get; set; } = 1.0;
+        public Task<bool>? Gate { get; set; }
+        public string? LastWriteApp { get; private set; }
         public int ReadDelayMs { get; set; }
         public int GetVolumeCallCount { get; private set; }
         public int SetSystemVolumeCallCount { get; private set; }
@@ -1242,8 +1348,9 @@ public sealed class MusicPlaybackSyncRegressionTests
             double volume)
         {
             SetSessionVolumeCallCount++;
+            LastWriteApp = sourceAppUserModelId;
             SessionVolume = Math.Clamp(volume, 0.0, 1.0);
-            return Task.FromResult(true);
+            return Gate ?? Task.FromResult(true);
         }
     }
 

@@ -12,16 +12,6 @@ public sealed partial class CustomWidgetSettingsSection
     public void OpenStudio() =>
         _ = OpenWidgetStudioWindowAsync(null, null);
 
-    public void TriggerOpenApiDocs()
-    {
-        if (XamlRoot is null)
-        {
-            return;
-        }
-
-        _ = CustomWidgetApiDocsDialogHelper.ShowAsync(XamlRoot, ActualTheme, _localization);
-    }
-
     public void TriggerImportPackage() =>
         _ = ImportPackageFromDiskAsync();
 
@@ -54,18 +44,27 @@ public sealed partial class CustomWidgetSettingsSection
         }
     }
 
-    private static async Task OpenWidgetInExternalEditorAsync(string widgetId)
+    private async Task OpenWidgetInExternalEditorAsync(string widgetId)
     {
         try
         {
             CustomWidgetDataStore store = CustomWidgetDataStore.ForWidget(widgetId);
             await CustomWidgetTemplates.EnsureAgentWorkspacePreparedAsync(store.WidgetDirectory, widgetId);
-            CustomWidgetAgentConnectorService.TryOpenWorkspaceInEditor(store.WidgetDirectory, "auto");
+            if (CustomWidgetAgentConnectorService.TryOpenWorkspaceInEditor(store.WidgetDirectory))
+            {
+                return;
+            }
         }
         catch (Exception ex)
         {
             App.Log($"[CustomWidgetSettings] Open in external editor failed: {ex.Message}");
         }
+
+        StudioStatusInfoBar.Severity = InfoBarSeverity.Error;
+        StudioStatusInfoBar.Title = Localization.T("CustomWidget.Studio.Menu.OpenInEditor");
+        StudioStatusInfoBar.ActionButton = null;
+        StudioStatusInfoBar.Message = Localization.T("CustomWidget.Connect.OpenFailed");
+        StudioStatusInfoBar.IsOpen = true;
     }
 
     private void ShowPostCommitSuccessBanner(string widgetId, string widgetName, bool wasEdit)

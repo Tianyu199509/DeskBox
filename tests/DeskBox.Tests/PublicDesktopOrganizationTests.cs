@@ -24,7 +24,8 @@ public sealed class PublicDesktopOrganizationTests : IDisposable
         var planner = new DesktopOrganizationPlanner(new DesktopOrganizationRuleResolver());
         var personal = planner.CreatePlan(scan, Storage, [], []);
         Assert.Single(personal.Targets.SelectMany(target => target.Items));
-        Assert.Equal(2, personal.ExcludedItems.Count(item => item.ExclusionReason == DesktopOrganizationExclusionReason.SourceNotSelected));
+        Assert.Single(personal.ExcludedItems, item => item.ExclusionReason == DesktopOrganizationExclusionReason.SourceNotSelected);
+        Assert.Single(personal.ExcludedItems, item => item.ExclusionReason == DesktopOrganizationExclusionReason.TemporaryOrDownloading);
         var combined = planner.CreatePlan(scan, Storage, [], [], includePublicDesktop: true);
         Assert.Equal(2, combined.EligibleItemCount);
         Assert.Contains(combined.ExcludedItems, item => item.ExclusionReason == DesktopOrganizationExclusionReason.TemporaryOrDownloading);

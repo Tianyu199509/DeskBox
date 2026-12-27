@@ -39,63 +39,14 @@ public sealed class Win10FramePacingAndBackdropPolicyTests
     }
 
     [Theory]
-    [InlineData(144, 1)]
-    [InlineData(240, 1)]
-    [InlineData(60, 1)]
-    public void ResolveSkip_FullRateLevelKeepsNativeCadence(int refreshRateHz, int expectedSkip)
+    [InlineData(10.40, 6.94, false)]
+    [InlineData(10.42, 6.94, true)]
+    [InlineData(15, 10, false)]
+    [InlineData(15.01, 10, true)]
+    public void IsOverrun_RequiresMoreThanOneAndAHalfFrameBudgets(
+        double intervalMs, double frameBudgetMs, bool expected)
     {
-        Assert.Equal(
-            expectedSkip,
-            WidgetCompactFrameSkipPolicy.ResolveSkip(
-                refreshRateHz,
-                WidgetCompactFrameSkipPolicy.FullRateLevel));
-    }
-
-    [Theory]
-    [InlineData(144, 2, 2)]
-    [InlineData(144, 3, 5)]
-    [InlineData(240, 2, 4)]
-    [InlineData(240, 3, 8)]
-    [InlineData(60, 2, 1)]
-    [InlineData(60, 3, 2)]
-    public void ResolveSkip_EscalatedLevelsTargetCleanFrameRates(
-        int refreshRateHz,
-        int level,
-        int expectedSkip)
-    {
-        Assert.Equal(expectedSkip, WidgetCompactFrameSkipPolicy.ResolveSkip(refreshRateHz, level));
-    }
-
-    [Theory]
-    [InlineData(6, 8, true)]
-    [InlineData(5, 8, false)]
-    [InlineData(6, 7, false)]
-    [InlineData(8, 0, false)]
-    public void ShouldEscalate_RequiresFullWindowAndMajorityOverruns(
-        int overrunTicks,
-        int sampledTicks,
-        bool expected)
-    {
-        Assert.Equal(
-            expected,
-            WidgetCompactFrameSkipPolicy.ShouldEscalate(overrunTicks, sampledTicks));
-    }
-
-    [Theory]
-    [InlineData(1, 2)]
-    [InlineData(2, 3)]
-    [InlineData(3, 3)]
-    public void Escalate_StopsAtThirtyFpsFloor(int level, int expected)
-    {
-        Assert.Equal(expected, WidgetCompactFrameSkipPolicy.Escalate(level));
-    }
-
-    [Fact]
-    public void IsOverrun_UsesBudgetFactorThreshold()
-    {
-        double budgetMs = 6.94;
-        Assert.False(WidgetCompactFrameSkipPolicy.IsOverrun(10.40, budgetMs));
-        Assert.True(WidgetCompactFrameSkipPolicy.IsOverrun(10.42, budgetMs));
+        Assert.Equal(expected, WidgetCompactAnimationFrameTracker.IsOverrun(intervalMs, frameBudgetMs));
     }
 
     [Fact]

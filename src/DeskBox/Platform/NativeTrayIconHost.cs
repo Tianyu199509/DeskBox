@@ -216,8 +216,6 @@ internal sealed class NativeTrayIconHost : IDisposable
 
     public event Action? RightClickRequested;
 
-    internal static unsafe int SizeOfNotifyIconDataW => sizeof(NOTIFYICONDATAW);
-
     public static Guid ComputeDeterministicIconGuid(string? processPath)
     {
         string normalized = string.IsNullOrWhiteSpace(processPath)
@@ -570,13 +568,6 @@ internal sealed class NativeTrayIconHost : IDisposable
                 _ = DestroyWindow(hwnd);
             }
         }
-    }
-
-    internal static bool ProbeWin32EntryPoints()
-    {
-        _ = GetEffectiveDpi(IntPtr.Zero);
-        ResolveUxthemeMenuApi();
-        return s_fnSetPreferredAppMode != IntPtr.Zero;
     }
 
     internal static IntPtr CreateMenuGlyphBitmapForTesting(

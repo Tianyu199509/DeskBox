@@ -25,12 +25,7 @@ public sealed partial class FileSurfaceContent
             return;
         }
 
-        int index = view.ItemsPanelRoot switch
-        {
-            ItemsWrapGrid grid => grid.FirstVisibleIndex,
-            ItemsStackPanel stack => stack.FirstVisibleIndex,
-            _ => -1
-        };
+        int index = VisibleItemRange(view, viewer).First;
         if (index < 0 || index >= view.Items.Count || view.Items[index] is not WidgetItem anchor)
         {
             return;

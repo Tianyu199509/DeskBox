@@ -65,8 +65,12 @@ public sealed partial class MusicWidgetViewModel
                         return;
                     }
 
-                    RefreshSessionList();
-                    MusicSessionInfo? info = await _musicSessionService.GetCurrentSessionInfoAsync(
+                    int sourceVersion = _sourceGeneration;
+                    var sessions = await _musicSessionService.ReadSessionsAsync(withLabels: false);
+                    if (_isDisposed) return;
+                    if (sourceVersion != _sourceGeneration) continue;
+                    RefreshSessionList(sessions, resolve: true);
+                    MusicSessionInfo? info = WaitingForPin ? null : await _musicSessionService.GetCurrentSessionInfoAsync(
                         _preferredSessionId,
                         _lastCoverFingerprint);
                     if (_isDisposed)
@@ -74,6 +78,9 @@ public sealed partial class MusicWidgetViewModel
                         return;
                     }
 
+                    if (sourceVersion != _sourceGeneration) continue;
+                    if (info is not null && _preferredSessionId is not null && info.SessionId != _preferredSessionId)
+                        info = null;
                     bool isStaleMediaRefresh = refreshGeneration is { } expectedGeneration &&
                         expectedGeneration != Volatile.Read(ref _mediaPropertiesPendingGeneration);
                     if (!isStaleMediaRefresh)
@@ -156,7 +163,8 @@ public sealed partial class MusicWidgetViewModel
             return [];
         }
 
-        return RefreshSessionList();
+        var options = await _musicSessionService.ReadSessionsAsync(withLabels: true);
+        return _isDisposed ? [] : RefreshSessionList(options, resolve: false);
     }
 
     public async Task<bool> SelectSessionAsync(string? sessionId)
@@ -169,30 +177,63 @@ public sealed partial class MusicWidgetViewModel
         ++_playPauseCommandGeneration;
         ClearPendingPlayPauseIntent();
 
-        if (string.IsNullOrWhiteSpace(sessionId))
+        if (string.IsNullOrWhiteSpace(sessionId) || sessionId == SmartSelection)
         {
             _preferredSessionId = null;
-            RaiseSelectedSessionChanged();
-            await RefreshAsync();
+            await ChangeSourcePreferenceAsync(sessionId == SmartSelection ? Contracts.MusicSourceModes.Smart : Contracts.MusicSourceModes.System, "");
             return true;
         }
 
+        var option = _musicSessionService.GetSessionOptions().FirstOrDefault(x => x.SessionId == sessionId);
+        if (option is null || string.IsNullOrEmpty(option.SourceAppUserModelId)) return false;
+        int intent = ++_selectionIntent;
         bool selected = await _musicSessionService.TrySetPreferredSessionAsync(sessionId);
-        if (!selected)
-        {
-            // The source may have closed after the picker was populated. Return
-            // to the system session instead of retaining an invalid selection.
-            _preferredSessionId = null;
-            RaiseSelectedSessionChanged();
-            await RefreshAsync();
-            return false;
-        }
-
-        _preferredSessionId = sessionId;
-        RaiseSelectedSessionChanged();
-        await RefreshAsync();
+        if (!selected || _isDisposed || intent != _selectionIntent) return false;
+        SetSessionTarget(sessionId);
+        await ChangeSourcePreferenceAsync(Contracts.MusicSourceModes.Pinned, option.SourceAppUserModelId);
         return true;
     }
+
+    internal const string SmartSelection = "\u001esmart";
+    private int _selectionIntent;
+
+    private async Task ChangeSourcePreferenceAsync(string mode, string pinned)
+    {
+        ++_selectionIntent;
+        ApplySourcePreference(mode, pinned, refresh: false);
+        if (_settingsService is not null)
+            new FeatureWidgetsSettingsCoordinator(_settingsService).SetMusicSource(mode, pinned);
+        RaiseSelectedSessionChanged();
+        await RefreshAsync();
+    }
+
+    private void ApplySourcePreference(string mode, string pinned, bool refresh = true)
+    {
+        if (_sourceMode == mode && _pinnedApp == pinned) return;
+        ++_sourceGeneration;
+        _sourceMode = mode;
+        _pinnedApp = pinned;
+        OnPropertyChanged(nameof(Title));
+        if (mode != Contracts.MusicSourceModes.Pinned || !string.Equals(_sourceAppUserModelId, pinned, StringComparison.OrdinalIgnoreCase) && refresh)
+            SetSessionTarget(null);
+        if (refresh && (_hasCurrentMediaInfo || _isRefreshing || _isWindowRevealCompleted))
+            ScheduleFullRefresh();
+    }
+
+    private void SetSessionTarget(string? session)
+    {
+        if (_preferredSessionId == session) return;
+        ++_playPauseCommandGeneration;
+        _preferredSessionId = session;
+        OnPropertyChanged(nameof(Title));
+        ++_timelineRefreshGeneration;
+        ++_playbackRefreshGeneration;
+        ClearPendingPlayPauseIntent();
+        RaiseSelectedSessionChanged();
+    }
+
+    private bool RejectOtherSession(string? actual) =>
+        !string.IsNullOrEmpty(actual) && !string.IsNullOrEmpty(_preferredSessionId) && _preferredSessionId != actual;
 
     private void RaiseSelectedSessionChanged()
     {
@@ -203,7 +244,7 @@ public sealed partial class MusicWidgetViewModel
 
     public async Task TogglePlayPauseAsync()
     {
-        if (_isDisposed)
+        if (_isDisposed || WaitingForPin)
         {
             return;
         }
@@ -281,7 +322,7 @@ public sealed partial class MusicWidgetViewModel
 
     public async Task PreviousAsync()
     {
-        if (_isDisposed)
+        if (_isDisposed || WaitingForPin)
         {
             return;
         }
@@ -295,7 +336,7 @@ public sealed partial class MusicWidgetViewModel
 
     public async Task NextAsync()
     {
-        if (_isDisposed)
+        if (_isDisposed || WaitingForPin)
         {
             return;
         }
@@ -341,6 +382,18 @@ public sealed partial class MusicWidgetViewModel
 
     internal bool HasReadSystemVolume => _hasReadSystemVolume;
 
+    private int _volumeSourceVersion;
+
+    private void ResetSessionVolume()
+    {
+        ++_volumeSourceVersion;
+        _activeVolumeRefreshTask = null;
+        _pendingSessionVolume = null;
+        _isChangingSessionVolume = false;
+        HasSessionVolume = false;
+        _preMuteSessionVolume = 0.8;
+    }
+
     public Task<bool> RefreshVolumeAsync()
     {
         if (_isDisposed)
@@ -353,7 +406,7 @@ public sealed partial class MusicWidgetViewModel
             return activeTask;
         }
 
-        Task<bool> refreshTask = RefreshVolumeCoreAsync();
+        Task<bool> refreshTask = RefreshVolumeCoreAsync(_volumeSourceVersion);
         if (!refreshTask.IsCompleted)
         {
             _activeVolumeRefreshTask = refreshTask;
@@ -362,7 +415,7 @@ public sealed partial class MusicWidgetViewModel
         return refreshTask;
     }
 
-    private async Task<bool> RefreshVolumeCoreAsync()
+    private async Task<bool> RefreshVolumeCoreAsync(int version)
     {
         try
         {
@@ -370,10 +423,7 @@ public sealed partial class MusicWidgetViewModel
                 _sourceAppUserModelId,
                 _sourceDisplayName);
 
-            if (_isDisposed)
-            {
-                return false;
-            }
+            if (_isDisposed || version != _volumeSourceVersion) return false;
 
             if (snapshot.HasSystemVolume)
             {
@@ -396,7 +446,7 @@ public sealed partial class MusicWidgetViewModel
         }
         finally
         {
-            _activeVolumeRefreshTask = null;
+            if (version == _volumeSourceVersion) _activeVolumeRefreshTask = null;
         }
     }
 
@@ -455,17 +505,17 @@ public sealed partial class MusicWidgetViewModel
         }
 
         _isChangingSessionVolume = true;
+        int version = _volumeSourceVersion;
+        string app = _sourceAppUserModelId, name = _sourceDisplayName;
         try
         {
-            while (_pendingSessionVolume.HasValue)
+            while (version == _volumeSourceVersion && !_isDisposed && _pendingSessionVolume.HasValue)
             {
                 double requestedVolume = _pendingSessionVolume.Value;
                 _pendingSessionVolume = null;
 
-                bool didChange = await _volumeController.TrySetSessionVolumeAsync(
-                    _sourceAppUserModelId,
-                    _sourceDisplayName,
-                    requestedVolume);
+                bool didChange = await _volumeController.TrySetSessionVolumeAsync(app, name, requestedVolume);
+                if (_isDisposed || version != _volumeSourceVersion) return;
                 if (!didChange)
                 {
                     App.Log("[MusicWidget] Session volume request was rejected.");
@@ -478,7 +528,7 @@ public sealed partial class MusicWidgetViewModel
         }
         finally
         {
-            _isChangingSessionVolume = false;
+            if (version == _volumeSourceVersion) _isChangingSessionVolume = false;
         }
     }
 
@@ -541,8 +591,9 @@ public sealed partial class MusicWidgetViewModel
         double shiftedMs = line.Timestamp.TotalMilliseconds + _currentLyrics.TotalOffsetMs;
         TimeSpan target = TimeSpan.FromMilliseconds(Math.Clamp(shiftedMs, 0, Duration.TotalMilliseconds));
 
+        var track = TrackIdentity;
         bool didSeek = await _musicSessionService.TrySeekAsync(_preferredSessionId, target);
-        if (!didSeek)
+        if (!didSeek || _isDisposed || TrackIdentity != track)
         {
             return;
         }
@@ -561,12 +612,11 @@ public sealed partial class MusicWidgetViewModel
             return;
         }
 
-        var query = new LyricsQuery(_title, _artist, _album, Duration);
+        if (!_currentLyrics.HasSyncedLines) return;
+        string? signature = _lastLyricsTrackSignature;
+        var query = _activeLyricsQuery;
         int updatedOffsetMs = await _lyricsService.AdjustUserOffsetAsync(query, deltaMs, reset);
-        if (_isDisposed)
-        {
-            return;
-        }
+        if (_isDisposed || signature != _lastLyricsTrackSignature || query != _activeLyricsQuery) return;
 
         _currentLyrics = _currentLyrics.WithUserOffset(updatedOffsetMs);
         OnPropertyChanged(nameof(LyricsOffsetText));
@@ -608,7 +658,9 @@ public sealed partial class MusicWidgetViewModel
         }
 
         var targetPosition = TimeSpan.FromSeconds(SeekValue);
+        var track = TrackIdentity;
         bool didSeek = await _musicSessionService.TrySeekAsync(_preferredSessionId, targetPosition);
+        if (_isDisposed || TrackIdentity != track) return;
         if (!didSeek)
         {
             App.Log("[MusicWidget] Seek request was rejected by the active media session.");

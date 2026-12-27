@@ -187,19 +187,6 @@ public sealed partial class FileWidgetSettingsSection : UserControl
             : Visibility.Collapsed;
     }
 
-    /// <summary>
-    /// Backward-compatibility shim while the legacy storage template is being
-    /// retired in SettingsWindow; detaches the desktop-shortcut card if passed.
-    /// </summary>
-    public void AttachManagedStorageSection(FrameworkElement section)
-    {
-        if (section.FindName("ManagedStorageDesktopShortcutCard") is FrameworkElement shortcutCard &&
-            shortcutCard.Parent is Panel storagePanel)
-        {
-            storagePanel.Children.Remove(shortcutCard);
-        }
-    }
-
     private void OnDesktopOrganizationSubPageChanged(object? sender, EventArgs e)
     {
         if (DesktopOrganizationPart.IsDetailSubPageOpen)

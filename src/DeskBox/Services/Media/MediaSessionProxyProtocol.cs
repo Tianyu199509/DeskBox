@@ -31,6 +31,7 @@ internal sealed class MediaSessionProxyCommand
 
 internal sealed class MediaSessionOptionDto
 {
+    public string? Title { get; set; }
     public string SessionId { get; set; } = string.Empty;
     public string SourceAppUserModelId { get; set; } = string.Empty;
     public string PlaybackState { get; set; } = "unknown";

@@ -66,11 +66,7 @@ public sealed partial class QuickCaptureSurfaceContent
                     {
                         foreach (DroppedFilePath file in batch.Files)
                         {
-                            if (!_pendingDetailAttachments.Any(existing =>
-                                    string.Equals(existing.Path, file.Path, StringComparison.OrdinalIgnoreCase)))
-                            {
-                                _pendingDetailAttachments.Add(file);
-                            }
+                            await TryAddPendingDropAttachmentAsync(_pendingDetailAttachments, file);
                         }
 
                         MarkDetailDirty();
@@ -154,7 +150,12 @@ public sealed partial class QuickCaptureSurfaceContent
 
             if (Platform.ClipboardAccess.Contains(dataView, StandardDataFormats.Text))
             {
-                string text = (await Platform.ClipboardAccess.ReadTextAsync(dataView))?.Trim() ?? string.Empty;
+                string text = await Platform.ClipboardAccess.ReadTextAsync(dataView) ?? string.Empty;
+                if (text.Length > QuickCaptureService.MaxItemBodyCharacters)
+                {
+                    ShowLongNoteWarning(text);
+                    return true;
+                }
                 if (!string.IsNullOrWhiteSpace(text))
                 {
                     QuickCaptureWriteResult res = await ViewModel.AddDetailedItemWithResultAsync(
@@ -371,10 +372,11 @@ public sealed partial class QuickCaptureSurfaceContent
             return;
         }
 
+        if (ItemsList.ItemsPanelRoot is not Panel panel) return;
         bool hasKeyboardFocus = HasOwnerKeyboardFocus();
-        foreach (QuickCaptureItemViewModel item in ViewModel.Items)
+        foreach (UIElement child in panel.Children)
         {
-            if (ItemsList.ContainerFromItem(item) is ListViewItem container)
+            if (child is ListViewItem container)
             {
                 if (FindQuickCaptureVisualChild<FrameworkElement>(container, "SelectionIndicator") is { } indicator)
                 {

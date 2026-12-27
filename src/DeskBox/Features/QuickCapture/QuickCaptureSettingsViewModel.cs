@@ -6,11 +6,10 @@ namespace DeskBox.Features.QuickCapture;
 
 /// <summary>
 /// Quick Capture-section settings editor. Owns the section's XAML binding
-/// surface (the feature switch, wide layout/open mode, the tab group incl. the
-/// visibility flyout state machine, default view, tab style, content editor
-/// preferences, preview line count, created-time visibility, remote images,
-/// and the pushed image-cache text). This class references neither App nor
-/// WinUI nor the settings adapter; localization and logging arrive as delegates.
+/// surface (the feature switch, wide layout/open mode, tab visibility,
+/// default view, tab style, content editor preferences, preview line count,
+/// created-time visibility, remote images and image-cache information).
+/// Localization and logging arrive as delegates.
 /// </summary>
 public sealed partial class QuickCaptureSettingsViewModel : ObservableObject
 {
@@ -646,8 +645,6 @@ public sealed partial class QuickCaptureSettingsViewModel : ObservableObject
         private set => SetProperty(ref _canClearImageCache, value);
     }
 
-    public string[] AvailableDefaultViews => DefaultViewValues;
-
     public bool CanConfigureWideOpenMode => Enabled && ShowWideOptions;
 
     public int WideOpenModeIndex
@@ -749,25 +746,6 @@ public sealed partial class QuickCaptureSettingsViewModel : ObservableObject
 
     public bool CanToggleTab(string view) =>
         !IsTabSelected(view) || CountSelectedTabs() > 1;
-
-    public void ToggleTab(string view)
-    {
-        bool selected = IsTabSelected(view);
-        if (selected && !CanToggleTab(view))
-        {
-            return;
-        }
-
-        switch (QuickCaptureOptionKinds.NormalizeDefaultView(view))
-        {
-            case QuickCaptureOptionKinds.DefaultViewPinned:
-                ShowPinnedTab = !selected;
-                break;
-            default:
-                ShowRecordsTab = !selected;
-                break;
-        }
-    }
 
     public void SetFeatureEnabled(bool enabled)
     {

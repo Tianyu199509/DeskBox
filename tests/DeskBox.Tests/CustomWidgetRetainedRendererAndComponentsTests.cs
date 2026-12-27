@@ -2096,7 +2096,11 @@ public sealed class CustomWidgetRetainedRendererAndComponentsTests
             Assert.Equal(14, updatedCat!.Locales.Count);
             foreach ((string culture, IReadOnlyDictionary<string, string> entries) in updatedCat.Locales)
             {
-                Assert.True(entries.Count == 155, $"Locale '{culture}' expected 155 keys after AutoCompile, got {entries.Count}.");
+                Assert.Equal(inboxBundle.Locales!.Locales["zh-CN"].Keys.Order(StringComparer.Ordinal),
+                    entries.Keys.Order(StringComparer.Ordinal));
+                foreach (string key in new[] { "settingRunOnDrop", "settingSaveHistory", "retry" })
+                    Assert.True(entries.TryGetValue(key, out string? value) && !string.IsNullOrWhiteSpace(value),
+                        $"Missing AI inbox label {key} in {culture}.");
             }
 
             Thickness rootPad = CustomWidgetNativeRenderer.ResolveRootSafePadding(

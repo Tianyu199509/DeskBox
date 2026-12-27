@@ -138,7 +138,7 @@ public sealed partial class SearchPopupWindow
                                         droppedOnShellSurface;
                 bool completed = dropResult != DataPackageOperation.None || sourceMovedOut;
                 if (completed && IsPopupVisible) _viewModel.Session.MarkDropped(draggedPaths);
-                shouldAutoHide = completed && !keepOpen;
+                shouldAutoHide = AutoHideEnabled && completed && !keepOpen;
             }
         }
         catch (Exception ex)
@@ -272,7 +272,7 @@ public sealed partial class SearchPopupWindow
                 originTag: "search-results",
                 useSecondaryDragButton: candidate.IsRightButtonDrag);
             if (dropSucceeded && IsPopupVisible) _viewModel.Session.MarkDropped(draggedPaths);
-            shouldAutoHide = dropSucceeded &&
+            shouldAutoHide = AutoHideEnabled && dropSucceeded &&
                              !Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Menu);
         }
         catch (Exception ex)
@@ -389,7 +389,7 @@ public sealed partial class SearchPopupWindow
                         DropTargetWindowKind.DeskBoxOwnWindow);
                 shouldSuppressDesktop = dropResult != DataPackageOperation.None ||
                                         droppedOnShellSurface;
-                shouldAutoHide = dropResult != DataPackageOperation.None &&
+                shouldAutoHide = AutoHideEnabled && dropResult != DataPackageOperation.None &&
                                  !RecommendedAppsGrid.IsEditMode &&
                                  !Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Menu);
             }
@@ -519,7 +519,7 @@ public sealed partial class SearchPopupWindow
                 draggedPaths,
                 forceCopyOnly: true,
                 originTag);
-            shouldAutoHide = dropSucceeded &&
+            shouldAutoHide = AutoHideEnabled && dropSucceeded &&
                              !RecommendedAppsGrid.IsEditMode &&
                              !Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Menu);
         }

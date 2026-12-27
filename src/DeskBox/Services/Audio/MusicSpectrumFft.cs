@@ -6,7 +6,7 @@ namespace DeskBox.Services.Audio;
 /// <summary>
 /// Zero-allocation 1024-point Hann-windowed Radix-2 FFT analyzer and perceptual
 /// frequency-band mapper for the Music widget spectrum visualizer, with automatic
-/// organic fallback synthesis when shared-mode loopback is silent or unavailable
+/// organic fallback synthesis when shared-mode loopback never delivers audio or is unavailable
 /// (e.g. WASAPI Exclusive / ASIO output).
 /// </summary>
 internal sealed class MusicSpectrumFft
@@ -37,6 +37,7 @@ internal sealed class MusicSpectrumFft
 
     private float _agcPeak = 0.35f;
     private float _silentSeconds;
+    private bool _receivedLiveSignal;
     private float _fallbackBlend;
     private double _proceduralTimeSeconds;
 
@@ -44,11 +45,20 @@ internal sealed class MusicSpectrumFft
 
     public float FallbackBlend => _fallbackBlend;
 
+    // Explicit simulated mode can start immediately. The normal input crossfade
+    // already softens its first frame, so there is no need to wait for a device.
+    public void ComputeSimulatedBands(float dt, Span<float> outputBands24)
+    {
+        _proceduralTimeSeconds += dt;
+        GenerateProceduralBands(_proceduralTimeSeconds, outputBands24);
+    }
+
     public void Reset()
     {
         Array.Clear(_rawBands);
         Array.Clear(_proceduralBands);
         _agcPeak = 0.35f;
+        _receivedLiveSignal = false;
         _silentSeconds = 0.0f;
         _fallbackBlend = 0.0f;
     }
@@ -56,8 +66,8 @@ internal sealed class MusicSpectrumFft
     /// <summary>
     /// Computes 24 perceptual logarithmic frequency bands in [0..1] from the latest
     /// 1024 mono PCM samples. Automatically crossfades to an organic breathing wave
-    /// when <paramref name="isPlaying"/> is true but capture is unavailable or silent
-    /// for over 1 second (such as WASAPI Exclusive / ASIO playback).
+    /// when <paramref name="isPlaying"/> is true but capture is unavailable or has
+    /// never provided a signal (such as WASAPI Exclusive / ASIO playback).
     /// </summary>
     public void ComputeBands(
         ReadOnlySpan<float> pcmSamples,
@@ -101,6 +111,7 @@ internal sealed class MusicSpectrumFft
         }
         else
         {
+            _receivedLiveSignal = true;
             _silentSeconds = 0.0f;
             ExecuteInPlaceFft();
             ExtractPerceptualBands(sampleRate);
@@ -109,7 +120,8 @@ internal sealed class MusicSpectrumFft
         float triggerThreshold = captureAvailable
             ? SilenceFallbackDelaySeconds
             : UnavailableFallbackDelaySeconds;
-        bool shouldUseFallback = _silentSeconds >= triggerThreshold;
+        // A quiet outro or a gap after real audio should not restart a synthetic wave.
+        bool shouldUseFallback = (!captureAvailable || !_receivedLiveSignal) && _silentSeconds >= triggerThreshold;
         float targetBlend = shouldUseFallback ? 1.0f : 0.0f;
         float blendRate = shouldUseFallback ? (1.0f / 0.45f) : (1.0f / 0.12f);
         _fallbackBlend = MoveTowards(_fallbackBlend, targetBlend, dt * blendRate);

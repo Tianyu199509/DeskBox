@@ -520,16 +520,8 @@ public sealed partial class QuickCaptureSurfaceContent
     {
         if (DeskBoxDragData.TryGetTodoDragItems(dataView) is { Count: > 0 } todoItems)
         {
-            int imported = await ViewModel.ImportTodoItemsAsync(todoItems);
-            if (imported <= 0)
-            {
+            if (!ConfirmTaskDrop(todoItems, DeskBoxDragData.TryGetSourceWidgetId(dataView), ViewModel.IsPinnedView))
                 return DataPackageOperation.None;
-            }
-
-            RaiseFeedback(
-                T("QuickCapture.Dropped"),
-                WidgetFeedbackSeverity.Success,
-                "quick-todo-drop");
             return allowedOperations.HasFlag(DataPackageOperation.Copy)
                 ? DataPackageOperation.Copy
                 : DeskBoxDragData.ResolveInternalMetadataOperation(allowedOperations);

@@ -24,6 +24,7 @@ public sealed partial class DeskBoxDataBackupService
     private const int MinimumSupportedBackupSchemaVersion = 1;
     private const int MaxPreRestoreBackupCount = 5;
     private const int MaxRestoreFileCount = 100_000;
+    private const int MaxManifestBytes = 1024 * 1024;
     // The widget-style document is a small projected JSON (~60 scalar
     // fields); 8 MiB is far beyond any legitimate document.
     private const long MaxWidgetStyleEntryBytes = 8L * 1024 * 1024;
@@ -829,7 +830,7 @@ public sealed partial class DeskBoxDataBackupService
         string widgetsDirectory = Path.Combine(stagedDataDirectory, "widgets");
         if (appliedScope.HasFlag(CloudBackupDomain.TodoData) && Directory.Exists(widgetsDirectory))
         {
-            foreach (string todoPath in Directory.EnumerateFiles(widgetsDirectory, "todo.json", SearchOption.AllDirectories))
+            foreach (string todoPath in EnumerateTodoStores(widgetsDirectory))
             {
                 ValidateJsonFileIfPresent<TodoWidgetData>(todoPath, s_todoDataJsonContext.StoreData, allowNewerVersionFallback);
             }
@@ -862,10 +863,7 @@ public sealed partial class DeskBoxDataBackupService
             string widgetsDirectory = Path.Combine(stagedDataDirectory, "widgets");
             if (Directory.Exists(widgetsDirectory))
             {
-                foreach (string todoPath in Directory.EnumerateFiles(
-                             widgetsDirectory,
-                             "todo.json",
-                             SearchOption.AllDirectories))
+                foreach (string todoPath in EnumerateTodoStores(widgetsDirectory))
                 {
                     items += CountLiveItems<TodoWidgetData>(
                         todoPath,
@@ -959,10 +957,7 @@ public sealed partial class DeskBoxDataBackupService
             string widgetsDirectory = Path.Combine(stagedDataDirectory, "widgets");
             if (Directory.Exists(widgetsDirectory))
             {
-                foreach (string todoPath in Directory.EnumerateFiles(
-                             widgetsDirectory,
-                             "todo.json",
-                             SearchOption.AllDirectories))
+                foreach (string todoPath in EnumerateTodoStores(widgetsDirectory))
                 {
                     references += CountLiveItems<TodoWidgetData>(
                         todoPath,
@@ -1411,6 +1406,8 @@ public sealed partial class DeskBoxDataBackupService
             }
 
             string stagedDataDirectory = Path.Combine(stagingRoot, "data");
+            Distribution.ProfileCompatibility.RequireSupported(stagedDataDirectory);
+            Platform.ProfileConsent.PrepareRestore(stagedDataDirectory, portable: false, DateTimeOffset.UtcNow);
             ValidateRestoreData(
                 stagedDataDirectory,
                 requireSettings: !marker.AllowMissingSettings,
@@ -1504,6 +1501,7 @@ public sealed partial class DeskBoxDataBackupService
         string stagedDataDirectory = Path.Combine(stagingRoot, "data");
         try
         {
+            Distribution.ProfileCompatibility.RequireSupported(stagedDataDirectory);
             // Full local safety net before ANY restore — same as the
             // classic path.
             marker = await EnsurePreRestoreSafetyBackupAsync(marker, cancellationToken);
@@ -1791,8 +1789,7 @@ public sealed partial class DeskBoxDataBackupService
         }
 
         string liveWidgetsDirectory = Path.Combine(DataDirectory, "widgets");
-        foreach (string stagedTodoPath in Directory.EnumerateFiles(
-                     stagedWidgetsDirectory, "todo.json", SearchOption.AllDirectories))
+        foreach (string stagedTodoPath in EnumerateTodoStores(stagedWidgetsDirectory))
         {
             cancellationToken.ThrowIfCancellationRequested();
             string widgetId = Path.GetFileName(Path.GetDirectoryName(stagedTodoPath)!);
@@ -2472,11 +2469,22 @@ public sealed partial class DeskBoxDataBackupService
         using (archive)
         {
             RestoreArchiveInfo info = await ExtractAndValidateManifestAsync(archive, stagingRoot, cancellationToken);
+            var manifest = info.Manifest;
+            string? recoveryKind = manifest.Kind;
+            if (manifest.LocalDesktopApproval != null && !ProfileConsent.MatchesLocalApproval(
+                    manifest.LocalDesktopApproval, SettingsDigest(manifest.Files)))
+                recoveryKind = null;
+            // Pre-existing local archives retain their legacy trust checks.
+            // A missing proof on new public-desktop settings grants no consent.
+            else if (manifest.LocalDesktopApproval == null && recoveryKind is ("automatic" or "pre-restore") &&
+                Distribution.ChannelMigrationService.TryReadSettingsSchemaVersion(
+                    Path.Combine(stagingRoot, "data", "settings.json")) >= 23)
+                recoveryKind = null;
             Backup.PortableBackupProcessor.StripMachineBoundSecretsIfUntrustedRestore(
                 Path.Combine(stagingRoot, "data"),
                 archivePath,
                 _recoveryRootPath,
-                info.Manifest.Kind,
+                recoveryKind,
                 PreRestoreBackupDirectory,
                 LegacyAutomaticSnapshotDirectory,
                 ResolveAutomaticSnapshotTarget(probeWriteAccess: false).Directory);
@@ -2502,7 +2510,7 @@ public sealed partial class DeskBoxDataBackupService
                 };
             }
 
-            if (manifestEntry.Length > 1024 * 1024)
+            if (manifestEntry.Length > MaxManifestBytes)
             {
                 throw new InvalidDataException("The backup manifest is too large.")
                 {
@@ -2520,7 +2528,7 @@ public sealed partial class DeskBoxDataBackupService
                     manifestStream,
                     manifestBytes,
                     cancellationToken,
-                    maxBytes: 1024 * 1024);
+                    maxBytes: MaxManifestBytes);
                 manifestBytes.Position = 0;
                 manifest = await JsonSerializer.DeserializeAsync(
                                manifestBytes,
@@ -2730,6 +2738,22 @@ public sealed partial class DeskBoxDataBackupService
         return new RestoreArchiveInfo(manifest, fileCount, totalUncompressedBytes);
     }
 
+    private static IEnumerable<string> EnumerateTodoStores(string widgetsDirectory)
+    {
+        // All data and restore paths share the same shape. A nested user
+        // attachment named todo.json is neither a store nor a widget ID.
+        foreach (string folder in Directory.EnumerateDirectories(widgetsDirectory))
+        {
+            ManagedPath.RejectLink(folder);
+            string path = Path.Combine(folder, "todo.json");
+            ManagedPath.RejectLink(path);
+            if (File.Exists(path)) yield return path;
+        }
+    }
+
+    internal static void VerifyChannelDocuments(string directory, bool requireSettings) =>
+        ValidateRestoreData(directory, requireSettings);
+
     private static void ValidateRestoreData(
         string dataDirectory,
         bool requireSettings = true,
@@ -2765,7 +2789,7 @@ public sealed partial class DeskBoxDataBackupService
         string widgetsDirectory = Path.Combine(dataDirectory, "widgets");
         if (Directory.Exists(widgetsDirectory))
         {
-            foreach (string todoPath in Directory.EnumerateFiles(widgetsDirectory, "todo.json", SearchOption.AllDirectories))
+            foreach (string todoPath in EnumerateTodoStores(widgetsDirectory))
             {
                 ValidateJsonFileIfPresent<TodoWidgetData>(todoPath, s_todoDataJsonContext.StoreData, allowNewerVersionFallback);
             }
@@ -2941,10 +2965,7 @@ public sealed partial class DeskBoxDataBackupService
         string widgetsDirectory = Path.Combine(stagedDataDirectory, "widgets");
         if (Directory.Exists(widgetsDirectory))
         {
-            foreach (string todoPath in Directory.EnumerateFiles(
-                         widgetsDirectory,
-                         "todo.json",
-                         SearchOption.AllDirectories))
+            foreach (string todoPath in EnumerateTodoStores(widgetsDirectory))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 await RebaseTodoFileAsync(
@@ -3910,7 +3931,7 @@ public sealed partial class DeskBoxDataBackupService
             using var archive = new ZipArchive(input, ZipArchiveMode.Read, leaveOpen: false);
             List<ZipArchiveEntry> manifests = ManifestEntries(archive);
             ZipArchiveEntry? manifestEntry = manifests.Count == 1 ? manifests[0] : null;
-            if (manifestEntry is null || manifestEntry.Length > 1024 * 1024)
+            if (manifestEntry is null || manifestEntry.Length > MaxManifestBytes)
             {
                 return SnapshotManifestSummary.Unreadable;
             }
@@ -3923,7 +3944,7 @@ public sealed partial class DeskBoxDataBackupService
                 manifestStream,
                 manifestBytes,
                 cancellationToken,
-                maxBytes: 1024 * 1024);
+                maxBytes: MaxManifestBytes);
             manifestBytes.Position = 0;
             DeskBoxBackupManifest? manifest = await JsonSerializer.DeserializeAsync(
                 manifestBytes,
@@ -4070,31 +4091,10 @@ public sealed partial class DeskBoxDataBackupService
                         }
                     }
 
-                    int archiveSchemaVersion = manifestDomains is not null &&
-                        manifestDomains.Contains(
-                            CloudBackupDomains.ToManifestName(CloudBackupDomain.CustomWidgets),
-                            StringComparer.OrdinalIgnoreCase)
-                        ? ScopedCustomWidgetsBackupSchemaVersion
-                        : BackupSchemaVersion;
-                    var manifest = new DeskBoxBackupManifest(
-                        archiveSchemaVersion,
-                        backupKind,
-                        DateTimeOffset.UtcNow,
-                        typeof(DeskBoxDataBackupService).Assembly.GetName().Version?.ToString() ?? "unknown",
-                        DataDirectory,
-                        fileManifest,
-                        manifestDomains,
-                        sourceDeviceId,
-                        widgetStyleManifest);
                     ZipArchiveEntry manifestEntry = archive.CreateEntry("manifest.json", CompressionLevel.Fastest);
-                    await using (Stream manifestStream = manifestEntry.Open())
-                    {
-                        await JsonSerializer.SerializeAsync(
-                            manifestStream,
-                            manifest,
-                            BackupJsonContext.Default.BackupManifest,
-                            cancellationToken);
-                    }
+                    await using Stream manifestStream = manifestEntry.Open();
+                    await WriteBackupManifestAsync(manifestStream, backupKind, fileManifest, cancellationToken,
+                        manifestDomains, sourceDeviceId, widgetStyleManifest);
                 }
 
                 await output.FlushAsync(cancellationToken);
@@ -4110,6 +4110,25 @@ public sealed partial class DeskBoxDataBackupService
             TryDeleteFile(tempArchivePath);
         }
     }
+
+    // Upgrade, manual, automatic and scoped archives share one wire contract.
+    private Task WriteBackupManifestAsync(Stream writer, string kind, IReadOnlyList<DeskBoxBackupFileManifest> files,
+        CancellationToken cancellationToken, IReadOnlyList<string>? domains = null,
+        string? deviceId = null, DeskBoxBackupFileManifest? widgetStyle = null)
+    {
+        int schema = domains?.Contains(CloudBackupDomains.ToManifestName(CloudBackupDomain.CustomWidgets),
+            StringComparer.OrdinalIgnoreCase) == true ? ScopedCustomWidgetsBackupSchemaVersion : BackupSchemaVersion;
+        var manifest = new DeskBoxBackupManifest(
+            schema, kind, DateTimeOffset.UtcNow,
+            typeof(DeskBoxDataBackupService).Assembly.GetName().Version?.ToString() ?? "unknown",
+            DataDirectory, files, domains, deviceId, widgetStyle,
+            ProfileConsent.CreateLocalApproval(kind, SettingsDigest(files)));
+        return SerializeBackupManifestAsync(writer, manifest, cancellationToken);
+    }
+
+    private static Task SerializeBackupManifestAsync(Stream writer, DeskBoxBackupManifest manifest,
+        CancellationToken cancellationToken) =>
+        JsonSerializer.SerializeAsync(writer, manifest, BackupJsonContext.Default.BackupManifest, cancellationToken);
 
     private static async Task CopyStableSnapshotFileAsync(
         string sourcePath,
@@ -4457,6 +4476,9 @@ public sealed partial class DeskBoxDataBackupService
             : path + Path.DirectorySeparatorChar;
     }
 
+    private static string? SettingsDigest(IReadOnlyList<DeskBoxBackupFileManifest>? files) =>
+        files?.FirstOrDefault(file => string.Equals(file.Path, "settings.json", StringComparison.OrdinalIgnoreCase))?.Sha256;
+
     private sealed record DeskBoxBackupManifest(
         int SchemaVersion,
         string Kind,
@@ -4481,7 +4503,9 @@ public sealed partial class DeskBoxDataBackupService
         // outside data/ so it cannot ride in Files. Optional: archives
         // written before this field existed simply skip the check.
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        DeskBoxBackupFileManifest? WidgetStyleFile = null);
+        DeskBoxBackupFileManifest? WidgetStyleFile = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        string? LocalDesktopApproval = null);
 
     private sealed record DeskBoxBackupFileManifest(
         string Path,

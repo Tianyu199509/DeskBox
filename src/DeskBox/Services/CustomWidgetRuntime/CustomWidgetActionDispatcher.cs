@@ -468,6 +468,8 @@ internal sealed class CustomWidgetActionDispatcher
                 case "audio.stopall":
                 {
                     await _vm.ExecuteAudioActionAsync(actionType, action, evalContext);
+                    if (!_vm.IsWindowVisibleInternal || _vm.IsCompactCollapsedInternal)
+                        _vm.UpdateScriptTickSubscription();
                     break;
                 }
 
@@ -1048,6 +1050,19 @@ internal sealed class CustomWidgetActionDispatcher
                 }
 
                 case "text.transform":
+                    // This operation has no text result. In particular it must never enter
+                    // transformOutput, the trace, the clipboard snapshot or a script context.
+                    if (string.Equals(action.Format, "securePassword", StringComparison.OrdinalIgnoreCase))
+                    {
+                        bool copied = !_vm.IsUntrustedStagePreview && !_vm.IsStudioGalleryThumbnailPreview &&
+                            string.Equals(action.Mode, "copy", StringComparison.OrdinalIgnoreCase) &&
+                            Platform.ClipboardAccess.TryWritePrivateText(WidgetPasswordGenerator.Create());
+                        _vm.RaiseFeedback(
+                            _vm.LocalizationServiceInternal.T(copied ? "CustomWidget.Toast.Copied" : "Widget.Error.ClipboardWrite"),
+                            copied ? WidgetFeedbackSeverity.Info : WidgetFeedbackSeverity.Warning);
+                        skipThen = !copied;
+                        break;
+                    }
                     skipThen = !ApplyTextTransform(action, ref evalContext);
                     batchTracker.MutatedData = true;
                     needsSave = true;
@@ -1250,8 +1265,8 @@ internal sealed class CustomWidgetActionDispatcher
                         extraSeconds = Math.Clamp(secs, 10, 7200);
                     }
 
-                    CustomWidgetPomodoroEngine.ExtendSeconds(_vm.StateInternal, _vm.SettingsInternal, extraSeconds, DateTimeOffset.Now);
-                    _vm.UpdatePomodoroTimerSubscription();
+                    CustomWidgetPomodoroEngine.ExtendSeconds(_vm.StateInternal, _vm.SettingsInternal, extraSeconds, _vm.PreviewRuntime?.Now ?? DateTimeOffset.Now);
+                    if (_vm.PreviewRuntime is null) _vm.UpdatePomodoroTimerSubscription();
                     needsSave = true;
                     needsLiveRefreshOnly = true;
                     break;
@@ -1259,8 +1274,8 @@ internal sealed class CustomWidgetActionDispatcher
 
                 case "pomodoro.skip":
                 {
-                    CustomWidgetPomodoroEngine.SkipPhase(_vm.StateInternal, _vm.SettingsInternal, DateTimeOffset.Now);
-                    _vm.UpdatePomodoroTimerSubscription();
+                    CustomWidgetPomodoroEngine.SkipPhase(_vm.StateInternal, _vm.SettingsInternal, _vm.PreviewRuntime?.Now ?? DateTimeOffset.Now);
+                    if (_vm.PreviewRuntime is null) _vm.UpdatePomodoroTimerSubscription();
                     needsSave = true;
                     needsRebuild = true;
                     break;
@@ -1269,8 +1284,8 @@ internal sealed class CustomWidgetActionDispatcher
                 case "pomodoro.setphase":
                 {
                     string targetPhase = CustomWidgetExpressionEvaluator.Interpolate(action.Value, evalContext);
-                    CustomWidgetPomodoroEngine.SetPhase(_vm.StateInternal, _vm.SettingsInternal, targetPhase, DateTimeOffset.Now);
-                    _vm.UpdatePomodoroTimerSubscription();
+                    CustomWidgetPomodoroEngine.SetPhase(_vm.StateInternal, _vm.SettingsInternal, targetPhase, _vm.PreviewRuntime?.Now ?? DateTimeOffset.Now);
+                    if (_vm.PreviewRuntime is null) _vm.UpdatePomodoroTimerSubscription();
                     needsSave = true;
                     needsRebuild = true;
                     break;
@@ -1278,8 +1293,8 @@ internal sealed class CustomWidgetActionDispatcher
 
                 case "pomodoro.cyclephase":
                 {
-                    CustomWidgetPomodoroEngine.CyclePhase(_vm.StateInternal, _vm.SettingsInternal, DateTimeOffset.Now);
-                    _vm.UpdatePomodoroTimerSubscription();
+                    CustomWidgetPomodoroEngine.CyclePhase(_vm.StateInternal, _vm.SettingsInternal, _vm.PreviewRuntime?.Now ?? DateTimeOffset.Now);
+                    if (_vm.PreviewRuntime is null) _vm.UpdatePomodoroTimerSubscription();
                     needsSave = true;
                     needsRebuild = true;
                     break;
@@ -1287,8 +1302,8 @@ internal sealed class CustomWidgetActionDispatcher
 
                 case "pomodoro.sedentaryconfirm":
                 {
-                    CustomWidgetPomodoroEngine.ConfirmStoodUp(_vm.StateInternal, _vm.SettingsInternal, DateTimeOffset.Now);
-                    _vm.UpdatePomodoroTimerSubscription();
+                    CustomWidgetPomodoroEngine.ConfirmStoodUp(_vm.StateInternal, _vm.SettingsInternal, _vm.PreviewRuntime?.Now ?? DateTimeOffset.Now);
+                    if (_vm.PreviewRuntime is null) _vm.UpdatePomodoroTimerSubscription();
                     needsSave = true;
                     needsRebuild = true;
                     break;
@@ -1308,8 +1323,8 @@ internal sealed class CustomWidgetActionDispatcher
                         snoozeSeconds = Math.Clamp(snoozeSec, 10, 7200);
                     }
 
-                    CustomWidgetPomodoroEngine.SnoozeSedentaryReminder(_vm.StateInternal, _vm.SettingsInternal, snoozeSeconds, DateTimeOffset.Now);
-                    _vm.UpdatePomodoroTimerSubscription();
+                    CustomWidgetPomodoroEngine.SnoozeSedentaryReminder(_vm.StateInternal, _vm.SettingsInternal, snoozeSeconds, _vm.PreviewRuntime?.Now ?? DateTimeOffset.Now);
+                    if (_vm.PreviewRuntime is null) _vm.UpdatePomodoroTimerSubscription();
                     needsSave = true;
                     needsRebuild = true;
                     break;
@@ -1322,6 +1337,7 @@ internal sealed class CustomWidgetActionDispatcher
                         evalContext);
                     if (CustomWidgetCountdownEngine.PinEvent(_vm.CollectionsInternal, targetId))
                     {
+                        batchTracker.MutatedData = true;
                         needsSave = true;
                         needsRebuild = true;
                     }
@@ -1335,6 +1351,7 @@ internal sealed class CustomWidgetActionDispatcher
                         evalContext);
                     if (CustomWidgetCountdownEngine.DeleteEvent(_vm.CollectionsInternal, targetId))
                     {
+                        batchTracker.MutatedData = true;
                         needsSave = true;
                         needsRebuild = true;
                     }
@@ -1343,8 +1360,14 @@ internal sealed class CustomWidgetActionDispatcher
 
                 case "countdown.upsert":
                 {
-                    if (_vm.ExecuteCountdownUpsertAction(action, evalContext))
+                    if (!_vm.ExecuteCountdownUpsertAction(action, evalContext))
                     {
+                        skipThen = true;
+                        failedSubmission = true;
+                    }
+                    else
+                    {
+                        batchTracker.MutatedData = true;
                         needsSave = true;
                         needsRebuild = true;
                     }

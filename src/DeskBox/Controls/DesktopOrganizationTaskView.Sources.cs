@@ -12,8 +12,15 @@ public sealed partial class DesktopOrganizationTaskView
         _updatingSources = true;
         try
         {
-            PersonalDesktopSourceButton.IsChecked = plan.IncludePersonalDesktop;
-            PublicDesktopSourceButton.IsChecked = plan.IncludePublicDesktop;
+            var scope = Session.BasePlan ?? plan;
+            PersonalDesktopSourceButton.IsChecked = !scope.IncludePersonalDesktop && plan.IncludePersonalDesktop
+                ? null : scope.IncludePersonalDesktop;
+            PublicDesktopSourceButton.IsChecked = !scope.IncludePublicDesktop && plan.IncludePublicDesktop
+                ? null : scope.IncludePublicDesktop;
+            PublicDesktopSourceButton.Visibility = plan.PublicDesktopUnavailable ||
+                plan.SourceItems.Any(item => item.SourceScope == DesktopOrganizationSourceScope.Public)
+                    ? Visibility.Visible : Visibility.Collapsed;
+            PublicImpactText.Text = T("DesktopOrganization.Public.Impact");
             PersonalSourceText.Text = T("DesktopOrganization.Public.PersonalLabel") + " (" +
                 Format("DesktopOrganization.Preview.ItemCount", plan.SourceItems.Count(item => item.SourceScope == DesktopOrganizationSourceScope.Personal)) + ")";
             PublicSourceText.Text = plan.PublicDesktopUnavailable
@@ -34,6 +41,14 @@ public sealed partial class DesktopOrganizationTaskView
 
     private void SourceSelection_Changed(object sender, RoutedEventArgs e)
     {
+        if (sender is CheckBox source)
+            ChangeSource(source == PublicDesktopSourceButton
+                ? DesktopOrganizationSourceScope.Public : DesktopOrganizationSourceScope.Personal,
+                source.IsChecked == true);
+    }
+
+    private void ChangeSource(DesktopOrganizationSourceScope scope, bool enabled)
+    {
         if (_updatingSources || _isScanning || _isExecuting || _hasCompletedExecution || Session.BasePlan is null) return;
         try
         {
@@ -41,9 +56,9 @@ public sealed partial class DesktopOrganizationTaskView
             DesktopOrganizationPlan updatedScope = Coordinator.CreatePreviewPlanWithOptionalItems(
                 Session.BasePlan,
                 Array.Empty<string>(),
-                PersonalDesktopSourceButton.IsChecked == true,
-                PublicDesktopSourceButton.IsChecked == true);
-            Session.UpdateSourceScopes(updatedScope);
+                scope == DesktopOrganizationSourceScope.Personal ? enabled : Session.BasePlan.IncludePersonalDesktop,
+                scope == DesktopOrganizationSourceScope.Public ? enabled : Session.BasePlan.IncludePublicDesktop);
+            Session.UpdateSourceScopes(updatedScope, scope);
             SelectionFeedbackInfo.IsOpen = false;
             RenderSessionPlan();
         }

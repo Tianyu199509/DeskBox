@@ -26,6 +26,30 @@ internal sealed record TodoSchedule(string Source, string Title)
         Mode = Mode, IntervalDays = Interval, WeekdayMask = Mask, AnchorDueDate = Due
     }, Due);
 
+    internal DateTimeOffset? ReminderInstant(TodoSettingsSlice? settings)
+    {
+        if (Due is not { } date || settings?.TodoReminderEnabled == false ||
+            TodoReminderOptions.IsReminderOff(Offset)) return null;
+        if (!Timed)
+        {
+            if (settings?.TodoAllDayReminderEnabled == false) return null;
+            return TodoReminderService.ComputeAllDayReminderAt(date,
+                SettingsService.NormalizeTodoAllDayReminderTimeMinutes(settings?.TodoAllDayReminderTimeMinutes ?? 540),
+                Offset, out _);
+        }
+        int lead = TodoReminderOptions.NormalizeOffsetMinutes(Offset) ??
+            SettingsService.NormalizeTodoReminderOffsetMinutes(settings?.TodoDefaultReminderOffsetMinutes ?? 5);
+        return TodoReminderOptions.IsReminderOff(lead) ? null : date.AddMinutes(-lead).ToLocalTime();
+    }
+
+    internal string? ReminderPreview(TodoSettingsSlice? settings, LocalizationService loc)
+    {
+        if (ReminderInstant(settings) is not { } instant) return null;
+        var local = instant.ToLocalTime();
+        var culture = LocalizationService.GetGregorianCulture(loc.CurrentCultureName);
+        return loc.Format("Content.EffectiveReminder", local.ToString(local.Date == Due?.LocalDateTime.Date ? "t" : "g", culture));
+    }
+
     internal bool IsPast(DateTimeOffset now, TodoSettingsSlice? prefs)
     {
         if (Due is not { } date) return false;

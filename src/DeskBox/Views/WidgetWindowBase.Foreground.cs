@@ -4,6 +4,7 @@ using DeskBox.Models;
 using DeskBox.Platform;
 using DeskBox.Services;
 using Microsoft.UI.Text;
+using Colors = Microsoft.UI.Colors;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -34,6 +35,9 @@ public abstract partial class WidgetWindowBase
             highContrast);
 
         ApplyForegroundBrushes(palette);
+        if (Config.WidgetKind is WidgetKind.Todo or WidgetKind.QuickCapture)
+            SetBrushColor(highContrast ? palette.OverlaySurface : ResolveContentRowColor(palette.Primary),
+                "WidgetContentRowBrush");
         WidgetShellControl.SetGroupTitleForegroundColors(
             palette.Primary, palette.Secondary, palette.Disabled, highContrast);
     }
@@ -317,6 +321,28 @@ public abstract partial class WidgetWindowBase
         double la = ComputeRelativeLuminance(a);
         double lb = ComputeRelativeLuminance(b);
         return (Math.Max(la, lb) + 0.05) / (Math.Min(la, lb) + 0.05);
+    }
+
+    // The shell text palette is user-selectable independently of the Windows
+    // theme. Test both extreme wallpapers and increase opacity only as needed.
+    internal static Color ResolveContentRowColor(Color ink)
+    {
+        bool dark = ShouldUseDarkOverlaySurface(ink);
+        Color plate = dark ? DarkOverlaySurfaceColor : LightOverlaySurfaceColor;
+        if (ComputeContrastRatio(ink, plate) < 4.5)
+        {
+            dark = ComputeContrastRatio(ink, Colors.Black) >= ComputeContrastRatio(ink, Colors.White);
+            plate = dark ? Colors.Black : Colors.White;
+        }
+        Color worst = dark ? Colors.White : Colors.Black;
+        for (int alpha = 168; alpha <= 248; alpha += 8)
+        {
+            byte Blend(byte channel) => (byte)((channel * alpha + worst.R * (255 - alpha) + 127) / 255);
+            var visible = Color.FromArgb(255, Blend(plate.R), Blend(plate.G), Blend(plate.B));
+            if (ComputeContrastRatio(ink, visible) >= 4.5)
+                return Color.FromArgb((byte)alpha, plate.R, plate.G, plate.B);
+        }
+        return plate;
     }
 
     internal static bool ShouldUseDarkOverlaySurface(Color foreground) =>

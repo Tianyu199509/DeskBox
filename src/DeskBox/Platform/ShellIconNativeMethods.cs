@@ -229,28 +229,4 @@ internal static partial class ShellIconNativeMethods
     }
 
     internal const uint ILD_TRANSPARENT = 0x00000001;
-
-    internal static bool ProbeIconBitmapEntryPoints()
-    {
-        IntPtr user32 = NativeLibrary.Load("user32.dll");
-        IntPtr gdi32 = NativeLibrary.Load("gdi32.dll");
-        try
-        {
-            return NativeLibrary.TryGetExport(user32, "GetIconInfo", out _) &&
-                   NativeLibrary.TryGetExport(user32, "DrawIconEx", out _) &&
-                   NativeLibrary.TryGetExport(user32, "DestroyIcon", out _) &&
-                   NativeLibrary.TryGetExport(gdi32, "GetObjectW", out _) &&
-                   NativeLibrary.TryGetExport(gdi32, "GetDIBits", out _) &&
-                   NativeLibrary.TryGetExport(gdi32, "CreateCompatibleDC", out _) &&
-                   NativeLibrary.TryGetExport(gdi32, "DeleteDC", out _) &&
-                   NativeLibrary.TryGetExport(gdi32, "SelectObject", out _) &&
-                   NativeLibrary.TryGetExport(gdi32, "DeleteObject", out _) &&
-                   NativeLibrary.TryGetExport(gdi32, "CreateDIBSection", out _);
-        }
-        finally
-        {
-            NativeLibrary.Free(gdi32);
-            NativeLibrary.Free(user32);
-        }
-    }
 }

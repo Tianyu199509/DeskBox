@@ -157,7 +157,7 @@ public sealed class QuickCaptureSettingsEditorTests : IDisposable
     }
 
     [Fact]
-    public void TabFlyout_GuardsTheLastSelectedTabAndDrivesDerivedSurfaces()
+    public void TabCheckboxes_GuardTheLastSelectedTabAndDriveDerivedSurfaces()
     {
         (_, _, QuickCaptureSettingsViewModel editor) = CreateEditor(_root);
 
@@ -173,7 +173,7 @@ public sealed class QuickCaptureSettingsEditorTests : IDisposable
 
         // Deselecting the last remaining tab is refused.
         editor.ShowPinnedTab = false;
-        editor.ToggleTab(QuickCaptureOptionKinds.DefaultViewRecords);
+        editor.ShowRecordsTab = false;
         Assert.True(editor.ShowRecordsTab);
 
         editor.ShowTabBar = false;
@@ -265,7 +265,7 @@ public sealed class QuickCaptureSettingsEditorTests : IDisposable
         Assert.Equal(2, editor.AvailableFormatOptions.Count);
         Assert.Equal(2, editor.AvailableEnterBehaviorOptions.Count);
         Assert.Equal(10, editor.AvailablePreviewLineOptions.Count);
-        Assert.Equal(2, editor.AvailableDefaultViews.Length);
+        Assert.Equal(2, editor.AvailableDefaultViewOptions.Count);
     }
 
     [Fact]

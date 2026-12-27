@@ -14,10 +14,17 @@ public sealed partial class WidgetViewModel
         Config.Metadata.TryGetValue(FileViewKey, out var value) && Enum.TryParse<ExplorerView>(value, out var mode)
         && mode is ExplorerView.Content or ExplorerView.Details or ExplorerView.Tiles ? mode : ExplorerView.List;
 
-    internal FileGrouping GroupBy => Config.Metadata.TryGetValue(GroupScope, out var raw) &&
+    internal FileGrouping GroupBy => ReadGrouping(GroupScope);
+    private FileGrouping ReadGrouping(string scope) => Config.Metadata.TryGetValue(scope, out var raw) &&
         Enum.TryParse<FileGrouping>(raw, out var mode) && Enum.IsDefined(mode) ? mode : FileGrouping.None;
     internal bool GroupDescending => Config.Metadata.GetValueOrDefault("Descending:" + GroupScope) == "1";
-    internal bool AutoStacking => GroupBy == FileGrouping.None &&
+    // The preference belongs to the widget. A folder visit only changes its
+    // effective layout, never the saved preference or another folder's filter.
+    internal bool AutoStacking => CanAutoStackIn(CurrentFolderPath);
+
+    private bool CanAutoStackIn(string? path) =>
+        FileStacksEnabled && IsMappedRootPath(path) &&
+        ReadGrouping("FileGroup:.") == FileGrouping.None &&
         (Config.Metadata.GetValueOrDefault("ExplorerAutoStack") switch
         {
             "1" => true, "0" => false, _ => _settingsService.Settings.FileWidget.FileStackAutoStacking
@@ -51,6 +58,7 @@ public sealed partial class WidgetViewModel
 
     internal void SetAutoStacking(bool? enabled)
     {
+        if (!IsAtMappedRoot) return;
         if (enabled is null) Config.Metadata.Remove("ExplorerAutoStack");
         else Config.Metadata["ExplorerAutoStack"] = enabled.Value ? "1" : "0";
         if (enabled == true)
@@ -89,7 +97,10 @@ public sealed partial class WidgetViewModel
 
     private void RefreshGrouping()
     {
+        InvalidateClassification();
         RebuildStackDisplayItems();
+        ScheduleClassification();
+        ScheduleStackDateBoundaryRefresh();
         OnPropertyChanged(nameof(GroupBy));
         OnPropertyChanged(nameof(VisibleItems));
         _settingsService.UpdateWidget(Config, notifySubscribers: false);
@@ -166,10 +177,7 @@ public sealed partial class WidgetViewModel
     public bool ShowDetailDate => DisplayMode == ExplorerView.Details && _detailViewport >= 315;
     public bool ShowDetailSize => DisplayMode == ExplorerView.Details && _detailViewport >= 235;
     public bool ShowDetailType => DisplayMode == ExplorerView.Details && _detailViewport >= 475;
-    public Visibility DateColumnVisibility => ShowDetailDate ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility SizeColumnVisibility => ShowDetailSize ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility TypeColumnVisibility => ShowDetailType ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility ContentMetadataVisibility => DisplayMode == ExplorerView.Content ? Visibility.Visible : Visibility.Collapsed;
+    public bool ShowContentMetadata => DisplayMode == ExplorerView.Content;
     public GridLength DateColumnWidth => new(ShowDetailDate ? 132 : 0);
     public GridLength TypeColumnWidth => new(ShowDetailType ? 82 : 0);
     public GridLength SizeColumnWidth => new(ShowDetailSize ? 76 : 0);
@@ -180,10 +188,10 @@ public sealed partial class WidgetViewModel
         OnPropertyChanged(nameof(DateColumnWidth));
         OnPropertyChanged(nameof(TypeColumnWidth));
         OnPropertyChanged(nameof(SizeColumnWidth));
-        OnPropertyChanged(nameof(DateColumnVisibility));
-        OnPropertyChanged(nameof(TypeColumnVisibility));
-        OnPropertyChanged(nameof(SizeColumnVisibility));
-        OnPropertyChanged(nameof(ContentMetadataVisibility));
+        OnPropertyChanged(nameof(ShowDetailDate));
+        OnPropertyChanged(nameof(ShowDetailType));
+        OnPropertyChanged(nameof(ShowDetailSize));
+        OnPropertyChanged(nameof(ShowContentMetadata));
         OnPropertyChanged(nameof(ListItemDetailVisibility));
     }
 }

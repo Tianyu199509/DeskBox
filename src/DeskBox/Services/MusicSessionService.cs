@@ -52,7 +52,10 @@ public sealed record MusicSessionOption(
     string SourceAppUserModelId,
     string SourceDisplayName,
     MusicPlaybackState PlaybackState,
-    bool IsSystemCurrent);
+    bool IsSystemCurrent)
+{
+    public string Title { get; init; } = "";
+}
 
 public sealed record MusicTimelineSnapshot(
     TimeSpan Position,
@@ -99,6 +102,8 @@ internal interface IMusicSessionController : IDisposable
     Task InitializeAsync();
     Task<bool> RetryConnectionAsync();
     IReadOnlyList<MusicSessionOption> GetSessionOptions();
+    Task<IReadOnlyList<MusicSessionOption>> ReadSessionsAsync(bool withLabels) =>
+        Task.FromResult(GetSessionOptions());
     Task<MusicSessionInfo?> GetCurrentSessionInfoAsync(
         string? preferredSessionId = null,
         ulong knownCoverFingerprint = 0);
@@ -221,6 +226,10 @@ public sealed class MusicSessionService : IMusicSessionController, IDisposable
 
         return await _client.RetryConnectionAsync().ConfigureAwait(false);
     }
+
+    public Task<IReadOnlyList<MusicSessionOption>> ReadSessionsAsync(bool withLabels) =>
+        _isDisposed || !_holdsLease ? Task.FromResult<IReadOnlyList<MusicSessionOption>>([]) :
+            _client.RefreshSessionOptionsAsync(withLabels);
 
     public IReadOnlyList<MusicSessionOption> GetSessionOptions()
     {
@@ -563,6 +572,7 @@ public sealed class MusicSessionService : IMusicSessionController, IDisposable
             return string.Empty;
         }
 
+        if (Contracts.MusicPlayerCatalog.KnownName(sourceAppUserModelId) is { } known) return known;
         string normalized = sourceAppUserModelId.Trim();
         string lower = normalized.ToLowerInvariant();
         if (lower.Contains("qqmusic", StringComparison.Ordinal))

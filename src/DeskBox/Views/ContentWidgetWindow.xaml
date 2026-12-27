@@ -43,6 +43,7 @@
             <SolidColorBrush x:Key="SubtleButtonForegroundPointerOver" Color="#FFF5F5F5" />
             <SolidColorBrush x:Key="SubtleButtonForegroundPressed" Color="#E8FFFFFF" />
             <SolidColorBrush x:Key="SubtleButtonForegroundDisabled" Color="#8FFFFFFF" />
+            <SolidColorBrush x:Key="WidgetContentRowBrush" Color="#FF2C2C2C" />
             <SolidColorBrush x:Key="WidgetOverlaySurfaceBrush" Color="#FF2C2C2C" />
             <SolidColorBrush x:Key="WidgetOverlayInputSurfaceBrush" Color="#FF222830" />
             <SolidColorBrush x:Key="WidgetOverlayStrokeBrush" Color="#38FFFFFF" />

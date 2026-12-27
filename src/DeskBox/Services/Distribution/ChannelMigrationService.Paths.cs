@@ -10,7 +10,8 @@ internal static partial class ChannelMigrationService
     internal sealed record StoreMigrationPlan(
         Source Owner, string? SourcePath, string Target, string? Direct,
         string? CacheLocal, string? CacheAlias, Source Pending, bool Existing,
-        FileService.FileTransferSourceIdentity? SourceIdentity)
+        FileService.FileTransferSourceIdentity? SourceIdentity,
+        SourcePin? Comparison = null, SourcePin? Destination = null, string? EffectiveTarget = null)
     {
         internal string? CacheRoot => CacheLocal == null ? null : Path.Combine(CacheLocal, "DeskBox");
 
@@ -21,6 +22,8 @@ internal static partial class ChannelMigrationService
             // switch to a replacement folder, a different edition or a new owner.
             if (!ManagedPath.Same(Target, prior.Target) || prior.Existing != Existing || Pending != prior.Pending)
                 throw StoreProfileUpgrade.MissingSource();
+            prior.Destination?.Verify(Target, EffectiveTarget, target: true);
+            prior.Comparison?.Verify(Direct);
             if (prior.Owner == Source.None)
             {
                 if (Owner == Source.None) return;
@@ -96,11 +99,17 @@ internal static partial class ChannelMigrationService
     {
         CheckProfileRoot(target);
         string? previous = StoreProfileUpgrade.InspectSwap(target, custom ? null : legacy);
-        string live = previous ?? Path.Combine(target, "data");
-        if (custom && !StoreProfileUpgrade.HasProfileFiles(live))
+        string? rollback = preflight ? StoreProfileUpgrade.InspectTransfer(target) : null;
+        if (previous != null && rollback != null) throw StoreProfileUpgrade.MissingSource();
+        string live = rollback ?? previous ?? Path.Combine(target, "data");
+        if (live.Length != 0) ProfileCompatibility.RequireSupported(live);
+        if (custom && (live.Length == 0 || !StoreProfileUpgrade.HasProfileFiles(live)))
             throw new InvalidDataException("Configured Store profile is missing.");
 
-        bool existing = custom || previous != null || StoreProfileUpgrade.HasSelectedProfile(target);
+        var destination = preflight ? SourcePin.Capture(target, live) : null;
+        bool existing = custom || previous != null || StoreProfileUpgrade.HasSelectionReceipt(target) ||
+            (live.Length != 0 && StoreProfileUpgrade.HasProfileFiles(live)) ||
+            ProfileDocuments.Stamp(target) is { Build: not null } or { CommittedTransfer: not null };
         bool resumeV1 = !custom && StoreProfileUpgrade.NeedsLegacyFill(target);
         bool resumeV2 = !custom && StoreProfileUpgrade.NeedsLegacyFill(target, split: true);
         string? direct = anchor;
@@ -144,7 +153,7 @@ internal static partial class ChannelMigrationService
             else if (!existing || resumeV1) owner = Source.Direct;
         }
 
-        if (owner == Source.Direct || (existing && !preflight))
+        if (owner == Source.Direct || existing)
         {
             try
             {
@@ -174,6 +183,8 @@ internal static partial class ChannelMigrationService
         if (owner != Source.None)
         {
             if (source == null || !HasData(source)) throw StoreProfileUpgrade.MissingSource();
+            if (owner is Source.Store or Source.Cache || preflight)
+                ProfileCompatibility.RequireSupported(Path.Combine(source, "data"));
             identity = FileService.TryCaptureSourceIdentity(Path.Combine(source, "data"));
             if (preflight && (identity?.FileId == null || identity.Value.VolumeSerialNumber == 0))
                 throw StoreProfileUpgrade.MissingSource();
@@ -187,10 +198,21 @@ internal static partial class ChannelMigrationService
                 pending != Source.None, preflight);
         }
 
-        // An empty legacy cache must not consume a partial Direct v1 receipt.
+        // With live Store data the source is a comparison, not the initial
+        // owner. Pin it too, before asking the running Direct host to close.
+        SourcePin? comparison = null;
+        if (preflight && owner == Source.None && directError == null && direct != null && HasData(direct) &&
+            !ManagedPath.Same(direct, target))
+        {
+            comparison = SourcePin.Capture(direct);
+            CheckSourceForSwitch(direct);
+            StoreProfileUpgrade.CheckImportReadiness(direct, target, directRecovery, false, false, true);
+            comparison.Verify(direct);
+        }
+
         if (resumeV1 && owner == Source.Direct) cacheLocal = null;
         log?.Invoke($"[StoreMigration] phase={(preflight ? "preflight" : "selection")} owner={owner} pending={pending} existing={existing}");
-        return new(owner, source, target, direct, cacheLocal, alias, pending, existing, identity);
+        return new(owner, source, target, direct, cacheLocal, alias, pending, existing, identity, comparison, destination, live);
 
         static bool HasData(string root)
         {

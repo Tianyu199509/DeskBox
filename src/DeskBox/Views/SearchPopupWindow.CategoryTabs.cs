@@ -174,7 +174,7 @@ public sealed partial class SearchPopupWindow
     private void ManageTabsOpenSettingsButton_Click(object sender, RoutedEventArgs e)
     {
         _categoryWindow?.ClosePopover(restoreOwnerForeground: false);
-        HidePopup();
+        AutoHidePopup();
         ActionRequested?.Invoke(this, "open-settings");
     }
 

@@ -331,7 +331,7 @@ public sealed class StudioWorkflowRegressionTests
         foreach (var entry in new CustomWidgetRemoteCatalogService(Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"))).GetMergedOfficialTemplates())
         {
             var id=entry.Id;
-            Assert.Equal("1.0.1",entry.Version);
+            Assert.Equal("2.0.0",entry.Version);
             if(id is "sys-pulse" or "weather-desk" or "news-rss")Assert.Equal("live",entry.CategoryKey);
             if(id is "focus-dial" or "hydration" or "todo-agenda" or "pomodoro")Assert.Equal("habits",entry.CategoryKey);
         }

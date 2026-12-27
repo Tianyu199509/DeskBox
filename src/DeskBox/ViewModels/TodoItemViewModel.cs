@@ -34,6 +34,7 @@ public sealed partial class TodoItemViewModel : ObservableObject
     private string? _activeRecurringHistoryGroupKey;
     private bool _isDetailSelected;
     private bool _isFirstTodayGroupItem;
+    private DateTime? _upcomingDay;
     private bool _isStepsExpanded;
     private string? _primaryUrl;
     private object[]? _cachedStepItemsSource;
@@ -171,8 +172,11 @@ public sealed partial class TodoItemViewModel : ObservableObject
         ? Visibility.Collapsed
         : Visibility.Visible;
 
+    public Visibility LinkedNoteVisibility => _item.LinkedNoteIds is { Count: > 0 }
+        ? Visibility.Visible : Visibility.Collapsed;
+
     public Visibility CardMetadataRowVisibility =>
-        DueDate is not null || Steps.Count > 0 || Attachments.Count > 0 || !string.IsNullOrWhiteSpace(Notes)
+        _item.LinkedNoteIds is { Count: > 0 } || DueDate is not null || Steps.Count > 0 || Attachments.Count > 0 || !string.IsNullOrWhiteSpace(Notes)
             ? Visibility.Visible
             : Visibility.Collapsed;
 
@@ -403,7 +407,19 @@ public sealed partial class TodoItemViewModel : ObservableObject
     public bool IsExpanded
     {
         get => _isExpanded;
-        internal set => SetProperty(ref _isExpanded, value);
+        internal set
+        {
+            if (SetProperty(ref _isExpanded, value)) OnPropertyChanged(nameof(TitleLineLimit));
+        }
+    }
+
+    private int _previewLines = 2;
+    public int TitleLineLimit => IsExpanded ? 0 : _previewLines;
+    internal void SetPreviewLines(int lines)
+    {
+        if (_previewLines == lines) return;
+        _previewLines = lines;
+        OnPropertyChanged(nameof(TitleLineLimit));
     }
 
     public string EditText
@@ -456,11 +472,14 @@ public sealed partial class TodoItemViewModel : ObservableObject
 
     public bool IsFirstTodayGroupItem => _isFirstTodayGroupItem;
 
-    public Visibility TodayGroupDividerVisibility => _isFirstTodayGroupItem
+    public Visibility TodayGroupDividerVisibility => _isFirstTodayGroupItem || _upcomingDay.HasValue
         ? Visibility.Visible
         : Visibility.Collapsed;
 
-    public string TodayGroupHeaderText => LocalizedText("Todo.Today.SectionHeader");
+    public Visibility DayQuickAddVisibility => _upcomingDay.HasValue ? Visibility.Visible : Visibility.Collapsed;
+
+    public string TodayGroupHeaderText => _upcomingDay?.ToString("M/d ddd", System.Globalization.CultureInfo.CurrentCulture)
+        ?? LocalizedText("Todo.Today.SectionHeader");
 
     public bool HasRedMarker => string.Equals(ColorMarker, TodoItem.RedColorMarker, StringComparison.Ordinal);
 
@@ -784,6 +803,7 @@ public sealed partial class TodoItemViewModel : ObservableObject
         OnPropertyChanged(nameof(Notes));
         OnPropertyChanged(nameof(NotesPlaceholderVisibility));
         OnPropertyChanged(nameof(NotesIndicatorVisibility));
+        OnPropertyChanged(nameof(LinkedNoteVisibility));
         OnPropertyChanged(nameof(StepItemsSource));
         OnPropertyChanged(nameof(InlineStepsSource));
         OnPropertyChanged(nameof(AttachmentItemsSource));
@@ -799,13 +819,16 @@ public sealed partial class TodoItemViewModel : ObservableObject
         OnPropertyChanged(nameof(CardMetadataRowVisibility));
     }
 
-    internal void UpdateTodayGroupHeaderState(bool isFirstTodayItem)
+    internal void UpdateTodayGroupHeaderState(bool isFirstTodayItem, DateTime? nextDay = null)
     {
-        if (_isFirstTodayGroupItem != isFirstTodayItem)
+        if (_isFirstTodayGroupItem != isFirstTodayItem || _upcomingDay != nextDay)
         {
             _isFirstTodayGroupItem = isFirstTodayItem;
+            _upcomingDay = nextDay;
             OnPropertyChanged(nameof(IsFirstTodayGroupItem));
             OnPropertyChanged(nameof(TodayGroupDividerVisibility));
+            OnPropertyChanged(nameof(TodayGroupHeaderText));
+            OnPropertyChanged(nameof(DayQuickAddVisibility));
         }
     }
 

@@ -141,6 +141,7 @@ public sealed partial class TodoWidgetContent
         {
             DetailPage.Visibility = Visibility.Collapsed;
         }
+        _taskResult?.PlaceIn(TaskResultSlot);
         WideDetailEmptyState.Visibility = _isDualPane && !hasDetail
             ? Visibility.Visible
             : Visibility.Collapsed;

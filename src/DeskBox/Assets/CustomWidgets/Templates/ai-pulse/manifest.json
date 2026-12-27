@@ -3,17 +3,29 @@
   "id": "deskbox.ai-pulse",
   "origin": "official",
   "name": "${$i18n.widgetName}",
-  "version": "1.0.1",
+  "version": "2.0.0",
+  "minAppVersion": "1.6.5",
+  "requiredFeatures": [
+    "ai.usageHistory",
+    "design",
+    "visual.icon"
+  ],
   "author": "DeskBox",
   "description": "${$i18n.widgetDescription}",
   "icon": "🧠",
+  "design": {
+    "accent": "teal",
+    "density": "compact",
+    "material": "outline",
+    "typography": "numeric"
+  },
   "minSize": {
     "width": 300,
     "height": 220
   },
   "defaultSize": {
-    "width": 348,
-    "height": 308
+    "width": 364,
+    "height": 356
   },
   "settings": [
     {
@@ -126,7 +138,9 @@
   ],
   "state": {
     "hoveredDayText": "",
-    "expandedProvider": ""
+    "expandedProvider": "",
+    "providerScope": "all",
+    "trendMetric": "tokens"
   },
   "sources": [
     {
@@ -138,7 +152,7 @@
     "title": "${$ai.capsuleTitle}",
     "summary": "${$ai.capsuleSummary}",
     "glyph": "🧠",
-    "badge": "${$ai.capsuleBadge}",
+    "badge": "${$ai.capsuleIsWarning ? $i18n.watchList : ''}",
     "badgeIsWarning": "${$ai.capsuleIsWarning}",
     "progress": "${$ai.capsuleProgress}",
     "primaryAction": {
@@ -147,42 +161,53 @@
       "onClick": {
         "type": "ai.refresh"
       }
-    }
+    },
+    "enableBounceOnUpdate": false
   },
   "root": "rootstack",
   "elements": {
     "rootstack": {
       "id": "rootStack",
       "type": "Stack",
-      "spacing": 8,
-      "padding": "14,14,14,12",
+      "spacing": 6,
+      "padding": "12,12,12,10",
       "children": [
         "toptimelinesection",
-        "topsectiondivider",
+        "timelinefooterrow",
         "emptystatecard",
         "providerledgerlist"
       ]
     },
     "toptimelinesection": {
       "id": "topTimelineSection",
-      "type": "Stack",
-      "spacing": 7,
+      "type": "Card",
+      "spacing": 6,
       "children": [
         "headergrid",
         "daily28strip",
-        "timelinefooterrow"
-      ]
+        "usage_caption"
+      ],
+      "tone": "subtle",
+      "padding": "10,8",
+      "when": "${$ai.hasLocalCliData == 'true'}",
+      "onClick": {
+        "type": "popover.toggle",
+        "popoverId": "usageHistory"
+      },
+      "tooltip": "${$i18n.usageTitle}"
     },
     "headergrid": {
       "id": "headerGrid",
       "type": "Grid",
-      "columns": "*,Auto",
+      "columns": "*,Auto,Auto",
       "rows": "Auto",
       "spacing": 8,
       "children": [
         "headerleftstack",
-        "headerrightkpistack"
-      ]
+        "headerrightkpistack",
+        "btn_usage_history"
+      ],
+      "columnSpacing": 8
     },
     "headerleftstack": {
       "id": "headerLeftStack",
@@ -197,30 +222,32 @@
     },
     "eyebrow28d": {
       "type": "Text",
-      "text": "${$i18n.last28DaysEyebrow}",
+      "text": "${$i18n.todayTokensTitle}",
       "style": "caption",
-      "color": "muted",
+      "color": "secondary",
       "maxLines": 1
     },
     "overviewtitletext": {
       "id": "overviewTitleText",
       "type": "Text",
-      "text": "${$i18n.overviewTitle}",
-      "style": "subtitle",
+      "text": "${$ai.todayTokens}",
+      "style": "hero",
       "fontWeight": "semiBold",
-      "maxLines": 1
+      "maxLines": 1,
+      "fontSize": 23,
+      "color": "accent",
+      "animateChange": true
     },
     "headerrightkpistack": {
       "id": "headerRightKpiStack",
       "type": "Stack",
       "column": 1,
-      "spacing": 2,
+      "spacing": 3,
       "horizontalAlignment": "right",
       "verticalAlignment": "center",
       "children": [
         "cost30drow",
-        "subkpicache",
-        "subkpionline"
+        "subkpicache"
       ]
     },
     "cost30drow": {
@@ -238,18 +265,20 @@
     "cost30dval": {
       "id": "cost30dVal",
       "type": "Text",
-      "text": "${$ai.monthCost}",
+      "text": "${$ai.todayCost}",
       "style": "mono",
       "fontWeight": "semiBold",
-      "color": "emerald",
-      "maxLines": 1
+      "color": "default",
+      "maxLines": 1,
+      "fontSize": 15,
+      "animateChange": true
     },
     "cost30dsuffix": {
       "id": "cost30dSuffix",
       "type": "Text",
-      "text": "${$i18n.per30dSuffix}",
+      "text": "${$i18n.estimatedCost}",
       "style": "caption",
-      "color": "muted",
+      "color": "secondary",
       "verticalAlignment": "center",
       "maxLines": 1
     },
@@ -259,17 +288,7 @@
       "when": "${$ai.hasLocalCliData == 'true'}",
       "text": "${$i18n.cacheHitPrefix} ${$ai.cacheHitPercent}",
       "style": "caption",
-      "color": "muted",
-      "horizontalAlignment": "right",
-      "maxLines": 1
-    },
-    "subkpionline": {
-      "id": "subKpiOnline",
-      "type": "Text",
-      "when": "${$ai.hasLocalCliData != 'true'}",
-      "text": "${$ai.activeCount}${$i18n.onlineUnit}",
-      "style": "caption",
-      "color": "muted",
+      "color": "secondary",
       "horizontalAlignment": "right",
       "maxLines": 1
     },
@@ -277,7 +296,7 @@
       "id": "daily28Strip",
       "type": "ProgressBar",
       "variant": "segmented",
-      "height": 15,
+      "height": 14,
       "tickStep": 28,
       "items": "$ai.daily28",
       "bind": "hoveredDayText"
@@ -289,19 +308,22 @@
       "rows": "Auto",
       "spacing": 8,
       "children": [
-        "dailysummarycaption",
+        "provider_scope",
         "toolbarbtns"
-      ]
+      ],
+      "when": "${$ai.hasActiveProviders == 'true'}",
+      "columnSpacing": 4
     },
     "dailysummarycaption": {
       "id": "dailySummaryCaption",
       "type": "Text",
       "column": 0,
-      "text": "${$state.hoveredDayText != '' ? $state.hoveredDayText : $ai.daily28Summary}",
+      "text": "${state.hoveredDayText != '' ? state.hoveredDayText : t('activeDays', $ai.activeDays28)}",
       "style": "caption",
-      "color": "muted",
+      "color": "secondary",
       "verticalAlignment": "center",
-      "maxLines": 1
+      "maxLines": 1,
+      "tooltip": "${$ai.daily28Summary}"
     },
     "toolbarbtns": {
       "id": "toolbarBtns",
@@ -333,17 +355,13 @@
       "tooltip": "${$i18n.credTooltip}",
       "popover": "__ai_credentials"
     },
-    "topsectiondivider": {
-      "id": "topSectionDivider",
-      "type": "Divider"
-    },
     "emptystatecard": {
       "id": "emptyStateCard",
       "type": "Card",
       "when": "${$ai.hasActiveProviders != 'true'}",
       "tone": "subtle",
       "padding": "12,12,12,12",
-      "spacing": 8,
+      "spacing": 10,
       "children": [
         "emptytitletext",
         "emptysubtext",
@@ -362,8 +380,8 @@
       "type": "Text",
       "text": "${$i18n.emptyFocusSub}",
       "style": "caption",
-      "color": "muted",
-      "maxLines": 3
+      "color": "secondary",
+      "maxLines": 6
     },
     "btnemptyconnect": {
       "id": "btnEmptyConnect",
@@ -380,17 +398,24 @@
       "variant": "divided",
       "spacing": 0,
       "items": "$ai.providers",
-      "itemTemplate": "provrowcontainer"
+      "itemTemplate": "provrowcontainer",
+      "filter": "${state.providerScope != 'attention' || $item.hasError == 'true' || $item.tone == 'warning' || $item.tone == 'danger'}",
+      "emptyState": {
+        "icon": "check",
+        "title": "${$i18n.noWarning}",
+        "subtitle": "${$i18n.normalHint}"
+      }
     },
     "provrowcontainer": {
       "id": "provRowContainer",
       "type": "Stack",
-      "padding": "0,7,0,7",
-      "spacing": 6,
+      "padding": "2,7",
+      "spacing": 5,
       "onClick": {
         "type": "state.set",
         "key": "expandedProvider",
-        "value": "${$state.expandedProvider == $item.id ? '' : $item.id}"
+        "value": "${$state.expandedProvider == $item.id ? '' : $item.id}",
+        "guard": "${$item.hasDetail == 'true'}"
       },
       "children": [
         "provmaingrid",
@@ -408,7 +433,8 @@
         "provquotaright",
         "provwalletright",
         "proverrorright"
-      ]
+      ],
+      "columnSpacing": 6
     },
     "provleftinfo": {
       "id": "provLeftInfo",
@@ -423,22 +449,27 @@
     },
     "provtitleline": {
       "id": "provTitleLine",
-      "type": "Stack",
-      "orientation": "horizontal",
+      "type": "Grid",
       "spacing": 6,
       "verticalAlignment": "center",
       "children": [
         "provnametext",
-        "provplantag"
-      ]
+        "provplantag",
+        "expand_hint"
+      ],
+      "columns": "Auto,*,Auto",
+      "columnSpacing": 5
     },
     "provnametext": {
       "id": "provNameText",
       "type": "Text",
       "text": "${$item.name}",
-      "style": "body",
+      "style": "bodyStrong",
       "fontWeight": "semiBold",
-      "maxLines": 1
+      "maxLines": 1,
+      "column": 0,
+      "maxWidth": 130,
+      "tooltip": "${$item.name}"
     },
     "provplantag": {
       "id": "provPlanTag",
@@ -446,31 +477,34 @@
       "when": "${$item.badge != ''}",
       "text": "${$item.badge}",
       "style": "caption",
-      "color": "muted",
+      "color": "secondary",
       "verticalAlignment": "center",
-      "maxLines": 1
+      "maxLines": 1,
+      "column": 1
     },
     "provsummaryline": {
       "id": "provSummaryLine",
       "type": "Text",
       "text": "${$item.ledgerSummary}",
       "style": "caption",
-      "color": "${$item.hasError == 'true' ? 'warning' : 'muted'}",
-      "maxLines": 1
+      "color": "${$item.hasError == 'true' ? 'warning' : 'secondary'}",
+      "maxLines": 1,
+      "tooltip": "${$item.ledgerSummary}"
     },
     "provquotaright": {
       "id": "provQuotaRight",
       "type": "Grid",
       "column": 1,
       "when": "${$item.isWindowQuota == 'true' && $item.hasError != 'true'}",
-      "columns": "64,38",
+      "columns": "58,Auto",
       "rows": "Auto",
       "spacing": 6,
       "verticalAlignment": "center",
       "children": [
         "provquotaslimbar",
         "provquotapcttext"
-      ]
+      ],
+      "columnSpacing": 6
     },
     "provquotaslimbar": {
       "id": "provQuotaSlimBar",
@@ -488,12 +522,15 @@
       "type": "Text",
       "column": 1,
       "text": "${$item.valueText}",
-      "style": "mono",
+      "style": "bodyStrong",
       "fontWeight": "semiBold",
       "color": "${$item.tone}",
       "horizontalAlignment": "right",
       "verticalAlignment": "center",
-      "maxLines": 1
+      "maxLines": 1,
+      "fontSize": 14,
+      "animateChange": true,
+      "minWidth": 37
     },
     "provwalletright": {
       "id": "provWalletRight",
@@ -514,27 +551,31 @@
       "variant": "pill",
       "text": "${$item.badgeText}",
       "tone": "${$item.tone}",
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "textColor": "default"
     },
     "provwalletamount": {
       "id": "provWalletAmount",
       "type": "Text",
       "text": "${$item.valueText}",
-      "style": "mono",
+      "style": "bodyStrong",
       "fontWeight": "semiBold",
       "color": "${$item.tone == 'emerald' ? 'default' : $item.tone}",
       "verticalAlignment": "center",
-      "maxLines": 1
+      "maxLines": 1,
+      "fontSize": 14,
+      "animateChange": true
     },
     "proverrorright": {
       "id": "provErrorRight",
-      "type": "Badge",
+      "type": "Button",
       "column": 1,
       "when": "${$item.hasError == 'true'}",
-      "variant": "pill",
+      "variant": "subtle",
       "icon": "warning",
       "text": "${$item.badgeText}",
-      "tone": "warning",
+      "color": "warning",
+      "tooltip": "${$i18n.credTooltip}",
       "verticalAlignment": "center",
       "popover": "__ai_credentials"
     },
@@ -545,11 +586,12 @@
       "columns": "*,Auto",
       "rows": "Auto",
       "spacing": 8,
-      "padding": "0,2,0,0",
+      "padding": "8,4",
       "children": [
         "provdetailleft",
         "provdetailright"
-      ]
+      ],
+      "columnSpacing": 5
     },
     "provdetailleft": {
       "id": "provDetailLeft",
@@ -557,9 +599,10 @@
       "column": 0,
       "text": "${$item.detailLabel}${$item.detailLabel != '' ? ' · ' : ''}${$item.detailSubtext}",
       "style": "caption",
-      "color": "muted",
+      "color": "secondary",
       "verticalAlignment": "center",
-      "maxLines": 1
+      "maxLines": 3,
+      "tooltip": "${$item.detailSubtext}"
     },
     "provdetailright": {
       "id": "provDetailRight",
@@ -571,6 +614,165 @@
       "color": "${$item.detailTone}",
       "verticalAlignment": "center",
       "maxLines": 1
+    },
+    "btn_usage_history": {
+      "type": "IconButton",
+      "column": 2,
+      "size": 28,
+      "icon": "line-chart",
+      "variant": "subtle",
+      "popover": "usageHistory",
+      "tooltip": "${$i18n.usageTitle}",
+      "verticalAlignment": "center"
+    },
+    "usage_caption": {
+      "type": "Grid",
+      "columns": "*,Auto",
+      "columnSpacing": 6,
+      "children": [
+        "dailysummarycaption",
+        "monthly_total"
+      ]
+    },
+    "monthly_total": {
+      "type": "Text",
+      "text": "${t('monthSpend', $ai.monthCost)}",
+      "style": "caption",
+      "color": "secondary",
+      "column": 1,
+      "when": "${state.hoveredDayText == ''}",
+      "maxLines": 1,
+      "verticalAlignment": "center"
+    },
+    "provider_scope": {
+      "type": "Segmented",
+      "column": 0,
+      "bind": "state.providerScope",
+      "options": [
+        {
+          "value": "all",
+          "label": "${t('allSources', $ai.activeCount)}"
+        },
+        {
+          "value": "attention",
+          "label": "${$i18n.watchList}"
+        }
+      ],
+      "onChange": {
+        "type": "state.set",
+        "key": "expandedProvider",
+        "value": ""
+      }
+    },
+    "expand_hint": {
+      "type": "Icon",
+      "icon": "${state.expandedProvider == $item.id ? 'chevron-up' : 'chevron-down'}",
+      "column": 2,
+      "size": 10,
+      "color": "secondary",
+      "when": "${$item.hasDetail == 'true'}",
+      "verticalAlignment": "center"
+    },
+    "usage_sheet": {
+      "type": "Stack",
+      "spacing": 8,
+      "children": [
+        "trend_toggle",
+        "chart_usage",
+        "usage_totals",
+        "usage_history"
+      ],
+      "padding": "10"
+    },
+    "trend_toggle": {
+      "type": "Segmented",
+      "bind": "state.trendMetric",
+      "horizontalAlignment": "stretch",
+      "options": [
+        {
+          "value": "tokens",
+          "label": "${$i18n.tokenMetric}"
+        },
+        {
+          "value": "cost",
+          "label": "${$i18n.costMetric}"
+        }
+      ]
+    },
+    "chart_usage": {
+      "type": "Chart",
+      "items": "$ai.dailyTrend",
+      "chartKind": "bar",
+      "xField": "dateLabel",
+      "height": 120,
+      "padding": "8,4",
+      "showLegend": false,
+      "showGrid": true,
+      "series": [
+        {
+          "field": "value",
+          "name": "${state.trendMetric == 'cost' ? $i18n.costMetric : $i18n.tokenMetric}",
+          "color": "${state.trendMetric == 'cost' ? 'indigo' : 'teal'}"
+        }
+      ]
+    },
+    "usage_totals": {
+      "type": "Text",
+      "text": "${t('usageTotal', $ai.trendTokens, $ai.trendCost)}",
+      "style": "bodyStrong",
+      "color": "default",
+      "maxLines": 2
+    },
+    "usage_history": {
+      "type": "List",
+      "items": "$ai.recentUsage",
+      "itemTemplate": "usage_day",
+      "maxHeight": 128,
+      "variant": "divided",
+      "spacing": 0
+    },
+    "usage_day": {
+      "type": "Grid",
+      "columns": "*,Auto,Auto",
+      "columnSpacing": 14,
+      "children": [
+        "usage_day_date",
+        "usage_day_tokens",
+        "usage_day_cost"
+      ],
+      "padding": "2,4"
+    },
+    "usage_day_date": {
+      "type": "Text",
+      "text": "${$item.date}",
+      "style": "caption",
+      "color": "secondary",
+      "column": 0,
+      "maxLines": 1
+    },
+    "usage_day_tokens": {
+      "type": "Text",
+      "text": "${$item.tokensFormatted}",
+      "style": "mono",
+      "color": "${state.trendMetric == 'tokens' ? 'accent' : 'secondary'}",
+      "column": 1,
+      "horizontalAlignment": "right"
+    },
+    "usage_day_cost": {
+      "type": "Text",
+      "text": "$${$item.cost}",
+      "style": "mono",
+      "color": "${state.trendMetric == 'cost' ? 'indigo' : 'secondary'}",
+      "column": 2,
+      "minWidth": 61,
+      "horizontalAlignment": "right"
+    }
+  },
+  "popovers": {
+    "usageHistory": {
+      "title": "${$i18n.usageTitle}",
+      "width": 312,
+      "root": "usage_sheet"
     }
   }
 }

@@ -44,7 +44,9 @@ public sealed class FeatureWidgetsSettingsCoordinator : IFeatureWidgetsSettings
             music.MusicShowCapsuleLyrics,
             music.MusicLocalLyricsFolder ?? string.Empty,
             SettingsService.NormalizeMusicSpectrumStyle(music.MusicSpectrumStyle),
-            music.MusicSpectrumLiveAudioCapture);
+            music.MusicSpectrumLiveAudioCapture, music.MusicSpectrumIntensity,
+            music.MusicSourceMode, music.MusicPinnedSourceAppId,
+            music.MusicAutoLyricsFolders, music.MusicIgnoredLyricsFolders);
     }
 
     public WeatherPresentationSettings ReadWeatherPresentation()
@@ -179,6 +181,41 @@ public sealed class FeatureWidgetsSettingsCoordinator : IFeatureWidgetsSettings
         return true;
     }
 
+    public bool SetMusicLyricsLocations(LyricsLocations locations)
+    {
+        ThrowIfStopped();
+        var music = _settings.Settings.Music;
+        if (music.Locations() == locations) return false;
+        music.ApplyLocations(locations);
+        _settings.SaveDebounced();
+        return true;
+    }
+
+    public bool SetMusicSpectrumIntensity(string intensity)
+    {
+        ThrowIfStopped();
+        var music = _settings.Settings.Music;
+        string previous = music.MusicSpectrumIntensity;
+        music.MusicSpectrumIntensity = intensity;
+        music.NormalizePlaybackPreferences();
+        if (music.MusicSpectrumIntensity == previous) return false;
+        _settings.SaveDebounced();
+        return true;
+    }
+
+    public bool SetMusicSource(string mode, string? appId)
+    {
+        ThrowIfStopped();
+        var music = _settings.Settings.Music;
+        var previous = (music.MusicSourceMode, music.MusicPinnedSourceAppId);
+        music.MusicSourceMode = mode;
+        music.MusicPinnedSourceAppId = appId ?? "";
+        music.NormalizePlaybackPreferences();
+        if (previous == (music.MusicSourceMode, music.MusicPinnedSourceAppId)) return false;
+        _settings.SaveDebounced();
+        return true;
+    }
+
     public bool SetMusicSpectrumStyle(string? style)
     {
         ThrowIfStopped();
@@ -219,11 +256,15 @@ public sealed class FeatureWidgetsSettingsCoordinator : IFeatureWidgetsSettings
             music.MusicShowLyrics != true ||
             music.MusicShowCapsuleLyrics != true ||
             !string.IsNullOrEmpty(music.MusicLocalLyricsFolder) ||
+            !string.IsNullOrEmpty(music.MusicIgnoredLyricsFolders) ||
+            !string.IsNullOrEmpty(music.MusicAutoLyricsFolders) ||
+            music.MusicSpectrumIntensity != "Standard" ||
+            music.MusicSourceMode != MusicSourceModes.Smart ||
             !string.Equals(
                 music.MusicSpectrumStyle,
-                SettingsService.MusicSpectrumStyleAuto,
+                MusicSettingsSlice.DefaultSpectrumStyle,
                 StringComparison.Ordinal) ||
-            music.MusicSpectrumLiveAudioCapture ||
+            music.MusicSpectrumLiveAudioCapture != MusicSettingsSlice.DefaultSpectrumLiveAudioCapture ||
             !string.Equals(
                 music.MusicDisplayMode,
                 SettingsService.MusicDisplayModeAuto,
@@ -233,9 +274,8 @@ public sealed class FeatureWidgetsSettingsCoordinator : IFeatureWidgetsSettings
         music.MusicHideTimelineWhenUnavailable = true;
         music.MusicShowLyrics = true;
         music.MusicShowCapsuleLyrics = true;
-        music.MusicLocalLyricsFolder = string.Empty;
-        music.MusicSpectrumStyle = SettingsService.MusicSpectrumStyleAuto;
-        music.MusicSpectrumLiveAudioCapture = false;
+        music.ApplyLocations(new("", "", ""));
+        music.ResetPlaybackPreferences();
         music.MusicDisplayMode = SettingsService.MusicDisplayModeAuto;
         if (scheduleSave && changed)
         {

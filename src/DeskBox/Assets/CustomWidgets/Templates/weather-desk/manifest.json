@@ -4,7 +4,11 @@
   "name": "${$i18n.widgetName}",
   "description": "${$i18n.widgetDescription}",
   "icon": "🌤️",
-  "version": "1.0.1",
+  "version": "2.0.0",
+  "minAppVersion": "1.6.5",
+  "requiredFeatures": [
+    "layout.itemsWrap"
+  ],
   "author": "DeskBox",
   "origin": "official",
   "minSize": {
@@ -12,8 +16,8 @@
     "height": 320
   },
   "defaultSize": {
-    "width": 340,
-    "height": 424
+    "width": 350,
+    "height": 428
   },
   "script": {
     "entry": "logic.js",
@@ -44,11 +48,11 @@
       "options": [
         {
           "value": "c",
-          "label": "°C"
+          "label": "${$i18n.celsius}"
         },
         {
           "value": "f",
-          "label": "°F"
+          "label": "${$i18n.fahrenheit}"
         }
       ]
     },
@@ -67,7 +71,11 @@
   ],
   "state": {
     "draftCity": "",
-    "lastCity": ""
+    "lastCity": "",
+    "forecastMode": "temperature",
+    "recentCities": [],
+    "selectedForecastId": "",
+    "showWeek": false
   },
   "collections": {
     "forecast": {
@@ -86,10 +94,10 @@
     }
   },
   "capsule": {
-    "title": "${$computed.capsuleTitle}",
-    "summary": "${$computed.capsuleSummary}",
-    "glyph": "${$computed.heroIcon}",
-    "badge": "${$computed.capsuleBadge}",
+    "title": "${$weather.status == 'loading' ? $weather.city : $computed.capsuleTitle}",
+    "summary": "${$weather.status == 'loading' ? $i18n.previewSyncHint : $computed.capsuleSummary}",
+    "glyph": "${$weather.status == 'loading' ? '🌦️' : $computed.heroIcon}",
+    "badge": "${$weather.status == 'loading' ? '' : $computed.capsuleBadge}",
     "primaryAction": {
       "icon": "refresh",
       "tooltip": "${$i18n.refreshTip}",
@@ -97,7 +105,8 @@
         "type": "source.refresh",
         "targetId": "weather"
       }
-    }
+    },
+    "badgeIsWarning": "${$weather.status == 'error' || $weather.status == 'stale'}"
   },
   "root": "main",
   "popovers": {
@@ -105,13 +114,18 @@
       "title": "${$i18n.cityPopTitle}",
       "width": 288,
       "root": "pop_city_picker_body"
+    },
+    "dayPop": {
+      "title": "${$computed.dayTitle}",
+      "root": "pop_day_details",
+      "width": 280
     }
   },
   "elements": {
     "main": {
       "type": "Stack",
-      "padding": "12",
-      "spacing": 8,
+      "padding": "10",
+      "spacing": 7,
       "children": [
         "hero_weather_card",
         "weather_error_card",
@@ -121,9 +135,9 @@
     },
     "hero_weather_card": {
       "type": "Card",
-      "tone": "subtle",
-      "padding": "12,10",
-      "spacing": 7,
+      "tone": "${$weather.status == 'loading' && $weather.temp == '--' ? 'subtle' : $computed.skyTone}",
+      "padding": "10,6",
+      "spacing": 4,
       "children": [
         "weather_header_grid",
         "hero_temperature_grid",
@@ -133,46 +147,73 @@
     },
     "weather_header_grid": {
       "type": "Grid",
-      "columns": "*,Auto,Auto",
+      "columns": "*,Auto,Auto,Auto",
       "columnSpacing": 4,
       "children": [
         "city_status_row",
+        "btn_toggle_unit",
         "btn_open_city_picker",
-        "btn_refresh_weather"
+        "refresh_control"
       ]
     },
     "city_status_row": {
-      "type": "Stack",
-      "column": 0,
-      "orientation": "horizontal",
-      "spacing": 6,
-      "verticalAlignment": "center",
+      "type": "Grid",
+      "columns": "*,Auto",
+      "columnSpacing": 5,
       "children": [
         "txt_city_name",
         "txt_weather_status_meta"
-      ]
+      ],
+      "column": 0,
+      "verticalAlignment": "center",
+      "onClick": {
+        "type": "state.set",
+        "key": "draftCity",
+        "value": "${$settings.city}"
+      },
+      "popover": "cityPop"
     },
     "txt_city_name": {
       "type": "Text",
-      "text": "${$computed.cityName}",
-      "style": "bodyStrong",
+      "text": "${$weather.status == 'loading' ? $weather.city : $computed.cityName}",
+      "style": "subtitle",
       "maxLines": 1,
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "column": 0,
+      "tooltip": "${$computed.cityName}"
     },
     "txt_weather_status_meta": {
       "type": "Text",
-      "when": "${$computed.statusMeta != ''}",
-      "text": "${$computed.statusMeta}",
+      "when": "${$weather.status == 'loading' || $computed.statusMeta != ''}",
+      "text": "${$weather.status == 'loading' ? $i18n.previewSyncHint : $computed.statusMeta}",
       "style": "caption",
-      "color": "muted",
+      "color": "${$computed.statusColor}",
       "maxLines": 1,
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "column": 1,
+      "maxWidth": 110,
+      "tooltip": "${$computed.statusMeta}"
+    },
+    "btn_toggle_unit": {
+      "type": "Button",
+      "variant": "subtle",
+      "column": 1,
+      "padding": "5,2",
+      "minWidth": 28,
+      "text": "${$computed.unit}",
+      "tooltip": "${$i18n.setUnit}",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "toggleUnit"
+        }
+      ]
     },
     "btn_open_city_picker": {
       "type": "IconButton",
-      "column": 1,
-      "icon": "map",
-      "size": 24,
+      "column": 2,
+      "icon": "map-pin",
+      "size": 27,
       "variant": "subtle",
       "tooltip": "${$i18n.cityPopTitle}",
       "onClick": {
@@ -182,27 +223,45 @@
       },
       "popover": "cityPop"
     },
+    "refresh_control": {
+      "type": "ZStack",
+      "column": 3,
+      "width": 27,
+      "height": 27,
+      "children": [
+        "btn_refresh_weather",
+        "busy_refresh_ring"
+      ]
+    },
     "btn_refresh_weather": {
       "type": "IconButton",
-      "column": 2,
       "icon": "refresh",
-      "size": 24,
+      "size": 27,
       "variant": "subtle",
       "tooltip": "${$i18n.refreshTip}",
       "onClick": {
         "type": "source.refresh",
         "targetId": "weather"
-      }
+      },
+      "when": "${$weather.status != 'loading'}"
+    },
+    "busy_refresh_ring": {
+      "type": "ProgressRing",
+      "size": 18,
+      "when": "${$weather.status == 'loading'}",
+      "indeterminate": "${$weather.status == 'loading'}",
+      "color": "cyan"
     },
     "hero_temperature_grid": {
       "type": "Grid",
       "columns": "Auto,*,Auto",
-      "columnSpacing": 10,
+      "columnSpacing": 6,
       "children": [
         "txt_hero_temperature",
         "hero_condition_stack",
-        "txt_hero_weather_icon"
-      ]
+        "weather_symbol"
+      ],
+      "when": "${$computed.showWeather == 'true' && ($weather.status != 'loading' || $weather.temp != '--')}"
     },
     "txt_hero_temperature": {
       "type": "Text",
@@ -211,45 +270,83 @@
       "text": "${$computed.tempHero}",
       "fontSize": 36,
       "fontWeight": "semiBold",
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "animateChange": true
     },
     "hero_condition_stack": {
       "type": "Stack",
       "column": 1,
-      "spacing": 2,
+      "spacing": 1,
       "verticalAlignment": "center",
       "children": [
         "txt_hero_condition",
-        "txt_hero_range_feels"
+        "txt_hero_range_feels",
+        "txt_sun_schedule"
       ]
     },
     "txt_hero_condition": {
       "type": "Text",
-      "text": "${$computed.conditionText}",
+      "text": "${$computed.displayCondition}",
       "style": "bodyStrong",
-      "maxLines": 1
+      "maxLines": 2,
+      "tooltip": "${$computed.conditionAndFeels}",
+      "wrapText": true
     },
     "txt_hero_range_feels": {
       "type": "Text",
-      "text": "${$computed.rangeAndFeels}",
+      "text": "${$computed.displayRange}",
       "style": "caption",
       "color": "secondary",
-      "maxLines": 1
+      "maxLines": 1,
+      "when": "${$computed.displayRange != ''}",
+      "tooltip": "${$computed.rangeAndFeels}"
+    },
+    "txt_sun_schedule": {
+      "type": "Text",
+      "dir": "ltr",
+      "text": "${$computed.sunTimes}",
+      "style": "caption",
+      "color": "secondary",
+      "verticalAlignment": "center",
+      "when": "${$computed.sunTimes != ''}",
+      "maxLines": 1,
+      "tooltip": "${$computed.sunLine}"
+    },
+    "weather_symbol": {
+      "type": "ZStack",
+      "column": 2,
+      "width": 62,
+      "height": 52,
+      "verticalAlignment": "center",
+      "children": [
+        "canvas_weather_symbol",
+        "txt_hero_weather_icon"
+      ]
+    },
+    "canvas_weather_symbol": {
+      "type": "Canvas",
+      "viewBox": "0 0 92 78",
+      "dir": "ltr",
+      "width": 62,
+      "height": 52,
+      "elementsSource": "${$computed.skyShapes}",
+      "when": "${$computed.hasSkyArt}"
     },
     "txt_hero_weather_icon": {
       "type": "Text",
-      "column": 2,
       "text": "${$computed.heroIcon}",
       "fontSize": 30,
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "when": "${$computed.hasSkyArt != 'true'}",
+      "horizontalAlignment": "center"
     },
     "div_weather_advice": {
       "type": "Divider",
-      "when": "${$settings.showAdvice == 'true' && $computed.hasAdvice == 'true'}"
+      "when": "${$settings.showAdvice == 'true' && $computed.hasAdvice == 'true' && ($weather.status != 'loading' || $weather.temp != '--')}"
     },
     "weather_advice_grid": {
       "type": "Grid",
-      "when": "${$settings.showAdvice == 'true' && $computed.hasAdvice == 'true'}",
+      "when": "${$settings.showAdvice == 'true' && $computed.hasAdvice == 'true' && ($weather.status != 'loading' || $weather.temp != '--')}",
       "columns": "Auto,*",
       "columnSpacing": 8,
       "children": [
@@ -263,7 +360,10 @@
       "variant": "pill",
       "tone": "${$computed.adviceTone}",
       "text": "${$computed.adviceTag}",
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "textColor": "default",
+      "maxWidth": 100,
+      "tooltip": "${$computed.adviceTag}"
     },
     "txt_weather_advice": {
       "type": "Text",
@@ -271,12 +371,14 @@
       "text": "${$computed.adviceText}",
       "style": "caption",
       "color": "secondary",
-      "maxLines": 1,
-      "verticalAlignment": "center"
+      "maxLines": 2,
+      "verticalAlignment": "center",
+      "wrapText": true,
+      "tooltip": "${$computed.adviceText}"
     },
     "weather_error_card": {
       "type": "Card",
-      "when": "${$computed.hasError == 'true'}",
+      "when": "${$computed.hasError == 'true' && $weather.status != 'loading'}",
       "tone": "warning",
       "padding": "10,8",
       "children": [
@@ -297,13 +399,15 @@
       "column": 0,
       "text": "${$computed.errorMessage}",
       "style": "caption",
-      "maxLines": 2,
-      "verticalAlignment": "center"
+      "maxLines": 3,
+      "verticalAlignment": "center",
+      "wrapText": true,
+      "tooltip": "${$computed.errorMessage}"
     },
     "btn_retry_weather": {
       "type": "Button",
       "column": 1,
-      "variant": "subtle",
+      "variant": "standard",
       "text": "${$i18n.retryBtn}",
       "onClick": {
         "type": "source.refresh",
@@ -313,57 +417,96 @@
     "forecast_card": {
       "type": "Card",
       "tone": "subtle",
-      "padding": "12,9",
-      "spacing": 6,
+      "padding": "10,5,10,7",
+      "spacing": 4,
       "children": [
         "forecast_header_grid",
         "grid_forecast_rows"
-      ]
+      ],
+      "when": "${$computed.hasForecast == 'true' && ($weather.status != 'loading' || $weather.temp != '--')}"
     },
     "forecast_header_grid": {
       "type": "Grid",
-      "columns": "*,Auto",
+      "columns": "*,Auto,Auto",
       "children": [
         "txt_forecast_header",
-        "txt_sun_schedule"
-      ]
+        "btn_switch_forecast",
+        "btn_expand_forecast"
+      ],
+      "columnSpacing": 4
     },
     "txt_forecast_header": {
       "type": "Text",
       "column": 0,
-      "text": "${$i18n.forecastHeader}",
-      "style": "caption",
-      "color": "secondary",
+      "text": "${$computed.forecastTitle}",
+      "style": "bodyStrong",
+      "color": "default",
       "fontWeight": "semiBold",
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "animateChange": true,
+      "maxLines": 1
     },
-    "txt_sun_schedule": {
-      "type": "Text",
+    "btn_switch_forecast": {
+      "type": "Button",
+      "variant": "subtle",
       "column": 1,
-      "text": "${$computed.sunLine}",
-      "style": "caption",
-      "color": "muted",
-      "verticalAlignment": "center"
+      "padding": "6,2",
+      "icon": "switch",
+      "text": "${$computed.modeLabel}",
+      "tooltip": "${$computed.switchModeTip}",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "switchForecastMode"
+        }
+      ]
+    },
+    "btn_expand_forecast": {
+      "type": "IconButton",
+      "icon": "${$computed.weekIcon}",
+      "tooltip": "${$computed.weekTip}",
+      "size": 26,
+      "variant": "subtle",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "toggleWeek"
+        }
+      ],
+      "column": 2,
+      "when": "${$computed.hasMoreDays}"
     },
     "grid_forecast_rows": {
       "type": "ItemsGrid",
       "items": "${$computed.forecastRows}",
       "columns": "1",
-      "maxItems": 5,
-      "spacing": 5,
+      "maxItems": 7,
+      "spacing": 0,
       "itemTemplate": "row_forecast_day"
     },
     "row_forecast_day": {
       "type": "Grid",
-      "columns": "40,52,28,*,28",
-      "columnSpacing": 6,
+      "columns": "${$computed.forecastColumns}",
+      "columnSpacing": 4,
       "children": [
         "txt_forecast_day_label",
         "forecast_condition_row",
         "txt_forecast_low_temp",
         "canvas_forecast_temp_bar",
         "txt_forecast_high_temp"
-      ]
+      ],
+      "minHeight": 24,
+      "tooltip": "${$item.details}",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "selectForecastDay",
+          "args": {
+            "id": "${$item.id}"
+          }
+        }
+      ],
+      "popover": "dayPop"
     },
     "txt_forecast_day_label": {
       "type": "Text",
@@ -372,7 +515,8 @@
       "style": "${$item.isToday == 'true' ? 'bodyStrong' : 'caption'}",
       "color": "${$item.isToday == 'true' ? 'default' : 'secondary'}",
       "maxLines": 1,
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "tooltip": "${$item.label}"
     },
     "forecast_condition_row": {
       "type": "Stack",
@@ -388,7 +532,8 @@
     "txt_forecast_icon": {
       "type": "Text",
       "text": "${$item.icon}",
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "fontSize": 14
     },
     "txt_forecast_precip": {
       "type": "Text",
@@ -396,15 +541,17 @@
       "text": "${$item.pop}",
       "style": "caption",
       "color": "cyan",
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "maxLines": 1,
+      "tooltip": "${$item.pop}"
     },
     "txt_forecast_low_temp": {
       "type": "Text",
       "column": 2,
       "dir": "ltr",
-      "text": "${$item.lowText}",
+      "text": "${$item.leftValue}",
       "style": "caption",
-      "color": "muted",
+      "color": "secondary",
       "horizontalAlignment": "right",
       "verticalAlignment": "center"
     },
@@ -413,7 +560,7 @@
       "column": 3,
       "height": 13,
       "viewBox": "0 0 124 13",
-      "stretch": "uniform",
+      "stretch": "fill",
       "elementsSource": "${$item.barJson}",
       "verticalAlignment": "center"
     },
@@ -421,160 +568,174 @@
       "type": "Text",
       "column": 4,
       "dir": "ltr",
-      "text": "${$item.highText}",
+      "text": "${$item.rightValue}",
       "style": "bodyStrong",
       "horizontalAlignment": "right",
       "verticalAlignment": "center"
     },
     "weather_metrics_grid": {
       "type": "Grid",
-      "when": "${$settings.showMetrics == 'true'}",
-      "columns": "*,*",
-      "rows": "Auto,Auto",
-      "columnSpacing": 6,
-      "rowSpacing": 6,
+      "columns": "*,*,*,*",
+      "columnSpacing": 5,
       "children": [
         "metric_humidity_card",
         "metric_wind_card",
         "metric_precip_card",
         "metric_uv_card"
-      ]
+      ],
+      "when": "${$settings.showMetrics == 'true' && $computed.hasMetrics == 'true' && ($weather.status != 'loading' || $weather.temp != '--')}"
     },
     "metric_humidity_card": {
       "type": "Card",
       "column": 0,
-      "row": 0,
-      "tone": "subtle",
-      "padding": "10,6",
+      "tone": "default",
+      "padding": "3,6",
       "children": [
         "metric_humidity_grid"
-      ]
+      ],
+      "tooltip": "${$computed.humidityDisplay}"
     },
     "metric_humidity_grid": {
-      "type": "Grid",
-      "columns": "*,Auto",
+      "type": "Stack",
+      "spacing": 3,
       "children": [
-        "txt_humidity_label",
-        "txt_humidity_value"
+        "txt_humidity_value",
+        "txt_humidity_label"
       ]
-    },
-    "txt_humidity_label": {
-      "type": "Text",
-      "column": 0,
-      "text": "${$i18n.lblHumidity}",
-      "style": "caption",
-      "color": "muted",
-      "verticalAlignment": "center"
     },
     "txt_humidity_value": {
       "type": "Text",
-      "column": 1,
-      "text": "${$computed.humidityDisplay}",
-      "style": "caption",
+      "text": "${$computed.humidityValue}",
+      "style": "bodyStrong",
       "fontWeight": "semiBold",
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "maxLines": 1,
+      "horizontalAlignment": "center",
+      "tooltip": "${$computed.humidityDisplay}"
+    },
+    "txt_humidity_label": {
+      "type": "Text",
+      "text": "${$i18n.lblHumidity}",
+      "style": "caption",
+      "color": "secondary",
+      "verticalAlignment": "center",
+      "maxLines": 1,
+      "horizontalAlignment": "center",
+      "tooltip": "${$i18n.lblHumidity}"
     },
     "metric_wind_card": {
       "type": "Card",
       "column": 1,
-      "row": 0,
-      "tone": "subtle",
-      "padding": "10,6",
+      "tone": "default",
+      "padding": "3,6",
       "children": [
         "metric_wind_grid"
-      ]
+      ],
+      "tooltip": "${$computed.windDisplay}"
     },
     "metric_wind_grid": {
-      "type": "Grid",
-      "columns": "*,Auto",
+      "type": "Stack",
+      "spacing": 3,
       "children": [
-        "txt_wind_label",
-        "txt_wind_value"
+        "txt_wind_value",
+        "txt_wind_label"
       ]
-    },
-    "txt_wind_label": {
-      "type": "Text",
-      "column": 0,
-      "text": "${$i18n.lblWind}",
-      "style": "caption",
-      "color": "muted",
-      "verticalAlignment": "center"
     },
     "txt_wind_value": {
       "type": "Text",
-      "column": 1,
-      "text": "${$computed.windDisplay}",
-      "style": "caption",
+      "text": "${$computed.windValue}",
+      "style": "bodyStrong",
       "fontWeight": "semiBold",
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "maxLines": 1,
+      "horizontalAlignment": "center",
+      "tooltip": "${$computed.windDisplay}"
+    },
+    "txt_wind_label": {
+      "type": "Text",
+      "text": "${$i18n.lblWind}",
+      "style": "caption",
+      "color": "secondary",
+      "verticalAlignment": "center",
+      "maxLines": 1,
+      "horizontalAlignment": "center",
+      "tooltip": "${$i18n.lblWind}"
     },
     "metric_precip_card": {
       "type": "Card",
-      "column": 0,
-      "row": 1,
-      "tone": "subtle",
-      "padding": "10,6",
+      "column": 2,
+      "tone": "default",
+      "padding": "3,6",
       "children": [
         "metric_precip_grid"
-      ]
+      ],
+      "tooltip": "${$computed.precipDisplay}"
     },
     "metric_precip_grid": {
-      "type": "Grid",
-      "columns": "*,Auto",
+      "type": "Stack",
+      "spacing": 3,
       "children": [
-        "txt_precip_label",
-        "txt_precip_value"
+        "txt_precip_value",
+        "txt_precip_label"
       ]
-    },
-    "txt_precip_label": {
-      "type": "Text",
-      "column": 0,
-      "text": "${$i18n.lblPrecip}",
-      "style": "caption",
-      "color": "muted",
-      "verticalAlignment": "center"
     },
     "txt_precip_value": {
       "type": "Text",
-      "column": 1,
-      "text": "${$computed.precipDisplay}",
-      "style": "caption",
+      "text": "${$computed.precipValue}",
+      "style": "bodyStrong",
       "fontWeight": "semiBold",
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "maxLines": 1,
+      "horizontalAlignment": "center",
+      "tooltip": "${$computed.precipDisplay}"
+    },
+    "txt_precip_label": {
+      "type": "Text",
+      "text": "${$i18n.lblPrecip}",
+      "style": "caption",
+      "color": "secondary",
+      "verticalAlignment": "center",
+      "maxLines": 1,
+      "horizontalAlignment": "center",
+      "tooltip": "${$i18n.lblPrecip}"
     },
     "metric_uv_card": {
       "type": "Card",
-      "column": 1,
-      "row": 1,
-      "tone": "subtle",
-      "padding": "10,6",
+      "column": 3,
+      "tone": "default",
+      "padding": "3,6",
       "children": [
         "metric_uv_grid"
-      ]
+      ],
+      "tooltip": "${$computed.uvDisplay}"
     },
     "metric_uv_grid": {
-      "type": "Grid",
-      "columns": "*,Auto",
+      "type": "Stack",
+      "spacing": 3,
       "children": [
-        "txt_uv_label",
-        "txt_uv_value"
+        "txt_uv_value",
+        "txt_uv_label"
       ]
-    },
-    "txt_uv_label": {
-      "type": "Text",
-      "column": 0,
-      "text": "${$i18n.lblUv}",
-      "style": "caption",
-      "color": "muted",
-      "verticalAlignment": "center"
     },
     "txt_uv_value": {
       "type": "Text",
-      "column": 1,
-      "text": "${$computed.uvDisplay}",
-      "style": "caption",
+      "text": "${$computed.uvValue}",
+      "style": "bodyStrong",
       "fontWeight": "semiBold",
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "maxLines": 1,
+      "horizontalAlignment": "center",
+      "tooltip": "${$computed.uvDisplay}"
+    },
+    "txt_uv_label": {
+      "type": "Text",
+      "text": "${$i18n.lblUv}",
+      "style": "caption",
+      "color": "secondary",
+      "verticalAlignment": "center",
+      "maxLines": 1,
+      "horizontalAlignment": "center",
+      "tooltip": "${$i18n.lblUv}"
     },
     "pop_city_picker_body": {
       "type": "Stack",
@@ -583,7 +744,9 @@
       "children": [
         "inp_draft_city",
         "city_picker_controls_grid",
-        "btn_save_city"
+        "btn_save_city",
+        "recent_city_heading",
+        "recent_city_choices"
       ]
     },
     "inp_draft_city": {
@@ -619,7 +782,17 @@
     "seg_temp_unit": {
       "type": "Segmented",
       "column": 1,
-      "bind": "$settings.tempUnit"
+      "bind": "$settings.tempUnit",
+      "options": [
+        {
+          "value": "c",
+          "label": "°C"
+        },
+        {
+          "value": "f",
+          "label": "°F"
+        }
+      ]
     },
     "btn_save_city": {
       "type": "Button",
@@ -630,6 +803,108 @@
         "type": "script.run",
         "fn": "applyCity"
       }
+    },
+    "recent_city_heading": {
+      "type": "Grid",
+      "columns": "*,Auto",
+      "columnSpacing": 5,
+      "children": [
+        "recent_title",
+        "btn_clear_recent"
+      ],
+      "when": "${$computed.showRecent}"
+    },
+    "recent_title": {
+      "type": "Text",
+      "text": "${$i18n.recentCities}",
+      "column": 0,
+      "style": "bodyStrong",
+      "verticalAlignment": "center"
+    },
+    "btn_clear_recent": {
+      "type": "IconButton",
+      "icon": "clear",
+      "tooltip": "${$i18n.clearRecent}",
+      "size": 26,
+      "variant": "subtle",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "clearRecentCities"
+        }
+      ],
+      "column": 1
+    },
+    "recent_city_choices": {
+      "type": "ItemsWrap",
+      "when": "${$computed.showRecent}",
+      "items": "${$computed.recentCityList}",
+      "itemTemplate": "btn_choose_city",
+      "spacing": 5,
+      "maxItems": 4
+    },
+    "btn_choose_city": {
+      "type": "Button",
+      "text": "${$item.name}",
+      "variant": "standard",
+      "padding": "8,4",
+      "maxWidth": 190,
+      "tooltip": "${$item.name}",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "chooseRecentCity",
+          "args": {
+            "city": "${$item.name}"
+          }
+        }
+      ]
+    },
+    "pop_day_details": {
+      "type": "Stack",
+      "spacing": 7,
+      "children": [
+        "selected_weather_title",
+        "selected_range",
+        "selected_precip",
+        "selected_precip_bar",
+        "selected_difference"
+      ],
+      "padding": "12"
+    },
+    "selected_weather_title": {
+      "type": "Text",
+      "text": "${$computed.dayCondition}",
+      "style": "title",
+      "maxLines": 2
+    },
+    "selected_range": {
+      "type": "Text",
+      "text": "${$computed.dayRange}",
+      "style": "bodyStrong",
+      "maxLines": 2
+    },
+    "selected_precip": {
+      "type": "Text",
+      "text": "${$i18n.lblPrecip}  ${$computed.dayPrecipitation}",
+      "style": "body"
+    },
+    "selected_precip_bar": {
+      "type": "ProgressBar",
+      "height": 5,
+      "color": "cyan",
+      "max": 100,
+      "progress": "${$computed.dayPrecipValue}",
+      "when": "${$computed.hasDayPrecip}"
+    },
+    "selected_difference": {
+      "type": "Text",
+      "text": "${$computed.dayDelta}",
+      "style": "caption",
+      "color": "secondary",
+      "when": "${$computed.dayDelta != ''}",
+      "wrapText": true,
+      "maxLines": 2
     }
   }
 }

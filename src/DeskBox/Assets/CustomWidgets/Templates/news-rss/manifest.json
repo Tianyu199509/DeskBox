@@ -2,7 +2,11 @@
   "schemaVersion": 1,
   "id": "deskbox.news-rss",
   "name": "${$i18n.widgetName}",
-  "version": "1.0.1",
+  "version": "2.0.0",
+  "minAppVersion": "1.6.5",
+  "requiredFeatures": [
+    "layout.itemsWrap"
+  ],
   "author": "DeskBox",
   "origin": "official",
   "description": "${$i18n.widgetDescription}",
@@ -12,8 +16,8 @@
     "height": 340
   },
   "defaultSize": {
-    "width": 356,
-    "height": 428
+    "width": 366,
+    "height": 438
   },
   "script": {
     "entry": "logic.js",
@@ -35,7 +39,7 @@
           "label": "${$i18n.chNewsFull}"
         },
         {
-          "value": "https://rss.huxiu.com/",
+          "value": "https://www.chinanews.com.cn/rss/finance.xml",
           "label": "${$i18n.chFinanceFull}"
         },
         {
@@ -52,19 +56,23 @@
         },
         {
           "value": "https://hnrss.org/frontpage",
-          "label": "Hacker News"
+          "label": "${$i18n.chHnFull}"
         },
         {
           "value": "https://techcrunch.com/feed/",
-          "label": "TechCrunch"
+          "label": "${$i18n.chTcFull}"
         },
         {
           "value": "https://www.theverge.com/rss/index.xml",
-          "label": "The Verge"
+          "label": "${$i18n.chVergeFull}"
         },
         {
           "value": "https://github.blog/feed/",
-          "label": "GitHub Blog"
+          "label": "${$i18n.chGithubFull}"
+        },
+        {
+          "value": "https://rss.huxiu.com/",
+          "label": "${$i18n.legacyHuxiu}"
         },
         {
           "value": "custom",
@@ -94,7 +102,21 @@
     "readerTitle": "",
     "readerSummary": "",
     "readerUrl": "",
-    "readerMeta": ""
+    "readerMeta": "",
+    "channelRevision": 0,
+    "page": 0,
+    "view": "all",
+    "readerKey": "",
+    "readerSource": "",
+    "readerTime": "",
+    "readerCategory": "",
+    "readerAuthor": "",
+    "readKeys": [],
+    "undoReadKeys": [],
+    "feedDraft": "",
+    "feedInvalid": false,
+    "removeFeedId": "",
+    "sourceErrorKind": ""
   },
   "collections": {
     "articles": {
@@ -107,6 +129,28 @@
         "publishedAt",
         "author",
         "category"
+      ]
+    },
+    "savedArticles": {
+      "maxItems": 100,
+      "sort": "newestFirst",
+      "fields": [
+        "key",
+        "title",
+        "summary",
+        "url",
+        "publishedAt",
+        "author",
+        "category",
+        "sourceTitle"
+      ]
+    },
+    "subscriptions": {
+      "maxItems": 12,
+      "sort": "newestFirst",
+      "fields": [
+        "url",
+        "title"
       ]
     }
   },
@@ -125,7 +169,7 @@
     "summary": "${$computed.capsuleSummary}",
     "glyph": "📰",
     "badge": "${$computed.capsuleBadge}",
-    "badgeIsWarning": "${state.sourceStatus == 'error'}",
+    "badgeIsWarning": "${$computed.capsuleWarn}",
     "primaryAction": {
       "icon": "refresh",
       "tooltip": "${$i18n.refreshTooltip}",
@@ -133,37 +177,46 @@
         "type": "source.refresh",
         "targetId": "mainFeed"
       }
-    }
+    },
+    "enableBounceOnUpdate": false
   },
   "root": "main",
   "popovers": {
     "readerPopover": {
-      "title": "${$computed.channelTitle}",
+      "title": "${state.readerSource != '' ? state.readerSource : $computed.channelTitle}",
       "placement": "side",
       "width": 320,
       "root": "pop_reader_body"
+    },
+    "feedPopover": {
+      "title": "${$i18n.subscriptions}",
+      "placement": "side",
+      "width": 310,
+      "root": "pop_feed_body"
     }
   },
   "elements": {
     "main": {
       "type": "Stack",
-      "padding": "12",
-      "spacing": 8,
+      "padding": "10",
+      "spacing": 6,
       "children": [
         "header_toolbar_grid",
+        "filter_toolbar",
         "search_bar_grid",
+        "source_warning",
         "lead_article_card",
-        "article_stream_card"
+        "article_scroll"
       ]
     },
     "header_toolbar_grid": {
       "type": "Grid",
       "columns": "*,Auto,Auto",
-      "columnSpacing": 6,
+      "columnSpacing": 4,
       "children": [
         "channel_tabs_card",
-        "btn_toggle_search",
-        "btn_refresh_feed"
+        "btn_manage_feeds",
+        "feed_refresh_slot"
       ]
     },
     "channel_tabs_card": {
@@ -195,14 +248,15 @@
       "text": "${$computed.ch0Label}",
       "variant": "${$computed.activeChannelSlot == 'slot0' ? 'standard' : 'ghost'}",
       "horizontalAlignment": "stretch",
-      "padding": "4,3,4,3",
+      "padding": "2,3",
       "onClick": {
         "type": "script.run",
         "fn": "selectChannel",
         "args": {
           "slot": "slot0"
         }
-      }
+      },
+      "tooltip": "${$computed.channel0Title}"
     },
     "btn_channel_second": {
       "type": "Button",
@@ -210,14 +264,15 @@
       "text": "${$computed.ch1Label}",
       "variant": "${$computed.activeChannelSlot == 'slot1' ? 'standard' : 'ghost'}",
       "horizontalAlignment": "stretch",
-      "padding": "4,3,4,3",
+      "padding": "2,3",
       "onClick": {
         "type": "script.run",
         "fn": "selectChannel",
         "args": {
           "slot": "slot1"
         }
-      }
+      },
+      "tooltip": "${$computed.channel1Title}"
     },
     "btn_channel_third": {
       "type": "Button",
@@ -225,14 +280,15 @@
       "text": "${$computed.ch2Label}",
       "variant": "${$computed.activeChannelSlot == 'slot2' ? 'standard' : 'ghost'}",
       "horizontalAlignment": "stretch",
-      "padding": "4,3,4,3",
+      "padding": "2,3",
       "onClick": {
         "type": "script.run",
         "fn": "selectChannel",
         "args": {
           "slot": "slot2"
         }
-      }
+      },
+      "tooltip": "${$computed.channel2Title}"
     },
     "btn_channel_fourth": {
       "type": "Button",
@@ -240,63 +296,80 @@
       "text": "${$computed.ch3Label}",
       "variant": "${$computed.activeChannelSlot == 'slot3' ? 'standard' : 'ghost'}",
       "horizontalAlignment": "stretch",
-      "padding": "4,3,4,3",
+      "padding": "2,3",
       "onClick": {
         "type": "script.run",
         "fn": "selectChannel",
         "args": {
           "slot": "slot3"
         }
-      }
+      },
+      "tooltip": "${$computed.channel3Title}"
     },
     "btn_channel_fifth": {
       "type": "Button",
       "column": 4,
-      "when": "${$computed.hasCustomFeed != 'true'}",
+      "when": "${$computed.activeChannelSlot != 'custom'}",
       "text": "${$computed.ch4Label}",
       "variant": "${$computed.activeChannelSlot == 'slot4' ? 'standard' : 'ghost'}",
       "horizontalAlignment": "stretch",
-      "padding": "4,3,4,3",
+      "padding": "2,3",
       "onClick": {
         "type": "script.run",
         "fn": "selectChannel",
         "args": {
           "slot": "slot4"
         }
-      }
+      },
+      "tooltip": "${$computed.channel4Title}"
     },
     "btn_channel_custom": {
       "type": "Button",
       "column": 4,
-      "when": "${$computed.hasCustomFeed == 'true'}",
+      "when": "${$computed.activeChannelSlot == 'custom'}",
       "text": "${$i18n.chCustomShort}",
       "variant": "${$computed.activeChannelSlot == 'custom' ? 'standard' : 'ghost'}",
       "horizontalAlignment": "stretch",
-      "padding": "4,3,4,3",
+      "padding": "2,3",
       "onClick": {
         "type": "script.run",
         "fn": "selectChannel",
         "args": {
           "slot": "custom"
         }
-      }
+      },
+      "tooltip": "${$computed.channelTitle}"
     },
-    "btn_toggle_search": {
-      "type": "IconButton",
+    "btn_manage_feeds": {
+      "type": "Button",
+      "variant": "subtle",
+      "text": "${$i18n.subscriptions}",
+      "padding": "5,3",
+      "minWidth": 32,
+      "maxWidth": 65,
+      "tooltip": "${$i18n.subscriptions}",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "prepareFeed"
+        }
+      ],
       "column": 1,
-      "icon": "search",
-      "size": 26,
-      "variant": "${state.searchOpen == 'true' ? 'accent' : 'subtle'}",
-      "tooltip": "${$i18n.searchToggleTip}",
+      "popover": "feedPopover"
+    },
+    "feed_refresh_slot": {
+      "type": "ZStack",
+      "column": 2,
+      "width": 26,
+      "height": 26,
       "verticalAlignment": "center",
-      "onClick": {
-        "type": "script.run",
-        "fn": "toggleSearch"
-      }
+      "children": [
+        "btn_refresh_feed",
+        "progress_feed"
+      ]
     },
     "btn_refresh_feed": {
       "type": "IconButton",
-      "column": 2,
       "icon": "refresh",
       "size": 26,
       "variant": "subtle",
@@ -305,6 +378,107 @@
       "onClick": {
         "type": "source.refresh",
         "targetId": "mainFeed"
+      },
+      "when": "${state.sourceStatus != 'loading'}"
+    },
+    "progress_feed": {
+      "type": "ProgressRing",
+      "size": 17,
+      "when": "${state.sourceStatus == 'loading'}",
+      "indeterminate": "${state.sourceStatus == 'loading'}"
+    },
+    "filter_toolbar": {
+      "type": "Grid",
+      "columns": "*,Auto,Auto",
+      "columnSpacing": 5,
+      "children": [
+        "view_filters",
+        "btn_mark_all",
+        "btn_toggle_search"
+      ],
+      "verticalAlignment": "center"
+    },
+    "view_filters": {
+      "type": "Wrap",
+      "column": 0,
+      "spacing": 4,
+      "children": [
+        "btn_view_all",
+        "btn_view_unread",
+        "btn_view_saved"
+      ]
+    },
+    "btn_view_all": {
+      "type": "Button",
+      "text": "${$computed.allLabel}",
+      "variant": "${state.view == 'all' ? 'standard' : 'subtle'}",
+      "padding": "7,3",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "changeView",
+          "args": {
+            "view": "all"
+          }
+        }
+      ]
+    },
+    "btn_view_unread": {
+      "type": "Button",
+      "text": "${$computed.unreadLabel}",
+      "variant": "${state.view == 'unread' ? 'standard' : 'subtle'}",
+      "padding": "7,3",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "changeView",
+          "args": {
+            "view": "unread"
+          }
+        }
+      ]
+    },
+    "btn_view_saved": {
+      "type": "Button",
+      "text": "${$computed.savedLabel}",
+      "variant": "${state.view == 'saved' ? 'standard' : 'subtle'}",
+      "padding": "7,3",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "changeView",
+          "args": {
+            "view": "saved"
+          }
+        }
+      ]
+    },
+    "btn_mark_all": {
+      "type": "IconButton",
+      "icon": "${$computed.bulkIcon}",
+      "tooltip": "${$computed.bulkTip}",
+      "size": 26,
+      "variant": "subtle",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "markVisibleRead"
+        }
+      ],
+      "column": 1,
+      "when": "${$computed.canMarkAll}"
+    },
+    "btn_toggle_search": {
+      "type": "IconButton",
+      "column": 2,
+      "icon": "search",
+      "size": 26,
+      "variant": "${state.searchOpen == 'true' ? 'accent' : 'subtle'}",
+      "tooltip": "${$i18n.searchToggleTip}",
+      "verticalAlignment": "center",
+      "onClick": {
+        "type": "script.run",
+        "fn": "toggleSearch"
       }
     },
     "search_bar_grid": {
@@ -339,12 +513,53 @@
         "fn": "clearSearch"
       }
     },
+    "source_warning": {
+      "type": "Card",
+      "when": "${$computed.showSourceWarning}",
+      "tone": "warning",
+      "padding": "9,7",
+      "children": [
+        "source_notice_grid"
+      ]
+    },
+    "source_notice_grid": {
+      "type": "Grid",
+      "columns": "*,Auto",
+      "columnSpacing": 5,
+      "children": [
+        "txt_source_error",
+        "btn_source_recover"
+      ],
+      "verticalAlignment": "center"
+    },
+    "txt_source_error": {
+      "type": "Text",
+      "text": "${$computed.errorText}",
+      "column": 0,
+      "style": "caption",
+      "maxLines": 3,
+      "wrapText": true,
+      "verticalAlignment": "center"
+    },
+    "btn_source_recover": {
+      "type": "Button",
+      "column": 1,
+      "variant": "standard",
+      "padding": "6,3",
+      "text": "${$computed.recoverLabel}",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "recoverSource"
+        }
+      ]
+    },
     "lead_article_card": {
       "type": "Card",
       "when": "${$computed.hasLead == 'true'}",
-      "tone": "subtle",
-      "padding": "12,10",
-      "spacing": 5,
+      "tone": "dawn",
+      "padding": "11,7,11,9",
+      "spacing": 4,
       "onClick": [
         {
           "type": "script.run",
@@ -359,15 +574,17 @@
         "lead_header_grid",
         "txt_lead_title",
         "txt_lead_summary"
-      ]
+      ],
+      "tooltip": "${$i18n.quickReadTooltip}"
     },
     "lead_header_grid": {
       "type": "Grid",
-      "columns": "Auto,*,Auto",
-      "columnSpacing": 7,
+      "columns": "Auto,*,Auto,Auto",
+      "columnSpacing": 5,
       "children": [
         "badge_lead_story",
         "txt_lead_meta",
+        "btn_save_lead",
         "btn_open_lead_article"
       ]
     },
@@ -375,36 +592,68 @@
       "type": "Badge",
       "column": 0,
       "variant": "pill",
-      "tone": "accent",
-      "text": "${$i18n.leadBadge}",
-      "verticalAlignment": "center"
+      "tone": "${$computed.leadTone}",
+      "text": "${$computed.leadBadge}",
+      "verticalAlignment": "center",
+      "textColor": "default"
     },
     "txt_lead_meta": {
       "type": "Text",
       "column": 1,
       "text": "${$computed.leadMeta}",
       "style": "caption",
-      "color": "muted",
+      "color": "secondary",
       "maxLines": 1,
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "tooltip": "${$computed.leadMeta}"
+    },
+    "btn_save_lead": {
+      "type": "IconButton",
+      "icon": "${$computed.leadSaveIcon}",
+      "tooltip": "${$computed.leadSaveLabel}",
+      "size": 26,
+      "variant": "subtle",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "toggleSaved",
+          "args": {
+            "key": "${$computed.leadKey}"
+          }
+        }
+      ],
+      "column": 2
     },
     "btn_open_lead_article": {
       "type": "IconButton",
-      "column": 2,
-      "icon": "open",
-      "size": 22,
+      "column": 3,
+      "icon": "external-link",
+      "size": 26,
       "variant": "subtle",
       "tooltip": "${$i18n.openArticleTooltip}",
-      "onClick": {
-        "type": "url.open",
-        "url": "${$computed.leadUrl}"
-      }
+      "onClick": [
+        {
+          "type": "url.open",
+          "url": "${$computed.leadUrl}"
+        },
+        {
+          "type": "script.run",
+          "fn": "markRead",
+          "args": {
+            "key": "${$computed.leadKey}"
+          }
+        }
+      ],
+      "when": "${$computed.leadUrl != ''}"
     },
     "txt_lead_title": {
       "type": "Text",
       "text": "${$computed.leadTitle}",
-      "style": "bodyStrong",
-      "maxLines": 2
+      "style": "subtitle",
+      "maxLines": 2,
+      "wrapText": true,
+      "tooltip": "${$computed.leadTitle}",
+      "animateChange": true
     },
     "txt_lead_summary": {
       "type": "Text",
@@ -412,43 +661,112 @@
       "text": "${$computed.leadSummary}",
       "style": "caption",
       "color": "secondary",
-      "maxLines": 2
+      "maxLines": 2,
+      "wrapText": true,
+      "tooltip": "${$computed.leadSummary}"
+    },
+    "article_scroll": {
+      "type": "Scroll",
+      "flex": 1,
+      "minHeight": 80,
+      "children": [
+        "article_stream_card"
+      ]
     },
     "article_stream_card": {
       "type": "Card",
-      "tone": "subtle",
-      "padding": "12,9",
-      "spacing": 6,
+      "tone": "default",
+      "padding": "10,8,10,4",
+      "spacing": 4,
       "children": [
         "stream_header_grid",
         "list_articles"
-      ]
+      ],
+      "when": "${$computed.showStream}"
     },
     "stream_header_grid": {
       "type": "Grid",
-      "columns": "*,Auto",
+      "columns": "*,Auto,Auto",
       "children": [
         "txt_stream_header",
-        "txt_feed_status"
-      ]
+        "txt_feed_status",
+        "pager"
+      ],
+      "columnSpacing": 4
     },
     "txt_stream_header": {
       "type": "Text",
       "column": 0,
-      "text": "${$i18n.listHeader}",
+      "text": "${$computed.sectionTitle}",
       "style": "caption",
       "color": "secondary",
       "fontWeight": "semiBold",
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "tooltip": "${$computed.channelTitle}",
+      "maxLines": 1
     },
     "txt_feed_status": {
       "type": "Text",
       "column": 1,
       "text": "${$computed.statusText}",
       "style": "caption",
-      "color": "${state.sourceStatus == 'error' ? 'danger' : 'muted'}",
+      "color": "${$computed.statusColor}",
       "maxLines": 1,
+      "verticalAlignment": "center",
+      "tooltip": "${$computed.statusText}",
+      "maxWidth": 125
+    },
+    "pager": {
+      "type": "Stack",
+      "spacing": 3,
+      "children": [
+        "btn_prev_page",
+        "page_label",
+        "btn_next_page"
+      ],
+      "column": 2,
+      "orientation": "horizontal",
+      "when": "${$computed.hasPages}"
+    },
+    "btn_prev_page": {
+      "type": "IconButton",
+      "icon": "chevron-left",
+      "tooltip": "${$computed.pageLabel}",
+      "size": 26,
+      "variant": "subtle",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "turnPage",
+          "args": {
+            "by": "-1"
+          }
+        }
+      ],
+      "when": "${$computed.hasPrev}"
+    },
+    "page_label": {
+      "type": "Text",
+      "text": "${$computed.pageLabel}",
+      "style": "caption",
       "verticalAlignment": "center"
+    },
+    "btn_next_page": {
+      "type": "IconButton",
+      "icon": "chevron-right",
+      "tooltip": "${$computed.pageLabel}",
+      "size": 26,
+      "variant": "subtle",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "turnPage",
+          "args": {
+            "by": "1"
+          }
+        }
+      ],
+      "when": "${$computed.hasNext}"
     },
     "list_articles": {
       "type": "List",
@@ -460,14 +778,121 @@
         "subtitle": "${$computed.emptySubText}"
       },
       "hoverActions": [
-        "btn_article_quick_read"
+        "btn_article_quick_read",
+        "btn_save_article",
+        "btn_read_article",
+        "btn_external_article"
       ],
       "itemTemplate": "row_article_item"
+    },
+    "row_article_item": {
+      "type": "Grid",
+      "columns": "18,*,Auto",
+      "columnSpacing": 5,
+      "padding": "1,5",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "openItemReader",
+          "args": {
+            "key": "${$item.key}"
+          }
+        },
+        {
+          "type": "popover.open",
+          "popoverId": "readerPopover"
+        }
+      ],
+      "children": [
+        "txt_article_rank",
+        "txt_article_title",
+        "txt_article_time"
+      ],
+      "tooltip": "${$item.title}",
+      "contextMenu": [
+        {
+          "label": "${$i18n.quickReadTooltip}",
+          "icon": "article",
+          "onClick": [
+            {
+              "type": "script.run",
+              "fn": "openItemReader",
+              "args": {
+                "key": "${$item.key}"
+              }
+            },
+            {
+              "type": "popover.open",
+              "popoverId": "readerPopover"
+            }
+          ]
+        },
+        {
+          "label": "${$item.saveLabel}",
+          "icon": "${$item.saveIcon}",
+          "onClick": [
+            {
+              "type": "script.run",
+              "fn": "toggleSaved",
+              "args": {
+                "key": "${$item.key}"
+              }
+            }
+          ]
+        },
+        {
+          "label": "${$item.readLabel}",
+          "icon": "${$item.readIcon}",
+          "onClick": [
+            {
+              "type": "script.run",
+              "fn": "toggleRead",
+              "args": {
+                "key": "${$item.key}"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "txt_article_rank": {
+      "type": "Text",
+      "column": 0,
+      "text": "${$item.rankLabel}",
+      "style": "caption",
+      "fontWeight": "semiBold",
+      "color": "${$item.rankColor}",
+      "verticalAlignment": "center",
+      "horizontalAlignment": "center",
+      "tooltip": "${$item.rankTip}"
+    },
+    "txt_article_title": {
+      "type": "Text",
+      "column": 1,
+      "text": "${$item.title}",
+      "style": "body",
+      "maxLines": 2,
+      "verticalAlignment": "center",
+      "wrapText": true,
+      "color": "${$item.titleColor}",
+      "tooltip": "${$item.title}"
+    },
+    "txt_article_time": {
+      "type": "Text",
+      "column": 2,
+      "when": "${$item.time != ''}",
+      "text": "${$item.time}",
+      "style": "caption",
+      "color": "secondary",
+      "verticalAlignment": "center",
+      "maxWidth": 60,
+      "maxLines": 1,
+      "tooltip": "${$item.meta}"
     },
     "btn_article_quick_read": {
       "type": "IconButton",
       "icon": "article",
-      "size": 22,
+      "size": 24,
       "variant": "subtle",
       "tooltip": "${$i18n.quickReadTooltip}",
       "onClick": [
@@ -475,11 +900,7 @@
           "type": "script.run",
           "fn": "openItemReader",
           "args": {
-            "title": "${$item.title}",
-            "summary": "${$item.summary}",
-            "url": "${$item.url}",
-            "time": "${$item.time}",
-            "category": "${$item.category}"
+            "key": "${$item.key}"
           }
         },
         {
@@ -488,81 +909,150 @@
         }
       ]
     },
-    "row_article_item": {
-      "type": "Grid",
-      "columns": "16,*,Auto",
-      "columnSpacing": 8,
-      "padding": "0,3",
-      "onClick": {
-        "type": "url.open",
-        "url": "${$item.url}"
-      },
-      "children": [
-        "txt_article_rank",
-        "txt_article_title",
-        "txt_article_time"
+    "btn_save_article": {
+      "type": "IconButton",
+      "icon": "${$item.saveIcon}",
+      "tooltip": "${$item.saveLabel}",
+      "size": 24,
+      "variant": "subtle",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "toggleSaved",
+          "args": {
+            "key": "${$item.key}"
+          }
+        }
       ]
     },
-    "txt_article_rank": {
-      "type": "Text",
-      "column": 0,
-      "text": "${$item.rank}",
-      "style": "caption",
-      "fontWeight": "semiBold",
-      "color": "${$item.isTop == 'true' ? 'accent' : 'muted'}",
-      "verticalAlignment": "center"
+    "btn_read_article": {
+      "type": "IconButton",
+      "icon": "${$item.readIcon}",
+      "tooltip": "${$item.readLabel}",
+      "size": 24,
+      "variant": "subtle",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "toggleRead",
+          "args": {
+            "key": "${$item.key}"
+          }
+        }
+      ]
     },
-    "txt_article_title": {
-      "type": "Text",
-      "column": 1,
-      "text": "${$item.title}",
-      "style": "body",
-      "maxLines": 1,
-      "verticalAlignment": "center"
-    },
-    "txt_article_time": {
-      "type": "Text",
-      "column": 2,
-      "when": "${$item.time != ''}",
-      "text": "${$item.time}",
-      "style": "caption",
-      "color": "muted",
-      "verticalAlignment": "center"
+    "btn_external_article": {
+      "type": "IconButton",
+      "icon": "external-link",
+      "tooltip": "${$i18n.openArticleTooltip}",
+      "size": 24,
+      "variant": "subtle",
+      "onClick": [
+        {
+          "type": "url.open",
+          "url": "${$item.url}"
+        },
+        {
+          "type": "script.run",
+          "fn": "markRead",
+          "args": {
+            "key": "${$item.key}"
+          }
+        }
+      ],
+      "when": "${$item.url != ''}"
     },
     "pop_reader_body": {
       "type": "Stack",
       "padding": "12",
       "spacing": 8,
       "children": [
-        "txt_reader_meta",
-        "txt_reader_title",
+        "reader_top_row",
+        "reader_text_scroll",
         "div_reader_header",
-        "txt_reader_summary",
         "reader_actions_grid"
+      ]
+    },
+    "reader_top_row": {
+      "type": "Grid",
+      "columns": "*,Auto,Auto",
+      "columnSpacing": 5,
+      "children": [
+        "txt_reader_meta",
+        "btn_reader_read",
+        "btn_reader_save"
       ]
     },
     "txt_reader_meta": {
       "type": "Text",
       "text": "${state.readerMeta}",
       "style": "caption",
-      "color": "muted",
-      "maxLines": 1
+      "color": "secondary",
+      "maxLines": 2,
+      "column": 0,
+      "wrapText": true,
+      "verticalAlignment": "center",
+      "tooltip": "${state.readerMeta}"
+    },
+    "btn_reader_read": {
+      "type": "IconButton",
+      "icon": "${$computed.readerReadIcon}",
+      "tooltip": "${$computed.readerReadLabel}",
+      "size": 26,
+      "variant": "subtle",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "toggleRead",
+          "args": {
+            "key": "${state.readerKey}"
+          }
+        }
+      ],
+      "column": 1
+    },
+    "btn_reader_save": {
+      "type": "IconButton",
+      "icon": "${$computed.readerSaveIcon}",
+      "tooltip": "${$computed.readerSaveLabel}",
+      "size": 26,
+      "variant": "subtle",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "toggleSaved",
+          "args": {
+            "key": "${state.readerKey}"
+          }
+        }
+      ],
+      "column": 2
+    },
+    "reader_text_scroll": {
+      "type": "Scroll",
+      "spacing": 7,
+      "maxHeight": 240,
+      "children": [
+        "txt_reader_title",
+        "txt_reader_summary"
+      ]
     },
     "txt_reader_title": {
       "type": "Text",
       "text": "${state.readerTitle}",
       "style": "subtitle",
-      "maxLines": 3
-    },
-    "div_reader_header": {
-      "type": "Divider"
+      "wrapText": true
     },
     "txt_reader_summary": {
       "type": "Text",
       "text": "${state.readerSummary != '' ? state.readerSummary : $i18n.noSummary}",
       "style": "body",
       "color": "secondary",
-      "maxLines": 10
+      "wrapText": true
+    },
+    "div_reader_header": {
+      "type": "Divider",
+      "when": "${state.readerUrl != ''}"
     },
     "reader_actions_grid": {
       "type": "Grid",
@@ -571,7 +1061,8 @@
       "children": [
         "btn_copy_article_url",
         "btn_open_reader_article"
-      ]
+      ],
+      "when": "${state.readerUrl != ''}"
     },
     "btn_copy_article_url": {
       "type": "Button",
@@ -588,7 +1079,7 @@
     "btn_open_reader_article": {
       "type": "Button",
       "column": 1,
-      "icon": "open",
+      "icon": "external-link",
       "text": "${$i18n.openArticleBtn}",
       "variant": "accent",
       "horizontalAlignment": "stretch",
@@ -600,6 +1091,196 @@
         {
           "type": "popover.close",
           "popoverId": "readerPopover"
+        }
+      ]
+    },
+    "pop_feed_body": {
+      "type": "Stack",
+      "spacing": 7,
+      "children": [
+        "txt_feed_format",
+        "inp_feed_url",
+        "txt_invalid_feed",
+        "btn_apply_feed",
+        "feed_remove_confirm",
+        "my_subscriptions",
+        "available_channels"
+      ],
+      "padding": "12"
+    },
+    "txt_feed_format": {
+      "type": "Text",
+      "text": "${$i18n.setFeedUrl}",
+      "style": "bodyStrong",
+      "maxLines": 2,
+      "wrapText": true
+    },
+    "inp_feed_url": {
+      "type": "Input",
+      "bind": "state.feedDraft",
+      "dir": "ltr",
+      "placeholder": "https://example.com/feed.xml",
+      "onSubmit": [
+        {
+          "type": "script.run",
+          "fn": "subscribe"
+        }
+      ]
+    },
+    "txt_invalid_feed": {
+      "type": "Text",
+      "text": "${$i18n.invalidUrl}",
+      "style": "caption",
+      "color": "danger",
+      "wrapText": true,
+      "when": "${state.feedInvalid}"
+    },
+    "btn_apply_feed": {
+      "type": "Button",
+      "text": "${$i18n.subscribe}",
+      "icon": "add",
+      "variant": "accent",
+      "horizontalAlignment": "stretch",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "subscribe"
+        }
+      ]
+    },
+    "feed_remove_confirm": {
+      "type": "Grid",
+      "columns": "*,Auto,Auto",
+      "columnSpacing": 5,
+      "children": [
+        "txt_remove_feed",
+        "btn_confirm_feed_remove",
+        "btn_cancel_feed_remove"
+      ],
+      "when": "${state.removeFeedId != ''}"
+    },
+    "txt_remove_feed": {
+      "type": "Text",
+      "text": "${$computed.removePrompt}",
+      "style": "caption",
+      "column": 0,
+      "maxLines": 2,
+      "wrapText": true,
+      "verticalAlignment": "center",
+      "tooltip": "${$computed.removePrompt}"
+    },
+    "btn_confirm_feed_remove": {
+      "type": "IconButton",
+      "icon": "check",
+      "tooltip": "${$i18n.unsubscribe}",
+      "size": 26,
+      "variant": "subtle",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "confirmUnsubscribe"
+        }
+      ],
+      "column": 1
+    },
+    "btn_cancel_feed_remove": {
+      "type": "IconButton",
+      "icon": "close",
+      "tooltip": "${$i18n.cancel}",
+      "size": 26,
+      "variant": "subtle",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "cancelUnsubscribe"
+        }
+      ],
+      "column": 2
+    },
+    "my_subscriptions": {
+      "type": "Scroll",
+      "maxHeight": 130,
+      "when": "${$computed.hasSubscriptions}",
+      "children": [
+        "feed_list"
+      ]
+    },
+    "feed_list": {
+      "type": "List",
+      "items": "${$computed.subscriptionRows}",
+      "variant": "divided",
+      "itemTemplate": "feed_row"
+    },
+    "feed_row": {
+      "type": "Grid",
+      "columns": "*,Auto",
+      "columnSpacing": 5,
+      "children": [
+        "btn_choose_feed",
+        "btn_unsubscribe"
+      ],
+      "padding": "0,2"
+    },
+    "btn_choose_feed": {
+      "type": "Button",
+      "column": 0,
+      "text": "${$item.title}",
+      "tooltip": "${$item.label}",
+      "variant": "${$item.active == 'true' ? 'standard' : 'subtle'}",
+      "textAlignment": "left",
+      "horizontalAlignment": "stretch",
+      "padding": "6,3",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "openSubscription",
+          "args": {
+            "id": "${$item.id}"
+          }
+        }
+      ]
+    },
+    "btn_unsubscribe": {
+      "type": "IconButton",
+      "icon": "delete",
+      "tooltip": "${$i18n.unsubscribe}",
+      "size": 26,
+      "variant": "subtle",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "requestUnsubscribe",
+          "args": {
+            "id": "${$item.id}"
+          }
+        }
+      ],
+      "column": 1
+    },
+    "available_channels": {
+      "type": "ItemsWrap",
+      "items": "${$computed.channelChoices}",
+      "itemTemplate": "btn_choose_channel",
+      "maxItems": 9,
+      "spacing": 4
+    },
+    "btn_choose_channel": {
+      "type": "Button",
+      "text": "${$item.short}",
+      "tooltip": "${$item.label}",
+      "variant": "${$item.active == 'true' ? 'standard' : 'subtle'}",
+      "padding": "6,2",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "selectChannel",
+          "args": {
+            "id": "${$item.id}"
+          }
+        },
+        {
+          "type": "popover.close",
+          "popoverId": "feedPopover"
         }
       ]
     }

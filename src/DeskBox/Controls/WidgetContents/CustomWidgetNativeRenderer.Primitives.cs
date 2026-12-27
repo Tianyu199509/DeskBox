@@ -734,7 +734,7 @@ public sealed partial class CustomWidgetNativeRenderer
                     spec.Strikethrough &&
                     checkBox.IsLoaded &&
                     checkBox.XamlRoot is not null &&
-                    FluentMotionHelper.AreAnimationsEnabled)
+                    AllowMotion)
                 {
                     FluentMotionHelper.AnimateHoverScale(checkBox, 0.90f, durationMs: 85);
                     (Border? rowBorder, TextBlock? rowTitleTb) = FindListRowTargets(checkBox);
@@ -1491,7 +1491,7 @@ public sealed partial class CustomWidgetNativeRenderer
         {
             btn.Click += (_, _) => FireAndForgetSafeUi(async () =>
             {
-                FluentMotionHelper.PlayGlyphMicroMotion(iconEl, lastResolvedGlyph);
+                if (AllowMotion) FluentMotionHelper.PlayGlyphMicroMotion(iconEl, lastResolvedGlyph);
                 await ExecuteInteractiveClickWithPopoverAsync(spec, capturedCtx, btn);
                 triggerCopyMorph?.Invoke();
             });
@@ -1509,7 +1509,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 {
                     lastResolvedGlyph = resolvedGlyph;
                     UpdateInlineIconGlyph(iconEl, resolvedGlyph);
-                    FluentMotionHelper.PlayGlyphMorphTransition(iconEl);
+                    if (AllowMotion) FluentMotionHelper.PlayGlyphMorphTransition(iconEl);
                 }
             }
 
@@ -1555,7 +1555,7 @@ public sealed partial class CustomWidgetNativeRenderer
             VerticalAlignment = VerticalAlignment.Center,
             CenterPoint = new System.Numerics.Vector3(5.5f, 5.5f, 0f),
             Rotation = isExpanded ? 180f : 0f,
-            RotationTransition = FluentMotionHelper.AreAnimationsEnabled
+            RotationTransition = AllowMotion
                 ? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(160) }
                 : null
         };
@@ -1642,7 +1642,7 @@ public sealed partial class CustomWidgetNativeRenderer
             isExpanded = !isExpanded;
             bodyStack.Visibility = isExpanded ? Visibility.Visible : Visibility.Collapsed;
             chevron.Rotation = isExpanded ? 180f : 0f;
-            if (isExpanded)
+            if (isExpanded && AllowMotion)
             {
                 FluentMotionHelper.PlayEntranceSlideAndFade(bodyStack, offsetY: -4f, durationMs: 140);
             }
@@ -1694,7 +1694,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 isExpanded = liveExpanded;
                 bodyStack.Visibility = isExpanded ? Visibility.Visible : Visibility.Collapsed;
                 chevron.Rotation = isExpanded ? 180f : 0f;
-                if (isExpanded)
+                if (isExpanded && AllowMotion)
                 {
                     FluentMotionHelper.PlayEntranceSlideAndFade(bodyStack, offsetY: -4f, durationMs: 140);
                 }
@@ -2860,6 +2860,23 @@ public sealed partial class CustomWidgetNativeRenderer
             panes.Add(builtPane);
         }
 
+        void SelectPane(int next)
+        {
+            int previous = activeIndex;
+            activeIndex = next;
+            TrackPreviewTab();
+            panes[previous].Visibility = Visibility.Collapsed;
+            panes[next].Visibility = Visibility.Visible;
+            ApplySegmentedItemState(tabButtons[previous], false);
+            ApplySegmentedItemState(tabButtons[next], true);
+            if (!AllowMotion) return;
+
+            int direction = next > previous ? 1 : -1;
+            if (panesHost.FlowDirection == FlowDirection.RightToLeft) direction = -direction;
+            FluentMotionHelper.PlayEntranceSlideAndFade(panes[next], offsetX: direction * 8f,
+                offsetY: 0f, durationMs: Design.ChangeMilliseconds);
+        }
+
         CustomWidgetEvaluationContext capturedCtx = ctx;
         for (int i = 0; i < tabButtons.Count; i++)
         {
@@ -2872,14 +2889,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 {
                     return;
                 }
-                activeIndex = capturedIdx;
-                TrackPreviewTab();
-                for (int j = 0; j < panes.Count; j++)
-                {
-                    panes[j].Visibility = j == activeIndex ? Visibility.Visible : Visibility.Collapsed;
-                    ApplySegmentedItemState(tabButtons[j], j == activeIndex);
-                }
-                FluentMotionHelper.PlayEntranceSlideAndFade(panes[activeIndex], offsetY: 4f, durationMs: 140);
+                SelectPane(capturedIdx);
 
                 CustomWidgetEvaluationContext evCtx = capturedCtx.WithEventValue(capturedKey);
                 if (!string.IsNullOrWhiteSpace(bindKey))
@@ -2929,14 +2939,7 @@ public sealed partial class CustomWidgetNativeRenderer
 
             if (nextIdx >= 0 && nextIdx != activeIndex)
             {
-                activeIndex = nextIdx;
-                TrackPreviewTab();
-                for (int j = 0; j < panes.Count; j++)
-                {
-                    panes[j].Visibility = j == activeIndex ? Visibility.Visible : Visibility.Collapsed;
-                    ApplySegmentedItemState(tabButtons[j], j == activeIndex);
-                }
-                FluentMotionHelper.PlayEntranceSlideAndFade(panes[activeIndex], offsetY: 4f, durationMs: 140);
+                SelectPane(nextIdx);
             }
         });
 

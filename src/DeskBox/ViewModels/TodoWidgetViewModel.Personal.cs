@@ -155,10 +155,10 @@ public sealed partial class TodoWidgetViewModel
         PersonalFiles.ReadAsync(Items.FirstOrDefault(t => t.Id == args.Need("id"))?.Item.Attachments ?? [],
             args.Need("attachmentId"), _store.AttachmentDirectory, token);
 
-    internal async Task<bool> SetNoteReferenceAsync(TodoItem task, string noteId, bool add)
+    internal async Task<bool> SetNoteReferenceAsync(TodoItem task, string noteId, bool add, bool localEditor = false)
     {
-        if (SyncReadOnly || Items.FirstOrDefault(row => row.Item == task) is not { IsEditing: false } current ||
-            current == SelectedDetailItem) throw new InvalidOperationException("todo.unavailable");
+        if (SyncReadOnly || Items.FirstOrDefault(row => row.Item == task) is not { } current ||
+            (!localEditor && (current.IsEditing || current == SelectedDetailItem))) throw new InvalidOperationException("todo.unavailable");
         var ids = task.LinkedNoteIds?.ToList() ?? [];
         if (add == ids.Contains(noteId)) return false;
         if (add)
@@ -167,7 +167,10 @@ public sealed partial class TodoWidgetViewModel
             ids.Add(noteId);
         }
         else ids.Remove(noteId);
-        var original = (task.LinkedNoteIds, task.UpdatedAt, task.DeviceId);
+        var original = (task.LinkedNoteIds, task.UpdatedAt, task.DeviceId, task.ExternalSource, task.ExternalId, task.ChecklistSourceFingerprint);
+        if (!add && task.ExternalSource == "deskbox" && (task.ExternalId == "note/" + noteId ||
+            task.ExternalId?.StartsWith("note/" + noteId + "/", StringComparison.Ordinal) == true))
+            task.ExternalSource = task.ExternalId = task.ChecklistSourceFingerprint = null;
         task.LinkedNoteIds = ids.Count > 0 ? ids : null;
         task.UpdatedAt = CurrentUtcNow;
         task.DeviceId = DeviceIdentity.Id;
@@ -175,9 +178,10 @@ public sealed partial class TodoWidgetViewModel
         catch
         {
             if (task.LinkedNoteIds == ids || task.LinkedNoteIds is null && ids.Count == 0)
-                (task.LinkedNoteIds, task.UpdatedAt, task.DeviceId) = original;
+                (task.LinkedNoteIds, task.UpdatedAt, task.DeviceId, task.ExternalSource, task.ExternalId, task.ChecklistSourceFingerprint) = original;
             throw;
         }
+        current.RefreshDetailProperties();
         return true;
     }
 }

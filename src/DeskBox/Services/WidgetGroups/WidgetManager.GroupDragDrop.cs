@@ -53,11 +53,6 @@ public sealed partial class WidgetManager
         double anchorNormalizedX,
         double anchorNormalizedY)
     {
-        if (!IsWidgetGroupingEnabled)
-        {
-            return;
-        }
-
         _groupDragSourceId = sourceWidgetId;
         _groupDragAnchorNormX = Math.Clamp(anchorNormalizedX, 0.05, 0.95);
         _groupDragAnchorNormY = Math.Clamp(anchorNormalizedY, 0.0, 0.95);
@@ -85,8 +80,7 @@ public sealed partial class WidgetManager
     /// </summary>
     public bool IsWidgetGroupDragMergeReady(string sourceWidgetId)
     {
-        if (!IsWidgetGroupingEnabled ||
-            !string.Equals(_groupDragSourceId, sourceWidgetId, StringComparison.Ordinal))
+        if (!string.Equals(_groupDragSourceId, sourceWidgetId, StringComparison.Ordinal))
         {
             return false;
         }
@@ -105,13 +99,6 @@ public sealed partial class WidgetManager
         RectInt32 sourceOriginBounds,
         Action? onNotMergedFallback = null)
     {
-        if (!IsWidgetGroupingEnabled)
-        {
-            ClearGroupDragPreview();
-            onNotMergedFallback?.Invoke();
-            return false;
-        }
-
         if (string.Equals(_groupDragSourceId, sourceWidgetId, StringComparison.Ordinal))
         {
             _ = EvaluateWidgetGroupDragTarget();
@@ -223,8 +210,7 @@ public sealed partial class WidgetManager
     private bool EvaluateWidgetGroupDragTarget(PointInt32? explicitCursor = null)
     {
         Win32Helper.POINT cursor;
-        if (_groupDragSourceId is not { } sourceId ||
-            !IsWidgetGroupingEnabled)
+        if (_groupDragSourceId is not { } sourceId)
         {
             ClearGroupDragTargetPreview();
             return false;

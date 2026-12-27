@@ -50,12 +50,15 @@ public sealed class DpiAdaptiveLayoutContractTests
     }
 
     [Fact]
-    public void TitleChrome_UsesAutoRowsAndDesiredTextHeight()
+    public void TitleChrome_UsesAutoRowsAndMeasuredTitleBarHeight()
     {
         XDocument shell = XDocument.Load(TestPaths.FromRepository(
             "src/DeskBox/Controls/WidgetShell.xaml"));
         XElement titleRow = shell.Descendants()
             .First(element => element.Name.LocalName == "RowDefinition");
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        XElement titleBar = shell.Descendants()
+            .Single(element => (string?)element.Attribute(x + "Name") == "TitleBarGrid");
         string shellCode = File.ReadAllText(TestPaths.FromRepository(
             "src/DeskBox/Controls/WidgetShell.xaml.cs"));
         string switcher = File.ReadAllText(TestPaths.FromRepository(
@@ -63,8 +66,12 @@ public sealed class DpiAdaptiveLayoutContractTests
 
         Assert.Equal("Auto", (string?)titleRow.Attribute("Height"));
         Assert.Equal("40", (string?)titleRow.Attribute("MinHeight"));
-        Assert.Contains("TitleBarGrid.DesiredSize.Height", shellCode, StringComparison.Ordinal);
+        Assert.Null(titleBar.Attribute("Height"));
+        Assert.Contains("Math.Max(ResolveTitleBarMinimumHeight(), Math.Max(0, TitleBarGrid.ActualHeight))",
+            shellCode, StringComparison.Ordinal);
         Assert.Contains("ShellRoot.RowDefinitions[0].MinHeight", shellCode, StringComparison.Ordinal);
+        Assert.Contains("ShellRoot.RowDefinitions[0].Height = usesOverlay", shellCode, StringComparison.Ordinal);
+        Assert.Contains(": GridLength.Auto;", shellCode, StringComparison.Ordinal);
         Assert.Contains("MinHeight=\"32\"", switcher, StringComparison.Ordinal);
         Assert.DoesNotContain("x:Name=\"Root\"\r\n        Height=\"32\"", switcher, StringComparison.Ordinal);
     }

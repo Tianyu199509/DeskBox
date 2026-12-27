@@ -220,7 +220,7 @@ public partial class App : Application
     private ReleaseNotesWindow? _appReleaseNotesWindow;
     private DateTimeOffset _lastSettingsPersistenceNotificationAt = DateTimeOffset.MinValue;
     private string _availableUpdateVersion = string.Empty;
-    private int _externalStateRecoveryScheduled;
+    private LifecycleRecovery? _externalRecovery;
     private bool _externalActivationReady;
     private bool _externalActivationRequestedWhileBusy;
     private bool _externalActivationHandling;
@@ -535,14 +535,17 @@ public partial class App : Application
             }
         }
 
+        bool isUnattendedChannelLaunch =
+            _processStartupLaunchDetected || notificationLaunch || IsAutomatedProbeOrSmokeLaunch(commandLineArgs);
+        // Decide before the shared mutex. If both versions start at logon,
+        // the non-preferred one must not briefly displace the preferred one.
+        if (isUnattendedChannelLaunch) YieldToPreferredChannelBeforeMutex();
         _activationEvent = SingleInstanceAndActivationInterop.CreateOrOpenActivationEvent(
             DeskBoxDataPathService.Current.ActivationEventName,
             Log);
         (_singleInstanceMutex, bool createdNew) = SingleInstanceAndActivationInterop.CreateOrOpenSingleInstanceMutex(
             DeskBoxDataPathService.Current.SingleInstanceMutexName,
             Log);
-        bool isUnattendedChannelLaunch =
-            _processStartupLaunchDetected || notificationLaunch || IsAutomatedProbeOrSmokeLaunch(commandLineArgs);
         if (!createdNew &&
             TryHandleCrossChannelCollision(
                 isUnattendedChannelLaunch,
@@ -1468,6 +1471,7 @@ public partial class App : Application
                     }
                 });
             await settingsLoadTask;
+            _profileSession?.ValidateLoad(SettingsService, _startupChannelMigrationOutcome);
             WidgetTextShadow.SetEnabled(SettingsService.Settings.WidgetShell.WidgetTextShadowEnabled);
             // Runs only on the launch that applied a full restore, before the
             // backup options refresh below so a rebased snapshot folder is the
@@ -1764,7 +1768,7 @@ public partial class App : Application
                 PgoProfileSeedRunner.ScheduleInteractiveWarmupIfEnabled(this);
 #endif
             }
-            catch (Exception ex)
+            catch (Exception ex) when (_startupChannelMigrationOutcome.Pending == null)
             {
                 // Restoration is not the lifeline: the tray icon still gives the
                 // user a way back in, so a failure here degrades instead of
@@ -1913,47 +1917,6 @@ public partial class App : Application
                         isInteractiveLaunch: !IsStartupMode,
                         allowDefaultAfterRecoveryFailure: recoveryOfferOutcome == RecoveryOfferOutcome.FreshStart));
             }
-            if (_managedStorageDesktopShortcutService is not null ||
-                SettingsService.Settings.FileWidget.ManagedStorageDesktopShortcutEnabled ||
-                !string.IsNullOrWhiteSpace(SettingsService.Settings.FileWidget.ManagedStorageDesktopShortcutPath))
-            {
-                await RunOptionalStartupStepAsync(
-                    "managed-storage-desktop-shortcut",
-                    () => ManagedStorageDesktopShortcutService.SyncAsync());
-            }
-
-            RunOptionalStartupStep("desktop-auto-organization-watcher", () =>
-            {
-                DesktopAutoOrganizationWatcher = new DesktopAutoOrganizationWatcher(
-                    SettingsService,
-                    OrganizerService,
-                    widgetManager);
-                DesktopAutoOrganizationWatcher.ItemOrganized += ShowDesktopAutoOrganizationNotification;
-                DesktopAutoOrganizationWatcher.ShortcutAutoUpdated += ShowDesktopShortcutAutoUpdateNotification;
-                DesktopAutoOrganizationWatcher.AutoOrganizationTargetUnavailable +=
-                    ShowDesktopAutoOrganizationTargetUnavailableNotification;
-                if (SuppressFileMutatingStartup)
-                {
-                    // Constructed now (event wiring intact) but held idle for
-                    // the suppression window: FileSystemWatcher stays off and
-                    // no organize pass can trigger while the storm lasts.
-                    var deferredStart = UiDispatcherQueue.CreateTimer();
-                    deferredStart.Interval = StartupStormPolicy.SuppressionWindow;
-                    deferredStart.Tick += (_, _) =>
-                    {
-                        deferredStart.Stop();
-                        DesktopAutoOrganizationWatcher?.Start();
-                    };
-                    deferredStart.Start();
-                    Log(
-                        "[Startup] Storm guard: desktop auto-organization watcher start deferred " +
-                        $"{StartupStormPolicy.SuppressionWindow.TotalMinutes:F0} minutes.");
-                    return;
-                }
-
-                DesktopAutoOrganizationWatcher.Start();
-            });
-
             // The availability probe can block on offline devices for the
             // network timeout, so it runs after startup on a pool thread —
             // never inside the settings load/save normalize passes.
@@ -1992,9 +1955,6 @@ public partial class App : Application
             RunOptionalStartupStep(
                 "release-notes-after-update",
                 () => ShowReleaseNotesAfterUpdateOnce());
-            RunOptionalStartupStep(
-                "post-channel-migration-notice",
-                ShowPostChannelMigrationNoticeIfNeeded);
 
             RunOptionalStartupStep("background-update-check", ScheduleBackgroundUpdateCheck);
             RunOptionalStartupStep("background-widget-catalog-sync", ScheduleBackgroundWidgetCatalogSync);
@@ -2090,6 +2050,55 @@ public partial class App : Application
             }
 
             await EnsureStartupProducedUsableSurfaceAsync();
+            if (IsShuttingDown) return;
+            if (_profileSession is { } profile)
+                await Task.Run(() => profile.Complete(SettingsService, _startupChannelMigrationOutcome));
+            if (IsShuttingDown) return;
+            RunOptionalStartupStep(
+                "post-channel-migration-notice",
+                ShowPostChannelMigrationNoticeIfNeeded);
+            if (_managedStorageDesktopShortcutService is not null ||
+                SettingsService.Settings.FileWidget.ManagedStorageDesktopShortcutEnabled ||
+                !string.IsNullOrWhiteSpace(SettingsService.Settings.FileWidget.ManagedStorageDesktopShortcutPath))
+            {
+                await RunOptionalStartupStepAsync(
+                    "managed-storage-desktop-shortcut",
+                    () => ManagedStorageDesktopShortcutService.SyncAsync());
+            }
+
+            RunOptionalStartupStep("desktop-auto-organization-watcher", () =>
+            {
+                DesktopAutoOrganizationWatcher = new DesktopAutoOrganizationWatcher(
+                    SettingsService,
+                    OrganizerService,
+                    widgetManager);
+                DesktopAutoOrganizationWatcher.ItemOrganized += ShowDesktopAutoOrganizationNotification;
+                DesktopAutoOrganizationWatcher.ShortcutAutoUpdated += ShowDesktopShortcutAutoUpdateNotification;
+                DesktopAutoOrganizationWatcher.PublicReviewRequested += ShowPublicReviewNotification;
+                DesktopAutoOrganizationWatcher.AutoOrganizationTargetUnavailable +=
+                    ShowDesktopAutoOrganizationTargetUnavailableNotification;
+                if (SuppressFileMutatingStartup)
+                {
+                    // Constructed now (event wiring intact) but held idle for
+                    // the suppression window: FileSystemWatcher stays off and
+                    // no organize pass can trigger while the storm lasts.
+                    var deferredStart = UiDispatcherQueue.CreateTimer();
+                    deferredStart.Interval = StartupStormPolicy.SuppressionWindow;
+                    deferredStart.Tick += (_, _) =>
+                    {
+                        deferredStart.Stop();
+                        DesktopAutoOrganizationWatcher?.Start();
+                    };
+                    deferredStart.Start();
+                    Log(
+                        "[Startup] Storm guard: desktop auto-organization watcher start deferred " +
+                        $"{StartupStormPolicy.SuppressionWindow.TotalMinutes:F0} minutes.");
+                    return;
+                }
+
+                DesktopAutoOrganizationWatcher.Start();
+            });
+
 
             RunOptionalStartupStep("elevation-notice", ShowElevationNoticeIfNeeded);
 
@@ -2272,7 +2281,7 @@ public partial class App : Application
                     SettingsService,
                     localizationService,
                     () => ToggleTrayWidgetsAsync("global-hotkey"));
-                Log("[Init] GlobalHotkeyService created after widget restore");
+                ConfigureCaptureKeys(GlobalHotkeyService);
             }
             catch (Exception ex)
             {
@@ -2642,7 +2651,7 @@ public partial class App : Application
         _diagnosticsService?.RecordLifecycleEvent(reason);
         if (string.Equals(reason, "time-change", StringComparison.Ordinal))
         {
-            ScheduleExternalStateRecovery();
+            ScheduleExternalStateRecovery(RecoveryScope.Calendar | RecoveryScope.Widgets);
             return;
         }
         // S6 instrumentation (silent freeze after explorer restart): the
@@ -2749,7 +2758,7 @@ public partial class App : Application
 
     private void ScheduleBackgroundUpdateCheck()
     {
-        if (DistributionService.IsMicrosoftStore || DistributionService.IsPackaged)
+        if (DistributionService.IsMicrosoftStore || DistributionService.IsPackaged || DistributionService.IsPlatformManaged)
         {
             return;
         }
@@ -3400,7 +3409,10 @@ public partial class App : Application
             OrganizationHistoryEntry? history = SettingsService.OrganizationHistory.Entries
                 .FirstOrDefault(entry =>
                     string.Equals(entry.Id, historyId, StringComparison.Ordinal));
-            await OrganizerService.UndoAsync(historyId);
+            bool restoresPublic = history?.Items.Any(item =>
+                item.SourceScope == DesktopOrganizationSourceScope.Public) == true;
+            await OrganizerService.UndoAsync(historyId, restoresPublic
+                ? (TrayHostWindowHandle != IntPtr.Zero ? TrayHostWindowHandle : new IntPtr(-1)) : IntPtr.Zero);
             if (WidgetManager is not null && history is not null)
             {
                 foreach (string widgetId in history.Items
@@ -3415,6 +3427,7 @@ public partial class App : Application
         catch (Exception ex)
         {
             Log($"[DesktopAutoOrganization] Notification undo failed: {ex}");
+            ShowShortcutRetryNotice();
         }
     }
 
@@ -3846,7 +3859,7 @@ public partial class App : Application
         string? readyInstaller = AppUpdateService.LastDownloadedInstallerPath;
         if (!UpdateAutoDownloadPolicy.ShouldAutoDownload(
                 SettingsService.Settings.AutoDownloadUpdates,
-                isDirectInstallerDelivery: !DistributionService.IsMicrosoftStore,
+                isDirectInstallerDelivery: AppUpdateService.DeliveryKind == AppUpdateDeliveryKind.DirectInstaller,
                 isMeteredConnection: UpdateNetworkCostPolicy.IsMeteredConnection(),
                 isDownloadInProgress: AppUpdateService.IsDownloadInProgress,
                 hasReadyInstaller: readyInstaller is not null && File.Exists(readyInstaller)))
@@ -4840,51 +4853,43 @@ public partial class App : Application
     /// restart, or a mapped-drive reconnection. Reconcile lightweight external
     /// state without rebuilding the whole application on every activation.
     /// </summary>
-    private void ScheduleExternalStateRecovery()
+    private LifecycleRecovery ExternalRecovery => _externalRecovery ??=
+        new LifecycleRecovery(RecoverExternalStateAsync, TimeSpan.FromMilliseconds(650));
+
+    private void ScheduleExternalStateRecovery(RecoveryScope scope = RecoveryScope.All)
     {
-        if (Interlocked.Exchange(ref _externalStateRecoveryScheduled, 1) != 0)
+        if (IsShuttingDown) return;
+        if (!UiDispatcherQueue.HasThreadAccess)
         {
+            UiDispatcherQueue.TryEnqueue(() => ScheduleExternalStateRecovery(scope));
             return;
         }
-
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await Task.Delay(650).ConfigureAwait(false);
-                UiDispatcherQueue?.TryEnqueue(() => _ = RecoverExternalStateAsync());
-            }
-            catch (Exception ex)
-            {
-                Log($"[Lifecycle] External state recovery scheduling failed: {ex.Message}");
-                Volatile.Write(ref _externalStateRecoveryScheduled, 0);
-            }
-        });
+        SafeFireAndForget(() => ExternalRecovery.Request(scope));
     }
 
-    private async Task RecoverExternalStateAsync()
+    private async Task RecoverExternalStateAsync(RecoveryScope scope)
     {
+        if (IsShuttingDown) return;
         try
         {
-            _quickCaptureSettings?.RefreshFromSettings();
-
-            if (WidgetManager is not null)
+            if ((scope & RecoveryScope.Widgets) != 0) _quickCaptureSettings?.RefreshFromSettings();
+            if (WidgetManager is { } manager)
             {
-                WidgetManager.RefreshTodoWidgetsForDateRollover();
-
-                string[] fileWidgetIds = SettingsService.Settings.Widgets
-                    .Where(widget => widget.WidgetKind == WidgetKind.File &&
-                                     !widget.IsDisabled &&
-                                     !SettingsService.Settings.DeletedWidgetIds.Contains(widget.Id))
-                    .Select(widget => widget.Id)
-                    .ToArray();
-
-                foreach (string widgetId in fileWidgetIds)
+                if ((scope & RecoveryScope.Calendar) != 0) manager.RefreshTodoWidgetsForDateRollover();
+                if ((scope & RecoveryScope.Files) != 0)
                 {
-                    await WidgetManager.RefreshFileWidgetAsync(widgetId);
+                    var ids = SettingsService.Settings.Widgets
+                        .Where(widget => widget.WidgetKind == WidgetKind.File && !widget.IsDisabled &&
+                            !SettingsService.Settings.DeletedWidgetIds.Contains(widget.Id))
+                        .Select(widget => widget.Id).ToArray();
+                    foreach (var id in ids)
+                    {
+                        if (IsShuttingDown) return;
+                        await manager.RefreshFileWidgetAsync(id);
+                    }
                 }
-
-                await WidgetManager.RefreshCustomWidgetsAfterResumeAsync();
+                if (!IsShuttingDown && (scope & RecoveryScope.Widgets) != 0)
+                    await manager.RefreshCustomWidgetsAfterResumeAsync();
             }
 
             Log("[Lifecycle] External state recovery completed.");
@@ -4892,10 +4897,6 @@ public partial class App : Application
         catch (Exception ex)
         {
             Log($"[Lifecycle] External state recovery failed: {ex.Message}");
-        }
-        finally
-        {
-            Volatile.Write(ref _externalStateRecoveryScheduled, 0);
         }
     }
 
@@ -4906,7 +4907,7 @@ public partial class App : Application
     /// </summary>
     public async Task ForceExternalStateRecoveryAsync()
     {
-        await RecoverExternalStateAsync();
+        await ExternalRecovery.Request(RecoveryScope.All, immediate: true);
         _displayAreaWatcher?.RefreshNow();
         if (_everythingSearchService is not null &&
             SettingsService.Settings.SearchEverythingEnabled)
@@ -7034,9 +7035,31 @@ public partial class App : Application
     }
 
     private bool QueueInstallShutdown(Func<bool> commit) =>
-        !IsShuttingDown && UiDispatcherQueue.TryEnqueue(() =>
+        CanReleaseProfile() && UiDispatcherQueue.TryEnqueue(() =>
         {
-            if (!IsShuttingDown && commit()) SafeFireAndForget(ShutdownForUpdateAsync, "update-shutdown");
+            SafeFireAndForget(async () =>
+            {
+                string failure = "files-in-use";
+                if (CanReleaseProfile())
+                {
+                    if (!await SettingsService.FlushPendingSaveAsync(notifySubscribers: false))
+                        failure = "storage-failed";
+                    else if (CanReleaseProfile() && commit())
+                    {
+                        await ShutdownForUpdateAsync();
+                        return;
+                    }
+                }
+                // The settings host already received the scheduling receipt.
+                // If the final save or handoff fails, keep the app running
+                // and replace the pending "Installing" state with the reason.
+                if (IsShuttingDown) return;
+#if DESKBOX_NATIVE_AOT && DESKBOX_AOT_SMOKE_HARNESS
+                QueueInProcessUpdateInstallResultForSmoke(failure);
+#else
+                ShowSettingsViaHost("About", null, installResult: failure);
+#endif
+            }, "update-shutdown");
         });
 
     public async Task ShutdownForUpdateAsync()
@@ -7295,6 +7318,7 @@ public partial class App : Application
                 {
                     DesktopAutoOrganizationWatcher.ItemOrganized -= ShowDesktopAutoOrganizationNotification;
                     DesktopAutoOrganizationWatcher.ShortcutAutoUpdated -= ShowDesktopShortcutAutoUpdateNotification;
+                    DesktopAutoOrganizationWatcher.PublicReviewRequested -= ShowPublicReviewNotification;
                     DesktopAutoOrganizationWatcher.Dispose();
                     DesktopAutoOrganizationWatcher = null;
                 }

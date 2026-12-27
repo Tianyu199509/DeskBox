@@ -25,12 +25,14 @@ STRINGS = ROOT / "src" / "DeskBox" / "Strings"
 DEAD_PREFIXES = (
     "CustomWidget.Guide.",
     "CustomWidget.AiWizard.Step",
+    "CustomWidget.Workshop.Onboarding.ModeWeb",
+    "CustomWidget.Workshop.Upsell.",
+    "CustomWidget.Workshop.CodeTool.",
+    "CustomWidget.Workshop.Failure.OpenTool",
     "CustomWidget.InfoTip.Overview.",
     "CustomWidget.InfoTip.Modes.",
     "CustomWidget.InfoTip.Capsule.",
 )
-# 仍被 xaml.cs 引用的词条必须保留
-KEEP_KEYS = {"CustomWidget.AiWizard.Step3.CopyRepairButton"}
 
 RENAMES = {
     "CustomWidget.Workshop.AgentMcp.Step2": "CustomWidget.Workshop.AgentMcp.PasteHint",
@@ -46,12 +48,9 @@ STAGE_KEYS = (
 )
 
 # 失败提示按场景分类：标题 + 一句「下一步做什么」+ 折叠技术详情。
-# 这四类是原来直接吐 ex.Message 的六处调用点，缺一条就会退回英文异常原文。
 FAILURE_KEYS = (
     "CustomWidget.Workshop.Failure.SaveTitle",
     "CustomWidget.Workshop.Failure.SaveBody",
-    "CustomWidget.Workshop.Failure.OpenToolTitle",
-    "CustomWidget.Workshop.Failure.OpenToolBody",
     "CustomWidget.Workshop.Failure.ClipboardTitle",
     "CustomWidget.Workshop.Failure.ClipboardBody",
     "CustomWidget.Workshop.Failure.I18nTitle",
@@ -120,33 +119,6 @@ EXTRA_COPY = {
     for lang in TECH_HEADER
 }
 
-# P0 文案修正：按钮名实相符、术语统一
-VALUE_FIXES = {
-    "zh-CN": {
-        "CustomWidget.Workshop.Upsell.Button": "配置模型服务",
-        "CustomWidget.Workshop.Upsell.Message": "想更快？配置一个模型服务，下次输入想法就能一键生成。",
-    },
-    "zh-TW": {
-        "CustomWidget.Workshop.Upsell.Button": "設定模型服務",
-        "CustomWidget.Workshop.Upsell.Message": "想更快？設定一個模型服務，下次輸入想法就能一鍵生成。",
-    },
-    "en-US": {
-        "CustomWidget.Workshop.Upsell.Button": "Configure model service",
-        "CustomWidget.Workshop.Upsell.Message": "Want it faster? Configure a model service and generate in one click next time.",
-    },
-    "ja-JP": {"CustomWidget.Workshop.Upsell.Button": "モデルサービスを設定"},
-    "ko-KR": {"CustomWidget.Workshop.Upsell.Button": "모델 서비스 설정"},
-    "de-DE": {"CustomWidget.Workshop.Upsell.Button": "Modelldienst konfigurieren"},
-    "fr-FR": {"CustomWidget.Workshop.Upsell.Button": "Configurer le service de modèles"},
-    "es-ES": {"CustomWidget.Workshop.Upsell.Button": "Configurar el servicio de modelos"},
-    "ru-RU": {"CustomWidget.Workshop.Upsell.Button": "Настроить службу моделей"},
-    "pt-BR": {"CustomWidget.Workshop.Upsell.Button": "Configurar serviço de modelos"},
-    "hi-IN": {"CustomWidget.Workshop.Upsell.Button": "मॉडल सेवा कॉन्फ़िगर करें"},
-    "bn-BD": {"CustomWidget.Workshop.Upsell.Button": "মডেল পরিষেবা কনফিগার করুন"},
-    "ar-SA": {"CustomWidget.Workshop.Upsell.Button": "إعداد خدمة النماذج"},
-    "tr-TR": {"CustomWidget.Workshop.Upsell.Button": "Model hizmetini yapılandır"},
-}
-
 # P2：工具说明必须与「默认暂存、确认后提交」的新行为一致
 UPSERT_COPY = {
     "zh-CN": "校验并暂存自定义格子（默认不改动桌面）；经用户确认后提交到桌面并保留数据",
@@ -170,37 +142,33 @@ USER_FRIENDLY = {
     "zh-CN": {
         "CustomWidget.Workshop.Onboarding.ModeDirectTitle": "我的模型服务",
         "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "本地编程工具",
-        "CustomWidget.Workshop.Onboarding.ModeWebTitle": "免费网页 AI",
     },
     "zh-TW": {
         "CustomWidget.Workshop.Onboarding.ModeDirectTitle": "我的模型服務",
         "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "本機程式設計工具",
-        "CustomWidget.Workshop.Onboarding.ModeWebTitle": "免費網頁 AI",
     },
     "en-US": {
         "CustomWidget.Workshop.Onboarding.ModeDirectTitle": "My model service",
         "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "Local coding tool",
-        "CustomWidget.Workshop.Onboarding.ModeWebTitle": "Free web AI",
     },
-    "ja-JP": {"CustomWidget.Workshop.Onboarding.ModeDirectTitle": "自分のモデルサービス", "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "ローカル開発ツール", "CustomWidget.Workshop.Onboarding.ModeWebTitle": "無料の Web AI"},
-    "ko-KR": {"CustomWidget.Workshop.Onboarding.ModeDirectTitle": "내 모델 서비스", "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "로컬 개발 도구", "CustomWidget.Workshop.Onboarding.ModeWebTitle": "무료 웹 AI"},
-    "de-DE": {"CustomWidget.Workshop.Onboarding.ModeDirectTitle": "Mein Modelldienst", "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "Lokales Entwicklerwerkzeug", "CustomWidget.Workshop.Onboarding.ModeWebTitle": "Kostenlose Web-KI"},
-    "fr-FR": {"CustomWidget.Workshop.Onboarding.ModeDirectTitle": "Mon service de modèles", "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "Outil de développement local", "CustomWidget.Workshop.Onboarding.ModeWebTitle": "IA web gratuite"},
-    "es-ES": {"CustomWidget.Workshop.Onboarding.ModeDirectTitle": "Mi servicio de modelos", "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "Herramienta de desarrollo local", "CustomWidget.Workshop.Onboarding.ModeWebTitle": "IA web gratuita"},
-    "ru-RU": {"CustomWidget.Workshop.Onboarding.ModeDirectTitle": "Моя служба моделей", "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "Локальный инструмент разработчика", "CustomWidget.Workshop.Onboarding.ModeWebTitle": "Бесплатный веб-ИИ"},
-    "pt-BR": {"CustomWidget.Workshop.Onboarding.ModeDirectTitle": "Meu serviço de modelos", "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "Ferramenta de desenvolvimento local", "CustomWidget.Workshop.Onboarding.ModeWebTitle": "IA web gratuita"},
-    "hi-IN": {"CustomWidget.Workshop.Onboarding.ModeDirectTitle": "मेरा मॉडल सेवा", "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "स्थानीय कोडिंग टूल", "CustomWidget.Workshop.Onboarding.ModeWebTitle": "मुफ़्त वेब AI"},
-    "bn-BD": {"CustomWidget.Workshop.Onboarding.ModeDirectTitle": "আমার মডেল পরিষেবা", "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "স্থানীয় কোডিং টুল", "CustomWidget.Workshop.Onboarding.ModeWebTitle": "বিনামূল্যে ওয়েব AI"},
-    "ar-SA": {"CustomWidget.Workshop.Onboarding.ModeDirectTitle": "خدمة النماذج الخاصة بي", "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "أداة برمجة محلية", "CustomWidget.Workshop.Onboarding.ModeWebTitle": "ذكاء اصطناعي عبر الويب مجانًا"},
-    "tr-TR": {"CustomWidget.Workshop.Onboarding.ModeDirectTitle": "Kendi model hizmetim", "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "Yerel kodlama aracı", "CustomWidget.Workshop.Onboarding.ModeWebTitle": "Ücretsiz web yapay zekâsı"},
+    "ja-JP": {"CustomWidget.Workshop.Onboarding.ModeDirectTitle": "自分のモデルサービス", "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "ローカル開発ツール"},
+    "ko-KR": {"CustomWidget.Workshop.Onboarding.ModeDirectTitle": "내 모델 서비스", "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "로컬 개발 도구"},
+    "de-DE": {"CustomWidget.Workshop.Onboarding.ModeDirectTitle": "Mein Modelldienst", "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "Lokales Entwicklerwerkzeug"},
+    "fr-FR": {"CustomWidget.Workshop.Onboarding.ModeDirectTitle": "Mon service de modèles", "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "Outil de développement local"},
+    "es-ES": {"CustomWidget.Workshop.Onboarding.ModeDirectTitle": "Mi servicio de modelos", "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "Herramienta de desarrollo local"},
+    "ru-RU": {"CustomWidget.Workshop.Onboarding.ModeDirectTitle": "Моя служба моделей", "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "Локальный инструмент разработчика"},
+    "pt-BR": {"CustomWidget.Workshop.Onboarding.ModeDirectTitle": "Meu serviço de modelos", "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "Ferramenta de desenvolvimento local"},
+    "hi-IN": {"CustomWidget.Workshop.Onboarding.ModeDirectTitle": "मेरा मॉडल सेवा", "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "स्थानीय कोडिंग टूल"},
+    "bn-BD": {"CustomWidget.Workshop.Onboarding.ModeDirectTitle": "আমার মডেল পরিষেবা", "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "স্থানীয় কোডিং টুল"},
+    "ar-SA": {"CustomWidget.Workshop.Onboarding.ModeDirectTitle": "خدمة النماذج الخاصة بي", "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "أداة برمجة محلية"},
+    "tr-TR": {"CustomWidget.Workshop.Onboarding.ModeDirectTitle": "Kendi model hizmetim", "CustomWidget.Workshop.Onboarding.ModeAgentTitle": "Yerel kodlama aracı"},
 }
 
 KEY_LINE = re.compile(r'^\s*"([^"]+)"\s*:')
-CHECK_PREFIXES = ("CustomWidget.Workshop.Onboarding.", "CustomWidget.Workshop.Diag.", "CustomWidget.Workshop.Upsell.")
+CHECK_PREFIXES = ("CustomWidget.Workshop.Onboarding.", "CustomWidget.Workshop.Diag.")
 BRAND_ONLY_KEYS = frozenset({
     "CustomWidget.Workshop.Onboarding.ModeDirectDesc",
     "CustomWidget.Workshop.Onboarding.ModeAgentDesc",
-    "CustomWidget.Workshop.Onboarding.ModeWebDesc",
 })
 
 
@@ -215,8 +183,7 @@ def load(path: pathlib.Path) -> dict:
 
 def cleanup_file(path: pathlib.Path) -> tuple[int, int, int]:
     lang = lang_of(path)
-    fixes = dict(VALUE_FIXES.get(lang, {}))
-    fixes.update(USER_FRIENDLY.get(lang, {}))
+    fixes = dict(USER_FRIENDLY.get(lang, {}))
     if lang in UPSERT_COPY:
         fixes["CustomWidget.AgentHub.Tool.Upsert"] = UPSERT_COPY[lang]
     with path.open("r", encoding="utf-8", newline="") as f:
@@ -230,7 +197,7 @@ def cleanup_file(path: pathlib.Path) -> tuple[int, int, int]:
         m = KEY_LINE.match(line)
         key = m.group(1) if m else None
         if key:
-            if key.startswith(DEAD_PREFIXES) and key not in KEEP_KEYS:
+            if key.startswith(DEAD_PREFIXES):
                 removed += 1
                 continue
             new_key = RENAMES.get(key, key)
@@ -269,7 +236,7 @@ def check(allow_fallback: int = 0) -> int:
         if missing or extra:
             problems.append(f"{lang}: 缺 {len(missing)} / 多 {len(extra)} 个 key")
         for k in DEAD_PREFIXES:
-            stale = [x for x in data if x.startswith(k) and x not in KEEP_KEYS]
+            stale = [x for x in data if x.startswith(k)]
             if stale:
                 problems.append(f"{lang}: 仍残留 {len(stale)} 条旧引导词条")
         for k in RENAMES:

@@ -700,7 +700,6 @@ public sealed partial class SettingsWindow : Window
         _sectionLayoutSettleTimer.Stop();
         _sectionLayoutSettleTimer.Tick -= SectionLayoutSettleTimer_Tick;
         ClearSettingsSearchHighlight();
-        ClearFeatureSettingsExpanderCallbacks();
         if (AboutDiagnosticsSubPagePanel is { } aboutDiagSubPage)
         {
             aboutDiagSubPage.DataContext = null;

@@ -116,6 +116,18 @@ internal static class SearchQuerySyntaxParser
     {
         body = input;
         ReadOnlySpan<char> text = input.AsSpan().TrimStart();
+        // Symbols are complete commands on their own. A pasted expression still
+        // belongs to the calculator, and the rest of a draft is always literal.
+        if (!text.IsEmpty && text[0] is '+' or '＋' or ';' or '；')
+        {
+            bool todo = text[0] is '+' or '＋';
+            if (todo && text.Length > 1 && SearchCalculatorEvaluator.TryEvaluate(input, out _))
+                return null;
+
+            body = text[1..].TrimStart().ToString();
+            return todo ? WidgetKind.Todo : WidgetKind.QuickCapture;
+        }
+
         int separator = text.IndexOfAny(' ', '\u3000', '\t');
         if (separator <= 0)
         {
@@ -124,15 +136,11 @@ internal static class SearchQuerySyntaxParser
 
         ReadOnlySpan<char> prefix = text[..separator];
         WidgetKind kind;
-        if (prefix is "+" or "＋" || MatchesPrefix(prefix, s_quickTodoPrefixes))
+        if (MatchesPrefix(prefix, s_quickTodoPrefixes))
         {
-            if (prefix is "+" or "＋" && SearchCalculatorEvaluator.TryEvaluate(input, out _))
-            {
-                return null;
-            }
             kind = WidgetKind.Todo;
         }
-        else if (prefix is ";" or "；" or "~" or "～" || MatchesPrefix(prefix, s_quickNotePrefixes))
+        else if (prefix is "~" or "～" || MatchesPrefix(prefix, s_quickNotePrefixes))
         {
             kind = WidgetKind.QuickCapture;
         }

@@ -17,11 +17,24 @@ public sealed class DesktopOrganizationSettingsSlice
     /// </summary>
     public List<DesktopOrganizationRule> DesktopOrganizationRules { get; set; } = [];
 
-    /// <summary>
-    /// Whether newly created, stable desktop files may be routed automatically.
-    /// This is deliberately opt-in.
-    /// </summary>
-    public bool DesktopAutoOrganizationEnabled { get; set; }
+    // The master is independent of the legacy personal-only flag. Deserialize
+    // old and new documents in either property order without widening consent.
+    private bool? _masterEnabled;
+    public bool DesktopAutoOrganizationEnabled
+    {
+        get => _masterEnabled ?? false;
+        set => _masterEnabled = value;
+    }
+
+    internal void ReadLegacyPersonalSwitch(bool enabled) => _masterEnabled ??= enabled;
+
+    public bool DesktopAutoOrganizePersonal { get; set; } = true;
+
+    // Separate consent and activation time. The shortcut updater may already
+    // be watching Public Desktop when this option is first enabled.
+    public bool DesktopAutoOrganizePublicShortcuts { get; set; }
+
+    public DateTimeOffset? DesktopPublicShortcutsBaselineUtc { get; set; }
 
     /// <summary>
     /// How long a newly observed desktop file waits before automatic

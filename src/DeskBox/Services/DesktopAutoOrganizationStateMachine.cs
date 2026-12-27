@@ -11,9 +11,18 @@ internal enum DesktopAutoOrganizationItemState
     Missing
 }
 
+// Each capability is tied to the activation that observed the file. A
+// shortcut change alone can update a match but cannot authorize a move.
+internal readonly record struct DesktopObservation(long Organize = 0, long Update = 0)
+{
+    public DesktopObservation Combine(DesktopObservation other) =>
+        new(Math.Max(Organize, other.Organize), Math.Max(Update, other.Update));
+}
+
 internal readonly record struct DesktopAutoOrganizationWorkItem(
     string Path,
-    long Generation);
+    long Generation,
+    DesktopObservation Observation = default);
 
 internal readonly record struct DesktopAutoOrganizationStateSnapshot(
     string Path,
@@ -92,23 +101,30 @@ internal sealed class DesktopAutoOrganizationStateMachine
 
     public DesktopAutoOrganizationWorkItem BeginPending(
         string path,
-        bool preserveRetryAttempts = false)
+        bool preserveRetryAttempts = false,
+        DesktopObservation observation = default)
     {
         lock (_gate)
         {
             long generation = ++_nextGeneration;
-            int retryAttempts = preserveRetryAttempts &&
-                _entries.TryGetValue(path, out Entry? previous)
-                    ? previous.RetryAttempts
-                    : 0;
+            int retryAttempts = 0;
+            if (preserveRetryAttempts && _entries.TryGetValue(path, out Entry? previous))
+            {
+                retryAttempts = previous.RetryAttempts;
+                if (previous.State is DesktopAutoOrganizationItemState.Pending or
+                    DesktopAutoOrganizationItemState.Settling or DesktopAutoOrganizationItemState.Processing or
+                    DesktopAutoOrganizationItemState.Deferred)
+                    observation = observation.Combine(previous.Observation);
+            }
             _entries[path] = new Entry
             {
                 Path = path,
                 State = DesktopAutoOrganizationItemState.Pending,
                 Generation = generation,
+                Observation = observation,
                 RetryAttempts = retryAttempts
             };
-            return new DesktopAutoOrganizationWorkItem(path, generation);
+            return new DesktopAutoOrganizationWorkItem(path, generation, observation);
         }
     }
 
@@ -263,7 +279,7 @@ internal sealed class DesktopAutoOrganizationStateMachine
                 entry.Generation = ++_nextGeneration;
                 entry.State = DesktopAutoOrganizationItemState.Pending;
                 entry.NextRetryAt = null;
-                due.Add(new DesktopAutoOrganizationWorkItem(entry.Path, entry.Generation));
+                due.Add(new DesktopAutoOrganizationWorkItem(entry.Path, entry.Generation, entry.Observation));
             }
 
             return due;
@@ -347,6 +363,7 @@ internal sealed class DesktopAutoOrganizationStateMachine
     private sealed class Entry
     {
         public required string Path { get; init; }
+        public DesktopObservation Observation { get; init; }
 
         public DesktopAutoOrganizationItemState State { get; set; }
 

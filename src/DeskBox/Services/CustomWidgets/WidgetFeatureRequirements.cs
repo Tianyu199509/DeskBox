@@ -10,7 +10,13 @@ internal static class WidgetFeatureRequirements
     internal const string NewRuntime = "1.6.3";
     private static readonly Version Floor = Version.Parse(NewRuntime + ".0");
 
-    internal static bool Supports(string feature) => feature is
+    // Manifest schema 1 also runs on clients built before these native providers.
+    // Script dependencies cannot always be inferred from the element tree. Retain
+    // their explicit requirements when exporting, editing or remixing a widget.
+    private static bool IsHostRequirement(string feature) => feature is
+        "system.usageHistory" or "ai.usageHistory" or "countdown.draft" or "clock.transitions" or "text.securePassword";
+
+    internal static bool Supports(string feature) => IsHostRequirement(feature) || feature is
         "design" or "components" or "computed" or "events" or "layout.collapse" or "script.typedEvents" or "script.visualTick" or
         "table.edit" or "table.columns" or "table.aggregate" or "table.tools" or
         "input.pair" or "layout.adaptiveRow" or "layout.itemsWrap" or "visual.caption" or "visual.icon" or "visual.shape";
@@ -20,6 +26,10 @@ internal static class WidgetFeatureRequirements
         var names = new SortedSet<string>(StringComparer.Ordinal);
         void Graph(JsonObject graph)
         {
+            if (graph["requiredFeatures"] is JsonArray requirements)
+                foreach (var token in requirements)
+                    if (token?.GetValueKind() == JsonValueKind.String && IsHostRequirement(token.ToString()))
+                        names.Add(token.ToString());
             foreach (string key in new[] {"design","computed","events","components"})
                 if (graph[key] is JsonObject {Count:>0}) names.Add(key);
             if (graph["components"] is JsonObject definitions)

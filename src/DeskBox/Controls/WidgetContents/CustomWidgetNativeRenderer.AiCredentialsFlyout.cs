@@ -98,6 +98,34 @@ public sealed partial class CustomWidgetNativeRenderer
     {
         string culture = cultureName ?? _viewModel.ActiveCultureName;
         if (_aiActionsOnly) return BuildAiRecoveryActions(culture);
+        if (_aiFailure is null)
+        {
+            // Leave room for the editor and its primary action even before initial setup.
+            var row = new Grid { ColumnSpacing = 8 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var message = new TextBlock
+            {
+                Text = AiServiceFeedback.Text("Missing", culture),
+                TextWrapping = TextWrapping.Wrap,
+                VerticalAlignment = VerticalAlignment.Center,
+                FontSize = CaptionFontSize, Foreground = ResolveForegroundBrush("default")
+            };
+            var action = BuildAiRecoveryActions(culture);
+            action.Margin = new Thickness(0);
+            action.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(action, 1);
+            row.Children.Add(message);
+            row.Children.Add(action);
+            return new Border
+            {
+                Padding = new Thickness(10, 6, 8, 6),
+                CornerRadius = CornerMedium,
+                Background = GetOrCreateSolidBrush(IsDark
+                    ? Color.FromArgb(36, 245, 158, 11) : Color.FromArgb(26, 245, 158, 11)),
+                Child = row
+            };
+        }
         return new InfoBar
         {
             IsOpen = true,

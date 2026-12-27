@@ -736,6 +736,11 @@ public sealed partial class CustomWidgetNativeRenderer
                 element = ApplyMaterialAndAspectRatio(element, spec, ctx);
                 AttachNodeContextMenu(element, spec, ctx);
             }
+            // Only a newly opened form receives focus. Retained patches and
+            // gallery previews must not steal it while the user is typing.
+            if (_currentPopoverBuildOwner is { InitialInput: null } owner &&
+                element is TextBox { IsReadOnly: false, IsEnabled: true, Visibility: Visibility.Visible } field)
+                owner.InitialInput = field;
             RegisterElementById(spec.Id, element);
             RegisterPopoverTriggerAnchor(spec, element, ctx);
 
@@ -1251,9 +1256,11 @@ public sealed partial class CustomWidgetNativeRenderer
         ApplyRawTextTypographyOverrides(tb, spec, ctx);
         ApplyIconFallbackFontIfNeeded(tb, tb.Text);
 
-        bool animateDiscreteHero = (string.Equals(spec.Style, "hero", StringComparison.OrdinalIgnoreCase) ||
-                                    spec.AnimateChange) &&
-                                   !ContainsSystemMetricsToken(rawTemplate);
+        // A computed value can be a one-off confirmation or a sampled counter.
+        // Respect explicit feedback while keeping ticks and bursts visually stable.
+        bool animateText = spec.AnimateChange ||
+            (string.Equals(spec.Style, "hero", StringComparison.OrdinalIgnoreCase) && !ContainsSystemMetricsToken(rawTemplate));
+        long? lastChange = null;
         bool hasDynamicFontSize = IsDynamicScalarExpression(spec.FontSizeExpression);
         bool hasDynamicLineHeight = IsDynamicScalarExpression(spec.LineHeightExpression);
         if (ContainsDynamicToken(rawTemplate) ||
@@ -1269,9 +1276,11 @@ public sealed partial class CustomWidgetNativeRenderer
                 {
                     tb.Text = nextText;
                     ApplyIconFallbackFontIfNeeded(tb, nextText);
-                    if (animateDiscreteHero)
+                    if (animateText)
                     {
-                        TryAnimateTextChange(tb);
+                        long now = Environment.TickCount64;
+                        if (lastChange is null || now - lastChange.Value >= 1200) TryAnimateTextChange(tb);
+                        lastChange = now;
                     }
                 }
                 if (hasDynamicFontSize && TryResolveExplicitFontSize(spec, liveCtx, out double liveFs) && Math.Abs(tb.FontSize - liveFs) > 0.05)

@@ -325,7 +325,7 @@ public sealed class CustomWidgetStudioAiAndMcpTests
     }
 
     [Fact]
-    public void WebAiPromptDiet_AndSameTabFollowUpBuilder_StayCompactAndPreserveContracts()
+    public void StudioCoCreationPrompts_StayCompactAndPreserveFollowUpContext()
     {
         string systemZh = CustomWidgetTemplates.BuildStudioCoCreationSystemPrompt(uiLanguage: "zh-CN");
         string systemEn = CustomWidgetTemplates.BuildStudioCoCreationSystemPrompt(uiLanguage: "en-US");

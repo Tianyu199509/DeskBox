@@ -23,7 +23,7 @@ public sealed partial class MusicWidgetViewModel
         bool hasNativeTimeline = info is not null && (info.Duration > TimeSpan.Zero || info.Position > TimeSpan.Zero);
         bool emptyMedia = info is not null && string.IsNullOrWhiteSpace(info.Title) &&
             string.IsNullOrWhiteSpace(info.Artist) && !hasNativeTimeline;
-        if (!emptyMedia && ShouldDeferEmptyInfo(info))
+        if (!WaitingForPin && !emptyMedia && ShouldDeferEmptyInfo(info))
         {
             ScheduleTransientEmptyInfoRetry();
             return;
@@ -32,6 +32,8 @@ public sealed partial class MusicWidgetViewModel
         ResetTransientEmptyInfoRetry();
         TimeSpan previousPosition = Position;
         bool wasPlayable = HasPlayableMedia;
+        if (_placeholderCoverSessionId != info?.SessionId || _sourceAppUserModelId != (info?.SourceAppUserModelId ?? ""))
+            ResetSessionVolume();
         if (info is null)
         {
             ClearPendingPlayPauseIntent();
@@ -148,6 +150,12 @@ public sealed partial class MusicWidgetViewModel
         Duration = effectiveDur;
         Position = ShouldExposeTimelinePosition() ? extrapolatedPos : TimeSpan.Zero;
         if (wasPlayable != HasPlayableMedia) OnPropertyChanged(nameof(HasPlayableMedia));
+        if (trackIdentityChanged)
+        {
+            OnPropertyChanged(nameof(TrackIdentity));
+            AnnounceCapsuleTrack();
+            DetectNewPlayerFolders(info.SourceAppUserModelId);
+        }
         RecordMusicSample("full", info.SessionId, info.PlaybackState, info.Position, info.Duration,
             info.PositionUpdatedUtc, previousPosition);
         if (_pendingCommandTargetState is { } pendingTarget &&
@@ -381,6 +389,8 @@ public sealed partial class MusicWidgetViewModel
     {
         CancelPendingLyricsLookup();
         _lastLyricsTrackSignature = null;
+        _activeLyricsQuery = default;
+        _lyricsNetworkError = _showLyricsLoading = false;
         _lastLyricsQueryDuration = TimeSpan.Zero;
         _hasRetriedLyricsWithUpdatedDuration = false;
         ApplyResolvedLyrics(LrcDocument.Empty, isLoading: false);
@@ -435,113 +445,12 @@ public sealed partial class MusicWidgetViewModel
             return;
         }
 
-        if (_isLoadingLyrics || (!_currentLyrics.HasSyncedLines && !_currentLyrics.IsInstrumental))
+        if (_lastLyricsQueryDuration <= TimeSpan.Zero ||
+            _isLoadingLyrics || (!_currentLyrics.HasSyncedLines && !_currentLyrics.IsInstrumental))
         {
             _hasRetriedLyricsWithUpdatedDuration = true;
-            _lyricsService.InvalidateNegativeCache(_title, _artist);
             _lastLyricsTrackSignature = null;
             ScheduleLyricsLookupForCurrentTrack();
-        }
-    }
-
-    private void ScheduleLyricsLookupForCurrentTrack()
-    {
-        if (!_hasCurrentMediaInfo || !ShowLyrics || string.IsNullOrWhiteSpace(_title))
-        {
-            if (!ShowLyrics || string.IsNullOrWhiteSpace(_title))
-            {
-                CancelPendingLyricsLookup();
-                _lastLyricsTrackSignature = null;
-                _lastLyricsQueryDuration = TimeSpan.Zero;
-                _hasRetriedLyricsWithUpdatedDuration = false;
-                ApplyResolvedLyrics(LrcDocument.Empty, isLoading: false);
-            }
-
-            return;
-        }
-
-        string signature = $"{_title.Trim()}\u001F{_artist.Trim()}\u001F{_localLyricsFolder}";
-        if (string.Equals(_lastLyricsTrackSignature, signature, StringComparison.Ordinal))
-        {
-            return;
-        }
-
-        _lastLyricsTrackSignature = signature;
-        // Clear stale lyrics from the previous song immediately while marking lookup in progress.
-        ApplyResolvedLyrics(LrcDocument.Empty, isLoading: true);
-
-        CancelPendingLyricsLookup();
-        var cts = new CancellationTokenSource();
-        _lyricsFetchCts = cts;
-        TimeSpan queryDuration = _timelineExtrapolator.HasNativeDuration && !_currentTrackDurationUntrusted
-            ? Duration
-            : TimeSpan.Zero;
-        _lastLyricsQueryDuration = queryDuration;
-        var query = new LyricsQuery(_title, _artist, _album, queryDuration);
-        string localFolder = _localLyricsFolder;
-
-        _ = ResolveTrackLyricsAsync(signature, query, localFolder, cts.Token);
-    }
-
-    private async Task ResolveTrackLyricsAsync(
-        string signature,
-        LyricsQuery query,
-        string localFolder,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            await Task.Delay(LyricsLookupDebounceMs, cancellationToken);
-            LrcDocument resolved = await _lyricsService
-                .ResolveLyricsAsync(query, localFolder, cancellationToken)
-                .ConfigureAwait(false);
-            if (cancellationToken.IsCancellationRequested || _isDisposed)
-            {
-                return;
-            }
-
-            if (_dispatcherQueue is not null && !_dispatcherQueue.HasThreadAccess)
-            {
-                _dispatcherQueue.TryEnqueue(() =>
-                {
-                    if (!_isDisposed &&
-                        !cancellationToken.IsCancellationRequested &&
-                        string.Equals(_lastLyricsTrackSignature, signature, StringComparison.Ordinal))
-                    {
-                        ApplyResolvedLyrics(resolved, isLoading: false);
-                    }
-                });
-                return;
-            }
-
-            if (string.Equals(_lastLyricsTrackSignature, signature, StringComparison.Ordinal))
-            {
-                ApplyResolvedLyrics(resolved, isLoading: false);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (Exception ex)
-        {
-            if (!_isDisposed)
-            {
-                App.Log($"[MusicWidget] Lyrics lookup failed: {ex.Message}");
-                if (_dispatcherQueue is not null && !_dispatcherQueue.HasThreadAccess)
-                {
-                    _dispatcherQueue.TryEnqueue(() =>
-                    {
-                        if (!_isDisposed && string.Equals(_lastLyricsTrackSignature, signature, StringComparison.Ordinal))
-                        {
-                            ApplyResolvedLyrics(LrcDocument.Empty, isLoading: false);
-                        }
-                    });
-                }
-                else if (string.Equals(_lastLyricsTrackSignature, signature, StringComparison.Ordinal))
-                {
-                    ApplyResolvedLyrics(LrcDocument.Empty, isLoading: false);
-                }
-            }
         }
     }
 
@@ -589,7 +498,8 @@ public sealed partial class MusicWidgetViewModel
     {
         _lyricTimer?.Stop();
 
-        if (_isDisposed || !ShowLyrics || !_hasCurrentMediaInfo || !_currentLyrics.HasSyncedLines)
+        if (_isDisposed || !ShowLyrics || !_hasCurrentMediaInfo || !_currentLyrics.HasSyncedLines ||
+            PlaybackState == MusicPlaybackState.Stopped)
         {
             bool previewReset = _isLyricIntroPreview;
             _isLyricIntroPreview = false;
@@ -616,8 +526,9 @@ public sealed partial class MusicWidgetViewModel
             nextIntroPreview = false;
             bool previewChanged = _isLyricIntroPreview != nextIntroPreview;
             _isLyricIntroPreview = nextIntroPreview;
-            CurrentLyricLine = line.PrimaryText;
-            CurrentLyricSecondaryLine = line.SecondaryText;
+            bool instrumentalGap = _currentLyrics.IsInterlude(activeIdx, effectivePos);
+            CurrentLyricLine = instrumentalGap ? "·  ·  ·" : line.PrimaryText;
+            CurrentLyricSecondaryLine = instrumentalGap ? null : line.SecondaryText;
             if (previewChanged)
             {
                 RefreshSubtitleState();
@@ -882,7 +793,9 @@ public sealed partial class MusicWidgetViewModel
         }
 
         _coverRetryInFlight = false;
-        await RefreshAsync();
+        // A cover retry can outlive the visible window. Defer the read until
+        // reveal just like other background media notifications.
+        ScheduleFullRefresh();
     }
 
     /// <summary>

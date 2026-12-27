@@ -1,3 +1,5 @@
+using DeskBox.Features.Search;
+
 namespace DeskBox.Tests;
 
 /// <summary>
@@ -136,12 +138,12 @@ public sealed class RecDragHysteresisContractTests
     public void SubZoneAnchors_AllowTransitionBetweenEdgeReorderAndCenterMerge()
     {
         var tileRect = new Windows.Foundation.Rect(100, 10, 104, 92);
-        double deadband = Views.SearchPopupWindow.DropAnchorDeadband;
+        double deadband = SearchRecommendationLayoutEngine.DropAnchorDeadband;
 
         // 1. Entering a folder tile at the left insertion strip must not lock out
         //    transitioning into the folder's center merge zone.
-        Windows.Foundation.Rect folderLeftEdgeAnchor = Views.SearchPopupWindow.InflateDropAnchorRect(
-            Views.SearchPopupWindow.ComputeTileReorderAnchorRect(
+        Windows.Foundation.Rect folderLeftEdgeAnchor = SearchRecommendationLayoutEngine.InflateDropAnchorRect(
+            SearchRecommendationLayoutEngine.ComputeTileReorderAnchorRect(
                 tileRect,
                 relX: 0.05,
                 relY: 0.50,
@@ -154,8 +156,8 @@ public sealed class RecDragHysteresisContractTests
 
         // 2. Entering an app tile at the left insertion strip (single drag) must not
         //    lock out transitioning into the app's center folder-creation zone.
-        Windows.Foundation.Rect appLeftEdgeAnchor = Views.SearchPopupWindow.InflateDropAnchorRect(
-            Views.SearchPopupWindow.ComputeTileReorderAnchorRect(
+        Windows.Foundation.Rect appLeftEdgeAnchor = SearchRecommendationLayoutEngine.InflateDropAnchorRect(
+            SearchRecommendationLayoutEngine.ComputeTileReorderAnchorRect(
                 tileRect,
                 relX: 0.10,
                 relY: 0.50,
@@ -167,8 +169,8 @@ public sealed class RecDragHysteresisContractTests
 
         // 3. Entering a folder's merge zone must still release cleanly when the
         //    pointer moves to the outer insertion edges.
-        Windows.Foundation.Rect folderMergeAnchor = Views.SearchPopupWindow.InflateDropAnchorRect(
-            Views.SearchPopupWindow.ComputeTileMergeAnchorRect(tileRect, targetIsFolder: true),
+        Windows.Foundation.Rect folderMergeAnchor = SearchRecommendationLayoutEngine.InflateDropAnchorRect(
+            SearchRecommendationLayoutEngine.ComputeTileMergeAnchorRect(tileRect, targetIsFolder: true),
             deadband);
         Assert.True(folderMergeAnchor.Contains(new Windows.Foundation.Point(152, 56)));
         Assert.False(folderMergeAnchor.Contains(new Windows.Foundation.Point(103, 56)));
@@ -176,8 +178,8 @@ public sealed class RecDragHysteresisContractTests
 
         // 4. Batch drag over an app tile (merge disabled) splits left/right halves so
         //    crossing the midline updates beforeTile -> afterTile.
-        Windows.Foundation.Rect batchLeftHalfAnchor = Views.SearchPopupWindow.InflateDropAnchorRect(
-            Views.SearchPopupWindow.ComputeTileReorderAnchorRect(
+        Windows.Foundation.Rect batchLeftHalfAnchor = SearchRecommendationLayoutEngine.InflateDropAnchorRect(
+            SearchRecommendationLayoutEngine.ComputeTileReorderAnchorRect(
                 tileRect,
                 relX: 0.20,
                 relY: 0.50,
@@ -188,8 +190,8 @@ public sealed class RecDragHysteresisContractTests
         Assert.False(batchLeftHalfAnchor.Contains(new Windows.Foundation.Point(180, 56)));
 
         // 5. Trailing append anchor never swallows the last tile on the bottom row.
-        Windows.Foundation.Rect trailingAnchor = Views.SearchPopupWindow.InflateDropAnchorRect(
-            Views.SearchPopupWindow.ComputeTrailingAppendAnchorRect(
+        Windows.Foundation.Rect trailingAnchor = SearchRecommendationLayoutEngine.InflateDropAnchorRect(
+            SearchRecommendationLayoutEngine.ComputeTrailingAppendAnchorRect(
                 new Windows.Foundation.Point(240, 56),
                 tileRect,
                 surfaceWidth: 640,

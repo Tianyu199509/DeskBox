@@ -56,6 +56,7 @@ public sealed partial class DesktopOrganizationTaskView
         var cts = new CancellationTokenSource();
         _executionCts = cts;
         _isExecuting = true;
+        PublicReviewInfo.IsOpen = false;
         SelectionFeedbackInfo.IsOpen = false;
         PreviewContent.IsEnabled = false;
         MoreButton.IsEnabled = false;

@@ -18,6 +18,7 @@
             <ResourceDictionary.ThemeDictionaries>
                                 <ResourceDictionary x:Key="Light">
                     <SolidColorBrush x:Key="WidgetDragHandleBrush" Color="#6B6B6B" />
+                    <SolidColorBrush x:Key="WidgetContentRowBrush" Color="#F9F9F9" />
                     <SolidColorBrush x:Key="WidgetOverlaySurfaceBrush" Color="#F9F9F9" />
                     <SolidColorBrush x:Key="WidgetOverlayInputSurfaceBrush" Color="#FFFFFF" />
                     <SolidColorBrush x:Key="WidgetOverlayStrokeBrush" Color="#24000000" />
@@ -57,6 +58,7 @@
                 </ResourceDictionary>
                                 <ResourceDictionary x:Key="Dark">
                     <SolidColorBrush x:Key="WidgetDragHandleBrush" Color="#D6D6D6" />
+                    <SolidColorBrush x:Key="WidgetContentRowBrush" Color="#2C2C2C" />
                     <SolidColorBrush x:Key="WidgetOverlaySurfaceBrush" Color="#2C2C2C" />
                     <SolidColorBrush x:Key="WidgetOverlayInputSurfaceBrush" Color="#222830" />
                     <SolidColorBrush x:Key="WidgetOverlayStrokeBrush" Color="#52FFFFFF" />
@@ -92,6 +94,7 @@
                      system-owned contrast mapping. -->
                                 <ResourceDictionary x:Key="Default">
                     <SolidColorBrush x:Key="WidgetDragHandleBrush" Color="#D6D6D6" />
+                    <SolidColorBrush x:Key="WidgetContentRowBrush" Color="#2C2C2C" />
                     <SolidColorBrush x:Key="WidgetOverlaySurfaceBrush" Color="#2C2C2C" />
                     <SolidColorBrush x:Key="WidgetOverlayInputSurfaceBrush" Color="#222830" />
                     <SolidColorBrush x:Key="WidgetOverlayStrokeBrush" Color="#52FFFFFF" />
@@ -137,6 +140,7 @@
                      solely to keep the four dictionaries' key sets identical. -->
                                 <ResourceDictionary x:Key="HighContrast">
                     <SolidColorBrush x:Key="WidgetDragHandleBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+                    <SolidColorBrush x:Key="WidgetContentRowBrush" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="WidgetOverlaySurfaceBrush" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="WidgetOverlayInputSurfaceBrush" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="WidgetOverlayStrokeBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
@@ -280,6 +284,10 @@
                 <Setter Property="helpers:WidgetTextShadow.Cast" Value="True" />
             </Style>
 
+            <DataTemplate x:Key="DeskBoxChoiceTextTemplate">
+                <TextBlock Text="{Binding}" TextWrapping="Wrap" FontSize="13"
+                    Margin="0,4,8,4" helpers:WidgetTextShadow.Cast="True" />
+            </DataTemplate>
             <Style x:Key="WidgetEmptyStateTitleTextStyle" TargetType="TextBlock">
                 <Setter Property="HorizontalAlignment" Value="Center" />
                 <Setter Property="TextAlignment" Value="Center" />

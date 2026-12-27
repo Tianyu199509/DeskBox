@@ -140,6 +140,16 @@ public sealed partial class FileService
         }
     }
 
+    internal static bool NeedsPublicShortcutApproval(string path)
+    {
+        if (File.GetAttributes(path).HasFlag(FileAttributes.ReadOnly)) return true;
+        using var handle = FileTransferNativeMethods.CreateFileW(
+            StorageMigrationNativeMethods.Extended(path), DeleteAccess,
+            ShareRead | ShareWrite | ShareDelete, IntPtr.Zero, OpenExisting,
+            FileFlagOpenReparsePoint, IntPtr.Zero);
+        return handle.IsInvalid && Marshal.GetLastWin32Error() == 5;
+    }
+
     private static bool CanDirectTransferSourceFile(string sourcePath, bool move)
     {
         try

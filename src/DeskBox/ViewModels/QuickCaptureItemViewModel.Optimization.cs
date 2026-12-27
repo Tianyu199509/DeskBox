@@ -1,3 +1,4 @@
+using DeskBox.Contracts;
 using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.Services;
@@ -7,6 +8,43 @@ namespace DeskBox.ViewModels;
 
 public sealed partial class QuickCaptureItemViewModel
 {
+    private int _taskLinkCount;
+    internal int TaskLinkCount => _taskLinkCount;
+    public string TaskCountText => _taskLinkCount.ToString(System.Globalization.CultureInfo.CurrentCulture);
+    public Visibility TaskCountVisibility => _taskLinkCount != 0 ? Visibility.Visible : Visibility.Collapsed;
+    public string RelatedTasksText => _taskLinkCount > 0
+        ? _localizationService.Format("Content.LinkedCount",_taskLinkCount)
+        : _localizationService.T("QuickCapture.ConvertToTodo");
+    internal void SetTaskLinks(int count)
+    {
+        if (_taskLinkCount == count) return;
+        _taskLinkCount = count;
+        OnPropertyChanged(nameof(TaskCountText));
+        OnPropertyChanged(nameof(TaskCountVisibility));
+        OnPropertyChanged(nameof(RelatedTasksText));
+    }
+
+    internal bool FullPreview { get; set; }
+
+    internal string PreviewSnippet()
+    {
+        string key = SearchKeyword;
+        if (string.IsNullOrWhiteSpace(key) || DisplayTitleLine.Contains(key, StringComparison.OrdinalIgnoreCase))
+            return DisplaySummaryText;
+        // Even a match in the cached summary can be clipped by MaxLines.
+        int offset = DisplaySummaryText.IndexOf(key, StringComparison.OrdinalIgnoreCase);
+        if (offset is >= 0 and < 16 && !DisplaySummaryText.AsSpan(0, offset).Contains('\n'))
+            return DisplaySummaryText;
+        var source = Body;
+        int match = source.IndexOf(key,StringComparison.OrdinalIgnoreCase);
+        if (match < 0) return DisplaySummaryText;
+        int start = Math.Max(0, match - 10);
+        if (start > 0 && char.IsLowSurrogate(source[start])) start--;
+        int length = Math.Min(source.Length-start, Math.Min(512, key.Length+100));
+        if (length > 0 && char.IsHighSurrogate(source[start+length-1])) length--;
+        return (start > 0 ? "…":"") + source.Substring(start,length).ReplaceLineEndings(" ");
+    }
+
     private string? _cachedTitleLine;
     private string? _cachedSummaryLine;
 
@@ -239,7 +277,7 @@ public sealed partial class QuickCaptureItemViewModel
             int startIndex = string.Equals(nonEmptyLines[0], explicitTitle, StringComparison.OrdinalIgnoreCase)
                 ? 1
                 : 0;
-            _cachedSummaryLine = string.Join(" · ", nonEmptyLines.Skip(startIndex).Take(3));
+            _cachedSummaryLine = string.Join("\n", nonEmptyLines.Skip(startIndex).Take(QuickCaptureOptionKinds.MaxItemPreviewLineCount));
             return;
         }
 
@@ -252,7 +290,7 @@ public sealed partial class QuickCaptureItemViewModel
 
         _cachedTitleLine = nonEmptyLines[0];
         _cachedSummaryLine = nonEmptyLines.Length > 1
-            ? string.Join(" · ", nonEmptyLines.Skip(1).Take(3))
+            ? string.Join("\n", nonEmptyLines.Skip(1).Take(QuickCaptureOptionKinds.MaxItemPreviewLineCount))
             : string.Empty;
     }
 }

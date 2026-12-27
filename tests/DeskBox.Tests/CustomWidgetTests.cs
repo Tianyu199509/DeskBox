@@ -317,14 +317,6 @@ public sealed class CustomWidgetTests
             [new CustomWidgetValidationDiagnostic("$.elements", "Missing elements map")]);
         Assert.Contains("$.elements", repairPrompt, StringComparison.Ordinal);
         Assert.Contains("Missing elements map", repairPrompt, StringComparison.Ordinal);
-
-        string agentPrompt = CustomWidgetTemplates.BuildLocalAgentPrompt(
-            "优化卡片间距",
-            @"C:\Data\widgets\SKILL.md",
-            @"C:\Data\widgets\w1\manifest.json",
-            @"C:\Data\widgets");
-        Assert.Contains(@"C:\Data\widgets\SKILL.md", agentPrompt, StringComparison.Ordinal);
-        Assert.Contains(@"C:\Data\widgets\w1\manifest.json", agentPrompt, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -438,21 +430,13 @@ public sealed class CustomWidgetTests
         Assert.Equal("🚀", parsed.Manifest.Capsule!.Glyph);
         Assert.Equal("deskbox.hydration", parsed.Manifest.Id);
 
-        // Preferred emoji is embedded into Studio Co-Creation and Local Agent prompts
+        // Preferred emoji is embedded into the Studio co-creation prompt.
         string chatWithEmoji = CustomWidgetTemplates.BuildStudioCoCreationUserPrompt(
             "喝水打卡",
             preferredEmoji: "💧",
             uiLanguage: "zh-CN");
         Assert.Contains("\"icon\"", chatWithEmoji, StringComparison.Ordinal);
         Assert.Contains("💧", chatWithEmoji, StringComparison.Ordinal);
-
-        string agentWithEmoji = CustomWidgetTemplates.BuildLocalAgentPrompt(
-            "喝水打卡",
-            @"C:\Data\SKILL.md",
-            null,
-            @"C:\Data",
-            preferredEmoji: "💧");
-        Assert.Contains("💧", agentWithEmoji, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -510,7 +494,7 @@ public sealed class CustomWidgetTests
         Assert.Equal("deskbox.sys-pulse", manifest.Id);
         Assert.Equal("${$i18n.widgetName}", manifest.Name);
         Assert.Equal("系统监控", manifest.ResolveLocalizedName("zh-CN"));
-        Assert.Equal("1.0.1", manifest.Version);
+        Assert.Equal("2.0.0", manifest.Version);
         Assert.Equal("📊", manifest.Icon);
         Assert.Contains(manifest.Settings, s => s.Key == "modules" && s.Type == "moduleList");
         Assert.Contains(manifest.Settings, s => s.Key == "chartBackdrop" && s.DefaultValue == "grid");
@@ -576,7 +560,7 @@ public sealed class CustomWidgetTests
             await store.WriteManifestJsonAsync(legacyV1);
 
             string loaded = await store.ReadOrCreateManifestJsonAsync(CustomWidgetTemplates.SystemPulseTemplateId);
-            Assert.Contains("\"version\": \"1.0.1\"", loaded, StringComparison.Ordinal);
+            Assert.Contains("\"version\": \"2.0.0\"", loaded, StringComparison.Ordinal);
             Assert.Contains("\"name\": \"${$i18n.widgetName}\"", loaded, StringComparison.Ordinal);
         }
         finally
@@ -621,7 +605,7 @@ public sealed class CustomWidgetTests
 
         CustomWidgetManifest manifest = parsed.Manifest!.WithLocales(bundle.Locales);
         Assert.Equal("deskbox.pomodoro", manifest.Id);
-        Assert.Equal("1.0.1", manifest.Version);
+        Assert.Equal("2.0.0", manifest.Version);
         Assert.Equal("${$i18n.widgetName}", manifest.Name);
         Assert.Equal("专注时段", manifest.ResolveLocalizedName("zh-CN"));
         Assert.Equal("🍅", manifest.Icon);
@@ -656,7 +640,7 @@ public sealed class CustomWidgetTests
                 """{ "schemaVersion": 1, "id": "deskbox.pomodoro", "origin": "official", "version": "0.8.0", "name": "番茄时钟", "root": "main", "elements": { "main": { "type": "Stack", "children": [] } } }""");
 
             string upgraded = await store.ReadOrCreateManifestJsonAsync(CustomWidgetTemplates.PomodoroTemplateId);
-            Assert.Contains("\"version\": \"1.0.1\"", upgraded, StringComparison.Ordinal);
+            Assert.Contains("\"version\": \"2.0.0\"", upgraded, StringComparison.Ordinal);
             Assert.True(Directory.Exists(store.LocalesDirectoryPath));
             Assert.True(File.Exists(Path.Combine(store.LocalesDirectoryPath, "zh-CN.json")));
 
@@ -664,7 +648,7 @@ public sealed class CustomWidgetTests
             await store.WriteManifestJsonAsync(
                 """{ "schemaVersion": 1, "id": "deskbox.pomodoro", "origin": "official", "version": "0.9.0", "name": "番茄时钟", "root": "main", "elements": { "main": { "type": "ModuleStack", "children": [] } } }""");
             string upgradedFrom09 = await store.ReadOrCreateManifestJsonAsync(CustomWidgetTemplates.PomodoroTemplateId);
-            Assert.Contains("\"version\": \"1.0.1\"", upgradedFrom09, StringComparison.Ordinal);
+            Assert.Contains("\"version\": \"2.0.0\"", upgradedFrom09, StringComparison.Ordinal);
 
             var state = new Dictionary<string, string>(StringComparer.Ordinal);
             var settings = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -816,7 +800,7 @@ public sealed class CustomWidgetTests
 
         CustomWidgetManifest manifest = parsed.Manifest!.WithLocales(bundle.Locales);
         Assert.Equal("deskbox.countdown", manifest.Id);
-        Assert.Equal("1.0.1", manifest.Version);
+        Assert.Equal("2.0.0", manifest.Version);
         Assert.Equal("${$i18n.widgetName}", manifest.Name);
         Assert.Equal("倒数纪念日", manifest.ResolveLocalizedName("zh-CN"));
         Assert.Equal("📅", manifest.Icon);
@@ -985,7 +969,7 @@ public sealed class CustomWidgetTests
 
         CustomWidgetManifest manifest = parsed.Manifest!.WithLocales(zhBundle.Locales);
         Assert.Equal("deskbox.ai-pulse", manifest.Id);
-        Assert.Equal("1.0.1", manifest.Version);
+        Assert.Equal("2.0.0", manifest.Version);
         Assert.Equal("${$i18n.widgetName}", manifest.Name);
         Assert.Equal("AI 监控", manifest.ResolveLocalizedName("zh-CN"));
         Assert.Equal("🧠", manifest.Icon);
@@ -1056,7 +1040,7 @@ public sealed class CustomWidgetTests
         Assert.Equal("emerald", adjustedTone);
         Assert.InRange(adjustedPct, 77.0, 78.0);
 
-        // Both ai-pulse v1.0.1 and agent-hud v1.0.1 have 0 DOM drift and 0 compiler hard/soft diagnostics
+        // Both ai-pulse v2.0.0 and agent-hud v2.0.0 have 0 DOM drift and 0 compiler hard/soft diagnostics
         foreach (string tplId in new[] { CustomWidgetTemplates.AiPulseTemplateId, CustomWidgetTemplates.AgentHudTemplateId })
         {
             CustomWidgetTemplateBundle rawBundle = CustomWidgetTemplates.GetTemplateBundle(tplId, "zh-CN");

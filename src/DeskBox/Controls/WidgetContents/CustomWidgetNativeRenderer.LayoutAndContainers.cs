@@ -1750,6 +1750,7 @@ public sealed partial class CustomWidgetNativeRenderer
                 Maximum = maxVal,
                 PillHeight = pillHeight,
                 ExplicitSegments = explicitSegments,
+                AnimateChanges = AllowMotion,
                 TrackBrush = trackBrush,
                 ActiveBrush = ResolveBarActiveBrush(pct, warn, danger, ctx),
                 Value = Math.Clamp(pct, 0, maxVal)
@@ -1772,6 +1773,7 @@ public sealed partial class CustomWidgetNativeRenderer
 
                 void SyncBuckets(CustomWidgetEvaluationContext evalCtx)
                 {
+                    segmented.AnimateChanges = AllowMotion;
                     if (!TryResolveComputedRecords(spec.Items, evalCtx, out IReadOnlyList<CustomWidgetRecord> records) ||
                         records.Count == 0)
                     {
@@ -1832,6 +1834,7 @@ public sealed partial class CustomWidgetNativeRenderer
                     double livePct = CustomWidgetExpressionEvaluator.EvaluateDouble(rawProgress, liveCtx) ?? 0;
                     double? liveWarn = ResolveEffectiveThreshold(spec.WarningThresholdExpression, spec.WarningThreshold, liveCtx);
                     double? liveDanger = ResolveEffectiveThreshold(spec.DangerThresholdExpression, spec.DangerThreshold, liveCtx);
+                    segmented.AnimateChanges = AllowMotion;
                     segmented.ActiveBrush = ResolveBarActiveBrush(livePct, liveWarn, liveDanger, liveCtx);
                     segmented.Value = Math.Clamp(livePct, 0, maxVal);
                 });

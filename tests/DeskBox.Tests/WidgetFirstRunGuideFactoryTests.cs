@@ -41,7 +41,8 @@ public sealed class WidgetFirstRunGuideFactoryTests : IDisposable
 
         Assert.Equal("开始管理第一项任务", guide.Text);
         Assert.Equal(3, guide.Steps.Count);
-        Assert.Equal("勾选这一步，完成任务", guide.Steps[0].Text);
+        Assert.Equal("勾选这一步，试试完成进度", guide.Steps[0].Text);
+        Assert.Contains("完成主任务", guide.Notes, StringComparison.Ordinal);
         Assert.Contains("较长的背景、决策和执行记录写在这里", guide.Notes, StringComparison.Ordinal);
         Assert.Contains("Markdown", guide.Notes, StringComparison.Ordinal);
         Assert.True(WidgetFirstRunGuideFactory.ShouldSeedTodo(new TodoWidgetData()));

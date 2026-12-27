@@ -261,6 +261,7 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             }
 
             _audioService.StopAll();
+            UpdateScriptTickSubscription();
             if (HasScriptCodeInternal)
             {
                 if (_scriptRuntime.CompiledScript?.ExportedFunctions.Contains("onAmbientPreempted") == true)
@@ -2057,9 +2058,12 @@ public sealed partial class CustomWidgetViewModel : ObservableObject, IDisposabl
             }
         }
 
-        if (PreviewRuntime is null && ManifestUsesStorageDrives())
+        if (ManifestUsesStorageDrives())
         {
-            RefreshStorageDrivesNow(triggerRebuild: false);
+            if (PreviewRuntime is null && !IsStudioGalleryThumbnailPreview)
+                RefreshStorageDrivesNow(triggerRebuild: false);
+            else if (PreviewRuntime?.Fixtures?.StorageDrives is { } previewDrives)
+                _capabilityHost.StorageDrives.ApplyStorageDrivesSnapshot(previewDrives, triggerRebuild: false, isStandIn: true);
         }
 
         if (_capabilityHost.Calendar.ManifestUsesCalendar() &&

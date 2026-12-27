@@ -228,7 +228,7 @@
         <Style x:Key="TodoCardBorderStyle" TargetType="Border">
             <Setter Property="MinHeight" Value="48" />
             <Setter Property="Padding" Value="8,5" />
-            <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+            <Setter Property="Background" Value="{ThemeResource WidgetContentRowBrush}" />
             <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="CornerRadius" Value="{StaticResource WidgetCornerRadiusSmall}" />
@@ -244,7 +244,7 @@
         </Style>
 
         <Style x:Key="TodoDetailTextBoxStyle" TargetType="TextBox" BasedOn="{StaticResource WidgetBorderlessInputTextBoxStyle}">
-            <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+            <Setter Property="Background" Value="{ThemeResource WidgetContentRowBrush}" />
             <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CornerRadius" Value="{StaticResource WidgetCornerRadiusSmall}" />
@@ -278,6 +278,9 @@
             Grid.Column="0"
             Margin="0,0,0,2"
             Spacing="6">
+            <Grid>
+                <Grid x:Name="TaskActionHost" Visibility="Collapsed" />
+                <Grid x:Name="ClassicFilterHost">
             <toolkit:Segmented
                 x:Name="TodoFilterSegmented"
                 MinHeight="{Binding SegmentHeight}"
@@ -345,12 +348,14 @@
                     </Grid>
                 </toolkit:SegmentedItem>
             </toolkit:Segmented>
-
+                </Grid>
+            </Grid>
+            <Grid x:Name="TodoReceiptHost" Visibility="Collapsed" />
             <!-- 色点拖拽只走 PointerMoved 里的手工 StartDragAsync（见 DragDrop.cs）。
                  CanDrag 必须保持关闭：native 手势初始化与手工启动叠加会在拖拽管线
                  内部抛 COMException 0x8000FFFF 直接杀死进程（#528/#565 两例实锤），
                  同模式先例见 WidgetGroupTitleSwitcher.ApplyNavigationStyle。 -->
-            <StackPanel Orientation="Horizontal" Spacing="3" Visibility="{Binding ColorFilterVisibility}">
+            <StackPanel x:Name="TodoColorStrip" Orientation="Horizontal" Spacing="3" Visibility="{Binding ColorFilterVisibility}">
                 <Button x:Name="RedColorFilterButton" AutomationProperties.Name="{Binding RedColorText}" Click="RedColorFilterButton_Click" DragStarting="ColorFilterButton_DragStarting" PointerCaptureLost="ColorFilterButton_PointerCaptureLost" PointerMoved="ColorFilterButton_PointerMoved" PointerPressed="ColorFilterButton_PointerPressed" PointerReleased="ColorFilterButton_PointerReleased" Style="{StaticResource TodoColorFilterButtonStyle}" Tag="red" ToolTipService.ToolTip="{Binding RedColorText}"><Border Width="14" Height="6" Background="#E34D4D" CornerRadius="3" /></Button>
                 <Button x:Name="OrangeColorFilterButton" AutomationProperties.Name="{Binding OrangeColorText}" Click="OrangeColorFilterButton_Click" DragStarting="ColorFilterButton_DragStarting" PointerCaptureLost="ColorFilterButton_PointerCaptureLost" PointerMoved="ColorFilterButton_PointerMoved" PointerPressed="ColorFilterButton_PointerPressed" PointerReleased="ColorFilterButton_PointerReleased" Style="{StaticResource TodoColorFilterButtonStyle}" Tag="orange" ToolTipService.ToolTip="{Binding OrangeColorText}"><Border Width="14" Height="6" Background="#F08A3C" CornerRadius="3" /></Button>
                 <Button x:Name="YellowColorFilterButton" AutomationProperties.Name="{Binding YellowColorText}" Click="YellowColorFilterButton_Click" DragStarting="ColorFilterButton_DragStarting" PointerCaptureLost="ColorFilterButton_PointerCaptureLost" PointerMoved="ColorFilterButton_PointerMoved" PointerPressed="ColorFilterButton_PointerPressed" PointerReleased="ColorFilterButton_PointerReleased" Style="{StaticResource TodoColorFilterButtonStyle}" Tag="yellow" ToolTipService.ToolTip="{Binding YellowColorText}"><Border Width="14" Height="6" Background="#F2C94C" CornerRadius="3" /></Button>
@@ -373,7 +378,7 @@
                 x:Name="TodoSearchBarHost"
                 x:Load="False"
                 Padding="8,2"
-                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                Background="{ThemeResource WidgetContentRowBrush}"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 BorderThickness="1"
                 CornerRadius="{StaticResource WidgetCornerRadiusSmall}"
@@ -452,9 +457,10 @@
 
             <ListView
                 x:Name="TodoListView"
+                DataContext="{Binding ListPresentation}"
                 Grid.Row="1"
                 Margin="0,0,-6,0"
-                Padding="0,0,6,0"
+                Padding="0,0,14,0"
                 AllowDrop="True"
                 CanDragItems="True"
                 CanReorderItems="False"
@@ -466,7 +472,7 @@
                 ContainerContentChanging="TodoListView_ContainerContentChanging"
                 IsItemClickEnabled="True"
                 ItemClick="TodoListView_ItemClick"
-                ItemsSource="{Binding VisibleItemsSource}"
+                ItemsSource="{Binding PresentedRows}"
                 KeyDown="TodoListView_KeyDown"
                 PointerCaptureLost="TodoListView_PointerCaptureLost"
                 PointerMoved="TodoListView_PointerMoved"
@@ -484,6 +490,11 @@
                     <SolidColorBrush x:Key="ListViewItemBackgroundSelectedDisabled" Color="Transparent" />
                 </ListView.Resources>
 
+                <ListView.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <ItemsStackPanel CacheLength="0.5" />
+                    </ItemsPanelTemplate>
+                </ListView.ItemsPanel>
                 <ListView.ItemContainerStyle>
                     <Style TargetType="ListViewItem">
                         <Setter Property="Padding" Value="0" />
@@ -515,15 +526,26 @@
                                 FontWeight="SemiBold"
                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                 Text="{Binding TodayGroupHeaderText}" />
+                            <Button
+                                AutomationProperties.Name="{Binding ElementName=TodoListView, Path=DataContext.AddPlaceholderText}"
+                                Click="DayQuickAdd_Click" Padding="3,0" Width="28" Height="28"
+                                MinWidth="0" MinHeight="0" HorizontalAlignment="Right"
+                                Style="{StaticResource SubtleButtonStyle}"
+                                ToolTipService.ToolTip="{Binding ElementName=TodoListView, Path=DataContext.AddPlaceholderText}"
+                                Visibility="{Binding DayQuickAddVisibility}">
+                                <FontIcon Glyph="&#xE710;" FontSize="12" />
+                            </Button>
                         </Grid>
                         <Border
                             x:Name="TodoItemRoot"
                             AllowDrop="True"
                             Margin="0,2"
-                            MinHeight="50"
-                            Padding="8,6"
+                            MinHeight="{Binding ElementName=TodoListView, Path=DataContext.RowHeight}"
+                            Padding="{Binding ElementName=TodoListView, Path=DataContext.RowSpacing}"
                             Style="{StaticResource TodoCardBorderStyle}"
                             DataContextChanged="TodoItem_DataContextChanged"
+                            Loaded="TodoItem_Loaded"
+                            Unloaded="TodoItem_Unloaded"
                             DragLeave="TodoItem_DragLeave"
                             DragOver="TodoItem_DragOver"
                             Drop="TodoItem_Drop"
@@ -541,7 +563,7 @@
                                 <Border
                                     x:Name="TodoItemHoverBackground"
                                     Grid.ColumnSpan="4"
-                                    Margin="-8,-6"
+                                    Margin="{Binding ElementName=TodoListView, Path=DataContext.RowBleed}"
                                     CornerRadius="{StaticResource WidgetCornerRadiusSmall}"
                                     Background="{ThemeResource SubtleFillColorSecondaryBrush}"
                                     IsHitTestVisible="False"
@@ -550,7 +572,7 @@
                                 <Border
                                     x:Name="TodoDetailSelectionBackground"
                                     Grid.ColumnSpan="4"
-                                    Margin="-8,-6"
+                                    Margin="{Binding ElementName=TodoListView, Path=DataContext.RowBleed}"
                                     Background="{ThemeResource SubtleFillColorSecondaryBrush}"
                                     CornerRadius="{StaticResource WidgetCornerRadiusSmall}"
                                     IsHitTestVisible="False"
@@ -560,7 +582,7 @@
                                 <Border
                                     x:Name="TodoCopySelectionBackground"
                                     Grid.ColumnSpan="4"
-                                    Margin="-8,-6"
+                                    Margin="{Binding ElementName=TodoListView, Path=DataContext.RowBleed}"
                                     Background="{ThemeResource SubtleFillColorTertiaryBrush}"
                                     CornerRadius="{StaticResource WidgetCornerRadiusSmall}"
                                     IsHitTestVisible="False"
@@ -571,7 +593,7 @@
                                     x:Name="TodoDetailSelectionIndicator"
                                     Grid.ColumnSpan="4"
                                     Width="2"
-                                    Margin="-8,-6"
+                                    Margin="{Binding ElementName=TodoListView, Path=DataContext.RowBleed}"
                                     HorizontalAlignment="Left"
                                     Background="{ThemeResource ControlStrongStrokeColorDefaultBrush}"
                                     CornerRadius="1"
@@ -580,6 +602,7 @@
 
                                 <CheckBox
                                     x:Name="TodoCompletionCheckBox"
+                                    VerticalAlignment="Top"
                                     Grid.Column="0"
                                     AutomationProperties.Name="{Binding CompletionToggleText}"
                                     Click="ItemCompletionCheckBox_Click"
@@ -619,7 +642,7 @@
                                             FontSize="{Binding ElementName=TodoListView, Path=DataContext.TextSize}"
                                             LineHeight="{Binding ElementName=TodoListView, Path=DataContext.ItemTextLineHeight}"
                                             LineStackingStrategy="BlockLineHeight"
-                                            MaxLines="{Binding ElementName=TodoListView, Path=DataContext.ItemPreviewLineCount}"
+                                            MaxLines="{Binding TitleLineLimit}"
                                             Text="{Binding Text}"
                                             TextDecorations="{Binding TextDecorations}"
                                             TextTrimming="CharacterEllipsis"
@@ -671,7 +694,7 @@
                                             AutomationProperties.Name="{Binding StepsExpandTooltipText}"
                                             Click="TodoStepExpandButton_Click"
                                             CornerRadius="4"
-                                            IsTabStop="False"
+                                            IsTabStop="True"
                                             Style="{StaticResource SubtleButtonStyle}"
                                             ToolTipService.ToolTip="{Binding StepsExpandTooltipText}"
                                             Visibility="{Binding StepProgressVisibility}">
@@ -687,6 +710,14 @@
                                             Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                                             Glyph="&#xE70B;"
                                             Visibility="{Binding NotesIndicatorVisibility}" />
+                                        <Button
+                                            MinWidth="22" MinHeight="22" Padding="3,0"
+                                            Click="OpenNoteLink_Click" Style="{StaticResource SubtleButtonStyle}"
+                                            AutomationProperties.Name="{Binding ElementName=TodoListView, Path=DataContext.ConvertToQuickCaptureText}"
+                                            ToolTipService.ToolTip="{Binding ElementName=TodoListView, Path=DataContext.ConvertToQuickCaptureText}"
+                                            Visibility="{Binding LinkedNoteVisibility}">
+                                            <FontIcon FontSize="12" Glyph="&#xE71B;" />
+                                        </Button>
                                         <StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="2" Visibility="{Binding AttachmentSummaryVisibility}">
                                             <FontIcon FontSize="{Binding ElementName=TodoListView, Path=DataContext.SmallIconSize}" Foreground="{ThemeResource TextFillColorTertiaryBrush}" Glyph="&#xE723;" />
                                             <TextBlock helpers:WidgetTextShadow.Cast="True" FontSize="{Binding ElementName=TodoListView, Path=DataContext.SecondaryTextSize}" Foreground="{ThemeResource TextFillColorTertiaryBrush}" Text="{Binding AttachmentSummaryText}" />
@@ -706,7 +737,7 @@
                                                         <ColumnDefinition Width="*" />
                                                     </Grid.ColumnDefinitions>
                                                     <CheckBox
-                                                        x:Name="TodoInlineStepCheckBox"
+                                                        x:Name="TodoInlineStepCheckBox" VerticalAlignment="Top"
                                                         Grid.Column="0"
                                                         Click="InlineStepCheckBox_Click"
                                                         IsChecked="{Binding IsCompleted, Mode=OneWay}"
@@ -717,7 +748,7 @@
                                                             helpers:WidgetTextShadow.Cast="True"
                                                             FontSize="{Binding ElementName=TodoListView, Path=DataContext.SecondaryTextSize}"
                                                             Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                            MaxLines="1"
+                                                            TextWrapping="Wrap"
                                                             Opacity="{Binding ContentOpacity}"
                                                             Text="{Binding Text}"
                                                             TextTrimming="CharacterEllipsis" />
@@ -830,7 +861,6 @@
 
             <StackPanel
                 Grid.Row="1"
-                IsHitTestVisible="False"
                 Style="{StaticResource WidgetEmptyStatePanelStyle}"
                 Visibility="{Binding EmptyStateVisibility}">
                 <FontIcon
@@ -845,6 +875,8 @@
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                     Style="{StaticResource WidgetEmptyStateTitleTextStyle}"
                     Text="{Binding EmptyStateTitle}" />
+                <Button Style="{StaticResource SubtleButtonStyle}" HorizontalAlignment="Center"
+                    Content="{Binding EmptyActionText}" Click="EmptyAction_Click" />
             </StackPanel>
         </Grid>
 
@@ -941,7 +973,9 @@
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
+            <Grid x:Name="TodoDetailReceiptHost" Grid.Row="3" Margin="6,2,6,2" Visibility="Collapsed" />
 
             <Border
                 Grid.Row="0"
@@ -1159,17 +1193,18 @@
                                             <ColumnDefinition Width="22" />
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="28" />
+                                            <ColumnDefinition Width="28" />
                                         </Grid.ColumnDefinitions>
                                         <CheckBox
                                             x:Name="DetailStepCheckBox"
                                             Grid.Column="0"
                                             HorizontalAlignment="Center"
-                                            VerticalAlignment="Center"
+                                            VerticalAlignment="Top"
                                             Click="DetailStepCheckBox_Click"
                                             IsChecked="{Binding IsCompleted, Mode=OneWay}"
                                             Style="{StaticResource WidgetCompactStepCheckBoxStyle}" />
                                         <TextBox svc:Localized.AutomationNameKey="Todo.Detail.EditStep"
-                                            x:Name="DetailStepTextBox"
+                                            x:Name="DetailStepTextBox" TextWrapping="Wrap"
                                             Grid.Column="1"
                                             MinHeight="32"
                                             Padding="4,3"
@@ -1191,9 +1226,15 @@
                                             IsHitTestVisible="False"
                                             Opacity="0.75"
                                             Visibility="{Binding StrikethroughVisibility}" />
+                                        <Button Grid.Column="2" Width="28" Height="28" MinWidth="0" MinHeight="0"
+                                            Padding="0" Style="{StaticResource SubtleButtonStyle}"
+                                            svc:Localized.AutomationNameKey="Common.More"
+                                            Click="StepActions_Click">
+                                            <FontIcon FontSize="13" Glyph="&#xE712;" />
+                                        </Button>
                                         <Button AutomationProperties.Name="{Binding ElementName=RootGrid, Path=DataContext.DeleteText}"
                                             x:Name="DetailDeleteStepButton"
-                                            Grid.Column="2"
+                                            Grid.Column="3"
                                             Width="28"
                                             Height="28"
                                             MinWidth="28"
@@ -1272,7 +1313,7 @@
                             x:Name="DetailNotesReaderHost"
                             MinHeight="72"
                             Padding="8,8,8,10"
-                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            Background="{ThemeResource WidgetContentRowBrush}"
                             BorderBrush="Transparent"
                             BorderThickness="0"
                             CornerRadius="{StaticResource WidgetCornerRadiusSmall}"

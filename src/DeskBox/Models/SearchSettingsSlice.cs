@@ -508,6 +508,9 @@ public sealed class SearchSettingsSlice
     /// <summary>Offer a temporary resume bubble and Tab shortcut on an empty search opening.</summary>
     public bool SearchShowResumeBubble { get; set; } = true;
 
+    /// <summary>Hide search on focus loss or after completing an action.</summary>
+    public bool SearchPopupAutoHide { get; set; } = true;
+
     /// <summary>
     /// Whether the search popup records and shows search history (recent queries
     /// and pinned favorites). When false, searches are not saved and the empty

@@ -234,7 +234,7 @@ Installers:
     InstallerUrl: $x64Url
     InstallerSha256: $x64Sha256
     InstallerSwitches:
-      Custom: /CURRENTUSER
+      Custom: /CURRENTUSER /DESKBOXOWNER=WINGET
     ProductCode: '$innoProductCode'
   - Architecture: x64
     Scope: machine
@@ -242,14 +242,14 @@ Installers:
     InstallerUrl: $x64Url
     InstallerSha256: $x64Sha256
     InstallerSwitches:
-      Custom: /ALLUSERS
+      Custom: /ALLUSERS /DESKBOXOWNER=WINGET
     ProductCode: '$innoProductCode'
   - Architecture: arm64
     Scope: user
     InstallerUrl: $arm64Url
     InstallerSha256: $arm64Sha256
     InstallerSwitches:
-      Custom: /CURRENTUSER
+      Custom: /CURRENTUSER /DESKBOXOWNER=WINGET
     ProductCode: '$innoProductCode'
   - Architecture: arm64
     Scope: machine
@@ -257,7 +257,7 @@ Installers:
     InstallerUrl: $arm64Url
     InstallerSha256: $arm64Sha256
     InstallerSwitches:
-      Custom: /ALLUSERS
+      Custom: /ALLUSERS /DESKBOXOWNER=WINGET
     ProductCode: '$innoProductCode'
 ManifestType: installer
 ManifestVersion: $ManifestSchemaVersion
@@ -372,6 +372,7 @@ if (-not $SkipScoopManifest) {
                 "/SUPPRESSMSGBOXES",
                 "/NORESTART",
                 "/CURRENTUSER",
+                "/DESKBOXOWNER=SCOOP",
                 '/DIR="$dir"'
             )
         }

@@ -202,6 +202,7 @@ internal sealed partial class TodoExportPanel : UserControl
         FormatSectionLabel.Text = _loc.T("Todo.Export.Section.Format");
         SetButtonLabel(FormatXlsxButton, _loc.T("Todo.Export.Format.Xlsx"));
         SetButtonLabel(FormatCsvButton, _loc.T("Todo.Export.Format.Csv"));
+        SetButtonLabel(FormatMarkdownButton, "Markdown");
 
         SetButtonLabel(CancelActionButton, _loc.T("Common.Cancel"));
         SetButtonLabel(ConfirmActionButton, _loc.T("Todo.Export.ConfirmButton"));
@@ -429,6 +430,9 @@ internal sealed partial class TodoExportPanel : UserControl
     private void FormatCsvButton_Click(object sender, RoutedEventArgs e) =>
         SetExportFormat(TodoExportFormat.Csv);
 
+    private void FormatMarkdownButton_Click(object sender, RoutedEventArgs e) =>
+        SetExportFormat(TodoExportFormat.Markdown);
+
     private void SetExportFormat(TodoExportFormat format)
     {
         if (_format == format)
@@ -445,9 +449,13 @@ internal sealed partial class TodoExportPanel : UserControl
     {
         ApplySegmentState(FormatXlsxButton, FormatXlsxIndicator, _format == TodoExportFormat.Xlsx);
         ApplySegmentState(FormatCsvButton, FormatCsvIndicator, _format == TodoExportFormat.Csv);
-        FormatHintText.Text = _format == TodoExportFormat.Csv
-            ? _loc.T("Todo.Export.Format.CsvHint")
-            : _loc.T("Todo.Export.Format.XlsxHint");
+        ApplySegmentState(FormatMarkdownButton, FormatMarkdownIndicator, _format == TodoExportFormat.Markdown);
+        FormatHintText.Text = _loc.T(_format switch
+        {
+            TodoExportFormat.Csv => "Todo.Export.Format.CsvHint",
+            TodoExportFormat.Markdown => "Todo.Export.Format.MarkdownHint",
+            _ => "Todo.Export.Format.XlsxHint"
+        });
     }
 
     private void ApplySegmentState(Button button, Border indicator, bool isActive)

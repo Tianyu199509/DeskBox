@@ -236,7 +236,7 @@ public sealed class TodoSettingsEditorTests : IDisposable
         // Hiding the default filter's tab falls the filter back to the
         // first visible one (All is visible by default) through the
         // coordinator's normalization (batch 14).
-        editor.ToggleTab(TodoOptionKinds.DefaultFilterImportant);
+        editor.ShowImportantTab = false;
 
         Assert.False(settings.Settings.Todo.TodoShowImportantTab);
         Assert.Equal(TodoOptionKinds.DefaultFilterAll, editor.DefaultFilter);
@@ -244,11 +244,11 @@ public sealed class TodoSettingsEditorTests : IDisposable
     }
 
     [Fact]
-    public void TabFlyout_GuardsTheLastVisibleTabAndDrivesDerivedSurfaces()
+    public void TabCheckboxes_GuardTheLastVisibleTabAndDriveDerivedSurfaces()
     {
         (_, _, TodoSettingsViewModel editor) = CreateEditor(_root);
 
-        // Defaults: All/Today/Important/Completed are visible.
+        // All, Today, Overdue, Important and Completed start visible.
         Assert.True(editor.CanToggleTab(TodoOptionKinds.DefaultFilterToday));
         Assert.Equal(5, editor.VisibleDefaultFilterOptions.Count);
         Assert.Contains(
@@ -259,13 +259,13 @@ public sealed class TodoSettingsEditorTests : IDisposable
             editor.VisibleDefaultFilterOptions.Select(option => (string)option.Value!));
 
         // Drop down to a single visible tab; the last one is protected.
-        editor.ToggleTab(TodoOptionKinds.DefaultFilterImportant);
-        editor.ToggleTab(TodoOptionKinds.DefaultFilterToday);
-        editor.ToggleTab(TodoOptionKinds.DefaultFilterOverdue);
-        editor.ToggleTab(TodoOptionKinds.DefaultFilterCompleted);
+        editor.ShowImportantTab = false;
+        editor.ShowTodayTab = false;
+        editor.ShowOverdueTab = false;
+        editor.ShowCompletedTab = false;
         Assert.True(editor.IsTabSelected(TodoOptionKinds.DefaultFilterAll));
         Assert.Single(editor.VisibleDefaultFilterOptions);
-        editor.ToggleTab(TodoOptionKinds.DefaultFilterAll);
+        editor.ShowAllTab = false;
         Assert.True(editor.IsTabSelected(TodoOptionKinds.DefaultFilterAll));
         Assert.False(editor.CanToggleTab(TodoOptionKinds.DefaultFilterAll));
 
@@ -372,15 +372,15 @@ public sealed class TodoSettingsEditorTests : IDisposable
         Assert.Equal(
             PassthroughLocalize("Settings.Todo.ShowClearCompleted.Title"),
             editor.FooterDisplaySummaryText);
-        editor.ToggleFooterDisplayOption("Stats");
+        editor.ShowFooterStats = true;
         Assert.Equal(
             PassthroughLocalize("Settings.Todo.ShowFooterStats.Title") + " · " +
             PassthroughLocalize("Settings.Todo.ShowClearCompleted.Title"),
             editor.FooterDisplaySummaryText);
-        Assert.True(editor.IsFooterDisplayOptionSelected("Stats"));
-        Assert.True(editor.IsFooterDisplayOptionSelected("ClearCompleted"));
-        editor.ToggleFooterDisplayOption("Stats");
-        editor.ToggleFooterDisplayOption("ClearCompleted");
+        Assert.True(editor.ShowFooterStats);
+        Assert.True(editor.ShowClearCompletedButton);
+        editor.ShowFooterStats = false;
+        editor.ShowClearCompletedButton = false;
         Assert.Equal(
             PassthroughLocalize("Settings.Toggle.Off"),
             editor.FooterDisplaySummaryText);
@@ -406,10 +406,7 @@ public sealed class TodoSettingsEditorTests : IDisposable
         Assert.Equal(2, editor.AvailableEnterBehaviorOptions.Count);
         Assert.Equal(10, editor.AvailablePreviewLineOptions.Count);
         Assert.Equal(7, editor.AvailableReminderOffsetOptions.Count);
-        Assert.Equal(8, editor.AvailableDefaultFilters.Length);
-        Assert.Equal(
-            new[] { "Stats", "ClearCompleted" },
-            editor.AvailableFooterDisplayOptions);
+        Assert.Equal(8, editor.AllDefaultFilterOptions.Count);
     }
 
     [Fact]
@@ -426,7 +423,7 @@ public sealed class TodoSettingsEditorTests : IDisposable
             editor.AvailableLayoutOptions[0].DisplayName);
         Assert.Equal(
             PassthroughLocalize("Settings.Todo.DefaultFilter.All"),
-            editor.GetTabDisplayName(TodoOptionKinds.DefaultFilterAll));
+            editor.GetDefaultFilterDisplayName(TodoOptionKinds.DefaultFilterAll));
     }
 
     [Fact]

@@ -189,6 +189,14 @@ public static class LyricTrackMatcher
             return 0.0;
         }
 
+        string version = MusicTrackMetadata.Version(query.Title);
+        string candidateVersion = MusicTrackMetadata.Version(candidateTitle);
+        bool differentVersion = version != candidateVersion;
+        if (differentVersion && (version.Length != 0 && candidateVersion.Length != 0 ||
+            query.Duration.TotalSeconds <= 5 || candidate.Duration <= 5 ||
+            Math.Abs(query.Duration.TotalSeconds - candidate.Duration) > 2)) return 0;
+        if (MusicTrackMetadata.ConflictingDurations(query.Duration, candidate.Duration)) return 0;
+
         double rawTitleSim = ComputeTextSimilarity(query.Title, candidateTitle);
         double cleanTitleSim = ComputeTextSimilarity(CleanTitle(query.Title), CleanTitle(candidateTitle));
         double titleScore = Math.Max(rawTitleSim, cleanTitleSim * 0.97);
@@ -249,10 +257,11 @@ public static class LyricTrackMatcher
             totalScore = (0.65 * titleScore) + (0.35 * artistScore);
         }
 
-        if (!string.IsNullOrWhiteSpace(candidate.SyncedLyrics))
-        {
-            totalScore = Math.Min(1.0, totalScore + 0.03);
-        }
+        if (hasQueryArtist && artistScore < 0.32) return 0;
+        if (!string.IsNullOrWhiteSpace(candidate.SyncedLyrics)) totalScore += 0.03;
+        if (differentVersion) totalScore -= 0.12;
+        if (query.Album.Length > 0 && !string.IsNullOrWhiteSpace(candidate.AlbumName))
+            totalScore -= 0.12 * (1 - ComputeTextSimilarity(query.Album, candidate.AlbumName));
 
         return Math.Clamp(totalScore, 0.0, 1.0);
     }

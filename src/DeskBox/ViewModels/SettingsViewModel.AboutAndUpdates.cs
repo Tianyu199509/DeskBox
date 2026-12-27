@@ -14,7 +14,9 @@ public partial class SettingsViewModel
             .Split('+')[0] ??
         Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ??
         "1.0.2";
-    public string DistributionChannelText => _localizationService.T(IsStoreUpdateDelivery
+    public string DistributionChannelText => IsExternalUpdateDelivery
+        ? _localizationService.Format("Channel.ExternalUpdate", AppDistributionService.Current.Installation.Owner.ToString())
+        : _localizationService.T(IsStoreUpdateDelivery
         ? "Settings.About.Channel.Store"
         : "Settings.About.Channel.Direct");
     public string OfficialWebsiteDisplayText => OfficialWebsiteUrl.Replace("https://", string.Empty).TrimEnd('/');
@@ -249,7 +251,7 @@ public partial class SettingsViewModel
         IsDownloadingUpdate,
         _lastUpdateDownloadFailed,
         _availableUpdateManifest is not null);
-    public bool CanCheckForUpdates => !IsCheckingForUpdates && !IsDownloadingUpdate;
+    public bool CanCheckForUpdates => !IsExternalUpdateDelivery && !IsCheckingForUpdates && !IsDownloadingUpdate;
     public bool CanDownloadUpdate => _availableUpdateManifest is not null && !IsCheckingForUpdates && !IsDownloadingUpdate;
     public bool CanOpenManualUpdateDownload =>
         IsDirectInstallerUpdateDelivery &&
@@ -311,13 +313,14 @@ public partial class SettingsViewModel
         }
     }
     private bool _updateActionActive;
-    public bool IsOneClickActionEnabled => !_updateActionActive && !IsCheckingForUpdates && !IsDownloadingUpdate;
+    public bool IsOneClickActionEnabled => !IsExternalUpdateDelivery && !_updateActionActive && !IsCheckingForUpdates && !IsDownloadingUpdate;
     internal void SetUpdateActionActive(bool active)
     {
         _updateActionActive = active;
         OnPropertyChanged(nameof(IsOneClickActionEnabled));
     }
 
+    private bool IsExternalUpdateDelivery => _appUpdateService.DeliveryKind == AppUpdateDeliveryKind.External;
     private bool IsStoreUpdateDelivery => _appUpdateService.DeliveryKind == AppUpdateDeliveryKind.MicrosoftStore;
     private bool IsDirectInstallerUpdateDelivery => _appUpdateService.DeliveryKind == AppUpdateDeliveryKind.DirectInstaller;
 
@@ -382,7 +385,7 @@ public partial class SettingsViewModel
         // If check found an update, auto-start download for direct installer delivery.
         // Store delivery downloads and installs in a single OS step that closes the app,
         // so let the user see the discovered version and click once more to confirm.
-        if (_availableUpdateManifest is not null && !IsUpdateDownloaded && !IsStoreUpdateDelivery)
+        if (_availableUpdateManifest is not null && !IsUpdateDownloaded && IsDirectInstallerUpdateDelivery)
         {
             return await DownloadAvailableUpdateAsync();
         }

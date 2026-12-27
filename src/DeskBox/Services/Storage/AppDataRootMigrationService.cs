@@ -1,3 +1,4 @@
+using DeskBox.Services.Distribution;
 using System.Text;
 using System.Text.Json;
 using DeskBox.Models;
@@ -238,6 +239,11 @@ internal sealed class AppDataRootMigrationService
             isTransientBusOverride: isTransientBusOverride,
             cloudSyncRootsOverride: cloudSyncRootsOverride);
 
+        if (validation.IsValid && ProfileOwnership.Conflict(validation.NormalizedPath,
+                _isMicrosoftStore, _localAppDataPath, _userProfilePath, _writeRegistryMirror) is { } conflict)
+            validation = new StoragePathValidationResult(StoragePathValidationProblem.OverlapsAppDataRoot,
+                validation.NormalizedPath, conflict);
+
         if (!validation.IsValid)
         {
             return new AppDataRootTargetPreview(
@@ -254,11 +260,14 @@ internal sealed class AppDataRootMigrationService
         }
 
         string targetRoot = validation.NormalizedPath;
-        string targetSettings = Path.Combine(targetRoot, "data", "settings.json");
-        bool existingProfile = !PathsEqual(targetRoot, currentRoot) && File.Exists(targetSettings);
-        bool schemaTooNew = existingProfile &&
-                            Services.Distribution.ChannelMigrationService.TryReadSettingsSchemaVersion(targetSettings) is int ver &&
-                            ver > SettingsMigrationPipeline.CurrentSchemaVersion;
+        bool existingProfile = !PathsEqual(targetRoot, currentRoot) &&
+            StoreProfileUpgrade.HasProfileFiles(Path.Combine(targetRoot, "data"));
+        bool schemaTooNew = false;
+        if (existingProfile)
+        {
+            try { ProfileCompatibility.RequireSupported(Path.Combine(targetRoot, "data")); }
+            catch (ProfileVersionException) { schemaTooNew = true; }
+        }
 
         (int srcCount, long srcBytes) = MeasureCopyablePayload(currentRoot, cancellationToken);
         long? freeBytes = TryGetAvailableFreeSpace(targetRoot);
@@ -326,6 +335,14 @@ internal sealed class AppDataRootMigrationService
             ? currentRoot
             : null;
 
+        if (preview.ExistingProfileSchemaTooNew)
+            return new(false, targetRoot, 0, 0, "ExistingProfileSchemaTooNew", targetDataDir);
+        ProfileSession.ValidateOwner(targetRoot);
+        ProfileTransfer.CheckIdle(currentRoot);
+        using var lease = ChannelRegistry.Lock(targetRoot, ".deskbox-writer.lock");
+        StoreProfileUpgrade.RecoverTransfer(targetRoot);
+        ProfileTransfer.CheckIdle(targetRoot);
+
         if (request.ConnectExistingProfile && !request.ResetToDefault)
         {
             string targetSettings = Path.Combine(targetDataDir, "settings.json");
@@ -335,14 +352,8 @@ internal sealed class AppDataRootMigrationService
                     false, targetRoot, 0, 0, "MissingExistingProfile", targetSettings);
             }
 
-            if (preview.ExistingProfileSchemaTooNew)
-            {
-                return new AppDataRootCommitResult(
-                    false, targetRoot, 0, 0, "ExistingProfileSchemaTooNew", targetSettings);
-            }
-
-            // Heal any stale data-root prefixes inside the reconnected profile.
-            TryRebaseConnectedProfileInPlace(targetDataDir);
+            ProfileTransfer.Reconnect(targetRoot, RebaseConnectedProfile);
+            ProfileOwnership.Retire(legacyCopyToRecord, targetRoot);
 
             AppDataRootBootstrapStore.SaveCustomRoot(
                 _isMicrosoftStore,
@@ -368,40 +379,37 @@ internal sealed class AppDataRootMigrationService
                 false, targetRoot, 0, 0, "InsufficientDiskSpace", null);
         }
 
-        Directory.CreateDirectory(targetRoot);
-        int copiedCount = 0;
-        long copiedBytes = 0;
-
-        if (Directory.Exists(currentDataDir))
+        cancellationToken.ThrowIfCancellationRequested();
+        var (copiedCount, copiedBytes) = MeasureCopyablePayload(currentRoot, cancellationToken);
+        if (StoreProfileUpgrade.HasProfileFiles(currentDataDir))
         {
-            if (!CopyDirectoryVerified(currentDataDir, targetDataDir, ref copiedCount, ref copiedBytes, cancellationToken))
+            string sourceBackups = Path.Combine(currentRoot, "backups");
+            if (Directory.Exists(sourceBackups))
+                StoreProfileUpgrade.CopyTree(sourceBackups, Path.Combine(targetRoot, "backups"), keepBoth: true);
+            var original = ProfileFingerprint.Observe(currentRoot);
+            var previous = StoreProfileUpgrade.HasProfileFiles(targetDataDir)
+                ? ProfileFingerprint.Observe(targetRoot) : null;
+            var receipt = ProfileTransfer.Publish(currentRoot, targetRoot, original, previous, null, null);
+            try
             {
-                return new AppDataRootCommitResult(
-                    false, targetRoot, copiedCount, copiedBytes, "CopyVerificationFailed", targetDataDir);
+                ProfileTransfer.Confirm(targetRoot, receipt);
+                // Relocation preserves the logical profile across paths.
+                ProfileDocuments.Save(targetRoot, original with
+                {
+                    Digest = receipt.Proposed.Digest, Revision = receipt.Proposed.Revision,
+                    OwnerSid = ChannelRegistry.UserSid, CommittedTransfer = receipt.Token
+                });
             }
-
-            StoreUserAssetMigrationFileOps.RebaseMigratedJsonStorePaths(currentDataDir, targetDataDir);
-        }
-
-        string currentBackupsDir = Path.Combine(currentRoot, "backups");
-        string targetBackupsDir = Path.Combine(targetRoot, "backups");
-        if (Directory.Exists(currentBackupsDir))
-        {
-            if (!CopyDirectoryVerified(currentBackupsDir, targetBackupsDir, ref copiedCount, ref copiedBytes, cancellationToken))
+            catch
             {
-                return new AppDataRootCommitResult(
-                    false, targetRoot, copiedCount, copiedBytes, "BackupCopyVerificationFailed", targetBackupsDir);
+                StoreProfileUpgrade.RecoverTransfer(targetRoot);
+                throw;
             }
         }
+        else if (preview.ExistingProfileDetected)
+            return new(false, targetRoot, 0, 0, "MissingExistingProfile", currentDataDir);
 
-        string sourceSettings = Path.Combine(currentDataDir, "settings.json");
-        string destSettings = Path.Combine(targetDataDir, "settings.json");
-        if (File.Exists(sourceSettings) && !IsValidJsonDocument(destSettings))
-        {
-            return new AppDataRootCommitResult(
-                false, targetRoot, copiedCount, copiedBytes, "SettingsVerificationFailed", destSettings);
-        }
-
+        ProfileOwnership.Retire(legacyCopyToRecord, targetRoot);
         AppDataRootBootstrapStore.SaveCustomRoot(
             _isMicrosoftStore,
             _localAppDataPath,
@@ -449,6 +457,13 @@ internal sealed class AppDataRootMigrationService
             return new AppDataLegacyCopyCleanupResult(true, 0L, 0);
         }
 
+        if (!ProfileOwnership.MayClean(normalizedLegacy, currentRoot, _isMicrosoftStore, _localAppDataPath,
+                _userProfilePath, _writeRegistryMirror))
+            return new AppDataLegacyCopyCleanupResult(false, 0, 1);
+        using var legacyLease = ChannelRegistry.Lock(normalizedLegacy, ".deskbox-writer.lock");
+        if (!ProfileOwnership.TryGetVerifiedFiles(normalizedLegacy, currentRoot, _isMicrosoftStore, _localAppDataPath,
+                _userProfilePath, _writeRegistryMirror, out var verified)) return new(false, 0, 1);
+
         long freedBytes = 0L;
         int lockedCount = 0;
 
@@ -457,7 +472,7 @@ internal sealed class AppDataRootMigrationService
         foreach (string subName in new[] { "data", "backups", "cache" })
         {
             string subPath = Path.Combine(normalizedLegacy, subName);
-            DeleteDirectoryFilesCounting(subPath, ref freedBytes, ref lockedCount, cancellationToken);
+            DeleteDirectoryFilesCounting(subPath, ref freedBytes, ref lockedCount, cancellationToken, verified);
         }
 
         if (!PathsEqual(normalizedLegacy, defaultRoot))
@@ -472,8 +487,16 @@ internal sealed class AppDataRootMigrationService
                 TryDeleteSingleFileCounting(Path.Combine(normalizedLegacy, logName), ref freedBytes, ref lockedCount);
             }
 
-            // Non-recursive: only an already-empty legacy root disappears.
-            StorageMigrationNativeMethods.TryDeleteEmptyDirectory(normalizedLegacy);
+            if (lockedCount == 0)
+            {
+                foreach (string name in new[] { ProfileDocuments.StampName, ProfileDocuments.StampName + ".bak",
+                    ProfileOwnership.Retirement, ProfileOwnership.Retirement + ".bak" })
+                    TryDeleteSingleFileCounting(Path.Combine(normalizedLegacy, name), ref freedBytes, ref lockedCount);
+                legacyLease.Dispose();
+                TryDeleteSingleFileCounting(Path.Combine(normalizedLegacy, ".deskbox-writer.lock"), ref freedBytes, ref lockedCount);
+                // Non-recursive: a user file beside the managed data always wins.
+                StorageMigrationNativeMethods.TryDeleteEmptyDirectory(normalizedLegacy);
+            }
         }
 
         if (lockedCount == 0)
@@ -510,42 +533,19 @@ internal sealed class AppDataRootMigrationService
         }
     }
 
-    private static void TryRebaseConnectedProfileInPlace(string targetDataDir)
+    private static void RebaseConnectedProfile(string stage, string finalData)
     {
-        try
+        var prefixes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string jsonFile in Directory.EnumerateFiles(stage, "*.json", SearchOption.AllDirectories))
         {
-            // Derive any historical data directory prefix embedded inside settings.json or todo.json
-            // and rebase to targetDataDir when different.
-            var candidateOldPrefixes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (string jsonFile in Directory.EnumerateFiles(targetDataDir, "*.json", SearchOption.AllDirectories))
-            {
-                try
-                {
-                    string content = File.ReadAllText(jsonFile, Encoding.UTF8);
-                    ExtractEmbeddedDataPrefixes(content, candidateOldPrefixes);
-                }
-                catch
-                {
-                }
-            }
-
-            string targetWithSep = Path.TrimEndingDirectorySeparator(Path.GetFullPath(targetDataDir)) + "\\";
-            candidateOldPrefixes.Remove(targetWithSep);
-            if (candidateOldPrefixes.Count == 0)
-            {
-                return;
-            }
-
-            foreach (string oldPrefix in candidateOldPrefixes)
-            {
-                StoreUserAssetMigrationFileOps.RebaseMigratedJsonStorePaths(
-                    oldPrefix.TrimEnd('\\'),
-                    targetDataDir);
-            }
+            string name = Path.GetFileName(jsonFile);
+            if (name is not ("settings.json" or "widget-layout.json" or "todo.json" or "quick-capture.json"))
+                continue;
+            ExtractEmbeddedDataPrefixes(File.ReadAllText(jsonFile, Encoding.UTF8), prefixes);
         }
-        catch
-        {
-        }
+        prefixes.Remove(Path.TrimEndingDirectorySeparator(Path.GetFullPath(finalData)) + "\\");
+        foreach (string prefix in prefixes)
+            StoreUserAssetMigrationFileOps.RebaseMigratedJsonStorePaths(prefix.TrimEnd('\\'), stage, finalData);
     }
 
     private static void ExtractEmbeddedDataPrefixes(string rawJson, HashSet<string> prefixes)
@@ -572,64 +572,6 @@ internal sealed class AppDataRootMigrationService
                 prefixes.Add(rawPrefix);
             }
         }
-    }
-
-    private static bool CopyDirectoryVerified(
-        string sourceDir,
-        string destinationDir,
-        ref int copiedFiles,
-        ref long copiedBytes,
-        CancellationToken cancellationToken)
-    {
-        DirectoryInfo info = new(sourceDir);
-        if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0)
-        {
-            return true;
-        }
-
-        Directory.CreateDirectory(destinationDir);
-        foreach (string filePath in Directory.EnumerateFiles(sourceDir, "*", SearchOption.TopDirectoryOnly))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            FileInfo fi = new(filePath);
-            if ((fi.Attributes & FileAttributes.ReparsePoint) != 0)
-            {
-                continue;
-            }
-
-            string destFile = Path.Combine(destinationDir, fi.Name);
-            StoreUserAssetMigrationFileOps.CopyFileOverwrite(filePath, destFile);
-            FileInfo destInfo = new(destFile);
-            if (!destInfo.Exists || destInfo.Length != fi.Length)
-            {
-                return false;
-            }
-
-            copiedFiles++;
-            copiedBytes += destInfo.Length;
-        }
-
-        foreach (string subDir in Directory.EnumerateDirectories(sourceDir, "*", SearchOption.TopDirectoryOnly))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            DirectoryInfo subInfo = new(subDir);
-            if ((subInfo.Attributes & FileAttributes.ReparsePoint) != 0)
-            {
-                continue;
-            }
-
-            if (!CopyDirectoryVerified(
-                    subDir,
-                    Path.Combine(destinationDir, subInfo.Name),
-                    ref copiedFiles,
-                    ref copiedBytes,
-                    cancellationToken))
-            {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     private static (int FileCount, long TotalBytes) MeasureCopyablePayload(string rootPath, CancellationToken cancellationToken)
@@ -718,7 +660,8 @@ internal sealed class AppDataRootMigrationService
         string dirPath,
         ref long freedBytes,
         ref int lockedCount,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyDictionary<string, FileService.FileTransferSourceIdentity> verified)
     {
         if (!Directory.Exists(dirPath))
         {
@@ -727,30 +670,29 @@ internal sealed class AppDataRootMigrationService
 
         try
         {
-            DirectoryInfo root = new(dirPath);
-            if ((root.Attributes & FileAttributes.ReparsePoint) != 0)
-            {
-                return;
-            }
-
-            foreach (string file in Directory.EnumerateFiles(dirPath, "*", SearchOption.AllDirectories))
+            ManagedPath.RejectLink(dirPath);
+            foreach (string path in Directory.EnumerateFileSystemEntries(dirPath))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                TryDeleteSingleFileCounting(file, ref freedBytes, ref lockedCount);
+                ManagedPath.RejectLink(path);
+                if (Directory.Exists(path))
+                    DeleteDirectoryFilesCounting(path, ref freedBytes, ref lockedCount, cancellationToken, verified);
+                else if (verified.TryGetValue(path, out var expected))
+                    TryDeleteSingleFileCounting(path, ref freedBytes, ref lockedCount, expected);
+                else lockedCount++;
             }
-
-            if (lockedCount == 0)
-            {
-                StoreUserAssetMigrationFileOps.DeleteDirectoryTree(dirPath);
-            }
+            if (lockedCount == 0) StorageMigrationNativeMethods.TryDeleteEmptyDirectory(dirPath);
+            if (Directory.Exists(dirPath) && lockedCount == 0) lockedCount++;
         }
+        catch (OperationCanceledException) { throw; }
         catch
         {
             lockedCount++;
         }
     }
 
-    private static void TryDeleteSingleFileCounting(string filePath, ref long freedBytes, ref int lockedCount)
+    private static void TryDeleteSingleFileCounting(string filePath, ref long freedBytes, ref int lockedCount,
+        FileService.FileTransferSourceIdentity? expected = null)
     {
         try
         {
@@ -759,11 +701,14 @@ internal sealed class AppDataRootMigrationService
                 return;
             }
 
-            FileInfo fi = new(filePath);
-            long len = fi.Length;
-            fi.Attributes = FileAttributes.Normal;
-            fi.Delete();
-            freedBytes += len;
+            ManagedPath.RejectLink(filePath);
+            expected ??= FileService.TryCaptureSourceIdentity(filePath);
+            if (expected is not { } stamp || !FileService.TryDeleteFileByIdentity(filePath, stamp))
+            {
+                lockedCount++;
+                return;
+            }
+            freedBytes += stamp.Length;
         }
         catch
         {
@@ -771,23 +716,6 @@ internal sealed class AppDataRootMigrationService
         }
     }
 
-    private static bool IsValidJsonDocument(string jsonPath)
-    {
-        try
-        {
-            if (!File.Exists(jsonPath))
-            {
-                return false;
-            }
-
-            using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(jsonPath, Encoding.UTF8));
-            return doc.RootElement.ValueKind == JsonValueKind.Object;
-        }
-        catch
-        {
-            return false;
-        }
-    }
 
     private static long? TryGetAvailableFreeSpace(string path)
     {

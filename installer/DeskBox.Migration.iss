@@ -338,9 +338,6 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): string;
 var
   DependencyError: string;
-  MigrationError: string;
-  Index: Integer;
-  UnregisteredPath: string;
   StoppedAnyProcess: Boolean;
 begin
   Result := '';
@@ -366,6 +363,19 @@ begin
     Exit;
   end;
 
+  if ManagedByAnotherInstaller(WizardDirValue) or
+     (IsDeskBoxInstallPath(WizardDirValue) and
+      ((not DirectInstallUpgrade) or (not SameInstallPath(WizardDirValue, ExistingInstallPath)))) then
+  begin
+    Result := SetupMessage(msgSetupAborted);
+    Exit;
+  end;
+  DependencyError := PrepareDeskBoxDependencies(NeedsRestart);
+  if (DependencyError <> '') or NeedsRestart then
+  begin
+    Result := DependencyError;
+    Exit;
+  end;
   PreExistingInstallDirDetected :=
     FileExists(AddBackslash(WizardDirValue) + 'DeskBox.InstallManifest.txt') or
     FileExists(AddBackslash(WizardDirValue) + DeskBoxLegacyExeName);
@@ -374,31 +384,14 @@ begin
     PreExistingInstallDirDetected or
     (PendingPerUserMigrationSourcePath <> '');
 
-  // Close the DeskBox process belonging to the target install directory, any
-  // per-user source install being migrated to Program Files, and any unregistered
-  // DeskBox.exe holding the single-instance mutex.
-  if not StopDeskBoxProcessesAtPath(WizardDirValue) then
-    Log('DeskBox path-scoped shutdown incomplete; checking image availability.');
-
-  if (PendingPerUserMigrationSourcePath <> '') and
-     (not SameInstallPath(PendingPerUserMigrationSourcePath, WizardDirValue)) then
+  // Only the target and a confirmed per-user migration source may be stopped.
+  if (DirectInstallUpgrade and (not StopDeskBoxProcessesAtPath(WizardDirValue))) or
+     ((PendingPerUserMigrationSourcePath <> '') and
+        (not StopDeskBoxProcessesAtPath(PendingPerUserMigrationSourcePath))) then
   begin
-    if not StopDeskBoxProcessesAtPath(PendingPerUserMigrationSourcePath) then
-      Log('DeskBox migration-source process shutdown failed for: ' + PendingPerUserMigrationSourcePath);
+    Result := ExpandConstant('{cm:UpdateImageBusy}');
+    Exit;
   end;
-
-  for Index := 0 to GetArrayLength(RunningUnregisteredProcessPaths) - 1 do
-  begin
-    UnregisteredPath := RunningUnregisteredProcessPaths[Index];
-    if (UnregisteredPath <> '') and (not SameInstallPath(UnregisteredPath, WizardDirValue)) then
-    begin
-      StoppedAnyProcess := True;
-      if not StopDeskBoxProcessesAtPath(UnregisteredPath) then
-        Log('DeskBox unregistered process shutdown failed for: ' + UnregisteredPath);
-    end;
-  end;
-
-  // Give the process time to fully exit before Restart Manager / migration uninstall runs.
   if StoppedAnyProcess then
     Sleep(2000);
   if not ReserveDeskBoxImage(WizardDirValue) then
@@ -422,13 +415,14 @@ begin
     PendingPerUserMigrationAutoStart := DetectPerUserAutoStartForPath(PendingPerUserMigrationSourcePath);
     if PendingPerUserMigrationAutoStart then
       Log('DeskBox detected active autostart on the per-user install and will restore it after migration.');
-    if not MigrateOutOldPerUserInstallation(PendingPerUserMigrationSourcePath, MigrationError) then
+    // Only record the intent. The original executable and uninstaller
+    // remain intact until the new host and proxy have actually run.
+    if not RegWriteStringValue(HKEY_CURRENT_USER, 'Software\DeskBox\InstallHandoff',
+        'PendingMachineTarget', NormalizeDirPath(WizardDirValue)) then
     begin
-      Result := MigrationError;
+      Result := SetupMessage(msgSetupAborted);
       Exit;
     end;
-    // The old uninstaller may remove StartupApproved along with Run. Carry
-    // the opt-out across that gap without modifying Windows approval bytes.
     if PendingPerUserMigrationOptOut then
     begin
       RegDeleteValue(HKEY_CURRENT_USER, DeskBoxInstallStateKey, 'PendingStartupRepairDir');
@@ -445,7 +439,31 @@ begin
   // drop remains available after an upgrade from older Program Files builds.
   CleanupInstallAppCompatFlags(WizardDirValue);
 
-  DependencyError := PrepareDeskBoxDependencies(NeedsRestart);
-  if DependencyError <> '' then
-    Result := DependencyError;
+end;
+
+procedure FinalizePendingPerUserMigration;
+var
+  MigrationError: string;
+  ProbeCode: Integer;
+  ProbeOk: Boolean;
+begin
+  if InstalledProxyCheckFailed or (PendingPerUserMigrationSourcePath = '') then Exit;
+  ProbeCode := 1;
+  ProbeOk := ExecAsOriginalUser(AddBackslash(WizardDirValue) + DeskBoxLegacyExeName,
+    '--verify-installed-payload', WizardDirValue, SW_HIDE, ewWaitUntilTerminated, ProbeCode);
+  if (not ProbeOk) or (ProbeCode <> 0) then
+  begin
+    InstalledProxyCheckFailed := True;
+    InstalledProxyFailure := ExpandConstant('{cm:ProxyRepairHint}');
+    Log('DeskBox host health probe failed. The original installation was preserved.');
+    Exit;
+  end;
+  if not MigrateOutOldPerUserInstallation(PendingPerUserMigrationSourcePath, MigrationError) then
+  begin
+    InstalledProxyCheckFailed := True;
+    InstalledProxyFailure := MigrationError;
+    Log('The new application passed verification. Retirement is still pending.');
+    Exit;
+  end;
+  RegDeleteValue(HKEY_CURRENT_USER, 'Software\DeskBox\InstallHandoff', 'PendingMachineTarget');
 end;

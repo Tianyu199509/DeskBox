@@ -70,6 +70,7 @@ internal static class PortableBackupProcessor
             }
         }
 
+        ProfileConsent.PrepareRestore(stagedDataDirectory, portable: true, DateTimeOffset.UtcNow);
         foreach (string rel in MachineBoundSecretRelativePaths)
         {
             ClipboardStorageFileOps.TryDeleteFile(Path.Combine(stagedDataDirectory, rel));

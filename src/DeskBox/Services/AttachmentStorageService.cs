@@ -25,6 +25,19 @@ public static class AttachmentStorageService
         attachments.RemoveAll(attachment => attachment is null || string.IsNullOrWhiteSpace(attachment.FilePath));
     }
 
+    internal static async Task<TodoAttachment?> RecoverMissingPathAsync(
+        TodoAttachment original, string source, string managedRoot)
+    {
+        if (File.Exists(original.FilePath) || Directory.Exists(original.FilePath)) return null;
+        var file = await ImportPathAsync(source, Path.Combine(managedRoot, Guid.NewGuid().ToString("N")),
+            copyToManagedStorage: original.IsManagedCopy);
+        if (file is null || file.IsManagedCopy != original.IsManagedCopy) return null;
+        // Keep references such as attachment://<id> and the original chronology.
+        file.Id = original.Id;
+        file.AddedAt = original.AddedAt;
+        return file;
+    }
+
     public static async Task<TodoAttachment?> ImportPathAsync(
         string sourcePath,
         string managedDirectory,

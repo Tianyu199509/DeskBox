@@ -120,6 +120,21 @@
             </toolkit:SettingsCard>
 
             <toolkit:SettingsCard
+                x:Name="AutoSourcesCard"
+                HorizontalContentAlignment="Right"
+                svc:Localized.HeaderKey="DesktopOrganization.Layout.Scope"
+                svc:Localized.DescriptionKey="DesktopOrganization.Auto.PublicHint">
+                <StackPanel Spacing="2" MaxWidth="280">
+                    <CheckBox x:Name="AutoPersonalSource" Click="AutoSource_Click">
+                        <TextBlock svc:Localized.Key="DesktopOrganization.Public.PersonalLabel" TextWrapping="Wrap" />
+                    </CheckBox>
+                    <CheckBox x:Name="AutoPublicSource" Click="AutoSource_Click">
+                        <TextBlock svc:Localized.Key="DesktopOrganization.Auto.PublicShortcuts" TextWrapping="Wrap" />
+                    </CheckBox>
+                </StackPanel>
+            </toolkit:SettingsCard>
+
+            <toolkit:SettingsCard
                 x:Name="AutoIntervalCard"
                 HorizontalContentAlignment="Right"
                 svc:Localized.DescriptionKey="DesktopOrganization.Auto.Interval.Description"

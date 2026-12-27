@@ -92,6 +92,14 @@ public sealed partial class QuickCaptureSurfaceContent
 
         bool isBatch = targetItems.Count > 1;
 
+        if (!isBatch)
+        {
+            ContentActionBar.Command(flyout, T(primaryItem.FullPreview ? "Content.LessText" : "Content.MoreText"), () =>
+            {
+                primaryItem.FullPreview = !primaryItem.FullPreview;
+                RefreshItemMaterialSurfaces();
+            });
+        }
         if (includeBasicActions)
         {
             if (!isBatch)
@@ -201,6 +209,12 @@ public sealed partial class QuickCaptureSurfaceContent
             await ConvertItemsToTodoWithFeedbackAsync(targetItems);
         };
         flyout.Items.Add(convertTodoItem);
+        if (!isBatch)
+        {
+            var suggest = CreateContextMenuItem("Content.Extract", "\uE945");
+            AttachDeferredContextFlyoutAction(flyout, suggest, () => PrepareActionSuggestionsAsync(primaryItem));
+            flyout.Items.Add(suggest);
+        }
 
         // Save to File Widget
         flyout.Items.Add(CreateSaveToFileWidgetSubmenu(targetItems, flyout));
@@ -230,14 +244,26 @@ public sealed partial class QuickCaptureSurfaceContent
         var archiveItem = CreateContextMenuItem(
             allArchived ? "QuickCapture.Unarchive" : "QuickCapture.Archive",
             allArchived ? "\uE777" : "\uE7B8");
-        archiveItem.Click += async (_, _) =>
+        archiveItem.Click += (_, _) =>
         {
             flyout.Hide();
-            await SetItemsArchivedWithFeedbackAsync(targetItems, !allArchived);
+            if (!allArchived && targetItems.Any(item => item.IsPinned))
+            {
+                var hint = new TextBlock { Text = T("Content.ArchivePinned"), TextWrapping = TextWrapping.Wrap };
+                var prompt = new ContentChoicePanel(ResponsiveContentGrid, hint, T("QuickCapture.Archive"), T("Common.Cancel"));
+                var confirm = new Button { Content = T("QuickCapture.Archive") };
+                confirm.Click += (_, _) =>
+                {
+                    prompt.Hide();
+                    _ = RunAsync(() => SetItemsArchivedWithFeedbackAsync(targetItems, true));
+                };
+                prompt.Present(confirm);
+            }
+            else _ = RunAsync(() => SetItemsArchivedWithFeedbackAsync(targetItems, !allArchived));
         };
         flyout.Items.Add(archiveItem);
 
-        flyout.Items.Add(CreateMirrorFolderSubmenu(flyout));
+        flyout.Items.Add(CreateMirrorFolderSubmenu(flyout, targetItems.Count == 1 ? targetItems[0] : null));
 
         if (includeBasicActions)
         {
@@ -363,7 +389,10 @@ public sealed partial class QuickCaptureSurfaceContent
         return submenu;
     }
 
-    private MenuFlyoutSubItem CreateMirrorFolderSubmenu(MenuFlyout owner)
+    private QuickCaptureMarkdownMirrorService? LocalMarkdownDirectory => App.Current?.QuickCaptureMirrorService;
+
+    private MenuFlyoutSubItem CreateMirrorFolderSubmenu(
+        MenuFlyout owner, QuickCaptureItemViewModel? selected = null)
     {
         var submenu = new MenuFlyoutSubItem
         {
@@ -382,6 +411,34 @@ public sealed partial class QuickCaptureSurfaceContent
                 IsEnabled = false
             };
             submenu.Items.Add(currentInfo);
+            if (LocalMarkdownDirectory?.LastExport is { } status &&
+                string.Equals(status.Folder, activePath, StringComparison.OrdinalIgnoreCase))
+            {
+                var label = status.Succeeded
+                    ? T("Content.LastExport") + " · " + status.At.ToLocalTime().ToString("g")
+                    : T("Content.ExportIssue");
+                submenu.Items.Add(new MenuFlyoutItem { Text = label, IsEnabled = false });
+            }
+            if (selected is not null)
+            {
+                var locate = CreateContextMenuItem("Search.Menu.OpenLocation", "\uE8DA");
+                AttachDeferredContextFlyoutAction(owner, locate, async () =>
+                {
+                    try
+                    {
+                        var file = QuickCaptureMarkdownMirrorService.LocalFilePath(activePath, selected.ToModel());
+                        if (await Task.Run(() => File.Exists(file)))
+                            await ShellLaunchService.RevealInExplorerAsync(file);
+                        else if (!_isDisposed) NoteResult.Show(T("Todo.Detail.FileMissing"));
+                    }
+                    catch (Exception e)
+                    {
+                        App.Log($"[QuickCapture] Locate export failed hr=0x{e.HResult:X8}");
+                        if (!_isDisposed) NoteResult.Show(T("Content.ExportIssue"));
+                    }
+                });
+                submenu.Items.Add(locate);
+            }
 
             var openFolderItem = CreateContextMenuItem("QuickCapture.OpenMirrorFolder", "\uE8DA");
             openFolderItem.Click += async (_, _) =>
@@ -429,35 +486,10 @@ public sealed partial class QuickCaptureSurfaceContent
         return submenu;
     }
 
-    private async Task ConvertItemsToTodoWithFeedbackAsync(
-        IReadOnlyList<QuickCaptureItemViewModel> targetItems)
-    {
-        if (App.Current?.WidgetManager is not { } wm)
-        {
-            return;
-        }
+    private WidgetManager? RelatedManager => App.Current?.WidgetManager;
 
-        try
-        {
-            QuickCaptureItem[] models = targetItems.Select(entry => entry.ToModel()).ToArray();
-            int count = await wm.ConvertQuickCaptureItemsToTodoAsync(models);
-            if (count > 0)
-            {
-                RaiseFeedback(
-                    _localizationService.Format("QuickCapture.ConvertedToTodoCount", count),
-                    WidgetFeedbackSeverity.Success,
-                    "quick-converted-todo");
-            }
-        }
-        catch (Exception ex)
-        {
-            App.Log($"[QuickCaptureSurface] Convert to Todo failed: {ex.Message}");
-            RaiseFeedback(
-                T("Common.OperationFailedRetry"),
-                WidgetFeedbackSeverity.Error,
-                "quick-convert-todo-error");
-        }
-    }
+    private Task ConvertItemsToTodoWithFeedbackAsync(IReadOnlyList<QuickCaptureItemViewModel> targetItems) =>
+        RunAsync(() => PreviewTaskLinksAsync(targetItems));
 
     private async Task SaveItemsToFileWidgetWithFeedbackAsync(
         IReadOnlyList<QuickCaptureItemViewModel> targetItems,
@@ -564,9 +596,14 @@ public sealed partial class QuickCaptureSurfaceContent
             }
 
             await ViewModel.SetMirrorFolderPathAsync(folder);
-            if (App.Current?.QuickCaptureMirrorService is { } mirror)
+            if (LocalMarkdownDirectory is { } mirror)
             {
                 await mirror.SyncNowAsync();
+                if (mirror.LastExport is not { Succeeded: true })
+                {
+                    NoteResult.Show(T("Content.ExportIssue"));
+                    return;
+                }
             }
 
             RaiseFeedback(
@@ -649,8 +686,10 @@ public sealed partial class QuickCaptureSurfaceContent
         bool isArchived)
     {
         string[] ids = targetItems.Select(entry => entry.Id).ToArray();
-        int changed = await ViewModel.SetArchivedAsync(ids, isArchived);
-        if (changed <= 0)
+        await FlushPendingDetailSaveAsync();
+        if (_isDisposed || _detailHasUnsavedChanges) return;
+        var changes = await ViewModel.CaptureService.ChangeArchiveAsync(ids, isArchived);
+        if (_isDisposed || changes.Count == 0)
         {
             return;
         }
@@ -671,10 +710,16 @@ public sealed partial class QuickCaptureSurfaceContent
         ApplyResponsiveLayout();
         ReconcileDetailSelection();
 
-        RaiseFeedback(
-            T(isArchived ? "QuickCapture.ArchivedSuccess" : "QuickCapture.UnarchivedSuccess"),
-            WidgetFeedbackSeverity.Success,
-            isArchived ? "quick-archived" : "quick-unarchived");
+        var undo = CreateSingleExecutionUndoAction(async () =>
+        {
+            int restored = await ViewModel.CaptureService.UndoArchiveAsync(changes);
+            if (_isDisposed) return;
+            await ViewModel.RefreshItemsAsync();
+            if (!_isDisposed) NoteResult.Show(T(restored == changes.Count ? "Common.Undone" : "Content.Conflict"));
+        });
+        _lastUndoAction = undo;
+        NoteResult.Show(T(isArchived ? "QuickCapture.ArchivedSuccess" : "QuickCapture.UnarchivedSuccess"),
+            T("Common.Undo"), () => _ = RunAsync(undo));
     }
 
     private void AttachDeferredContextFlyoutAction(

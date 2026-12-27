@@ -92,48 +92,6 @@ public sealed partial class WidgetManager
 
     public event Action? WidgetGroupsChanged;
 
-    public bool IsWidgetGroupingEnabled => true;
-
-    public async Task<bool> DissolveAllWidgetGroupsAsync()
-    {
-        if (!HasUiThreadAccess())
-        {
-            return await RunOnUiThreadAsync(
-                DissolveAllWidgetGroupsAsync);
-        }
-
-        ClearGroupDragPreview();
-        while (_settingsService.Settings.WidgetGroups.Count > 0)
-        {
-            WidgetGroupConfig group =
-                _settingsService.Settings.WidgetGroups[0];
-            string? memberId = group.MemberIds.FirstOrDefault();
-            if (string.IsNullOrWhiteSpace(memberId))
-            {
-                _settingsService.Settings.WidgetGroups.Remove(group);
-                _widgetSurfaceSwitchGates.Remove(group.SurfaceId);
-                continue;
-            }
-
-            try
-            {
-                if (!await DissolveWidgetGroupContainingAsync(memberId))
-                {
-                    return false;
-                }
-            }
-            catch (Exception ex)
-            {
-                App.Log(
-                    $"[WidgetGroup] Failed to dissolve all groups " +
-                    $"group={group.Id}: {ex}");
-                return false;
-            }
-        }
-
-        return true;
-    }
-
     public void NotifyWidgetGroupPresentationSettingsChanged()
     {
         RaiseWidgetGroupsChanged();
@@ -569,11 +527,6 @@ public sealed partial class WidgetManager
 
     public IReadOnlyList<WidgetGroupJoinTarget> GetWidgetGroupJoinTargets(string sourceWidgetId)
     {
-        if (!IsWidgetGroupingEnabled)
-        {
-            return [];
-        }
-
         WidgetConfig? sourceConfig = FindConfig(sourceWidgetId);
         if (sourceConfig is null)
         {
@@ -715,8 +668,7 @@ public sealed partial class WidgetManager
 
         if (string.IsNullOrWhiteSpace(sourceWidgetId) ||
             string.IsNullOrWhiteSpace(targetWidgetId) ||
-            string.Equals(sourceWidgetId, targetWidgetId, StringComparison.Ordinal) ||
-            !IsWidgetGroupingEnabled)
+            string.Equals(sourceWidgetId, targetWidgetId, StringComparison.Ordinal))
         {
             return false;
         }

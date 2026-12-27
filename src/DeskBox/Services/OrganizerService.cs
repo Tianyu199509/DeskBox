@@ -106,6 +106,14 @@ public sealed class OrganizerService
     internal DesktopIconPositionService? DesktopIconPositions =>
         _desktopIconPositions;
 
+    internal DesktopOrganizationTransaction CreateSilentPublicTransaction(Func<bool> isCurrent) =>
+        new(_settingsService, _fileService, _sharedRecoveryStore, new DesktopOrganizationTransfer(_fileService, interactive: false))
+        {
+            IsAutomaticMoveCurrent = isCurrent,
+            AutoOrganizationSuppressions = _autoOrganizationSuppressions,
+            DesktopIconPositions = _desktopIconPositions
+        };
+
     public DesktopShortcutAutoUpdateService ShortcutAutoUpdate =>
         _shortcutAutoUpdate;
 
@@ -138,6 +146,7 @@ public sealed class OrganizerService
         CancellationToken cancellationToken = default,
         string? destinationFolderPath = null)
     {
+        _settingsService.RequireWritableProfile();
         if (string.IsNullOrWhiteSpace(widget.MappedFolderPath))
         {
             throw new InvalidOperationException("This widget does not have a managed folder path.");
@@ -648,6 +657,7 @@ public sealed class OrganizerService
 
     public async Task UndoAsync(string historyEntryId, IntPtr ownerWindowHandle = default)
     {
+        _settingsService.RequireWritableProfile();
         var historyEntry = _settingsService.OrganizationHistory.Entries
             .FirstOrDefault(entry => string.Equals(entry.Id, historyEntryId, StringComparison.Ordinal));
 
@@ -658,7 +668,7 @@ public sealed class OrganizerService
 
         if (historyEntry.ActionType == OrganizationActionType.DesktopOrganization)
         {
-            var transaction = new DesktopOrganizationTransaction(_settingsService, _fileService)
+            var transaction = new DesktopOrganizationTransaction(_settingsService, _fileService, _sharedRecoveryStore)
             {
                 AutoOrganizationSuppressions = _autoOrganizationSuppressions,
                 DesktopIconPositions = _desktopIconPositions,
@@ -669,7 +679,7 @@ public sealed class OrganizerService
 
         if (historyEntry.ActionType == OrganizationActionType.ShortcutAutoUpdate)
         {
-            await _shortcutAutoUpdate.UndoAsync(historyEntry);
+            await _shortcutAutoUpdate.UndoAsync(historyEntry, _fileService, ownerWindowHandle);
             return;
         }
 
@@ -1110,7 +1120,12 @@ public sealed class OrganizerService
         // Checked-but-ignored: a receipt persistence failure must not turn a
         // physically completed file operation into a reported failure (the
         // pre-split settings save had the same best-effort semantics).
-        await _settingsService.OrganizationHistory.SaveCheckedAsync();
+        if (!await _settingsService.OrganizationHistory.SaveCheckedAsync() &&
+            entry.ActionType == OrganizationActionType.ShortcutAutoUpdate)
+        {
+            history.Remove(entry);
+            throw new IOException("Shortcut update history could not be persisted.");
+        }
         await _settingsService.SaveAsync(notifySubscribers: false);
     }
 

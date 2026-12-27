@@ -224,7 +224,8 @@ public sealed partial class SearchWidgetContent : UserControl
             nameof(SearchWidgetViewModel.ActiveQuickMode))
         {
             SyncInputFromViewModel();
-            UpdateQuickModePillsVisualState();
+            if (e.PropertyName == nameof(SearchWidgetViewModel.ActiveQuickMode))
+                UpdateQuickModePillsVisualState();
             UpdateCalculatorAndIntentUI();
             UpdateTierVisuals();
         }
@@ -359,7 +360,7 @@ public sealed partial class SearchWidgetContent : UserControl
 
     private async void SearchInputBox_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (_disposed || ImeCompositionGuard.IsImeCompositionKeyEvent(e))
+        if (_disposed || ImeCompositionGuard.IsImeCompositionKeyEvent(e) || ImeCompositionGuard.IsActivelyComposing(SearchInputBox))
         {
             return;
         }
@@ -374,18 +375,24 @@ public sealed partial class SearchWidgetContent : UserControl
 
         if (e.Key == VirtualKey.Enter)
         {
-            if (_viewModel.HasInlineQuery &&
-                (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) &
-                 Windows.UI.Core.CoreVirtualKeyStates.Down) != 0)
+            bool control = (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) &
+                Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
+            if (_viewModel.HasInlineQuery && control)
             {
                 e.Handled = true;
                 _viewModel.OpenFullPopup();
                 return;
             }
             e.Handled = true;
-            _instantHandoffTimer?.Stop();
-            if (NeedsScheduleChoice()) return;
-            await _viewModel.SubmitAsync();
+            await SubmitInputAsync(openAfterSave: control);
+            return;
+        }
+
+        if (_viewModel.IsQuickCreating &&
+            SearchPopupSurfacePolicy.ShouldExitQuickCreate(e.Key, _viewModel.QueryText))
+        {
+            e.Handled = true;
+            ExitDraft();
             return;
         }
 
@@ -458,8 +465,12 @@ public sealed partial class SearchWidgetContent : UserControl
         FocusInputForTyping();
     }
 
-    private void ClearLatchedModeButton_Click(object sender, RoutedEventArgs e)
+    private void ClearLatchedModeButton_Click(object sender, RoutedEventArgs e) => ExitDraft();
+
+    private void ExitDraft()
     {
+        _instantHandoffTimer?.Stop();
+        if (Todo.TodoSchedulePresenter.CancelEdit(TodoScheduleHost)) return;
         _viewModel.ClearQuickMode();
         FocusInputForTyping();
     }
@@ -467,7 +478,8 @@ public sealed partial class SearchWidgetContent : UserControl
     private void ClearInputButton_Click(object sender, RoutedEventArgs e)
     {
         _instantHandoffTimer?.Stop();
-        _viewModel.ClearQueryAndMode();
+        if (_viewModel.IsQuickCreating) _viewModel.QueryText = string.Empty;
+        else _viewModel.ClearQueryAndMode();
         FocusInputForTyping();
     }
 
@@ -476,11 +488,15 @@ public sealed partial class SearchWidgetContent : UserControl
         await _viewModel.SubmitAsync();
     }
 
-    private async void SubmitButton_Click(object sender, RoutedEventArgs e)
+    private async void SubmitButton_Click(object sender, RoutedEventArgs e) =>
+        await SubmitInputAsync(openAfterSave: ReferenceEquals(sender, DraftOpen));
+
+    private async Task SubmitInputAsync(bool openAfterSave)
     {
         _instantHandoffTimer?.Stop();
-        if (NeedsScheduleChoice()) return;
-        await _viewModel.SubmitAsync();
+        if (ImeCompositionGuard.IsActivelyComposing(SearchInputBox) ||
+            !Todo.TodoSchedulePresenter.TryCommit(TodoScheduleHost) || NeedsScheduleChoice()) return;
+        await _viewModel.SubmitAsync(openAfterSave);
     }
 
     private void ClearHistoryButton_Click(object sender, RoutedEventArgs e)
@@ -615,23 +631,31 @@ public sealed partial class SearchWidgetContent : UserControl
         ApplyQuickPillState(QuickNoteButton, QuickNotePrefix, QuickNoteLabel, _viewModel.ActiveQuickMode == SearchQuickMode.Note);
         ApplyQuickPillState(QuickCommandButton, QuickCommandPrefix, QuickCommandLabel, _viewModel.ActiveQuickMode == SearchQuickMode.Command);
 
-        if (_viewModel.HasActiveQuickMode)
-        {
-            LatchedModeLabel.Text = _viewModel.ActiveQuickMode switch
-            {
-                SearchQuickMode.Todo => _localization.T("Search.Widget.QuickTodo"),
-                SearchQuickMode.Note => _localization.T("Search.Widget.QuickNote"),
-                SearchQuickMode.Command => _localization.T("Search.Widget.QuickCommand"),
-                _ => string.Empty
-            };
-            LatchedModeBadge.Visibility = Visibility.Visible;
-            SearchBoxGlyphIcon.Visibility = Visibility.Collapsed;
-        }
-        else
-        {
-            LatchedModeBadge.Visibility = Visibility.Collapsed;
-            SearchBoxGlyphIcon.Visibility = Visibility.Visible;
-        }
+        QuickTodoButton.IsEnabled = CompactQuickTodoButton.IsEnabled = _viewModel.CanBeginQuickMode(SearchQuickMode.Todo);
+        QuickNoteButton.IsEnabled = CompactQuickNoteButton.IsEnabled = _viewModel.CanBeginQuickMode(SearchQuickMode.Note);
+        SearchBoxGlyphIcon.Visibility = _viewModel.HasActiveQuickMode ? Visibility.Collapsed : Visibility.Visible;
+        LatchedModeBadge.Visibility = _viewModel.ActiveQuickMode == SearchQuickMode.Command
+            ? Visibility.Visible : Visibility.Collapsed;
+        LatchedModeLabel.Text = _localization.T("Search.Widget.QuickCommand");
+        DraftBackButton.Visibility = DraftDivider.Visibility = _viewModel.IsQuickCreating
+            ? Visibility.Visible : Visibility.Collapsed;
+        bool todo = _viewModel.ActiveQuickMode == SearchQuickMode.Todo;
+        string save = _localization.T(_viewModel.IsQuickCreating ? SearchQuickCreate.SaveKey(todo) : "Search.Title");
+        AutomationProperties.SetName(SubmitButton, save);
+        ToolTipService.SetToolTip(SubmitButton, _viewModel.IsQuickCreating ? save : null);
+        if (!_viewModel.IsQuickCreating) return;
+
+        DraftTitle.Text = _localization.T(SearchQuickCreate.TitleKey(todo));
+        DraftEscapeLabel.Text = _localization.T("Search.Scope.Back");
+        DraftSaveLabel.Text = save;
+        DraftOpenLabel.Text = _localization.T(SearchQuickCreate.SaveAndOpenKey(todo));
+        AutomationProperties.SetName(DraftBackButton, DraftEscapeLabel.Text);
+        AutomationProperties.SetName(DraftEscapeButton, DraftEscapeLabel.Text);
+        AutomationProperties.SetName(DraftSave, save);
+        AutomationProperties.SetName(DraftOpen, DraftOpenLabel.Text);
+        ToolTipService.SetToolTip(DraftBackButton, DraftEscapeLabel.Text);
+        ToolTipService.SetToolTip(DraftSave, save);
+        ToolTipService.SetToolTip(DraftOpen, DraftOpenLabel.Text);
     }
 
     private void ApplyQuickPillState(Button button, TextBlock prefix, TextBlock label, bool isActive)
@@ -657,7 +681,9 @@ public sealed partial class SearchWidgetContent : UserControl
     private void UpdateCalculatorAndIntentUI()
     {
         ClearInputButton.Visibility = _viewModel.HasQueryText ? Visibility.Visible : Visibility.Collapsed;
-        SubmitButton.Visibility = (_viewModel.HasQueryText || _viewModel.HasActiveQuickMode) && !_viewModel.HasCalcResult
+        bool canSubmit = !_viewModel.IsQuickCreating || _viewModel.CanSaveDraft;
+        DraftSave.IsEnabled = DraftOpen.IsEnabled = SubmitButton.IsEnabled = canSubmit;
+        SubmitButton.Visibility = DraftActions.Visibility != Visibility.Visible && (_viewModel.HasQueryText || _viewModel.HasActiveQuickMode) && !_viewModel.HasCalcResult
             ? Visibility.Visible
             : Visibility.Collapsed;
 
@@ -732,6 +758,18 @@ public sealed partial class SearchWidgetContent : UserControl
         InputHotkeyBadge.Visibility = showInputHotkey ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    // Only the widget size determines the input row's position. Draft actions,
+    // scheduling and inline results all expand below the same row.
+    private void ApplyInputLayout()
+    {
+        bool compact = _currentTier == SearchWidgetLayoutTier.CompactBar;
+        ExpandedRootGrid.VerticalAlignment = compact ? VerticalAlignment.Center : VerticalAlignment.Stretch;
+        ExpandedRootGrid.Padding = compact ? new Thickness(6) : new Thickness(10, 10, 10, 6);
+        SearchInputContainer.MinHeight = compact ? 34 : 36;
+        SearchInputBox.MinHeight = compact ? 28 : 30;
+        SearchInputBox.Padding = compact ? new Thickness(0, 4, 0, 3) : new Thickness(0, 5, 0, 4);
+    }
+
     private void UpdateTierVisuals(double? overrideWidth = null, double? overrideHeight = null)
     {
         double width = overrideWidth is > 0
@@ -742,12 +780,16 @@ public sealed partial class SearchWidgetContent : UserControl
             : (ActualHeight > 0 ? ActualHeight : _viewModel.Config.Height);
         _currentTier = SearchWidgetViewModel.ResolveLayoutTier(width, height);
 
-        UpdateTodoSchedule(height < 88);
+        bool creating = _viewModel.IsQuickCreating;
+        bool showActions = creating && _currentTier is not (SearchWidgetLayoutTier.CompactBar or SearchWidgetLayoutTier.MicroTile);
+        UpdateTodoSchedule(height < 118);
+        DraftActions.Visibility = showActions ? Visibility.Visible : Visibility.Collapsed;
         bool isMicroTile = _currentTier == SearchWidgetLayoutTier.MicroTile;
         MicroTileButton.Visibility = isMicroTile ? Visibility.Visible : Visibility.Collapsed;
         ExpandedRootGrid.Visibility = isMicroTile ? Visibility.Collapsed : Visibility.Visible;
         _viewModel.SetInlineSurfaceAvailable(!_disposed && !_isCompactCollapsed &&
             !_composing && !isMicroTile && _currentTier != SearchWidgetLayoutTier.CompactBar);
+        ApplyInputLayout();
         if (UpdateInlineSurface(width, height)) return;
 
         if (isMicroTile)
@@ -756,14 +798,25 @@ public sealed partial class SearchWidgetContent : UserControl
             return;
         }
 
+        if (creating)
+        {
+            // Keep an editable body on narrow widgets. At single-row height the
+            // existing submit and schedule icons take the place of the footer.
+            ExpandedRootGrid.RowSpacing = 0;
+            DraftTitle.MaxWidth = Math.Clamp(width - 192, 32, 154);
+            DraftEscapeLabel.Visibility = width >= 440 ? Visibility.Visible : Visibility.Collapsed;
+            DraftEscapeLabel.MaxWidth = Math.Max(0, width - 380);
+            DraftSaveLabel.MaxWidth = Math.Clamp((width - 180) * 0.4, 20, 140);
+            DraftOpenLabel.MaxWidth = Math.Clamp((width - 180) * 0.6, 30, 184);
+            PillsAndStripRow.Visibility = BodyGrid.Visibility = FooterGrid.Visibility = Visibility.Collapsed;
+            UpdateCalculatorAndIntentUI();
+            UpdateCompactHoverQuickVisibility(width);
+            return;
+        }
+
         if (_currentTier == SearchWidgetLayoutTier.CompactBar)
         {
-            ExpandedRootGrid.Padding = new Thickness(6, 6, 6, 6);
             ExpandedRootGrid.RowSpacing = 0;
-            ExpandedRootGrid.VerticalAlignment = VerticalAlignment.Center;
-            SearchInputContainer.MinHeight = 34;
-            SearchInputBox.MinHeight = 28;
-            SearchInputBox.Padding = new Thickness(0, 4, 0, 3);
             PillsAndStripRow.Visibility = Visibility.Collapsed;
             WideStripScroller.Visibility = Visibility.Collapsed;
             WideStripStatusDot.Visibility = Visibility.Collapsed;
@@ -774,14 +827,8 @@ public sealed partial class SearchWidgetContent : UserControl
             return;
         }
 
-        ExpandedRootGrid.VerticalAlignment = VerticalAlignment.Stretch;
-        SearchInputContainer.MinHeight = 36;
-        SearchInputBox.MinHeight = 30;
-        SearchInputBox.Padding = new Thickness(0, 5, 0, 4);
-
         if (_currentTier == SearchWidgetLayoutTier.WideStrip)
         {
-            ExpandedRootGrid.Padding = new Thickness(10, 10, 10, 8);
             ExpandedRootGrid.RowSpacing = height < 96 ? 5 : 6;
             PillsAndStripRow.Visibility = TodoScheduleHost.Visibility == Visibility.Visible
                 ? Visibility.Collapsed : Visibility.Visible;
@@ -817,7 +864,6 @@ public sealed partial class SearchWidgetContent : UserControl
         Grid.SetColumnSpan(WideStripScroller, 1);
         WideStripScroller.Margin = new Thickness(0);
 
-        ExpandedRootGrid.Padding = new Thickness(10, 10, 10, 8);
         ExpandedRootGrid.RowSpacing = 8;
         PillsAndStripRow.Visibility = TodoScheduleHost.Visibility == Visibility.Visible
             ? Visibility.Collapsed : Visibility.Visible;

@@ -241,6 +241,9 @@ public sealed partial class QuickCaptureSurfaceContent :
         ViewModel.CollapseSearch();
         ViewModel.ClearFilters();
         ViewModel.SelectedView = QuickCaptureViewMode.Records;
+        var found = await ViewModel.CaptureService.GetLinkedNotesAsync([itemId]);
+        if (!found.TryGetValue(itemId, out var target)) return;
+        ViewModel.ShowArchived = target.ArchivedAt.HasValue;
         await ViewModel.RefreshItemsAsync();
         QuickCaptureItemViewModel? item = ViewModel.Items.FirstOrDefault(candidate =>
             string.Equals(candidate.Id, itemId, StringComparison.Ordinal));
@@ -348,6 +351,7 @@ public sealed partial class QuickCaptureSurfaceContent :
         _isWindowRevealCompleted = true;
         if (IsLoaded)
         {
+            _ = RefreshTaskCountsAsync();
             ViewModel.RefreshAfterViewReady();
             RehydrateRealizedAttachmentThumbnails();
         }
@@ -601,6 +605,9 @@ public sealed partial class QuickCaptureSurfaceContent :
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        DispatcherQueue.TryEnqueue(CheckRowSource);
+        AttachTaskLinks();
+        RefreshNoteHeader();
         StartRelativeTimestampTimer();
         RebuildFilterChipBarIfNeeded();
         UpdateInlineComposerPresentation();
@@ -628,6 +635,7 @@ public sealed partial class QuickCaptureSurfaceContent :
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        DetachTaskLinks();
         _elevatedReorderController?.CancelActiveDrag();
         ClearQuickCaptureReorderDropState();
         if (_isInternalQuickCaptureDrag && !_isDisposed)
@@ -784,6 +792,7 @@ public sealed partial class QuickCaptureSurfaceContent :
             DetailBackColumn.Width = new GridLength(28);
         }
 
+        _noteResult?.PlaceIn(NoteResultSlot);
         RefreshDetailPresentation();
         SynchronizeSegmentedVisibility();
     }
@@ -1030,13 +1039,27 @@ public sealed partial class QuickCaptureSurfaceContent :
         }
     }
 
+    private void CheckRowSource()
+    {
+        if (_isDisposed || !IsLoaded || ViewModel is not { } vm) return;
+        ContentRowSource.Check(ItemsList, vm.Items, nameof(QuickCaptureWidgetViewModel.VisibleItemsSource));
+    }
+
     private void ViewModel_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (!_isDisposed && e.PropertyName == nameof(QuickCaptureWidgetViewModel.VisibleItemsSource))
+            DispatcherQueue.TryEnqueue(CheckRowSource);
+
         if (_isDisposed)
         {
             return;
         }
 
+        if (e.PropertyName is nameof(QuickCaptureWidgetViewModel.SelectedView) or nameof(QuickCaptureWidgetViewModel.IsSearchExpanded)
+            or nameof(QuickCaptureWidgetViewModel.RecordCount) or nameof(QuickCaptureWidgetViewModel.ShowArchived)
+            or nameof(QuickCaptureWidgetViewModel.TabBarVisibility) or nameof(QuickCaptureWidgetViewModel.ActiveTagFilter)
+            or nameof(QuickCaptureWidgetViewModel.SegmentTextSize))
+            RefreshNoteHeader();
         if (e.PropertyName == nameof(QuickCaptureWidgetViewModel.TabBarVisibility))
         {
             if (DispatcherQueue.HasThreadAccess)
@@ -1103,6 +1126,7 @@ public sealed partial class QuickCaptureSurfaceContent :
 
         if (DispatcherQueue.HasThreadAccess)
         {
+            _notePositions.Restore(ItemsList, ViewModel.Items);
             ReconcileDetailSelection();
             DispatcherQueue.TryEnqueue(RefreshItemMaterialSurfaces);
             return;
@@ -1349,6 +1373,7 @@ public sealed partial class QuickCaptureSurfaceContent :
 
     private void CloseSearchAndRestoreFocus()
     {
+        if (ViewModel.HasSearchText) _notePositions.Enter(-1);
         ViewModel.CollapseSearch();
         DispatcherQueue.TryEnqueue(() =>
         {
@@ -1420,6 +1445,7 @@ public sealed partial class QuickCaptureSurfaceContent :
     private void ExpandAndFocusSearch()
     {
         bool wasExpanded = ViewModel.IsSearchExpanded;
+        if (!wasExpanded) _notePositions.Leave(-1, ItemsList, ViewModel.Items);
         ViewModel.ExpandSearch();
         DeskBox.Views.WidgetWindowBase.TryActivateOwnerForKeyboardInput(this, "quick-capture-search");
         DeskBox.Helpers.ImeCompositionGuard.AttachAncestors(SearchTextBox);
@@ -1525,6 +1551,7 @@ public sealed partial class QuickCaptureSurfaceContent :
         {
             _ = EnsureDetailMarkdownEditorRealized();
         }
+        _editBaseBody = item.Body;
         SetDetailEditorText(_isDetailEditing ? item.Body : string.Empty);
         if (DetailMarkdownEditor is not null)
         {
@@ -1599,6 +1626,7 @@ public sealed partial class QuickCaptureSurfaceContent :
 
     private void RefreshDetailPresentation()
     {
+        UpdateDetailLinks();
         bool hasDetail = _isCreatingDetail || _detailItem is not null;
         DetailEmptyState.Visibility = _isDualPane &&
                                       !hasDetail &&
@@ -1746,6 +1774,7 @@ public sealed partial class QuickCaptureSurfaceContent :
         }
 
         EnsureDetailMarkdownEditorRealized();
+        _editBaseBody = _detailItem?.Body ?? string.Empty;
         _detailContentFormat = ViewModel.EditorContentFormat;
         SetDetailEditorText(_detailItem?.Body ?? string.Empty);
         _isDetailEditing = true;
@@ -1862,6 +1891,7 @@ public sealed partial class QuickCaptureSurfaceContent :
 
     private void MarkDetailDirty()
     {
+        _blockAutoRetry = false;
         _detailEditRevision++;
         _detailHasUnsavedChanges = _detailEditRevision != _detailSavedRevision;
     }
@@ -1946,19 +1976,17 @@ public sealed partial class QuickCaptureSurfaceContent :
         }
         catch (Exception ex)
         {
+            _blockAutoRetry = true;
             InteractionBreadcrumbRecorder.Record("qc-detail-save-err", ex.GetType().Name);
-            App.Log($"[QuickCaptureSurface] Detail save failed id={WidgetId}: {ex}");
-            RaiseFeedback(
-                T("Common.OperationFailedRetry"),
-                WidgetFeedbackSeverity.Error,
-                "quick-detail-save-error");
+            App.Log($"[QuickCaptureSurface] Detail save failed hr=0x{ex.HResult:X8}");
+            NotifySaveFailure();
             return false;
         }
         finally
         {
             _isSavingDetail = false;
             _detailSaveGate.Release();
-            if (_detailHasUnsavedChanges && _isDetailEditing && !_isCreatingDetail &&
+            if (!_blockAutoRetry && _detailHasUnsavedChanges && _isDetailEditing && !_isCreatingDetail &&
                 !string.IsNullOrWhiteSpace(DetailMarkdownEditor?.Text))
             {
                 // An emptied body fails validation on every attempt; re-arming
@@ -1972,7 +2000,13 @@ public sealed partial class QuickCaptureSurfaceContent :
     private async Task<bool> SaveDetailCoreAsync()
     {
         long revisionAtStart = _detailEditRevision;
-        string body = DetailMarkdownEditor?.Text ?? (_detailItem?.Body ?? string.Empty);
+        string body = DetailMarkdownEditor?.ReadForSave(_isCreatingDetail ? null : _editBaseBody)
+            ?? (_detailItem?.Body ?? string.Empty);
+        if (body.Length > QuickCaptureService.MaxItemBodyCharacters)
+        {
+            ShowLongNoteWarning(body);
+            return false;
+        }
         if (_isCreatingDetail)
         {
             if (string.IsNullOrWhiteSpace(body) && _pendingDetailAttachments.Count == 0)
@@ -1992,6 +2026,7 @@ public sealed partial class QuickCaptureSurfaceContent :
                 ?? new QuickCaptureItemViewModel(created, _localizationService,
                     ViewModel.TextSize, ViewModel.IconSize, ViewModel.SearchText, contentTextSize: ViewModel.ContentTextSize);
             _isCreatingDetail = false;
+            _editBaseBody = created.Body;
             foreach (var saved in pending) _pendingDetailAttachments.Remove(saved);
 
             _detailSavedRevision = Math.Max(_detailSavedRevision, revisionAtStart);
@@ -2006,6 +2041,7 @@ public sealed partial class QuickCaptureSurfaceContent :
 
         bool detailsChanged =
             _detailHasUnsavedChanges ||
+            (_isDetailEditing && body != _editBaseBody) ||
             _detailAppearance != item.AppearancePreset ||
             _detailContentFormat != item.ContentFormat;
         if (detailsChanged)
@@ -2026,12 +2062,17 @@ public sealed partial class QuickCaptureSurfaceContent :
                     item.Title,
                     body,
                     _detailAppearance,
-                    _detailContentFormat);
+                    _detailContentFormat,
+                    _editBaseBody);
             if (!updateResult.Saved)
             {
+                if (updateResult.Conflict) ShowNoteConflict();
+                else if (updateResult.WasTruncated) ShowLongNoteWarning(body);
+                else NotifySaveFailure();
                 return false;
             }
 
+            _editBaseBody = updateResult.Item?.Body ?? body;
             ReportBodyTruncation(updateResult);
             await ViewModel.EnsureRefreshedSinceAsync(refreshSequenceBeforeWrite);
             _detailItem = ViewModel.Items.FirstOrDefault(entry => entry.Id == item.Id);
@@ -2312,28 +2353,6 @@ public sealed partial class QuickCaptureSurfaceContent :
         }
     }
 
-    private async void DetailAttachmentStrip_OpenRequested(
-        object? sender,
-        AttachmentTileEventArgs e)
-    {
-        try
-        {
-            TodoAttachmentViewModel attachment = e.Attachment;
-            if (!File.Exists(attachment.FilePath))
-            {
-                return;
-            }
-
-            _ = await ShellLaunchService.OpenPathAsync(attachment.FilePath);
-        }
-        catch (Exception ex)
-        {
-            // Deep review R17 (G3 audit): async void without a catch kills
-            // the process on launcher failures — match the sibling handlers.
-            App.Log($"[QuickCapture] Attachment open failed: {ex.Message}");
-        }
-    }
-
     private async void DetailAttachmentStrip_RemoveRequested(
         object? sender,
         AttachmentTileEventArgs e)
@@ -2544,24 +2563,6 @@ public sealed partial class QuickCaptureSurfaceContent :
     private string? ResolveDetailAttachmentPath(string attachmentId) =>
         _detailItem?.Attachments.FirstOrDefault(attachment =>
             string.Equals(attachment.Id, attachmentId, StringComparison.Ordinal))?.FilePath;
-
-    private async void DetailMarkdownView_AttachmentOpenRequested(
-        object? sender,
-        MarkdownAttachmentRequestedEventArgs e)
-    {
-        try
-        {
-            string? path = ResolveDetailAttachmentPath(e.AttachmentId);
-            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
-            {
-                _ = await ShellLaunchService.OpenPathAsync(path);
-            }
-        }
-        catch (Exception ex)
-        {
-            App.Log($"[QuickCapture] Markdown attachment open failed: {ex.Message}");
-        }
-    }
 
     private async void PinItemButton_Click(object sender, RoutedEventArgs e)
     {
@@ -2859,7 +2860,7 @@ public sealed partial class QuickCaptureSurfaceContent :
             _internalQuickCaptureDragView = canReorder
                 ? ViewModel.SelectedView
                 : null;
-            // VisibleItemsSource is an AOT-safe object[] projection. Keep native
+            // Task rows are a view projection. Keep native
             // ListView reordering disabled because WinUI tries to mutate that
             // fixed-size array before DragItemsCompleted is raised. Item-row drop
             // handlers persist the requested position instead.
@@ -2938,23 +2939,13 @@ public sealed partial class QuickCaptureSurfaceContent :
                 var extDeferral = e.GetDeferral();
                 try
                 {
-                    int imported = await ViewModel.ImportTodoItemsAsync(
-                        todoItems,
-                        forcePin: extTarget == QuickCaptureViewMode.Pinned);
-                    e.AcceptedOperation = imported > 0
+                    bool accepted = ConfirmTaskDrop(todoItems, DeskBoxDragData.TryGetSourceWidgetId(e.DataView),
+                        extTarget == QuickCaptureViewMode.Pinned);
+                    e.AcceptedOperation = accepted
                         ? (extAllowedOperations.HasFlag(DataPackageOperation.Copy)
                             ? DataPackageOperation.Copy
                             : DeskBoxDragData.ResolveInternalMetadataOperation(extAllowedOperations))
                         : DataPackageOperation.None;
-                    if (imported > 0)
-                    {
-                        ViewModel.SelectedView = extTarget;
-                        UpdateSelectedViewVisual();
-                        RaiseFeedback(
-                            T("QuickCapture.Dropped"),
-                            WidgetFeedbackSeverity.Success,
-                            "quick-todo-drop");
-                    }
                 }
                 catch (Exception ex)
                 {
@@ -3654,6 +3645,7 @@ public sealed partial class QuickCaptureSurfaceContent :
         }
 
         SetQuickCaptureItemActionButtonsVisible(border, false);
+        (border.DataContext as QuickCaptureItemViewModel)?.RefreshRelativeTimestamps();
         ApplyQuickCaptureItemMaterialSurface(
             border,
             border.DataContext as QuickCaptureItemViewModel);
@@ -3746,6 +3738,17 @@ public sealed partial class QuickCaptureSurfaceContent :
     private static T? FindQuickCaptureVisualChild<T>(DependencyObject parent, string name)
         where T : FrameworkElement
     {
+        // Query the data template's namescope once. Only nested control
+        // templates and not-yet-loaded rows require walking the visual tree.
+        FrameworkElement? scope = parent is ListViewItem container
+            ? container.ContentTemplateRoot as FrameworkElement : parent as FrameworkElement;
+        if (scope?.FindName(name) is T part) return part;
+        return WalkQuickCaptureTemplate<T>(parent, name);
+    }
+
+    private static T? WalkQuickCaptureTemplate<T>(DependencyObject parent, string name)
+        where T : FrameworkElement
+    {
         int count = VisualTreeHelper.GetChildrenCount(parent);
         for (int index = 0; index < count; index++)
         {
@@ -3755,7 +3758,7 @@ public sealed partial class QuickCaptureSurfaceContent :
                 return typed;
             }
 
-            if (FindQuickCaptureVisualChild<T>(child, name) is { } nested)
+            if (WalkQuickCaptureTemplate<T>(child, name) is { } nested)
             {
                 return nested;
             }
@@ -3811,16 +3814,11 @@ public sealed partial class QuickCaptureSurfaceContent :
         }
 
         MarkItemMaterialSurfacesRefreshed();
-
-        foreach (QuickCaptureItemViewModel item in ViewModel.Items)
+        if (ItemsList.ItemsPanelRoot is not Panel panel) return;
+        foreach (var element in panel.Children)
         {
-            if (ItemsList.ContainerFromItem(item) is ListViewItem
-                {
-                    ContentTemplateRoot: Border border
-                })
-            {
+            if (element is ListViewItem { ContentTemplateRoot: Border border, Content: QuickCaptureItemViewModel item })
                 ApplyQuickCaptureItemMaterialSurface(border, item);
-            }
         }
     }
 
@@ -3852,11 +3850,14 @@ public sealed partial class QuickCaptureSurfaceContent :
 
     private Brush ResolveMaterialBrush(QuickCaptureAppearancePreset preset)
     {
-        bool dark = ActualTheme == ElementTheme.Dark;
-        return _materialBrushCache.GetSurfaceBrush(preset, dark) ??
-               ResolveBrush(
-                   "CardBackgroundFillColorDefaultBrush",
-                   Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF));
+        var foreground = ResolveBrush("TextFillColorPrimaryBrush", Colors.White) as SolidColorBrush;
+        bool dark = foreground is null ? ActualTheme == ElementTheme.Dark :
+            DeskBox.Views.WidgetWindowBase.ShouldUseDarkOverlaySurface(foreground.Color);
+        var material = _materialBrushCache.GetSurfaceBrush(preset, dark);
+        if (material is not null && (foreground is null ||
+            DeskBox.Views.WidgetWindowBase.ComputeContrastRatio(foreground.Color, material.Color) >= 4.5))
+            return material;
+        return ResolveBrush("WidgetContentRowBrush", dark ? Colors.Black : Colors.White);
     }
 
     private async void QuickCaptureViewSegmented_SelectionChanged(
@@ -4062,13 +4063,8 @@ public sealed partial class QuickCaptureSurfaceContent :
             "quick-body-truncated");
     }
 
-    private void DetailMarkdownEditor_TextTruncated(object? sender, EventArgs e)
-    {
-        RaiseFeedback(
-            T("QuickCapture.BodyTruncated"),
-            WidgetFeedbackSeverity.Warning,
-            "quick-body-truncated");
-    }
+    private void DetailMarkdownEditor_TextTruncated(object? sender, EventArgs e) =>
+        ShowLongNoteWarning((e as MarkdownOverflowEventArgs)?.FullText ?? DetailMarkdownEditor?.Text ?? "");
 
     private Func<Task> CreateSingleExecutionUndoAction(Func<Task> inner)
     {
@@ -4099,10 +4095,9 @@ public sealed partial class QuickCaptureSurfaceContent :
         string? actionText = null,
         Func<Task>? action = null)
     {
-        Func<Task>? wrappedAction = action is null
-            ? null
-            : CreateSingleExecutionUndoAction(action);
-        if (wrappedAction is not null)
+        bool undoable = action is not null && actionText == T("Common.Undo");
+        Func<Task>? wrappedAction = undoable ? CreateSingleExecutionUndoAction(action!) : action;
+        if (undoable && wrappedAction is not null)
         {
             _lastUndoAction = wrappedAction;
         }
@@ -4148,7 +4143,8 @@ public sealed partial class QuickCaptureSurfaceContent :
         TextContentFormat ContentFormat,
         DroppedFilePath[] PendingAttachments,
         string? InlineComposerDraft = null,
-        DroppedFilePath[]? PendingInlineAttachments = null);
+        DroppedFilePath[]? PendingInlineAttachments = null,
+        string? ExpectedBody = null);
 
     private void ReleaseDetailStripAttachmentThumbnails()
     {
@@ -4186,8 +4182,11 @@ public sealed partial class QuickCaptureSurfaceContent :
         }
 
         _detailAutoSaveTimer?.Stop();
-        string? inlineDraft = InlineComposerTextBox?.Text?.Trim();
-        DroppedFilePath[] inlineAttachments = _pendingInlineAttachments.ToArray();
+        // A submitted revision already owns its attachments. Closing a
+        // widget during that write must not enqueue the same draft twice.
+        bool alreadySaving = _inlineSavingRevision == _inlineRevision;
+        string? inlineDraft = alreadySaving ? null : InlineComposerTextBox?.Text;
+        DroppedFilePath[] inlineAttachments = alreadySaving ? [] : _pendingInlineAttachments.ToArray();
         bool hasInlineWork = !string.IsNullOrWhiteSpace(inlineDraft) || inlineAttachments.Length > 0;
         if (hasInlineWork)
         {
@@ -4202,7 +4201,7 @@ public sealed partial class QuickCaptureSurfaceContent :
 
         if (_isCreatingDetail)
         {
-            string body = DetailMarkdownEditor?.Text ?? string.Empty;
+            string body = DetailMarkdownEditor?.ReadForSave(_isCreatingDetail ? null : _editBaseBody) ?? string.Empty;
             DroppedFilePath[] attachments = _pendingDetailAttachments.ToArray();
             bool hasDetailWork = !string.IsNullOrWhiteSpace(body) || attachments.Length > 0;
             if (hasDetailWork)
@@ -4223,7 +4222,7 @@ public sealed partial class QuickCaptureSurfaceContent :
         }
         else if (_detailItem is { } existing)
         {
-            string body = DetailMarkdownEditor?.Text ?? string.Empty;
+            string body = DetailMarkdownEditor?.ReadForSave(_isCreatingDetail ? null : _editBaseBody) ?? string.Empty;
             bool detailsChanged =
                 _detailHasUnsavedChanges ||
                 _detailAppearance != existing.AppearancePreset ||
@@ -4239,7 +4238,8 @@ public sealed partial class QuickCaptureSurfaceContent :
                     _detailContentFormat,
                     [],
                     hasInlineWork ? inlineDraft : null,
-                    hasInlineWork ? inlineAttachments : null);
+                    hasInlineWork ? inlineAttachments : null,
+                    ExpectedBody: _editBaseBody);
             }
         }
 
@@ -4315,6 +4315,7 @@ public sealed partial class QuickCaptureSurfaceContent :
         ReleaseDetailStripAttachmentThumbnails();
         _pendingDetailAttachments.Clear();
         _isDisposed = true;
+        DetachTaskLinks();
         ClearStaleQuickCaptureOutboundDrag(raiseCompleted: false);
         _elevatedReorderController?.Dispose();
         _elevatedReorderController = null;

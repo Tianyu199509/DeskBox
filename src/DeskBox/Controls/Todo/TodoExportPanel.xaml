@@ -403,6 +403,7 @@
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
 
                         <Grid Grid.Column="0">
@@ -413,6 +414,11 @@
                         <Grid Grid.Column="1">
                             <Button x:Name="FormatCsvButton" Click="FormatCsvButton_Click" Style="{StaticResource ExportSegmentIdleButtonStyle}" />
                             <Border x:Name="FormatCsvIndicator" Width="18" Height="2.5" HorizontalAlignment="Center" VerticalAlignment="Bottom" Background="{ThemeResource AccentFillColorDefaultBrush}" CornerRadius="1.25" IsHitTestVisible="False" Visibility="Collapsed" />
+                        </Grid>
+
+                        <Grid Grid.Column="2">
+                            <Button x:Name="FormatMarkdownButton" Click="FormatMarkdownButton_Click" Style="{StaticResource ExportSegmentIdleButtonStyle}" />
+                            <Border x:Name="FormatMarkdownIndicator" Width="18" Height="2.5" HorizontalAlignment="Center" VerticalAlignment="Bottom" Background="{ThemeResource AccentFillColorDefaultBrush}" CornerRadius="1.25" IsHitTestVisible="False" Visibility="Collapsed" />
                         </Grid>
                     </Grid>
                 </Border>

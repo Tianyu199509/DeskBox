@@ -36,9 +36,7 @@ public sealed partial class SettingsWindow
     private double _settingsSearchHighlightOriginalOpacity = 1;
     private object? _settingsSearchHighlightOriginalBorderBrush = DependencyProperty.UnsetValue;
     private object? _settingsSearchHighlightOriginalBorderThickness = DependencyProperty.UnsetValue;
-    private readonly List<SettingsExpander> _featureSettingsExpanders = [];
-    private readonly Dictionary<SettingsExpander, long> _featureSettingsExpanderCallbacks = [];
-    private bool _isSynchronizingFeatureSettingsExpanders;
+
     private enum MaintenanceSubPageKind
     {
         None,
@@ -817,34 +815,6 @@ public sealed partial class SettingsWindow
         _settingsSearchHighlightOriginalOpacity = 1;
         _settingsSearchHighlightOriginalBorderBrush = DependencyProperty.UnsetValue;
         _settingsSearchHighlightOriginalBorderThickness = DependencyProperty.UnsetValue;
-    }
-
-    /// <summary>
-    /// Explicitly unregisters dependency-property callbacks before the window
-    /// tree is detached. WinUI's callback token is native state; leaving it on
-    /// a closed expander delays release of the complete settings tree until a
-    /// later GC/finalizer pass.
-    /// </summary>
-    private void ClearFeatureSettingsExpanderCallbacks()
-    {
-        foreach (var registration in _featureSettingsExpanderCallbacks.ToArray())
-        {
-            try
-            {
-                registration.Key.UnregisterPropertyChangedCallback(
-                    SettingsExpander.IsExpandedProperty,
-                    registration.Value);
-            }
-            catch (Exception ex)
-            {
-                App.Log(
-                    $"[SettingsLifecycle] Expander callback unregister failed: {ex.Message}");
-            }
-        }
-
-        _featureSettingsExpanderCallbacks.Clear();
-        _featureSettingsExpanders.Clear();
-        _isSynchronizingFeatureSettingsExpanders = false;
     }
 
     private void SettingsNavigationView_BackRequested(NavigationView sender, NavigationViewBackRequestedEventArgs args)
@@ -1701,12 +1671,6 @@ public sealed partial class SettingsWindow
         {
             NavigateToSettingsSection(targetSection);
         }
-    }
-
-    private void CustomWidgetsApiDocsButton_Click(object sender, RoutedEventArgs e)
-    {
-        EnsureSettingsSectionCreated("CustomWidgetSettings");
-        CustomWidgetSettingsSection.TriggerOpenApiDocs();
     }
 
     private void CustomWidgetsApiConfigButton_Click(object sender, RoutedEventArgs e) =>
@@ -2614,66 +2578,6 @@ public sealed partial class SettingsWindow
         _fileStackSettingsViewModel.CommitRuleOrder();
     }
 
-    private void FeatureSettingsExpander_Loaded(object sender, RoutedEventArgs e)
-    {
-        if (sender is not SettingsExpander expander ||
-            _featureSettingsExpanderCallbacks.ContainsKey(expander))
-        {
-            return;
-        }
-
-        _featureSettingsExpanders.Add(expander);
-        long callback = expander.RegisterPropertyChangedCallback(
-            SettingsExpander.IsExpandedProperty,
-            (dependencyObject, _) =>
-            {
-                if (_isSynchronizingFeatureSettingsExpanders ||
-                    dependencyObject is not SettingsExpander current ||
-                    !current.IsExpanded ||
-                    current.Tag is not string groupTag)
-                {
-                    return;
-                }
-
-                _isSynchronizingFeatureSettingsExpanders = true;
-                try
-                {
-                    foreach (SettingsExpander peer in _featureSettingsExpanders)
-                    {
-                        if (!ReferenceEquals(peer, current) &&
-                            peer.IsExpanded &&
-                            peer.Tag is string peerTag &&
-                            string.Equals(peerTag, groupTag, StringComparison.Ordinal))
-                        {
-                            peer.IsExpanded = false;
-                        }
-                    }
-                }
-                finally
-                {
-                    _isSynchronizingFeatureSettingsExpanders = false;
-                }
-            });
-        _featureSettingsExpanderCallbacks.Add(expander, callback);
-    }
-
-    private void FeatureSettingsEnabledToggle_Toggled(object sender, RoutedEventArgs e)
-    {
-        if (sender is not ToggleSwitch { IsOn: false, Tag: string groupTag })
-        {
-            return;
-        }
-
-        foreach (SettingsExpander expander in _featureSettingsExpanders)
-        {
-            if (expander.Tag is string expanderGroup &&
-                string.Equals(expanderGroup, groupTag, StringComparison.Ordinal))
-            {
-                expander.IsExpanded = false;
-            }
-        }
-    }
-
     // Music / Weather in-page master switches (batch 1 gating fix). These
     // widgets' editors have no Enabled surface (unlike Quick Capture/Todo),
     // so the switch state is owned here: optimistic write through the shell
@@ -2752,62 +2656,6 @@ public sealed partial class SettingsWindow
         return (
             section.FindName(isMusic ? "MusicFeatureEnableToggle" : "WeatherFeatureEnableToggle") as ToggleSwitch,
             section.FindName(isMusic ? "MusicSettingsBodyPanel" : "WeatherSettingsBodyPanel") as StackPanel);
-    }
-
-    private void QuickCaptureTabsDropDown_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not DropDownButton button)
-        {
-            return;
-        }
-
-        // The tab-visibility flyout state machine lives on the Quick Capture
-        // section editor (batch 46); the section reaches it through its
-        // DataContext.
-        var quickCaptureSettings = _quickCaptureSettingsViewModel;
-        SettingsMultiSelectMenu.Show(
-            button,
-            quickCaptureSettings.AvailableDefaultViews,
-            quickCaptureSettings.GetDefaultViewDisplayName,
-            quickCaptureSettings.IsTabSelected,
-            quickCaptureSettings.CanToggleTab,
-            quickCaptureSettings.ToggleTab);
-    }
-
-    private void TodoTabsDropDown_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not DropDownButton button)
-        {
-            return;
-        }
-
-        // The tab-visibility flyout state machine lives on the Todo section
-        // editor (batch 47); the section reaches it through its DataContext.
-        var todoSettings = _todoSettingsViewModel;
-        SettingsMultiSelectMenu.Show(
-            button,
-            todoSettings.AvailableDefaultFilters,
-            todoSettings.GetTabDisplayName,
-            todoSettings.IsTabSelected,
-            todoSettings.CanToggleTab,
-            todoSettings.ToggleTab);
-    }
-
-    private void TodoFooterDisplayDropDown_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not DropDownButton button)
-        {
-            return;
-        }
-
-        var todoSettings = _todoSettingsViewModel;
-        SettingsMultiSelectMenu.Show(
-            button,
-            todoSettings.AvailableFooterDisplayOptions,
-            todoSettings.GetFooterDisplayOptionName,
-            todoSettings.IsFooterDisplayOptionSelected,
-            _ => true,
-            todoSettings.ToggleFooterDisplayOption);
     }
 
     private void QuickCaptureResetTextSizeButton_Click(object sender, RoutedEventArgs e) =>

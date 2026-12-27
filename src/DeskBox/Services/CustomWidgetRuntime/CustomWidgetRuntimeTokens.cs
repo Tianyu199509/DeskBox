@@ -21,11 +21,11 @@ public static partial class CustomWidgetRuntimeTokens
         {
             ["$sys"] =
             [
-                "cpu.percent", "cpu.percentExact", "cpu.history",
+                "cpu.percent", "cpu.percentExact", "cpu.history", "cpu.average", "cpu.peak",
                 "memory.percent", "memory.usedGb", "memory.totalGb", "memory.summaryText", "memory.compactText", "memory.history",
                 "gpu.name", "gpu.percent", "gpu.vramUsedGb", "gpu.vramTotalGb", "gpu.vramPercent", "gpu.vramSummary", "gpu.vramCompact", "gpu.history",
                 "disk.percent", "disk.freeGb", "disk.totalGb", "disk.name", "disk.summary",
-                "net.downText", "net.upText", "net.summaryText", "net.history",
+                "net.downText", "net.upText", "net.summaryText", "net.history", "net.upHistory", "net.downPeak", "net.upPeak",
                 "battery.percent", "battery.hasBattery", "battery.statusText",
                 "uptime.text", "status.label", "status.value", "topProcesses", "searchShortcut"
             ],
@@ -69,10 +69,12 @@ public static partial class CustomWidgetRuntimeTokens
             ["$countdown"] =
             [
                 "hasHero", "hero.id", "hero.emoji", "hero.title", "hero.days", "hero.statusWord",
-                "hero.subtitle", "hero.badge", "hero.deltaText", "hero.progress", "hero.tone", "hero.isToday", "hero.milestone",
+                "hero.subtitle", "hero.baseSubtitle", "hero.badge", "hero.deltaText", "hero.progress", "hero.tone", "hero.isToday", "hero.milestone",
                 "hero.rawDate", "hero.kind", "hero.category", "hero.recurrence", "hero.repeat", "hero.calendar",
                 "hero.weekendRule", "hero.isPinned", "hero.isLunar", "hero.isLunarLeap",
                 "hero.lunarYear", "hero.lunarMonth", "hero.lunarDay",
+                "draft.lunarYear", "draft.lunarMonth", "draft.lunarDay", "draft.isLunarLeap", "draft.lunarSolarDate",
+                "draft.validDate", "draft.rawDate", "draft.solarDate", "draft.nextDate",
                 "year.percent", "yearPercent", "year.remainingDays", "year.title", "year.summary",
                 "month.percent", "monthPercent", "month.remainingDays", "month.title", "month.summary", "count",
                 "week.percent", "week.dayIndex", "week.title", "week.summary",
@@ -92,7 +94,7 @@ public static partial class CustomWidgetRuntimeTokens
                 "focus.value", "focus.subtext", "focus.badge", "focus.progress", "focus.tone",
                 "focus.isWindowQuota", "focus.hasSecondary", "focus.secondaryLabel", "focus.secondaryValue",
                 "focus.secondarySubtext", "focus.secondaryProgress", "focus.error",
-                "providers", "dailyTrend", "daily28",
+                "providers", "dailyTrend", "daily28", "recentUsage", "trendTokens", "trendCost",
                 "capsuleTitle", "capsuleSummary", "capsuleBadge", "capsuleIsWarning", "capsuleProgress"
             ],
             ["$time"] = ["now", "time", "date", "monthDay", "weekday"],

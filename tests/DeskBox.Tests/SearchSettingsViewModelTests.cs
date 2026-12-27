@@ -112,7 +112,7 @@ public sealed class SearchSettingsViewModelTests
         Assert.False(editor.IsBusy);
         editor.Deactivate();
         editor.UpdatePreferences(new(IncludeDeskBoxContent: false));
-        editor.ApplyHotkey(SearchSettingsViewModel.AltSpaceGesture);
+        editor.ApplyHotkeyActivation(GlobalHotkeyActivation.FromChord(SearchSettingsViewModel.AltSpaceGesture));
         await editor.SelectExecutableAsync("ignored.exe");
         Assert.Equal(0, settings.Writes);
         pending.SetResult(Connected("ignored"));
@@ -120,20 +120,27 @@ public sealed class SearchSettingsViewModelTests
     }
 
     [Fact]
-    public async Task ReservedGestureRequiresConfirmation_AndConflictKeepsCurrentGesture()
+    public async Task HotkeyConflictPreservesCurrentActivation_AndSubsequentChangesKeepTheirKind()
     {
         var settings = new FakeSettings { HotkeyResult = new(false, "conflict") };
         using var editor = CreateEditor(settings);
         editor.Activate();
         await editor.PendingOperation;
-        GlobalHotkeyGesture previous = editor.State.Hotkey.Gesture;
-        Assert.True(editor.RequiresReservedHotkeyConfirmation(SearchSettingsViewModel.AltSpaceGesture));
-        Assert.False(editor.RequiresReservedHotkeyConfirmation(previous));
-        editor.ApplyHotkey(SearchSettingsViewModel.AltSpaceGesture);
+        GlobalHotkeyActivation previous = editor.State.Hotkey.EffectiveActivation;
+        var reserved = GlobalHotkeyActivation.FromChord(SearchSettingsViewModel.AltSpaceGesture);
+        editor.ApplyHotkeyActivation(reserved);
+        Assert.Equal(reserved, settings.LastActivation);
         Assert.Equal("conflict", editor.HotkeyError);
-        Assert.Equal(previous, editor.State.Hotkey.Gesture);
-        editor.ResetHotkey();
-        Assert.Equal(SearchSettingsViewModel.DefaultGesture, settings.LastGesture);
+        Assert.Equal(previous, editor.State.Hotkey.EffectiveActivation);
+
+        settings.HotkeyResult = new(true);
+        var doubleShift = GlobalHotkeyActivation.FromDoubleTapModifier(HotkeyModifierKeys.Shift);
+        editor.ApplyHotkeyActivation(doubleShift);
+        Assert.Null(editor.HotkeyError);
+        Assert.Equal(doubleShift, editor.State.Hotkey.EffectiveActivation);
+
+        editor.ApplyHotkeyActivation(GlobalHotkeyActivation.FromChord(SearchSettingsViewModel.DefaultGesture));
+        Assert.Equal(previous, editor.State.Hotkey.EffectiveActivation);
     }
 
     private static SearchSettingsViewModel CreateEditor(FakeSettings settings) =>
@@ -150,8 +157,8 @@ public sealed class SearchSettingsViewModelTests
         public int Writes { get; private set; }
         public int Disposals { get; private set; }
         public CancellationToken LastToken { get; private set; }
-        public GlobalHotkeyGesture LastGesture { get; private set; }
-        public SearchHotkeyUpdateResult HotkeyResult { get; init; } = new(true);
+        public GlobalHotkeyActivation LastActivation { get; private set; }
+        public SearchHotkeyUpdateResult HotkeyResult { get; set; } = new(true);
         public Func<CancellationToken, int, Task<EverythingConnectionSnapshot>> Probe { get; set; } = (_, _) => Task.FromResult(Connected("1"));
         public SearchSettingsSnapshot Snapshot { get; set; } = new(true,
             new(true, false, true, true, "all", 0),
@@ -169,7 +176,21 @@ public sealed class SearchSettingsViewModelTests
         public string FormatHotkey(GlobalHotkeyGesture gesture) => "Alt + Space";
         public void UpdatePreferences(SearchPreferenceChange change) => Writes++;
         public SearchHotkeyUpdateResult SetHotkeyEnabled(bool enabled) { Writes++; return HotkeyResult; }
-        public SearchHotkeyUpdateResult ApplyHotkey(GlobalHotkeyGesture gesture) { Writes++; LastGesture = gesture; return HotkeyResult; }
+        public SearchHotkeyUpdateResult ApplyHotkey(GlobalHotkeyGesture gesture) =>
+            ApplyHotkeyActivation(GlobalHotkeyActivation.FromChord(gesture));
+        public SearchHotkeyUpdateResult ApplyHotkeyActivation(GlobalHotkeyActivation activation)
+        {
+            Writes++;
+            LastActivation = activation;
+            if (HotkeyResult.Succeeded)
+            {
+                Snapshot = Snapshot with
+                {
+                    Hotkey = Snapshot.Hotkey with { Gesture = activation.Gesture, ActivationKind = activation.Kind }
+                };
+            }
+            return HotkeyResult;
+        }
         public bool IsGestureOwnedByMainHotkey(GlobalHotkeyGesture gesture) => false;
         public async Task<EverythingConnectionSnapshot> RefreshConnectionAsync(CancellationToken cancellationToken)
         {

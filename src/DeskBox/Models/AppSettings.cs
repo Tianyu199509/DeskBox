@@ -350,6 +350,12 @@ public sealed class AppSettings
     /// <inheritdoc cref="MusicSettingsSlice.MusicLocalLyricsFolder"/>
     public string MusicLocalLyricsFolder { get => Music.MusicLocalLyricsFolder; set => Music.MusicLocalLyricsFolder = value; }
 
+    public string MusicSpectrumIntensity { get => Music.MusicSpectrumIntensity; set => Music.MusicSpectrumIntensity = value; }
+    public string MusicSourceMode { get => Music.MusicSourceMode; set => Music.MusicSourceMode = value; }
+    public string MusicPinnedSourceAppId { get => Music.MusicPinnedSourceAppId; set => Music.MusicPinnedSourceAppId = value; }
+    public string MusicAutoLyricsFolders { get => Music.MusicAutoLyricsFolders; set => Music.MusicAutoLyricsFolders = value; }
+    public string MusicIgnoredLyricsFolders { get => Music.MusicIgnoredLyricsFolders; set => Music.MusicIgnoredLyricsFolders = value; }
+
     /// <inheritdoc cref="MusicSettingsSlice.MusicSpectrumStyle"/>
     public string MusicSpectrumStyle { get => Music.MusicSpectrumStyle; set => Music.MusicSpectrumStyle = value; }
 
@@ -655,8 +661,24 @@ public sealed class AppSettings
     /// <inheritdoc cref="DesktopOrganizationSettingsSlice.DesktopOrganizationRules"/>
     public List<DesktopOrganizationRule> DesktopOrganizationRules { get => DesktopOrganization.DesktopOrganizationRules; set => DesktopOrganization.DesktopOrganizationRules = value; }
 
+    // A 1.6.5 reader treats this key as permission to move personal files.
+    // Never grant that permission for a public-only configuration.
+    [JsonInclude, JsonPropertyName("desktopAutoOrganizationEnabled")]
+    internal bool LegacyPersonalDesktopEnabled
+    {
+        get => DesktopOrganization.DesktopAutoOrganizationEnabled && DesktopOrganization.DesktopAutoOrganizePersonal;
+        set => DesktopOrganization.ReadLegacyPersonalSwitch(value);
+    }
+
     /// <inheritdoc cref="DesktopOrganizationSettingsSlice.DesktopAutoOrganizationEnabled"/>
+    [JsonPropertyName("desktopAutoOrganizationMasterEnabled")]
     public bool DesktopAutoOrganizationEnabled { get => DesktopOrganization.DesktopAutoOrganizationEnabled; set => DesktopOrganization.DesktopAutoOrganizationEnabled = value; }
+
+    public bool DesktopAutoOrganizePersonal { get => DesktopOrganization.DesktopAutoOrganizePersonal; set => DesktopOrganization.DesktopAutoOrganizePersonal = value; }
+
+    public bool DesktopAutoOrganizePublicShortcuts { get => DesktopOrganization.DesktopAutoOrganizePublicShortcuts; set => DesktopOrganization.DesktopAutoOrganizePublicShortcuts = value; }
+
+    public DateTimeOffset? DesktopPublicShortcutsBaselineUtc { get => DesktopOrganization.DesktopPublicShortcutsBaselineUtc; set => DesktopOrganization.DesktopPublicShortcutsBaselineUtc = value; }
 
     /// <inheritdoc cref="DesktopOrganizationSettingsSlice.DesktopAutoOrganizationDelaySeconds"/>
     public int DesktopAutoOrganizationDelaySeconds { get => DesktopOrganization.DesktopAutoOrganizationDelaySeconds; set => DesktopOrganization.DesktopAutoOrganizationDelaySeconds = value; }
@@ -869,6 +891,9 @@ public sealed class AppSettings
 
     /// <inheritdoc cref="SearchSettingsSlice.SearchShowResumeBubble"/>
     public bool SearchShowResumeBubble { get => Search.SearchShowResumeBubble; set => Search.SearchShowResumeBubble = value; }
+
+    /// <inheritdoc cref="SearchSettingsSlice.SearchPopupAutoHide"/>
+    public bool SearchPopupAutoHide { get => Search.SearchPopupAutoHide; set => Search.SearchPopupAutoHide = value; }
 
     /// <inheritdoc cref="SearchSettingsSlice.SearchSaveHistory"/>
     public bool SearchSaveHistory { get => Search.SearchSaveHistory; set => Search.SearchSaveHistory = value; }

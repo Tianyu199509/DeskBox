@@ -32,7 +32,20 @@ public sealed partial class TodoWidgetViewModel
         }
 
         NormalizeSortOrders();
+        SynchronizeLinkedSteps();
         ApplySettings(updateFilter: true);
+        if (_config.Metadata.Remove("Todo.NewList"))
+        {
+            if (Items.Count == 0 && _tombstones.Count == 0 && SelectedFilter == TodoFilter.All && _showTodayTab && _showTabBar)
+            {
+                SelectedFilter = TodoFilter.Today;
+                if (_settingsService is not null)
+                    _settingsService.Settings.Todo.TodoDefaultFilter = SettingsService.TodoDefaultFilterToday;
+            }
+            else if (Items.Count != 0)
+                _config.Metadata.Remove("Todo.ListOrder");
+            _settingsService?.SaveDebounced();
+        }
         RefreshVisibleItems();
         RefreshCountProperties();
         RefreshUndoProperties();
@@ -40,7 +53,62 @@ public sealed partial class TodoWidgetViewModel
         await ReclaimUnreferencedAttachmentsAsync(startupSweep: true);
     }
 
-    public async Task<TodoItemViewModel?> AddInputAsync()
+    // Transient group switches may detach the visual tree. Never put the
+    // user's unfinished text into settings, the search history or telemetry.
+    internal sealed record InputDraft(string Text, Helpers.TodoScheduleDraft Schedule, bool Important);
+
+    internal InputDraft? CaptureDraft() => string.IsNullOrEmpty(InputText) || _submissions.ContainsKey(_draftRevision)
+        ? null : new(InputText, ScheduleDraft.Snapshot(), DraftImportant);
+
+    internal void RestoreDraft(InputDraft? draft)
+    {
+        if (draft is null || !string.IsNullOrEmpty(InputText)) return;
+        _suppressDraftManualOverrideTracking = true;
+        try
+        {
+            InputText = draft.Text;
+            DraftImportant = draft.Important;
+            ScheduleDraft = draft.Schedule.Snapshot();
+        }
+        finally { _suppressDraftManualOverrideTracking = false; }
+        RefreshScheduleDraft();
+    }
+
+    internal enum FirstReminder { Normal, Skip, Now, Later }
+
+    // Existing callers have no destination receipt and expect a new active
+    // task to be visible. The quick composer offers Open / Back instead.
+    public Task<TodoItemViewModel?> AddInputAsync() =>
+        AddInputAsync(FirstReminder.Normal, keepFilter: false);
+
+    internal Task<TodoItemViewModel?> AddInputAsync(FirstReminder firstReminder, bool keepFilter = true)
+    {
+        if (!CanAddInput || !ScheduleDraft.Current.CanSave)
+            return Task.FromResult<TodoItemViewModel?>(null);
+
+        // A button, Ctrl+Enter, and key repeat can arrive in the same dispatcher turn.
+        // Coalesce a revision, never a title. Retyping the same text is a new intention.
+        long revision = _draftRevision;
+        if (_submissions.TryGetValue(revision, out var pending)) return pending;
+        var completion = new TaskCompletionSource<TodoItemViewModel?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _submissions.Add(revision, completion.Task);
+        _ = SubmitInputRevisionAsync(revision, completion, firstReminder, keepFilter);
+        return completion.Task;
+    }
+
+    private readonly Dictionary<long, Task<TodoItemViewModel?>> _submissions = [];
+    private long _draftRevision;
+    internal long DraftRevision => _draftRevision;
+
+    private async Task SubmitInputRevisionAsync(long revision, TaskCompletionSource<TodoItemViewModel?> completion,
+        FirstReminder firstReminder, bool keepFilter)
+    {
+        try { completion.TrySetResult(await CommitInputAsync(revision, firstReminder, keepFilter)); }
+        catch (Exception e) { completion.TrySetException(e); }
+        finally { _submissions.Remove(revision); }
+    }
+
+    private async Task<TodoItemViewModel?> CommitInputAsync(long revision, FirstReminder firstReminder, bool keepFilter)
     {
         ResolveDraftContextMetadata(
             out bool isImportant,
@@ -50,30 +118,23 @@ public sealed partial class TodoWidgetViewModel
             out string recurrenceMode);
         var schedule = ScheduleDraft.Current;
         if (schedule.Issue != Helpers.ScheduleIssue.None) return null;
-        var item = await AddItemCoreAsync(InputText, isImportant, dueDate, colorMarker, hasDueTime, recurrenceMode, schedule);
-        if (item is not null)
+        var item = await AddItemCoreAsync(InputText, isImportant, dueDate, colorMarker, hasDueTime, recurrenceMode, schedule, firstReminder);
+        if (item is not null && revision == _draftRevision)
         {
             _suppressDraftManualOverrideTracking = true;
             try
             {
                 InputText = string.Empty;
+                ResetDraftComposerState(clearMetadata: true);
+                if (!keepFilter && SelectedFilter == TodoFilter.Overdue && !item.IsOverdue)
+                {
+                    SelectedFilter = _showAllTab ? TodoFilter.All :
+                        _showActiveTab ? TodoFilter.Active :
+                        _showTodayTab && IsInTodayView(item) ? TodoFilter.Today : SelectedFilter;
+                }
             }
-            finally
-            {
-                _suppressDraftManualOverrideTracking = false;
-            }
-
-            ResetDraftComposerState(clearMetadata: true);
-            if (SelectedFilter == TodoFilter.Overdue && !item.IsOverdue)
-            {
-                SelectedFilter = _showAllTab
-                    ? TodoFilter.All
-                    : _showActiveTab
-                        ? TodoFilter.Active
-                        : _showTodayTab && IsInTodayView(item)
-                            ? TodoFilter.Today
-                            : SelectedFilter;
-            }
+            catch (Exception e) { RememberPresentationFault(e); }
+            finally { _suppressDraftManualOverrideTracking = false; }
         }
 
         return item;
@@ -90,7 +151,8 @@ public sealed partial class TodoWidgetViewModel
 
     private async Task<TodoItemViewModel?> AddItemCoreAsync(
         string? text, bool isImportant, DateTimeOffset? dueDate, string? colorMarker,
-        bool hasDueTime, string? recurrenceMode, Helpers.TodoSchedule? schedule)
+        bool hasDueTime, string? recurrenceMode, Helpers.TodoSchedule? schedule,
+        FirstReminder firstReminder = FirstReminder.Normal)
     {
         string normalizedText = NormalizeText(text);
         if (string.IsNullOrWhiteSpace(normalizedText))
@@ -126,23 +188,19 @@ public sealed partial class TodoWidgetViewModel
             SortOrder = 0
         };
         schedule?.ApplyTo(item);
-        var viewModel = CreateItemViewModel(item);
-
-        if (NewTaskPosition == SettingsService.TodoNewTaskPositionBottom)
+        if (firstReminder != FirstReminder.Normal && item.DueDate.HasValue)
         {
-            Items.Add(viewModel);
+            // Only this occurrence changes. A later recurrence uses the normal lead.
+            item.ReminderDismissedForDueDate = item.DueDate;
+            item.SnoozedUntil = firstReminder switch
+            {
+                FirstReminder.Now => now,
+                FirstReminder.Later => now.AddMinutes(10),
+                _ => null
+            };
         }
-        else
-        {
-            Items.Insert(0, viewModel);
-        }
-
-        _lastSingleCreatedItemId = viewModel.Id;
-        NormalizeSortOrders();
-        RefreshVisibleItems();
-        RefreshCountProperties();
-        await SaveAsync();
-        return viewModel;
+        var additions = await CommitNewItemsAsync([item]);
+        return additions[0];
     }
 
     [GeneratedRegex(@"^\s*(?:[-*+]\s*\[(?<checked>[xX ])\]\s*|(?<box>[☐☑✓✔✅])\s*|[-*+•]\s+|\d{1,3}[.)]\s+)", RegexOptions.CultureInvariant)]
@@ -190,42 +248,17 @@ public sealed partial class TodoWidgetViewModel
             return [];
         }
 
-        string[] rawLines = rawClipboardText
-            .Replace("\r\n", "\n", StringComparison.Ordinal)
-            .Replace('\r', '\n')
-            .Split('\n', StringSplitOptions.RemoveEmptyEntries);
-
-        var parsedLines = new List<(string Text, bool IsCompleted)>();
-        foreach (string rawLine in rawLines)
-        {
-            (string stripped, bool isCompleted) = StripPastedTaskPrefix(rawLine);
-            if (!string.IsNullOrWhiteSpace(stripped))
-            {
-                parsedLines.Add((stripped, isCompleted));
-                if (parsedLines.Count >= maxBatchLines)
-                {
-                    break;
-                }
-            }
-        }
-
+        var parsedLines = ParsePasteRows(rawClipboardText,maxBatchLines);
         if (parsedLines.Count == 0)
         {
             return [];
         }
 
         bool contextImportant = SelectedFilter == TodoFilter.Important;
-        DateTimeOffset? contextDueDate = SelectedFilter == TodoFilter.Today
-            ? TodoWidgetStore.NormalizeAllDayDueDate(_clock())
-            : null;
+        DateTimeOffset? contextDueDate = ContextDate;
         string? contextColor = MapColorFilterToMarker(SelectedColorFilter);
         DateTimeOffset now = CurrentUtcNow;
-        bool insertBottom = NewTaskPosition == SettingsService.TodoNewTaskPositionBottom;
-        int topInsertIndex = 0;
-
-        var createdViewModels = new List<TodoItemViewModel>(parsedLines.Count);
-        var createdIds = new List<string>(parsedLines.Count);
-
+        var staged = new List<TodoItem>(parsedLines.Count);
         foreach ((string lineText, bool lineCompleted) in parsedLines)
         {
             var todoItem = new TodoItem
@@ -242,145 +275,19 @@ public sealed partial class TodoWidgetViewModel
                 UpdatedAt = now,
                 SortOrder = 0
             };
-            var vm = CreateItemViewModel(todoItem);
-            if (insertBottom)
-            {
-                Items.Add(vm);
-            }
-            else
-            {
-                Items.Insert(Math.Clamp(topInsertIndex++, 0, Items.Count), vm);
-            }
-
-            createdViewModels.Add(vm);
-            createdIds.Add(vm.Id);
+            staged.Add(todoItem);
         }
-
-        _lastSingleCreatedItemId = createdViewModels.Count == 1 ? createdViewModels[0].Id : null;
-        _undoSnapshot = new TodoUndoSnapshot(
-            [],
-            _localizationService.T("Todo.Dropped"),
-            AddedItemIdsToRetract: createdIds);
-
-        NormalizeSortOrders();
-        RefreshVisibleItems();
-        RefreshCountProperties();
-        RefreshUndoProperties();
-        await SaveAsync();
-        return createdViewModels;
+        return await CommitNewItemsAsync(staged, _localizationService.T("Todo.Dropped"));
     }
 
     public async Task<int> ImportQuickCaptureItemsAsync(
         IReadOnlyList<QuickCaptureItem> sourceItems,
         bool applyActiveFilterContext = true)
     {
-        if (sourceItems is null || sourceItems.Count == 0)
-        {
-            return 0;
-        }
-
-        QuickCaptureItem[] validItems = sourceItems
-            .Where(item => item is not null &&
-                           (!string.IsNullOrWhiteSpace(item.Body) || !string.IsNullOrWhiteSpace(item.Title) || !string.IsNullOrWhiteSpace(item.Url) || (item.Attachments?.Count ?? 0) > 0))
-            .ToArray();
-        if (validItems.Length == 0)
-        {
-            return 0;
-        }
-
-        string fallbackTitle = _localizationService.T("QuickCapture.Untitled");
-        DateTimeOffset now = CurrentUtcNow;
-        bool contextImportant = applyActiveFilterContext && SelectedFilter == TodoFilter.Important;
-        DateTimeOffset? contextDueDate = applyActiveFilterContext && SelectedFilter == TodoFilter.Today
-            ? TodoWidgetStore.NormalizeAllDayDueDate(_clock())
-            : null;
-        string? contextColor = applyActiveFilterContext ? MapColorFilterToMarker(SelectedColorFilter) : null;
-        bool insertBottom = NewTaskPosition == SettingsService.TodoNewTaskPositionBottom;
-        int topInsertIndex = 0;
-        var createdIds = new List<string>();
-
-        foreach (QuickCaptureItem source in validItems)
-        {
-            IReadOnlyList<(string Title, bool IsCompleted, List<TodoStep> Steps, string? Notes)> blueprints =
-                QuickCaptureTagParser.SplitItemsForTodoConversion(source, fallbackTitle);
-
-            for (int index = 0; index < blueprints.Count; index++)
-            {
-                (string title, bool isCompleted, List<TodoStep> steps, string? notes) = blueprints[index];
-                var todoItem = new TodoItem
-                {
-                    Id = Guid.NewGuid().ToString("N"),
-                    Text = title,
-                    IsCompleted = isCompleted,
-                    CompletedAt = isCompleted ? now : null,
-                    IsImportant = source.IsPinned || contextImportant,
-                    DueDate = contextDueDate,
-                    HasDueTime = false,
-                    ColorMarker = contextColor,
-                    Steps = steps,
-                    Notes = notes,
-                    CreatedAt = now,
-                    UpdatedAt = now
-                };
-
-                if (index == 0)
-                {
-                    foreach (TodoAttachment attachment in source.Attachments ?? [])
-                    {
-                        if (string.IsNullOrWhiteSpace(attachment.FilePath))
-                        {
-                            continue;
-                        }
-
-                        TodoAttachment cloned = attachment.Clone();
-                        if (cloned.IsManagedCopy && File.Exists(cloned.FilePath))
-                        {
-                            TodoAttachment? imported = await AttachmentStorageService.ImportPathAsync(
-                                cloned.FilePath,
-                                Path.Combine(_store.AttachmentDirectory, todoItem.Id),
-                                copyToManagedStorage: true);
-                            if (imported is not null)
-                            {
-                                todoItem.Attachments.Add(imported);
-                                continue;
-                            }
-                        }
-
-                        todoItem.Attachments.Add(cloned);
-                    }
-                }
-
-                TodoItemViewModel vm = CreateItemViewModel(todoItem);
-                if (insertBottom)
-                {
-                    Items.Add(vm);
-                }
-                else
-                {
-                    Items.Insert(Math.Clamp(topInsertIndex++, 0, Items.Count), vm);
-                }
-
-                createdIds.Add(vm.Id);
-            }
-        }
-
-        if (createdIds.Count == 0)
-        {
-            return 0;
-        }
-
-        _lastSingleCreatedItemId = createdIds.Count == 1 ? createdIds[0] : null;
-        _undoSnapshot = new TodoUndoSnapshot(
-            [],
-            _localizationService.T("Todo.Dropped"),
-            AddedItemIdsToRetract: createdIds);
-
-        NormalizeSortOrders();
-        RefreshVisibleItems();
-        RefreshCountProperties();
-        RefreshUndoProperties();
-        await SaveAsync();
-        return createdIds.Count;
+        if (sourceItems is null || sourceItems.Count == 0) return 0;
+        var choices = NoteActions.DefaultSelection(sourceItems, _localizationService.T("QuickCapture.Untitled"));
+        var result = await CreateLinkedTasksAsync(choices, applyActiveFilterContext);
+        return result.Created.Count;
     }
 
     public async Task<bool> UpdateItemTextAsync(string itemId, string? text)
@@ -492,7 +399,8 @@ public sealed partial class TodoWidgetViewModel
                 [],
                 _localizationService.T("Todo.Undo.Completed"),
                 [previousModified],
-                generatedIds);
+                generatedIds,
+                SnapshotGeneratedItems(generatedIds));
             RefreshUndoProperties();
         }
         else
@@ -620,7 +528,8 @@ public sealed partial class TodoWidgetViewModel
                 [],
                 _localizationService.T("Todo.Undo.Completed"),
                 modifiedEntries,
-                generatedIds.Count > 0 ? generatedIds : null);
+                generatedIds.Count > 0 ? generatedIds : null,
+                SnapshotGeneratedItems(generatedIds));
             RefreshUndoProperties();
         }
 
@@ -980,7 +889,10 @@ public sealed partial class TodoWidgetViewModel
         return rule;
     }
 
-    public async Task<bool> SetRecurrenceAsync(string itemId, string? mode)
+    public Task<bool> SetRecurrenceAsync(string itemId, string? mode) =>
+        ApplyRecurrenceAsync(itemId,mode,null);
+
+    internal async Task<bool> ApplyRecurrenceAsync(string itemId, string? mode, TodoRecurrence? options)
     {
         var item = FindItem(itemId);
         if (item is null)
@@ -990,7 +902,7 @@ public sealed partial class TodoWidgetViewModel
 
         string normalizedMode = TodoRecurrenceMode.Normalize(mode);
         var session = ManualScheduleEdit(item);
-        session?.Draft.SetRecurrence(normalizedMode);
+        session?.Draft.SetRecurrence(normalizedMode, options?.IntervalDays ?? 0, options?.WeekdayMask ?? 0);
         bool wantsRecurrence = !string.Equals(normalizedMode, TodoRecurrenceMode.None, StringComparison.Ordinal);
         DateTimeOffset? targetDueDate = item.DueDate;
         bool assignedDefaultToday = false;
@@ -1004,6 +916,13 @@ public sealed partial class TodoWidgetViewModel
             session.Draft.SetDue(targetDueDate, item.HasDueTime);
         OnPropertyChanged(nameof(DetailSchedule));
         TodoRecurrence? recurrence = CreateEditedRecurrence(item, normalizedMode, targetDueDate);
+        if (recurrence is not null && options is not null && options.Mode == normalizedMode)
+        {
+            recurrence.CopyCalendarOptions(options);
+            recurrence.WeekdayMask = options.WeekdayMask;
+            recurrence.IntervalDays = options.IntervalDays;
+            recurrence = TodoRecurrence.Normalize(recurrence,targetDueDate);
+        }
         if (!assignedDefaultToday && AreRecurrenceEqual(item.Recurrence, recurrence))
         {
             return true;

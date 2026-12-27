@@ -64,6 +64,8 @@ internal static partial class StoreProfileUpgrade
         Exists(Path.Combine(data, "settings.json.bak")) ||
         HasIndependentData(data);
 
+    internal static bool HasSelectionReceipt(string root) => Exists(Path.Combine(root, SelectedProfile));
+
     internal static bool HasSelectedProfile(string root) =>
         Exists(Path.Combine(root, SelectedProfile)) || HasProfileFiles(Path.Combine(root, "data"));
 
@@ -114,6 +116,8 @@ internal static partial class StoreProfileUpgrade
     internal static string DescribeFailure(Exception ex, string culture)
     {
         string T(string key) => LocalizationService.TranslateForCulture(culture, key);
+        if (ex is Services.Distribution.ProfileVersionException) return T("Channel.Incompatible");
+        if (ex.Data.Contains("ProfileBusy")) return T("Channel.PendingWork");
         string reason = ex switch
         {
             InvalidDataException => "Store.Upgrade.Invalid",
@@ -130,7 +134,7 @@ internal static partial class StoreProfileUpgrade
         };
         // Never put exception messages, usernames, paths or user text in
         // the copyable diagnostics. The local log keeps the full exception.
-        return $"{T("Store.Upgrade.Paused")}\n\n{T(reason)}\n{ex.Data["StoreEntry"] ?? "data"} · " +
+        return $"{T("Channel.Paused")}\n\n{T(reason)}\n{ex.Data["StoreEntry"] ?? "data"} · " +
             $"0x{ex.HResult:X8}\n\n{T("Store.Upgrade.Actions")}";
     }
 

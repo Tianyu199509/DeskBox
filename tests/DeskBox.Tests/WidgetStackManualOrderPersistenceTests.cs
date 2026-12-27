@@ -818,7 +818,7 @@ public sealed class WidgetStackManualOrderPersistenceTests : IDisposable
     }
 
     [Fact]
-    public async Task EmbeddedSubfolderNavigation_AutoCategoryStacksInRootAndSubfolder_KeepIndependentPositions()
+    public async Task EmbeddedSubfolderNavigation_RootAutoStackAndSubfolderManualStack_KeepIndependentPositions()
     {
         string settingsRoot = Path.Combine(_tempRoot, "settings-auto-category-isolation");
         string folderPath = Path.Combine(_tempRoot, "files-auto-category-isolation");
@@ -831,7 +831,7 @@ public sealed class WidgetStackManualOrderPersistenceTests : IDisposable
         await File.WriteAllTextAsync(Path.Combine(folderPath, "doc1.docx"), "d1");
         await File.WriteAllTextAsync(Path.Combine(folderPath, "doc2.docx"), "d2");
 
-        // Sub: 1 folder ("Child"), 1 image ("banner.png"), 2 documents ("s1.docx", "s2.docx" -> "Documents" stack)
+        // The same two document extensions must stay loose in the child.
         await File.WriteAllTextAsync(Path.Combine(subFolder, "banner.png"), "img");
         await File.WriteAllTextAsync(Path.Combine(subFolder, "s1.docx"), "s1");
         await File.WriteAllTextAsync(Path.Combine(subFolder, "s2.docx"), "s2");
@@ -870,12 +870,19 @@ public sealed class WidgetStackManualOrderPersistenceTests : IDisposable
         Assert.True(vm.MoveStackForReorder(rootDocs.StackKey, 0));
         Assert.Equal([rootDocs.Name, "cover", "Sub"], GetVisibleNames(vm));
 
-        // Enter Sub and place Sub's "Documents" stack LAST: [Child, banner, Documents]
+        // Manually stack the two loose documents in the child and move the stack last.
         WidgetItem rootSub = vm.VisibleItems.Single(item => item.Name == "Sub");
         Assert.True(await vm.NavigateIntoFolderAsync(rootSub));
+        Assert.False(vm.AutoStacking);
+        Assert.Empty(vm.VisibleItems.OfType<WidgetStackItem>());
+        Assert.Equal(4, vm.VisibleItems.Count());
         vm.SetSortMode(WidgetSortMode.Manual);
+        Assert.True(vm.CreateManualStack(vm.Items.Where(item => item.Path.EndsWith(".docx")).ToList()));
         WidgetStackItem subDocs = Assert.Single(vm.VisibleItems.OfType<WidgetStackItem>());
-        Assert.Equal("Documents", subDocs.StackKey);
+        Assert.True(subDocs.IsManual);
+        Assert.Equal(["Child", "banner", subDocs.Name], GetVisibleNames(vm));
+        Assert.True(vm.MoveStackForReorder(subDocs.StackKey, 0));
+        Assert.Equal([subDocs.Name, "Child", "banner"], GetVisibleNames(vm));
         Assert.True(vm.MoveStackForReorder(subDocs.StackKey, 3));
         Assert.Equal(["Child", "banner", subDocs.Name], GetVisibleNames(vm));
 
@@ -888,6 +895,7 @@ public sealed class WidgetStackManualOrderPersistenceTests : IDisposable
         rootSub = vm.VisibleItems.Single(item => item.Name == "Sub");
         Assert.True(await vm.NavigateIntoFolderAsync(rootSub));
         WidgetStackItem subDocsAfter = Assert.Single(vm.VisibleItems.OfType<WidgetStackItem>());
+        Assert.Equal(subDocs.StackKey, subDocsAfter.StackKey);
         Assert.Equal(["Child", "banner", subDocsAfter.Name], GetVisibleNames(vm));
     }
 

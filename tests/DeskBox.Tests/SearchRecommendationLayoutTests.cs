@@ -1,3 +1,4 @@
+using DeskBox.Features.Search;
 using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.Services;
@@ -440,16 +441,16 @@ public sealed class SearchRecommendationLayoutTests : IDisposable
         ];
 
         var contiguous = new HashSet<string>(["folder:f1", "app:2"], StringComparer.OrdinalIgnoreCase);
-        Assert.False(Views.SearchPopupWindow.WouldBatchReorderChangeOrder(entries, contiguous, 1));
-        Assert.False(Views.SearchPopupWindow.WouldBatchReorderChangeOrder(entries, contiguous, 2));
-        Assert.False(Views.SearchPopupWindow.WouldBatchReorderChangeOrder(entries, contiguous, 3));
-        Assert.True(Views.SearchPopupWindow.WouldBatchReorderChangeOrder(entries, contiguous, 0));
-        Assert.True(Views.SearchPopupWindow.WouldBatchReorderChangeOrder(entries, contiguous, 4));
+        Assert.False(SearchRecommendationLayoutEngine.WouldBatchReorderChangeOrder(entries, contiguous, 1));
+        Assert.False(SearchRecommendationLayoutEngine.WouldBatchReorderChangeOrder(entries, contiguous, 2));
+        Assert.False(SearchRecommendationLayoutEngine.WouldBatchReorderChangeOrder(entries, contiguous, 3));
+        Assert.True(SearchRecommendationLayoutEngine.WouldBatchReorderChangeOrder(entries, contiguous, 0));
+        Assert.True(SearchRecommendationLayoutEngine.WouldBatchReorderChangeOrder(entries, contiguous, 4));
 
         var scattered = new HashSet<string>(["app:0", "app:2"], StringComparer.OrdinalIgnoreCase);
         // Dropping right after app:0 (slot 1) or right before app:2 (slot 2) gathers {app:0, app:2}!
-        Assert.True(Views.SearchPopupWindow.WouldBatchReorderChangeOrder(entries, scattered, 1));
-        Assert.True(Views.SearchPopupWindow.WouldBatchReorderChangeOrder(entries, scattered, 2));
+        Assert.True(SearchRecommendationLayoutEngine.WouldBatchReorderChangeOrder(entries, scattered, 1));
+        Assert.True(SearchRecommendationLayoutEngine.WouldBatchReorderChangeOrder(entries, scattered, 2));
     }
 
     [Fact]
@@ -474,22 +475,22 @@ public sealed class SearchRecommendationLayoutTests : IDisposable
         // Block moves to the front of the remaining list.
         Assert.Equal(
             new[] { "folder:f1", "app:2", "app:0", "app:3" },
-            Views.SearchPopupWindow.ProjectReorderedEntryKeys(entries, block, 0));
+            SearchRecommendationLayoutEngine.ProjectReorderedEntryKeys(entries, block, 0));
 
         // Inserting at the block's own remaining position is a projection no-op:
         // the projected order equals the source order, which is exactly what
         // WouldBatchReorderChangeOrder reports as false for slots 1-3.
         Assert.Equal(
             sourceKeys,
-            Views.SearchPopupWindow.ProjectReorderedEntryKeys(entries, block, 1));
+            SearchRecommendationLayoutEngine.ProjectReorderedEntryKeys(entries, block, 1));
 
         // Out-of-range indices clamp, never throw.
         Assert.Equal(
             new[] { "app:0", "app:3", "folder:f1", "app:2" },
-            Views.SearchPopupWindow.ProjectReorderedEntryKeys(entries, block, 99));
+            SearchRecommendationLayoutEngine.ProjectReorderedEntryKeys(entries, block, 99));
 
         // Degenerate inputs return empty.
-        Assert.Empty(Views.SearchPopupWindow.ProjectReorderedEntryKeys(
+        Assert.Empty(SearchRecommendationLayoutEngine.ProjectReorderedEntryKeys(
             entries,
             new HashSet<string>(StringComparer.OrdinalIgnoreCase),
             2));
@@ -512,7 +513,7 @@ public sealed class SearchRecommendationLayoutTests : IDisposable
         var dragged = new HashSet<string>(["app:0"], StringComparer.OrdinalIgnoreCase);
         Assert.Equal(
             new[] { "app:1", "app:0", "app:2" },
-            Views.SearchPopupWindow.ProjectReorderedEntryKeys(entries, dragged, 1));
+            SearchRecommendationLayoutEngine.ProjectReorderedEntryKeys(entries, dragged, 1));
     }
 
     [Theory]
@@ -547,7 +548,7 @@ public sealed class SearchRecommendationLayoutTests : IDisposable
     {
         Assert.Equal(
             expected,
-            Views.SearchPopupWindow.ShouldMergeOntoTile(
+            SearchRecommendationLayoutEngine.ShouldMergeOntoTile(
                 relX,
                 relY,
                 targetIsFolder,

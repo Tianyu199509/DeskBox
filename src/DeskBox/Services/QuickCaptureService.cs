@@ -28,7 +28,10 @@ public sealed record QuickCaptureDeletedItemSnapshot(
 public sealed record QuickCaptureWriteResult(
     bool Saved,
     bool WasTruncated,
-    QuickCaptureItem? Item);
+    QuickCaptureItem? Item)
+{
+    public bool Conflict { get; init; }
+}
 
 public sealed record QuickCaptureSearchProjection(
     string Id,
@@ -82,8 +85,26 @@ public sealed partial class QuickCaptureService
 
     public async Task<QuickCaptureStoreData> GetDataAsync()
     {
-        await EnsureLoadedAsync();
-        return Clone(_data!);
+        await _gate.WaitAsync();
+        try
+        {
+            await EnsureLoadedCoreAsync();
+            return Clone(_data!);
+        }
+        finally { _gate.Release(); }
+    }
+
+    internal async Task<Dictionary<string,QuickCaptureItem>> GetLinkedNotesAsync(IEnumerable<string> ids)
+    {
+        var wanted = ids.ToHashSet(StringComparer.Ordinal);
+        await _gate.WaitAsync();
+        try
+        {
+            await EnsureLoadedCoreAsync();
+            return _data!.Items.Where(n => !n.IsDeleted && wanted.Contains(n.Id))
+                .ToDictionary(n => n.Id, Clone, StringComparer.Ordinal);
+        }
+        finally { _gate.Release(); }
     }
 
     public async Task<(int ActiveCount, int RecentCount)> GetCountsAsync(
@@ -192,7 +213,8 @@ public sealed partial class QuickCaptureService
 
     internal async Task<QuickCaptureWriteResult> AddComposedItemAsync(
         string? title, string body, QuickCaptureAppearancePreset appearancePreset,
-        TextContentFormat contentFormat, bool pin, IReadOnlyList<DroppedFilePath> files, bool copyLinked)
+        TextContentFormat contentFormat, bool pin, IReadOnlyList<DroppedFilePath> files, bool copyLinked,
+        string? sourceTask = null, IReadOnlyList<string>? additionalTags = null)
     {
         contentFormat = NormalizeContentFormat(contentFormat);
         string normalizedBody = NormalizeBody(body, contentFormat);
@@ -232,11 +254,17 @@ public sealed partial class QuickCaptureService
         try
         {
             await EnsureLoadedCoreAsync();
-            if (_store.IsReadOnly) throw new InvalidOperationException("Quick Capture data is read-only.");
+            if (_store.IsReadOnly) throw new InvalidOperationException("note.read_only");
+            if (sourceTask is not null &&
+                _data!.Items.FirstOrDefault(row => !row.IsDeleted && row.ExternalSource == "deskbox" &&
+                    row.ExternalId == sourceTask) is { } prior)
+                return new QuickCaptureWriteResult(true, false, Clone(prior));
             var now = DateTimeOffset.UtcNow;
             var item = new QuickCaptureItem
             {
                 Id = itemId,
+                ExternalSource = sourceTask is null ? null : "deskbox",
+                ExternalId = sourceTask,
                 Body = normalizedBody,
                 ContentFormat = contentFormat,
                 Title = normalizedTitle,
@@ -255,6 +283,8 @@ public sealed partial class QuickCaptureService
                 UpdatedAt = now
             };
 
+            if (additionalTags is { Count: > 0 })
+                item.Tags = item.Tags.Concat(additionalTags).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (primaryImage is not null) item.Type = QuickCaptureItemType.Image;
             foreach (var existing in _data!.Items)
             {
@@ -428,7 +458,7 @@ public sealed partial class QuickCaptureService
         {
             await EnsureLoadedCoreAsync();
             var item = _data!.Items.FirstOrDefault(entry => string.Equals(entry.Id, itemId, StringComparison.Ordinal));
-            if (item is null || item.IsDeleted || item.IsPinned == isPinned)
+            if (item is null || item.IsDeleted || (isPinned && item.ArchivedAt.HasValue) || item.IsPinned == isPinned)
             {
                 return false;
             }
@@ -474,7 +504,8 @@ public sealed partial class QuickCaptureService
         {
             await EnsureLoadedCoreAsync();
             var targets = _data!.Items
-                .Where(item => !item.IsDeleted && selectedIds.Contains(item.Id) && item.IsPinned != isPinned)
+                .Where(item => !item.IsDeleted && (!isPinned || !item.ArchivedAt.HasValue) &&
+                               selectedIds.Contains(item.Id) && item.IsPinned != isPinned)
                 .OrderBy(item => item.SortOrder)
                 .ToList();
             if (targets.Count == 0)
@@ -1690,7 +1721,7 @@ public sealed partial class QuickCaptureService
         string? title,
         string body,
         QuickCaptureAppearancePreset appearancePreset,
-        TextContentFormat? contentFormat = null)
+        TextContentFormat? contentFormat = null, string? expectedBody = null)
     {
         if (string.IsNullOrWhiteSpace(itemId))
         {
@@ -1708,7 +1739,16 @@ public sealed partial class QuickCaptureService
                 return new QuickCaptureWriteResult(false, false, null);
             }
 
+            if (_store.IsReadOnly) throw new InvalidOperationException("note.read_only");
+            // A concurrent pin, window position or attachment change should not
+            // prevent a text save. Compare the source body under the same lock.
+            if (expectedBody is not null && item.Body != expectedBody && item.Body != body)
+                return new QuickCaptureWriteResult(false, false, Clone(item)) { Conflict = true };
+
             TextContentFormat effectiveFormat = NormalizeContentFormat(contentFormat ?? item.ContentFormat);
+            if (expectedBody is not null && body == item.Body && title == item.Title &&
+                appearancePreset == item.AppearancePreset && effectiveFormat == item.ContentFormat)
+                return new QuickCaptureWriteResult(true, false, Clone(item));
             string normalizedBody = NormalizeBody(body, effectiveFormat);
             string? normalizedTitle = NormalizeOptionalText(title);
 
@@ -1719,12 +1759,16 @@ public sealed partial class QuickCaptureService
                 return new QuickCaptureWriteResult(false, false, null);
             }
 
+            var previous = item;
+            item = Clone(previous);
             normalizedBody = await ExtractInlineMarkdownImagesAsync(
                 item.Id,
                 normalizedBody,
                 effectiveFormat,
                 item.Attachments);
             normalizedBody = TruncateBody(normalizedBody, out bool wasTruncated);
+            if (wasTruncated && expectedBody is not null)
+                return new QuickCaptureWriteResult(false, true, null);
             item.Tags = QuickCaptureTagParser.MergeInlineTags(item.Tags, item.Title, item.Body, normalizedTitle, normalizedBody);
             item.Title = normalizedTitle;
             item.Body = normalizedBody;
@@ -1739,7 +1783,16 @@ public sealed partial class QuickCaptureService
 
             item.AppearancePreset = NormalizeAppearancePreset(appearancePreset);
             item.UpdatedAt = DateTimeOffset.UtcNow;
-            await SaveCoreAsync();
+            int index = _data.Items.IndexOf(previous);
+            _data.Items[index] = item;
+            try { await SaveCoreAsync(notify: false); }
+            catch
+            {
+                _data = null;
+                throw;
+            }
+            try { Changed?.Invoke(); }
+            catch (Exception error) { App.Log($"[QuickCapture] Editor refresh failed hr=0x{error.HResult:X8}"); }
             return new QuickCaptureWriteResult(true, wasTruncated, Clone(item));
         }
         finally
@@ -1910,11 +1963,23 @@ public sealed partial class QuickCaptureService
 
     private async Task SaveCoreAsync(bool notify = true)
     {
-        PruneExcessTombstonesCore(_data!);
-        await _store.SaveAsync(_data!);
+        try
+        {
+            if (_store.IsReadOnly) throw new InvalidOperationException("note.read_only");
+            PruneExcessTombstonesCore(_data!);
+            await _store.SaveAsync(_data!);
+        }
+        catch
+        {
+            // Mutations happen under _gate. Reload the last good document on
+            // the next request instead of letting a later save commit them.
+            _data = null;
+            throw;
+        }
         if (notify)
         {
-            Changed?.Invoke();
+            try { Changed?.Invoke(); }
+            catch (Exception error) { App.Log($"[QuickCapture] Post-save notification failed hr=0x{error.HResult:X8}"); }
         }
     }
 
@@ -2194,39 +2259,7 @@ public sealed partial class QuickCaptureService
         };
     }
 
-    private static QuickCaptureItem Clone(QuickCaptureItem item)
-    {
-        return new QuickCaptureItem
-        {
-            Id = item.Id,
-            ExternalSource = item.ExternalSource,
-            ExternalId = item.ExternalId,
-            Type = item.Type,
-            Body = item.Body,
-            ContentFormat = item.ContentFormat,
-            Title = item.Title,
-            Url = item.Url,
-            ImagePath = item.ImagePath,
-            ContentHash = item.ContentHash,
-            IsPinned = item.IsPinned,
-            IsRecent = item.IsRecent,
-            IsDeleted = item.IsDeleted,
-            AppearancePreset = item.AppearancePreset,
-            SourceKind = item.SourceKind,
-            Tags = item.Tags is null ? [] : [.. item.Tags],
-            Attachments = item.Attachments?.Select(attachment => attachment.Clone()).ToList() ?? [],
-            ArchivedAt = item.ArchivedAt,
-            SortOrder = item.SortOrder,
-            PinnedSortOrder = item.PinnedSortOrder,
-            CreatedAt = item.CreatedAt,
-            UpdatedAt = item.UpdatedAt,
-            DeviceId = item.DeviceId,
-            PopoutX = item.PopoutX,
-            PopoutY = item.PopoutY,
-            PopoutWidth = item.PopoutWidth,
-            PopoutHeight = item.PopoutHeight
-        };
-    }
+    private static QuickCaptureItem Clone(QuickCaptureItem item) => item.CloneForStorage();
 
     /// <summary>
     /// A tombstone stripped of user content: keeps the id + timestamps so a

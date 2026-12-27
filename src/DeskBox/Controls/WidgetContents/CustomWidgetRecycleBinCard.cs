@@ -38,7 +38,7 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
     private readonly Grid _iconStage;
     private readonly Grid _restIconLayer;
     private readonly Image _shellIconImage;
-    private readonly WinUIPath _fallbackGlyphPath;
+    private readonly FontIcon _fallbackIcon;
     private readonly Canvas _articulatedTrashCanvas;
     private readonly WinUIPath _articulatedLidPath;
     private readonly WinUIPath _articulatedBodyPath;
@@ -102,16 +102,12 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
         VerticalAlignment = VerticalAlignment.Stretch;
 
         // 1. Icon Stage: Rest Shell Icon + Articulated Lid/Body Vector Trash Can
-        _fallbackGlyphPath = new WinUIPath
+        // The shell image is asynchronous. Match its 16 DIP footprint in previews
+        // and when the shell cannot supply an icon, independent of path bounds.
+        _fallbackIcon = new FontIcon
         {
-            Data = BuildTrashBodyAndLidCombinedGeometry(),
-            StrokeThickness = 1.35,
-            StrokeStartLineCap = PenLineCap.Round,
-            StrokeEndLineCap = PenLineCap.Round,
-            StrokeLineJoin = PenLineJoin.Round,
-            Width = 16,
-            Height = 16,
-            Stretch = Stretch.Uniform,
+            Glyph = "\uE74D",
+            FontSize = 16,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
@@ -132,7 +128,7 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
-        _restIconLayer.Children.Add(_fallbackGlyphPath);
+        _restIconLayer.Children.Add(_fallbackIcon);
         _restIconLayer.Children.Add(_shellIconImage);
 
         _articulatedLidPath = new WinUIPath
@@ -347,7 +343,7 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
         Brush mutedFg = new SolidColorBrush(isDark ? Color.FromArgb(170, 255, 255, 255) : Color.FromArgb(156, 51, 65, 85));
 
         _titleTextBlock.Foreground = _dropHoverActive ? dangerFg : restFg;
-        _fallbackGlyphPath.Stroke = mutedFg;
+        _fallbackIcon.Foreground = mutedFg;
         _articulatedLidPath.Stroke = new SolidColorBrush(coralStroke);
         _articulatedBodyPath.Stroke = new SolidColorBrush(coralStroke);
         _clearButtonIcon.Foreground = mutedFg;
@@ -736,11 +732,11 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
         if (desired is not null)
         {
             _shellIconImage.Source = desired;
-            _fallbackGlyphPath.Visibility = Visibility.Collapsed;
+            _fallbackIcon.Visibility = Visibility.Collapsed;
         }
         else
         {
-            _fallbackGlyphPath.Visibility = Visibility.Visible;
+            _fallbackIcon.Visibility = Visibility.Visible;
         }
     }
 
@@ -964,14 +960,6 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
         _isDisposed = true;
         _serviceSubscription?.Dispose();
         _serviceSubscription = null;
-    }
-
-    private static Geometry BuildTrashBodyAndLidCombinedGeometry()
-    {
-        var group = new GeometryGroup();
-        group.Children.Add(BuildArticulatedLidGeometry());
-        group.Children.Add(BuildArticulatedBodyGeometry());
-        return group;
     }
 
     private static PathGeometry BuildArticulatedLidGeometry()

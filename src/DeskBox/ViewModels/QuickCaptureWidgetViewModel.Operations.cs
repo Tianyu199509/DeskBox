@@ -127,7 +127,7 @@ public sealed partial class QuickCaptureWidgetViewModel
     {
         string body = InputText;
         QuickCaptureWriteResult result = await AddTextAsync(body);
-        InputText = string.Empty;
+        if (result.Saved && !result.WasTruncated && InputText == body) InputText = string.Empty;
         return result;
     }
 
@@ -137,6 +137,8 @@ public sealed partial class QuickCaptureWidgetViewModel
         {
             return new QuickCaptureWriteResult(false, false, null);
         }
+        if (body.Length > QuickCaptureService.MaxItemBodyCharacters)
+            return new QuickCaptureWriteResult(false,true,null);
 
         bool addPinned = IsPinnedView;
         long sequenceBeforeWrite = CurrentRefreshSequence;
@@ -199,12 +201,17 @@ public sealed partial class QuickCaptureWidgetViewModel
 
     internal async Task<QuickCaptureWriteResult> SaveComposerAsync(
         string body, IReadOnlyList<DroppedFilePath> files,
-        QuickCaptureAppearancePreset appearance, TextContentFormat format)
+        QuickCaptureAppearancePreset appearance, TextContentFormat format,
+        bool inheritPin = true, bool inheritTag = true, bool keepView = false)
     {
+        if (body.Length > QuickCaptureService.MaxItemBodyCharacters)
+            return new QuickCaptureWriteResult(false, true, null);
         bool copyLinked = SettingsService.NormalizeAttachmentStorageMode(_settingsService.Settings.QuickCapture.AttachmentStorageMode)
             == SettingsService.AttachmentStorageModeCopy;
+        long beforeWrite = CurrentRefreshSequence;
         var result = await _quickCaptureService.AddComposedItemAsync(
-            null, body, appearance, format, IsPinnedView, files, copyLinked);
+            null, body, appearance, format, inheritPin && IsPinnedView && !ShowArchived, files, copyLinked,
+            additionalTags: inheritTag && ActiveTagFilter is { } tag && !ShowArchived ? [tag] : null);
         if (result is { Saved: true, Item: not null })
         {
             TryCleanupTempPasteFiles(files.Where(f => f.ForceManagedCopy).Select(f => f.Path).ToArray());
@@ -214,9 +221,12 @@ public sealed partial class QuickCaptureWidgetViewModel
             {
                 if (!_isDisposed)
                 {
-                    if (HasActiveFilter) ClearFilters();
-                    CollapseSearch();
-                    await RefreshVisibleItemsAsync();
+                    if (!keepView)
+                    {
+                        if (ShowArchived) ShowArchived = false;
+                        if (HasSearchText && !MatchesSearch(result.Item, SearchText)) CollapseSearch();
+                    }
+                    await EnsureRefreshedSinceAsync(beforeWrite);
                 }
             }
             catch (Exception ex)
@@ -474,14 +484,14 @@ public sealed partial class QuickCaptureWidgetViewModel
         string? title,
         string body,
         QuickCaptureAppearancePreset appearancePreset,
-        TextContentFormat? contentFormat = null)
+        TextContentFormat? contentFormat = null, string? expectedBody = null)
     {
         return _quickCaptureService.UpdateItemDetailsWithResultAsync(
             item.Id,
             title,
             body,
             appearancePreset,
-            contentFormat);
+            contentFormat, expectedBody ?? item.Body);
     }
 
     private TextContentFormat ResolveEditorContentFormat() => EditorContentFormat;
@@ -630,11 +640,6 @@ public sealed partial class QuickCaptureWidgetViewModel
         await WidgetFirstRunGuideFactory.EnsureQuickCaptureGuideAsync(
             _quickCaptureService,
             _localizationService);
-    }
-
-    public async Task ClearRecentAsync()
-    {
-        await _quickCaptureService.ClearRecentAsync();
     }
 
     public async Task RenameAsync(string newName)

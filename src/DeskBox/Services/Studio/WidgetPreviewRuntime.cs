@@ -56,7 +56,10 @@ internal sealed class WidgetPreviewRuntime
         if (type.Trim().ToLowerInvariant() is not ("state.set" or "state.toggle" or "state.increment"
             or "collection.prepend" or "collection.append" or "collection.remove" or "collection.update"
             or "collection.reorder" or "collection.clear" or "script.run" or "timer.toggle" or "timer.reset"
-            or "pomodoro.toggle" or "pomodoro.reset" or "popover.open" or "popover.close" or "popover.toggle"))
+            or "pomodoro.toggle" or "pomodoro.reset" or "pomodoro.extend" or "pomodoro.skip"
+            or "pomodoro.setphase" or "pomodoro.cyclephase" or "pomodoro.sedentaryconfirm" or "pomodoro.sedentarysnooze"
+            or "countdown.pin" or "countdown.delete" or "countdown.upsert"
+            or "popover.open" or "popover.close" or "popover.toggle"))
         {
             Blocked = type;
             return false;

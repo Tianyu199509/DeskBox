@@ -11,7 +11,7 @@ public interface IDesktopOrganizationTransfer
         CancellationToken cancellationToken);
 }
 
-internal sealed class DesktopOrganizationTransfer(FileService files) : IDesktopOrganizationTransfer
+internal sealed class DesktopOrganizationTransfer(FileService files, bool interactive = true) : IDesktopOrganizationTransfer
 {
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Exception> _lastItemErrors =
         new(StringComparer.OrdinalIgnoreCase);
@@ -27,15 +27,16 @@ internal sealed class DesktopOrganizationTransfer(FileService files) : IDesktopO
         CancellationToken cancellationToken)
     {
         _lastItemErrors.Clear();
+        bool useShell = publicDesktop && interactive;
         var results = await files.ExecuteTransferPlanAsync(
             plans,
             move: true,
-            useShellProgress: publicDesktop,
+            useShellProgress: useShell,
             ownerWindowHandle: ownerWindowHandle,
             cancellationToken: cancellationToken,
-            allowShellElevation: publicDesktop,
+            allowShellElevation: useShell,
             itemCompleted: itemCompleted,
-            onItemError: publicDesktop
+            onItemError: useShell
                 ? null
                 : error =>
                 {

@@ -1601,14 +1601,11 @@ public sealed partial class MarkdownDocumentView : UserControl
 
     private static bool? FindTaskState(ListItemBlock item)
     {
-        foreach (LeafBlock leaf in item.Descendants<LeafBlock>())
-        {
-            if (leaf.Inline?.FirstChild is TaskList taskList)
-            {
-                return taskList.Checked;
-            }
-        }
-        return null;
+        // Only the list item's own paragraph owns its marker. Looking through
+        // descendants makes an ordinary parent borrow the first nested checkbox,
+        // which shifts every subsequent source index.
+        return item.FirstOrDefault() is LeafBlock { Inline.FirstChild: TaskList marker }
+            ? marker.Checked : null;
     }
 
     private static bool TryCreateImageUri(string? source, out Uri? uri)

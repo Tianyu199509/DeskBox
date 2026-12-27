@@ -272,6 +272,11 @@ public sealed partial class QuickCaptureWidgetViewModel
         }
 
         sender.Stop();
-        RefreshVisibleItemsAsync().LogQuickCaptureFailure();
+        // Local filter changes do not require cloning the store. A change event
+        // always requests a fresh revision and wins over an older async load.
+        if (_cachedData is { } snapshot)
+            RefreshFromDataAsync(snapshot).LogQuickCaptureFailure();
+        else
+            RefreshVisibleItemsAsync().LogQuickCaptureFailure();
     }
 }

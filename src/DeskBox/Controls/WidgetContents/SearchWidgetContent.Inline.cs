@@ -50,12 +50,7 @@ public sealed partial class SearchWidgetContent
         if (!active) return false;
 
         bool strip = _currentTier == SearchWidgetLayoutTier.WideStrip;
-        ExpandedRootGrid.VerticalAlignment = VerticalAlignment.Stretch;
-        ExpandedRootGrid.Padding = strip ? new Thickness(6, 3, 6, 3) : new Thickness(10, 10, 10, 6);
-        ExpandedRootGrid.RowSpacing = strip ? 1 : 3;
-        SearchInputContainer.MinHeight = strip ? 34 : 36;
-        SearchInputBox.MinHeight = strip ? 28 : 30;
-        SearchInputBox.Padding = new Thickness(0, 4, 0, 3);
+        ExpandedRootGrid.RowSpacing = strip ? 0 : 3;
         PillsAndStripRow.Visibility = Visibility.Collapsed;
         BodyGrid.Visibility = Visibility.Collapsed;
         FooterGrid.Visibility = height >= 150 ? Visibility.Visible : Visibility.Collapsed;

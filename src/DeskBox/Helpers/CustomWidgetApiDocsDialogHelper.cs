@@ -10,9 +10,7 @@ using Microsoft.UI.Xaml.Media;
 namespace DeskBox.Helpers;
 
 /// <summary>
-/// Unified Fluent 2 Custom Widget &amp; API Reference Manual driven directly from
-/// <see cref="CustomWidgetCapabilityRegistry.All"/> (Single Source of Truth),
-/// with one shared responsive master-detail view for both modal and Studio side-drawer modes.
+/// Builds the Studio API reference drawer from <see cref="CustomWidgetCapabilityRegistry.All"/>.
 /// </summary>
 public static class CustomWidgetApiDocsDialogHelper
 {
@@ -40,69 +38,14 @@ public static class CustomWidgetApiDocsDialogHelper
 
     public sealed record ApiReferenceViewHandle(
         FrameworkElement RootElement,
-        Action<string?> SelectCapability,
-        Action RefreshPinnedState);
-
-    public static async Task ShowAsync(
-        XamlRoot xamlRoot,
-        ElementTheme theme,
-        LocalizationService? loc,
-        string? initialCapabilityId = null,
-        Func<string, bool>? isCapabilityPinned = null,
-        Action<string>? onTogglePinCapability = null)
-    {
-        if (xamlRoot is null)
-        {
-            return;
-        }
-
-        string T(string k) => AiProviderConfigFormController.Translate(loc, k);
-        double modalContentWidth = xamlRoot.Size.Width > 0
-            ? Math.Clamp(xamlRoot.Size.Width - 96, 520, 900)
-            : 900;
-        ApiReferenceViewHandle handle = CreateReferenceView(
-            loc,
-            initialCapabilityId,
-            isCapabilityPinned,
-            onTogglePinCapability,
-            onInsertIntoPrompt: null,
-            onRequestClose: null,
-            isSideDrawerMode: false,
-            requestedTheme: theme,
-            modalContentWidth: modalContentWidth);
-
-        var dialog = new ContentDialog
-        {
-            XamlRoot = xamlRoot,
-            RequestedTheme = theme,
-            Title = T("CustomWidget.ApiDocs.DialogTitle"),
-            Content = handle.RootElement,
-            CloseButtonText = T("Common.Close"),
-            DefaultButton = ContentDialogButton.None,
-            MaxWidth = 1000d
-        };
-        if (Application.Current?.Resources is { } res &&
-            res.TryGetValue("DefaultContentDialogStyle", out object? dStyle) &&
-            dStyle is Style dialogStyle)
-        {
-            dialog.Style = dialogStyle;
-        }
-        dialog.Resources["ContentDialogMaxWidth"] = 1000d;
-        dialog.MaxWidth = 1000d;
-
-        await dialog.ShowAsync();
-    }
+        Action<string?> SelectCapability);
 
     public static ApiReferenceViewHandle CreateReferenceView(
         LocalizationService? loc,
-        string? initialCapabilityId = null,
-        Func<string, bool>? isCapabilityPinned = null,
-        Action<string>? onTogglePinCapability = null,
-        Action<string>? onInsertIntoPrompt = null,
-        Action? onRequestClose = null,
-        bool isSideDrawerMode = false,
-        ElementTheme requestedTheme = ElementTheme.Default,
-        double modalContentWidth = 900)
+        string? initialCapabilityId,
+        Action<string> onInsertIntoPrompt,
+        Action onRequestClose,
+        ElementTheme requestedTheme)
     {
         string culture = AiProviderConfigFormController.ResolveCultureName(loc);
         string T(string k) => AiProviderConfigFormController.Translate(loc, k);
@@ -120,14 +63,9 @@ public static class CustomWidgetApiDocsDialogHelper
         var root = new Grid
         {
             RequestedTheme = requestedTheme,
-            RowSpacing = isSideDrawerMode ? 10 : 12,
-            Padding = isSideDrawerMode ? new Thickness(16, 12, 16, 14) : new Thickness(0)
+            RowSpacing = 10,
+            Padding = new Thickness(16, 12, 16, 14)
         };
-        if (!isSideDrawerMode)
-        {
-            root.Width = Math.Clamp(modalContentWidth, 520, 940);
-            root.MaxWidth = 940;
-        }
 
         Brush LookupBrush(string key) =>
             NeutralInteractionBrush.ResolveThemedResource(key, root) ?? new SolidColorBrush(Colors.Transparent);
@@ -137,10 +75,10 @@ public static class CustomWidgetApiDocsDialogHelper
         List<UnifiedReferenceEntry> ResolveEntriesForActiveTab() =>
             BuildReferenceEntries(activeTab, searchQuery, culture, loc, curatedEndpoints);
 
-        string copyMdLabel = T(isSideDrawerMode ? "CustomWidget.ApiDocs.CopyMarkdownShort" : "CustomWidget.ApiDocs.CopyMarkdown");
+        string copyMdLabel = T("CustomWidget.ApiDocs.CopyMarkdownShort");
         var copyMdBtn = new Button
         {
-            Height = isSideDrawerMode ? 28 : 32,
+            Height = 28,
             CornerRadius = new CornerRadius(6),
             Padding = new Thickness(10, 0, 10, 0),
             FontSize = 12,
@@ -194,59 +132,41 @@ public static class CustomWidgetApiDocsDialogHelper
         };
 
         int nextRow = 0;
-        if (isSideDrawerMode)
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var drawerHeader = new Grid { ColumnSpacing = 8 };
+        drawerHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        drawerHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        drawerHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var titleStack = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        titleStack.Children.Add(new FontIcon { Glyph = "\uE8A1", FontSize = 14, VerticalAlignment = VerticalAlignment.Center });
+        titleStack.Children.Add(new TextBlock { Text = T("CustomWidget.ApiDocs.Button"), FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+        drawerHeader.Children.Add(titleStack);
+        Grid.SetColumn(copyMdBtn, 1);
+        drawerHeader.Children.Add(copyMdBtn);
+
+        var closeBtn = new Button
         {
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            var drawerHeader = new Grid { ColumnSpacing = 8 };
-            drawerHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            drawerHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            drawerHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Width = 28,
+            Height = 28,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(6),
+            Background = new SolidColorBrush(Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            Content = new FontIcon { Glyph = "\uE711", FontSize = 11 }
+        };
+        ToolTipService.SetToolTip(closeBtn, T("Common.Close"));
+        AutomationProperties.SetName(closeBtn, T("Common.Close"));
+        closeBtn.Click += (_, _) => onRequestClose();
+        Grid.SetColumn(closeBtn, 2);
+        drawerHeader.Children.Add(closeBtn);
 
-            var titleStack = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-            titleStack.Children.Add(new FontIcon { Glyph = "\uE8A1", FontSize = 14, VerticalAlignment = VerticalAlignment.Center });
-            titleStack.Children.Add(new TextBlock { Text = T("CustomWidget.ApiDocs.Button"), FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
-            drawerHeader.Children.Add(titleStack);
-            Grid.SetColumn(copyMdBtn, 1);
-            drawerHeader.Children.Add(copyMdBtn);
+        Grid.SetRow(drawerHeader, nextRow++);
+        root.Children.Add(drawerHeader);
 
-            if (onRequestClose is not null)
-            {
-                var closeBtn = new Button
-                {
-                    Width = 28,
-                    Height = 28,
-                    Padding = new Thickness(0),
-                    CornerRadius = new CornerRadius(6),
-                    Background = new SolidColorBrush(Colors.Transparent),
-                    BorderThickness = new Thickness(0),
-                    Content = new FontIcon { Glyph = "\uE711", FontSize = 11 }
-                };
-                ToolTipService.SetToolTip(closeBtn, T("Common.Close"));
-                AutomationProperties.SetName(closeBtn, T("Common.Close"));
-                closeBtn.Click += (_, _) => onRequestClose();
-                Grid.SetColumn(closeBtn, 2);
-                drawerHeader.Children.Add(closeBtn);
-            }
-
-            Grid.SetRow(drawerHeader, nextRow++);
-            root.Children.Add(drawerHeader);
-
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            Grid.SetRow(selectorScroller, nextRow++);
-            root.Children.Add(selectorScroller);
-        }
-        else
-        {
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            var tabHeaderRow = new Grid { ColumnSpacing = 8 };
-            tabHeaderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            tabHeaderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            tabHeaderRow.Children.Add(selectorScroller);
-            Grid.SetColumn(copyMdBtn, 1);
-            tabHeaderRow.Children.Add(copyMdBtn);
-            Grid.SetRow(tabHeaderRow, nextRow++);
-            root.Children.Add(tabHeaderRow);
-        }
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetRow(selectorScroller, nextRow++);
+        root.Children.Add(selectorScroller);
 
         // Search Row
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -259,36 +179,28 @@ public static class CustomWidgetApiDocsDialogHelper
         Grid.SetRow(searchBox, nextRow++);
         root.Children.Add(searchBox);
 
-        // Unified Responsive Master-Detail Body Grid (left persistent list + right live detail in both modal & Studio drawer)
-        root.RowDefinitions.Add(new RowDefinition
-        {
-            Height = isSideDrawerMode ? new GridLength(1, GridUnitType.Star) : new GridLength(500)
-        });
-        var bodyGrid = new Grid { ColumnSpacing = isSideDrawerMode ? 10 : 14 };
-        double initialNavWidth = ComputeNavColumnWidth(isSideDrawerMode ? 620 : modalContentWidth, isSideDrawerMode);
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        var bodyGrid = new Grid { ColumnSpacing = 10 };
         var navColumnDefinition = new ColumnDefinition
         {
-            Width = new GridLength(initialNavWidth)
+            Width = new GridLength(ComputeNavColumnWidth(620))
         };
         bodyGrid.ColumnDefinitions.Add(navColumnDefinition);
         bodyGrid.ColumnDefinitions.Add(new ColumnDefinition
         {
             Width = new GridLength(1, GridUnitType.Star)
         });
-        if (isSideDrawerMode)
+        bodyGrid.SizeChanged += (_, e) =>
         {
-            bodyGrid.SizeChanged += (_, e) =>
+            if (e.NewSize.Width > 0)
             {
-                if (e.NewSize.Width > 0)
+                double nextNavW = ComputeNavColumnWidth(e.NewSize.Width);
+                if (Math.Abs(navColumnDefinition.Width.Value - nextNavW) >= 1)
                 {
-                    double nextNavW = ComputeNavColumnWidth(e.NewSize.Width, isSideDrawerMode: true);
-                    if (Math.Abs(navColumnDefinition.Width.Value - nextNavW) >= 1)
-                    {
-                        navColumnDefinition.Width = new GridLength(nextNavW);
-                    }
+                    navColumnDefinition.Width = new GridLength(nextNavW);
                 }
-            };
-        }
+            }
+        };
         Grid.SetRow(bodyGrid, nextRow);
         root.Children.Add(bodyGrid);
 
@@ -309,7 +221,7 @@ public static class CustomWidgetApiDocsDialogHelper
         };
         bodyGrid.Children.Add(navBorder);
 
-        var detailStack = new StackPanel { Spacing = 12, Padding = new Thickness(isSideDrawerMode ? 12 : 14) };
+        var detailStack = new StackPanel { Spacing = 12, Padding = new Thickness(12) };
         var detailScroller = new ScrollViewer
         {
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -374,23 +286,9 @@ public static class CustomWidgetApiDocsDialogHelper
 
         // 导航列表与详情分开渲染：选中/返回只刷新详情，不重建列表（重建会把列表滚动位置重置到顶部）。
         var navEntryIdsByItem = new Dictionary<object, string>(ReferenceEqualityComparer.Instance);
-        var navPinIcons = new Dictionary<string, FontIcon>(StringComparer.OrdinalIgnoreCase);
         var navItemsById = new Dictionary<string, ListViewItem>(StringComparer.OrdinalIgnoreCase);
         List<UnifiedReferenceEntry> currentEntries = [];
         string? lastRenderedDetailId = null;
-
-        void RefreshNavPinIcons()
-        {
-            foreach (UnifiedReferenceEntry entry in currentEntries)
-            {
-                if (navPinIcons.TryGetValue(entry.Id, out FontIcon? pinIcon))
-                {
-                    bool pinned = !string.IsNullOrWhiteSpace(entry.LinkedCapabilityId) &&
-                                  (isCapabilityPinned?.Invoke(entry.LinkedCapabilityId!) ?? false);
-                    pinIcon.Visibility = pinned ? Visibility.Visible : Visibility.Collapsed;
-                }
-            }
-        }
 
         void SyncSelectedNavItem(bool scrollIntoView = false)
         {
@@ -431,7 +329,6 @@ public static class CustomWidgetApiDocsDialogHelper
             {
                 navListView.Items.Clear();
                 navEntryIdsByItem.Clear();
-                navPinIcons.Clear();
                 navItemsById.Clear();
                 ListViewItem? matchedNavItem = null;
                 foreach (UnifiedReferenceEntry entry in currentEntries)
@@ -439,7 +336,6 @@ public static class CustomWidgetApiDocsDialogHelper
                     var row = new Grid { ColumnSpacing = 8, Padding = new Thickness(4, 6, 4, 6), Tag = entry.Id };
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
                     row.Children.Add(new FontIcon
                     {
@@ -470,18 +366,6 @@ public static class CustomWidgetApiDocsDialogHelper
                     });
                     Grid.SetColumn(textCol, 1);
                     row.Children.Add(textCol);
-
-                    var pinIcon = new FontIcon
-                    {
-                        Glyph = "\uE73E",
-                        FontSize = 11,
-                        Foreground = LookupBrush("AccentTextFillColorPrimaryBrush"),
-                        VerticalAlignment = VerticalAlignment.Center,
-                        Visibility = Visibility.Collapsed
-                    };
-                    Grid.SetColumn(pinIcon, 2);
-                    row.Children.Add(pinIcon);
-                    navPinIcons[entry.Id] = pinIcon;
 
                     var lvi = new ListViewItem
                     {
@@ -515,8 +399,6 @@ public static class CustomWidgetApiDocsDialogHelper
             {
                 suppressNavSelection = false;
             }
-
-            RefreshNavPinIcons();
         }
 
         void RenderNavAndDetail(bool scrollSelectedIntoView = false)
@@ -581,58 +463,30 @@ public static class CustomWidgetApiDocsDialogHelper
                 TextWrapping = TextWrapping.Wrap
             });
 
-            if (!string.IsNullOrWhiteSpace(selected.LinkedCapabilityId) &&
-                (onTogglePinCapability is not null || onInsertIntoPrompt is not null))
+            if (!string.IsNullOrWhiteSpace(selected.LinkedCapabilityId))
             {
                 string capId = selected.LinkedCapabilityId!;
                 var actionWrap = new CustomWidgetWrapPanel { HorizontalSpacing = 6, VerticalSpacing = 6 };
-                if (onInsertIntoPrompt is not null)
+                string insertLabel = selected.IsPublicEndpoint
+                    ? selected.Title + " · @" + capId
+                    : F("CustomWidget.ApiDocs.InsertIdButton", capId);
+                var insertBtn = new Button
                 {
-                    string insertLabel = selected.IsPublicEndpoint
-                        ? selected.Title + " · @" + capId
-                        : F("CustomWidget.ApiDocs.InsertIdButton", capId);
-                    var insertBtn = new Button
-                    {
-                        Height = 28,
-                        CornerRadius = new CornerRadius(6),
-                        Padding = new Thickness(10, 0, 10, 0),
-                        FontSize = 12,
-                        Content = CreateIconText("\uE8A7", insertLabel)
-                    };
-                    ToolTipService.SetToolTip(insertBtn, T("CustomWidget.ApiDocs.InsertIdTooltip"));
-                    insertBtn.Click += (_, _) =>
-                    {
-                        string payload = selected.IsPublicEndpoint
-                            ? BuildEndpointInsertText(selected, capId, culture)
-                            : "@" + capId;
-                        onInsertIntoPrompt(payload);
-                    };
-                    actionWrap.Children.Add(insertBtn);
-                }
-
-                if (onTogglePinCapability is not null)
+                    Height = 28,
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(10, 0, 10, 0),
+                    FontSize = 12,
+                    Content = CreateIconText("\uE8A7", insertLabel)
+                };
+                ToolTipService.SetToolTip(insertBtn, T("CustomWidget.ApiDocs.InsertIdTooltip"));
+                insertBtn.Click += (_, _) =>
                 {
-                    bool pinned = isCapabilityPinned?.Invoke(capId) ?? false;
-                    var pinBtn = new Button
-                    {
-                        Height = 28,
-                        CornerRadius = new CornerRadius(6),
-                        Padding = new Thickness(10, 0, 10, 0),
-                        FontSize = 12,
-                        Style = !pinned ? LookupStyle("AccentButtonStyle") : null,
-                        Content = CreateIconText(
-                            pinned ? "\uE73E" : "\uE710",
-                            T(pinned ? "CustomWidget.ApiDocs.PinnedButton" : "CustomWidget.ApiDocs.PinToPromptButton"))
-                    };
-                    pinBtn.Click += (_, _) =>
-                    {
-                        onTogglePinCapability(capId);
-                        RefreshNavPinIcons();
-                        RenderDetail();
-                    };
-                    actionWrap.Children.Add(pinBtn);
-                }
-
+                    string payload = selected.IsPublicEndpoint
+                        ? BuildEndpointInsertText(selected, capId, culture)
+                        : "@" + capId;
+                    onInsertIntoPrompt(payload);
+                };
+                actionWrap.Children.Add(insertBtn);
                 detailStack.Children.Add(actionWrap);
             }
 
@@ -764,7 +618,7 @@ public static class CustomWidgetApiDocsDialogHelper
                 });
             }
 
-            // 只有切换到另一个条目时才回到详情顶部；同一条目的原地刷新（如固定/取消固定）保持阅读位置。
+            // 只有切换到另一个条目时才回到详情顶部；同一条目的原地刷新保持阅读位置。
             if (!string.Equals(lastRenderedDetailId, selected.Id, StringComparison.OrdinalIgnoreCase))
             {
                 detailScroller.ChangeView(null, 0, null, disableAnimation: true);
@@ -782,12 +636,9 @@ public static class CustomWidgetApiDocsDialogHelper
                     activeTab,
                     selectedId,
                     searchQuery,
-                    isSideDrawerMode,
-                    currentDetailOpen: true,
                     out ReferenceSectionTab resolvedTab,
                     out string resolvedId,
-                    out string resolvedQuery,
-                    out _))
+                    out string resolvedQuery))
             {
                 tabChanged = activeTab != resolvedTab;
                 activeTab = resolvedTab;
@@ -871,23 +722,11 @@ public static class CustomWidgetApiDocsDialogHelper
         };
 
         RenderNavAndDetail();
-        return new ApiReferenceViewHandle(
-            root,
-            NavigateToCapability,
-            () =>
-            {
-                RefreshNavPinIcons();
-                RenderDetail();
-            });
+        return new ApiReferenceViewHandle(root, NavigateToCapability);
     }
 
-    internal static double ComputeNavColumnWidth(double containerWidth, bool isSideDrawerMode)
+    internal static double ComputeNavColumnWidth(double containerWidth)
     {
-        if (!isSideDrawerMode)
-        {
-            return containerWidth < 680 ? 212 : 272;
-        }
-
         if (containerWidth < 500)
         {
             return 184;
@@ -933,17 +772,13 @@ public static class CustomWidgetApiDocsDialogHelper
         ReferenceSectionTab currentTab,
         string currentSelectedId,
         string currentSearchQuery,
-        bool isSideDrawerMode,
-        bool currentDetailOpen,
         out ReferenceSectionTab nextTab,
         out string nextSelectedId,
-        out string nextSearchQuery,
-        out bool nextDetailOpen)
+        out string nextSearchQuery)
     {
         nextTab = currentTab;
         nextSelectedId = currentSelectedId;
         nextSearchQuery = currentSearchQuery;
-        nextDetailOpen = currentDetailOpen;
 
         if (string.IsNullOrWhiteSpace(capabilityId) ||
             CustomWidgetCapabilityRegistry.GetById(capabilityId) is not { } target)
@@ -953,7 +788,6 @@ public static class CustomWidgetApiDocsDialogHelper
 
         nextTab = ReferenceSectionTab.Capabilities;
         nextSelectedId = target.Id;
-        nextDetailOpen = isSideDrawerMode;
         if (!string.IsNullOrWhiteSpace(currentSearchQuery) &&
             !CustomWidgetCapabilityRegistry.Search(currentSearchQuery)
                 .Any(s => string.Equals(s.Id, target.Id, StringComparison.OrdinalIgnoreCase)))
@@ -1144,9 +978,4 @@ public static class CustomWidgetApiDocsDialogHelper
         sp.Children.Add(new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center });
         return sp;
     }
-
-    private static Style? LookupStyle(string key) =>
-        Application.Current?.Resources is { } res && res.TryGetValue(key, out object? val) && val is Style style
-            ? style
-            : null;
 }

@@ -4,7 +4,8 @@
   "name": "${$i18n.widgetName}",
   "description": "${$i18n.widgetDescription}",
   "icon": "📆",
-  "version": "1.0.1",
+  "version": "2.0.0",
+  "minAppVersion": "1.6.5",
   "author": "DeskBox",
   "origin": "official",
   "capabilities": [
@@ -20,8 +21,8 @@
     "height": 356
   },
   "defaultSize": {
-    "width": 344,
-    "height": 396
+    "width": 358,
+    "height": 378
   },
   "sources": [
     {
@@ -70,7 +71,18 @@
     "focusTaskId": "",
     "focusTaskTitle": "",
     "currentTask": "",
-    "seeded": false
+    "seeded": false,
+    "editTaskId": "",
+    "editTitle": "",
+    "editOriginalTitle": "",
+    "editDate": "",
+    "editPriority": "normal",
+    "editOriginalDate": "",
+    "editOriginalPriority": "normal",
+    "confirmKind": "",
+    "confirmId": "",
+    "confirmSignature": "",
+    "confirmUntil": 0
   },
   "collections": {
     "tasks": {
@@ -92,10 +104,10 @@
     "title": "${$computed.capsuleTitle}",
     "summary": "${$computed.capsuleSummary}",
     "glyph": "${$computed.capsuleGlyph}",
-    "badge": "${$computed.capsuleBadge}",
-    "badgeIsWarning": "${$computed.capsuleWarn}",
-    "progress": "${$computed.capsuleProgress}",
-    "enableBounceOnUpdate": true,
+    "badge": "${$computed.focusActive == 'true' ? $pomodoro.timeText : $computed.capsuleBadge}",
+    "badgeIsWarning": "${$computed.focusActive != 'true' && ($computed.capsuleWarn == 'true' || $todo.overdueCount > 0)}",
+    "progress": "${$computed.focusActive == 'true' ? $pomodoro.progressPercent : $computed.capsuleProgress}",
+    "enableBounceOnUpdate": false,
     "primaryAction": {
       "icon": "${$computed.capsuleActionIcon}",
       "tooltip": "${$computed.capsuleActionLabel}",
@@ -110,10 +122,9 @@
   "root": "main",
   "elements": {
     "main": {
-      "type": "Grid",
-      "rows": "Auto,Auto,Auto,Auto,*",
-      "rowSpacing": 8,
-      "padding": "12",
+      "type": "Stack",
+      "spacing": 7,
+      "padding": "10",
       "children": [
         "calendar_card",
         "focus_banner_card",
@@ -125,11 +136,10 @@
     "calendar_card": {
       "type": "Card",
       "tone": "subtle",
-      "padding": "10,8,10,6",
+      "padding": "9,7,9,3",
       "children": [
         "calendar_agenda"
-      ],
-      "row": 0
+      ]
     },
     "calendar_agenda": {
       "type": "CalendarGrid",
@@ -150,41 +160,52 @@
     "focus_banner_card": {
       "type": "Card",
       "when": "${$computed.focusActive == 'true'}",
-      "tone": "emerald",
-      "padding": "10,6",
+      "tone": "success",
+      "padding": "9,5",
       "children": [
-        "focus_banner_grid"
+        "focus_banner_grid",
+        "bar_focus_time"
       ],
-      "row": 1
+      "spacing": 4
     },
     "focus_banner_grid": {
       "type": "Grid",
-      "columns": "*,Auto,Auto,Auto",
+      "columns": "Auto,*,Auto,Auto,Auto",
       "columnSpacing": 4,
       "verticalAlignment": "center",
       "children": [
+        "txt_focus_time",
         "txt_focus_task_title",
         "btn_toggle_focus_timer",
         "btn_complete_focus_task",
         "btn_stop_focus_task"
       ]
     },
-    "txt_focus_task_title": {
+    "txt_focus_time": {
       "type": "Text",
       "column": 0,
-      "text": "🍅 ${$computed.focusTitle}",
-      "style": "caption",
+      "text": "${$pomodoro.timeText}",
+      "style": "mono",
+      "fontWeight": "semiBold",
+      "verticalAlignment": "center"
+    },
+    "txt_focus_task_title": {
+      "type": "Text",
+      "column": 1,
+      "text": "${$computed.focusTitle}",
+      "style": "bodyStrong",
       "fontWeight": "semiBold",
       "maxLines": 1,
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "tooltip": "${$computed.focusTitle}"
     },
     "btn_toggle_focus_timer": {
       "type": "IconButton",
-      "column": 1,
-      "size": 24,
-      "icon": "${$computed.focusPlayIcon}",
+      "column": 2,
+      "size": 26,
+      "icon": "${$pomodoro.isRunning ? 'pause' : 'play'}",
       "variant": "subtle",
-      "tooltip": "${$i18n.focusBannerPrefix}",
+      "tooltip": "${$pomodoro.primaryActionText}",
       "onClick": [
         {
           "type": "pomodoro.toggle"
@@ -193,8 +214,8 @@
     },
     "btn_complete_focus_task": {
       "type": "IconButton",
-      "column": 2,
-      "size": 24,
+      "column": 3,
+      "size": 26,
       "icon": "check",
       "variant": "subtle",
       "tooltip": "${$i18n.tipFinishFocus}",
@@ -203,12 +224,13 @@
           "type": "script.run",
           "fn": "completeFocusTask"
         }
-      ]
+      ],
+      "when": "${$computed.canFinishFocus}"
     },
     "btn_stop_focus_task": {
       "type": "IconButton",
-      "column": 3,
-      "size": 24,
+      "column": 4,
+      "size": 26,
       "icon": "close",
       "variant": "subtle",
       "tooltip": "${$i18n.tipStopFocus}",
@@ -219,26 +241,31 @@
         }
       ]
     },
+    "bar_focus_time": {
+      "type": "ProgressBar",
+      "height": 5,
+      "color": "emerald",
+      "progress": "${$pomodoro.progressPercent}"
+    },
     "filter_toolbar_grid": {
       "type": "Grid",
       "columns": "*,Auto",
-      "columnSpacing": 6,
+      "columnSpacing": 5,
       "verticalAlignment": "center",
       "children": [
         "filter_pills_row",
-        "txt_progress_summary"
-      ],
-      "row": 2
+        "scope_progress"
+      ]
     },
     "filter_pills_row": {
-      "type": "Stack",
+      "type": "Wrap",
       "column": 0,
-      "orientation": "horizontal",
-      "spacing": 4,
+      "spacing": 3,
       "verticalAlignment": "center",
       "children": [
         "btn_filter_day",
         "btn_filter_all",
+        "btn_filter_p1",
         "btn_filter_overdue",
         "btn_rollover_overdue"
       ]
@@ -247,8 +274,7 @@
       "type": "Button",
       "text": "${$computed.dayPillText}",
       "variant": "${state.filter == 'day' ? 'standard' : 'subtle'}",
-      "fontWeight": "${state.filter == 'day' ? 'semiBold' : 'normal'}",
-      "padding": "8,3,8,3",
+      "padding": "7,3",
       "onClick": [
         {
           "type": "script.run",
@@ -263,8 +289,7 @@
       "type": "Button",
       "text": "${$computed.allPillText}",
       "variant": "${state.filter == 'all' ? 'standard' : 'subtle'}",
-      "fontWeight": "${state.filter == 'all' ? 'semiBold' : 'normal'}",
-      "padding": "8,3,8,3",
+      "padding": "7,3",
       "onClick": [
         {
           "type": "script.run",
@@ -275,14 +300,30 @@
         }
       ]
     },
+    "btn_filter_p1": {
+      "type": "Button",
+      "text": "${$computed.p1PillText}",
+      "color": "danger",
+      "tooltip": "${$i18n.filterP1}",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "setFilter",
+          "args": {
+            "filter": "p1"
+          }
+        }
+      ],
+      "variant": "${state.filter == 'p1' ? 'standard' : 'subtle'}",
+      "padding": "7,3"
+    },
     "btn_filter_overdue": {
       "type": "Button",
       "when": "${$computed.showOverduePill == 'true'}",
       "text": "${$computed.overduePillText}",
       "variant": "${state.filter == 'overdue' ? 'standard' : 'subtle'}",
       "color": "warning",
-      "fontWeight": "${state.filter == 'overdue' ? 'semiBold' : 'normal'}",
-      "padding": "8,3,8,3",
+      "padding": "7,3",
       "onClick": [
         {
           "type": "script.run",
@@ -295,7 +336,7 @@
     },
     "btn_rollover_overdue": {
       "type": "IconButton",
-      "when": "${$computed.hasOverdue == 'true'}",
+      "when": "${$computed.canRollOver}",
       "size": 24,
       "icon": "forward",
       "variant": "subtle",
@@ -307,32 +348,54 @@
         }
       ]
     },
+    "scope_progress": {
+      "type": "Stack",
+      "column": 1,
+      "spacing": 3,
+      "minWidth": 45,
+      "verticalAlignment": "center",
+      "children": [
+        "txt_progress_summary",
+        "bar_scope_progress"
+      ]
+    },
     "txt_progress_summary": {
       "type": "Text",
-      "column": 1,
-      "text": "${$computed.progressSummaryText}",
+      "text": "${$computed.progressSummary}",
       "style": "caption",
       "color": "secondary",
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "horizontalAlignment": "center",
+      "tooltip": "${$computed.progressSummaryText}",
+      "maxLines": 1
+    },
+    "bar_scope_progress": {
+      "type": "ProgressBar",
+      "height": 5,
+      "color": "emerald",
+      "progress": "${$computed.progressPercent}"
     },
     "task_composer_stack": {
       "type": "Stack",
       "spacing": 4,
       "children": [
         "task_input_grid",
-        "parsed_tokens_row"
-      ],
-      "row": 3
+        "parsed_tokens_row",
+        "task_edit_stack",
+        "confirmation_grid"
+      ]
     },
     "task_input_grid": {
       "type": "Grid",
-      "columns": "*,Auto",
-      "columnSpacing": 6,
+      "columns": "*,Auto,Auto",
+      "columnSpacing": 4,
       "verticalAlignment": "center",
       "children": [
         "inp_task_draft",
+        "btn_draft_priority",
         "btn_add_task"
-      ]
+      ],
+      "when": "${state.editTaskId == '' && state.confirmKind == ''}"
     },
     "inp_task_draft": {
       "type": "Input",
@@ -346,11 +409,27 @@
         }
       ]
     },
-    "btn_add_task": {
+    "btn_draft_priority": {
       "type": "Button",
       "column": 1,
+      "variant": "subtle",
+      "text": "${$computed.draftPriorityCode}",
+      "color": "${$computed.draftPriorityColor}",
+      "tooltip": "${$i18n.changePriority}",
+      "minWidth": 30,
+      "padding": "6,3",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "cycleDraftPriority"
+        }
+      ]
+    },
+    "btn_add_task": {
+      "type": "Button",
+      "column": 2,
       "icon": "add",
-      "variant": "standard",
+      "variant": "${$computed.canAdd == 'true' ? 'accent' : 'standard'}",
       "padding": "8,5,8,5",
       "tooltip": "${$i18n.btnAddTip}",
       "onClick": [
@@ -358,13 +437,14 @@
           "type": "script.run",
           "fn": "submitDraft"
         }
-      ]
+      ],
+      "width": 32,
+      "height": 32
     },
     "parsed_tokens_row": {
-      "type": "Stack",
-      "when": "${$computed.hasParsedTokens == 'true'}",
-      "orientation": "horizontal",
+      "type": "Wrap",
       "spacing": 4,
+      "when": "${$computed.hasParsedTokens == 'true' && state.editTaskId == '' && state.confirmKind == ''}",
       "children": [
         "btn_clear_parsed_date",
         "btn_clear_parsed_priority",
@@ -417,19 +497,206 @@
             "kind": "tag"
           }
         }
+      ],
+      "maxWidth": 116
+    },
+    "task_edit_stack": {
+      "type": "Stack",
+      "when": "${state.editTaskId != '' && state.confirmKind == ''}",
+      "spacing": 3,
+      "children": [
+        "task_edit_grid",
+        "edit_settings_grid"
       ]
+    },
+    "task_edit_grid": {
+      "type": "Grid",
+      "columns": "*,Auto,Auto",
+      "columnSpacing": 4,
+      "children": [
+        "inp_edit_title",
+        "btn_save_edit",
+        "btn_cancel_edit"
+      ]
+    },
+    "inp_edit_title": {
+      "type": "Input",
+      "column": 0,
+      "bind": "state.editTitle",
+      "placeholder": "${$i18n.editTask}",
+      "onSubmit": [
+        {
+          "type": "script.run",
+          "fn": "saveEdit"
+        }
+      ]
+    },
+    "btn_save_edit": {
+      "type": "Button",
+      "column": 1,
+      "variant": "accent",
+      "icon": "check",
+      "tooltip": "${$i18n.saveEdit}",
+      "width": 32,
+      "height": 32,
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "saveEdit"
+        }
+      ]
+    },
+    "btn_cancel_edit": {
+      "type": "IconButton",
+      "icon": "close",
+      "size": 26,
+      "variant": "subtle",
+      "tooltip": "${$i18n.cancel}",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "cancelEdit"
+        }
+      ],
+      "column": 2
+    },
+    "edit_settings_grid": {
+      "type": "Grid",
+      "columns": "*,Auto,Auto",
+      "columnSpacing": 4,
+      "children": [
+        "txt_edit_date_hint",
+        "menu_edit_date",
+        "btn_edit_priority"
+      ]
+    },
+    "txt_edit_date_hint": {
+      "type": "Text",
+      "column": 0,
+      "style": "caption",
+      "color": "secondary",
+      "text": "${$i18n.editDateHint}",
+      "maxLines": 2,
+      "verticalAlignment": "center"
+    },
+    "menu_edit_date": {
+      "type": "DropDownButton",
+      "column": 1,
+      "icon": "calendar",
+      "text": "${$computed.editDateLabel}",
+      "tooltip": "${$computed.editDateLabel}",
+      "menuItems": [
+        {
+          "label": "${$i18n.todayPrefix}",
+          "onClick": [
+            {
+              "type": "script.run",
+              "fn": "setEditDate",
+              "args": {
+                "date": "today"
+              }
+            }
+          ]
+        },
+        {
+          "label": "${$i18n.tomorrowLabel}",
+          "onClick": [
+            {
+              "type": "script.run",
+              "fn": "setEditDate",
+              "args": {
+                "date": "tomorrow"
+              }
+            }
+          ]
+        },
+        {
+          "label": "${$i18n.noDate}",
+          "onClick": [
+            {
+              "type": "script.run",
+              "fn": "setEditDate",
+              "args": {
+                "date": "none"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "btn_edit_priority": {
+      "type": "Button",
+      "column": 2,
+      "variant": "standard",
+      "text": "${$computed.editPriorityCode}",
+      "padding": "7,3",
+      "tooltip": "${$i18n.changePriority}",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "cycleEditPriority"
+        }
+      ]
+    },
+    "confirmation_grid": {
+      "type": "Grid",
+      "when": "${state.confirmKind != ''}",
+      "columns": "*,Auto,Auto",
+      "columnSpacing": 4,
+      "children": [
+        "txt_confirm_prompt",
+        "btn_confirm_action",
+        "btn_dismiss_action"
+      ]
+    },
+    "txt_confirm_prompt": {
+      "type": "Text",
+      "column": 0,
+      "text": "${$computed.confirmPrompt}",
+      "tooltip": "${$computed.confirmPrompt}",
+      "style": "bodyStrong",
+      "maxLines": 2,
+      "verticalAlignment": "center"
+    },
+    "btn_confirm_action": {
+      "type": "Button",
+      "column": 1,
+      "variant": "${state.confirmKind == 'rollover' ? 'standard' : 'danger'}",
+      "text": "${$computed.confirmLabel}",
+      "padding": "7,3",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "commitConfirmation"
+        }
+      ]
+    },
+    "btn_dismiss_action": {
+      "type": "IconButton",
+      "icon": "close",
+      "size": 26,
+      "variant": "subtle",
+      "tooltip": "${$i18n.cancel}",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "dismissConfirmation"
+        }
+      ],
+      "column": 2
     },
     "task_list_scroll": {
       "type": "Scroll",
-      "row": 4,
       "children": [
         "task_list_card"
-      ]
+      ],
+      "flex": 1,
+      "minHeight": 110
     },
     "task_list_card": {
       "type": "Card",
-      "tone": "subtle",
-      "padding": "10,4",
+      "tone": "default",
+      "padding": "8,3",
       "spacing": 4,
       "children": [
         "list_pending_tasks",
@@ -442,27 +709,93 @@
       "items": "${$computed.pendingTasks}",
       "variant": "divided",
       "emptyState": {
-        "icon": "📆",
+        "icon": "${$computed.emptyIcon}",
         "title": "${$computed.emptyHintTitle}",
         "subtitle": "${$computed.emptyHintSub}"
       },
       "itemTemplate": "row_pending_task_item",
       "hoverActions": [
         "btn_task_focus",
+        "btn_task_edit",
         "btn_task_defer_tomorrow",
         "btn_task_delete"
       ]
     },
     "row_pending_task_item": {
       "type": "Grid",
-      "columns": "Auto,Auto,*,Auto",
-      "columnSpacing": 6,
+      "columns": "Auto,Auto,*,Auto,Auto",
+      "columnSpacing": 4,
       "verticalAlignment": "center",
       "children": [
         "chk_pending_task_done",
-        "badge_pending_task_tag",
+        "txt_pending_time",
         "txt_pending_task_title",
+        "badge_pending_task_tag",
         "badge_pending_task_due"
+      ],
+      "padding": "1,5",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "beginEditTask",
+          "args": {
+            "id": "${$item.id}"
+          }
+        }
+      ],
+      "contextMenu": [
+        {
+          "label": "${$computed.editActionLabel}",
+          "icon": "edit",
+          "onClick": [
+            {
+              "type": "script.run",
+              "fn": "beginEditTask",
+              "args": {
+                "id": "${$item.id}"
+              }
+            }
+          ]
+        },
+        {
+          "label": "${$item.focusLabel}",
+          "icon": "timer",
+          "onClick": [
+            {
+              "type": "script.run",
+              "fn": "startTaskFocus",
+              "args": {
+                "id": "${$item.id}"
+              }
+            }
+          ]
+        },
+        {
+          "label": "${$i18n.tipDeferTomorrow}",
+          "icon": "forward",
+          "onClick": [
+            {
+              "type": "script.run",
+              "fn": "deferTaskTomorrow",
+              "args": {
+                "id": "${$item.id}"
+              }
+            }
+          ]
+        },
+        {
+          "label": "${$i18n.menuDelete}",
+          "icon": "delete",
+          "onClick": [
+            {
+              "type": "script.run",
+              "fn": "removeTaskItem",
+              "args": {
+                "id": "${$item.id}"
+              }
+            }
+          ]
+        }
       ]
     },
     "chk_pending_task_done": {
@@ -480,48 +813,81 @@
         }
       ]
     },
-    "badge_pending_task_tag": {
-      "type": "Badge",
+    "txt_pending_time": {
+      "type": "Text",
       "column": 1,
-      "when": "${$item.hasTag == 'true'}",
-      "text": "${$item.tagText}",
-      "tone": "emerald"
+      "when": "${$item.scheduledTime != ''}",
+      "text": "${$item.scheduledTime}",
+      "style": "mono",
+      "fontWeight": "semiBold",
+      "verticalAlignment": "center",
+      "color": "${$item.timeColor}"
     },
     "txt_pending_task_title": {
       "type": "Text",
       "column": 2,
-      "text": "${$item.title}",
+      "text": "${$item.displayTitle}",
       "style": "body",
       "maxLines": 1,
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "tooltip": "${$item.rawTitle}"
+    },
+    "badge_pending_task_tag": {
+      "type": "Badge",
+      "column": 3,
+      "when": "${$item.marker != ''}",
+      "text": "${$item.marker}",
+      "tone": "${$item.markerTone}",
+      "textColor": "${$item.markerTextColor}",
+      "maxWidth": 70,
+      "variant": "pill",
+      "padding": "6,1"
     },
     "badge_pending_task_due": {
       "type": "Badge",
-      "column": 3,
+      "column": 4,
       "when": "${$item.hasDueBadge == 'true'}",
       "text": "${$item.dueBadge}",
-      "tone": "${$item.isOverdue == 'true' ? 'warning' : 'neutral'}"
+      "tone": "${$item.isOverdue == 'true' ? 'warning' : 'neutral'}",
+      "maxWidth": 72,
+      "padding": "5,2",
+      "textColor": "default"
     },
     "btn_task_focus": {
       "type": "IconButton",
-      "size": 22,
-      "icon": "timer",
+      "size": 24,
+      "icon": "${$item.focusIcon}",
       "variant": "subtle",
-      "tooltip": "${$i18n.tipFocusTask}",
+      "tooltip": "${$item.focusLabel}",
       "onClick": [
         {
           "type": "script.run",
           "fn": "startTaskFocus",
           "args": {
-            "id": "${$item.id}",
-            "title": "${$item.title}"
+            "id": "${$item.id}"
+          }
+        }
+      ]
+    },
+    "btn_task_edit": {
+      "type": "IconButton",
+      "icon": "edit",
+      "size": 24,
+      "variant": "subtle",
+      "tooltip": "${$i18n.editTask}",
+      "onClick": [
+        {
+          "type": "script.run",
+          "fn": "beginEditTask",
+          "args": {
+            "id": "${$item.id}"
           }
         }
       ]
     },
     "btn_task_defer_tomorrow": {
       "type": "IconButton",
-      "size": 22,
+      "size": 24,
       "icon": "forward",
       "variant": "subtle",
       "tooltip": "${$i18n.tipDeferTomorrow}",
@@ -537,7 +903,7 @@
     },
     "btn_task_delete": {
       "type": "IconButton",
-      "size": 22,
+      "size": 24,
       "icon": "delete",
       "variant": "subtle",
       "tooltip": "${$i18n.menuDelete}",
@@ -578,7 +944,7 @@
     "btn_clear_completed_tasks": {
       "type": "Button",
       "column": 1,
-      "when": "${state.showCompletedDrawer == 'true'}",
+      "when": "${state.showCompletedDrawer == 'true' && $computed.canClearDone == 'true'}",
       "text": "${$i18n.clearDoneBtn}",
       "variant": "subtle",
       "padding": "6,2",
@@ -604,7 +970,8 @@
       "children": [
         "chk_completed_task_done",
         "txt_completed_task_title"
-      ]
+      ],
+      "padding": "1,4"
     },
     "chk_completed_task_done": {
       "type": "CheckBox",
@@ -628,7 +995,8 @@
       "color": "secondary",
       "strikethrough": true,
       "maxLines": 1,
-      "verticalAlignment": "center"
+      "verticalAlignment": "center",
+      "tooltip": "${$item.rawTitle}"
     }
   }
 }
