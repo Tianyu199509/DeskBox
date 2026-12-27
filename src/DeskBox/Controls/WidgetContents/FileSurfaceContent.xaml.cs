@@ -5981,7 +5981,6 @@ public sealed partial class FileSurfaceContent :
             return false;
         }
         string[] droppedPaths = droppedFiles.Select(static file => file.Path).ToArray();
-        bool allProviderTemporary = droppedFiles.All(static file => file.IsProviderTemporary);
         bool sameVolume = PathOriginClassifier.AreAllOnSameVolume(
             droppedPaths,
             destinationPath);
@@ -5998,44 +5997,16 @@ public sealed partial class FileSurfaceContent :
             effectiveSourceWidgetId = matchedSourceWidgetId;
         }
         SourceOriginSnapshot originSnapshot = PathOriginClassifier.ClassifySources(droppedPaths);
-        bool protectDefaultMoveAsCopy = originSnapshot.IsProtectedCopyByDefault;
-        bool sourceCanCopy = !originSnapshot.HasAppExecutionAliasSource &&
-            (allowedEffects is null ||
-             (allowedEffects & NativeDropEffectPolicy.Copy) != 0 ||
-             (allProviderTemporary && (allowedEffects & NativeDropEffectPolicy.Link) != 0) ||
-             isDeskBoxOwnedSource);
-        bool sourceCanMove = !allProviderTemporary &&
-            !originSnapshot.HasAppExecutionAliasSource &&
-            !originSnapshot.IsMoveProtectedSystemOrSharedSource &&
-            (isDeskBoxOwnedSource ||
-             allowedEffects is null ||
-             (allowedEffects & NativeDropEffectPolicy.Move) != 0);
-        // The OLE adapter has already translated the release key state.
         bool hadExplicitModifierOrChoice = forcedIntent.HasValue;
-        TransferDomain dropDomain = isDeskBoxOwnedSource
-            ? TransferDomain.InternalDeskBox
-            : TransferDomain.ExternalInbound;
         bool defaultMove = copyWhenMapped.HasValue
             ? !copyWhenMapped.Value
             : string.Equals(
                 _settingsService.Settings.FileWidget.ManagedDropAction,
                 SettingsService.ManagedDropActionMove,
                 StringComparison.Ordinal);
-        FileDropIntent intent = forcedIntent ??
-            FileDropIntentPolicy.ResolveMappedTransfer(
-                hasMappedFolder: hasProspectiveFolder,
-                forceCopy: allProviderTemporary,
-                controlDown: false,
-                shiftDown: false,
-                defaultMove: followWindows || defaultMove,
-                canCopy: sourceCanCopy,
-                canMove: sourceCanMove,
-                altDown: false,
-                followWindows: followWindows,
-                sameVolume: sameVolume,
-                protectDefaultMoveAsCopy: protectDefaultMoveAsCopy,
-                sourceOrigin: originSnapshot,
-                domain: dropDomain);
+        FileDropIntent intent = FileDropIntentPolicy.ResolveNativeBatch(
+            droppedFiles, originSnapshot, hasProspectiveFolder, isDeskBoxOwnedSource,
+            allowedEffects, forcedIntent, defaultMove, followWindows, sameVolume);
         if (intent == FileDropIntent.None)
         {
             ClearPendingNativeDropInsertion();

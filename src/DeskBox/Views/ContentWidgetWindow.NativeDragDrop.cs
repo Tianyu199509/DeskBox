@@ -770,11 +770,9 @@ public sealed partial class ContentWidgetWindow
                     return IntPtr.Zero;
                 }
 
-                FileDropIntent? forcedIntent =
-                    stagedAny ? FileDropIntent.Copy : releaseIntent;
-                uint allowedEffects = stagedAny
-                    ? NativeDropEffectPolicy.Copy
-                    : NativeDropEffectPolicy.Copy | NativeDropEffectPolicy.Move | NativeDropEffectPolicy.Link;
+                FileDropIntent? forcedIntent = stagedAny && releaseIntent != FileDropIntent.Copy
+                    ? FileDropIntent.None : releaseIntent;
+                uint allowedEffects = NativeDropHostBridge.LegacyEffects(stagedAny);
                 QueueNativeFileDropImport(
                     stagedPaths,
                     containsTemporaryFiles: stagedAny,
@@ -1744,6 +1742,13 @@ public sealed partial class ContentWidgetWindow
         bool isDeskBoxOwnedSource = ActiveDeskBoxDragRegistry.TryMatchDetailed(
             args.Paths,
             out ActiveDeskBoxDragRegistry.MatchedDragEntry selfMatch);
+        if (isDeskBoxOwnedSource && selfMatch.IncompleteSelection)
+        {
+            if (args.ContainsTemporaryFiles)
+                _ = Task.Run(() => CleanupNativeTemporaryDropFiles(args.Paths));
+            NativeFileDropTarget_ZeroResultDropBlocked();
+            return;
+        }
         string? matchedWidgetId = isDeskBoxOwnedSource ? selfMatch.WidgetId : null;
         ActiveDeskBoxDragRegistry.MatchedDragEntry? capturedSelfDrag =
             isDeskBoxOwnedSource ? selfMatch : null;
@@ -1756,7 +1761,7 @@ public sealed partial class ContentWidgetWindow
         bool sourceCanCopy = !sourceOrigin.HasAppExecutionAliasSource &&
             (isDeskBoxOwnedSource ||
              (allowedEffects & NativeDropEffectPolicy.Copy) != 0);
-        bool sourceCanMove = !allItemsTemporary &&
+        bool sourceCanMove = !args.ContainsTemporaryFiles && !allItemsTemporary &&
             !sourceOrigin.HasAppExecutionAliasSource &&
             !sourceOrigin.IsMoveProtectedSystemOrSharedSource &&
             (isDeskBoxOwnedSource ||
@@ -2110,12 +2115,14 @@ public sealed partial class ContentWidgetWindow
             (itemTarget is not null &&
              ItemDropBehaviorPolicy.TryGetFolderDropDestinationPath(itemTarget, out _));
         bool canMoveOption = hasTargetFolder &&
-            !allTemporary &&
+            !args.ContainsTemporaryFiles && !allTemporary &&
             !origin.HasAppExecutionAliasSource &&
             !origin.IsMoveProtectedSystemOrSharedSource &&
             (isDeskBoxDrag ||
              (args.AllowedEffects & NativeDropEffectPolicy.Move) != 0);
-        bool canShortcutOption = (hasTargetFolder || origin.HasAppExecutionAliasSource) && !allTemporary;
+        bool canShortcutOption = (hasTargetFolder || origin.HasAppExecutionAliasSource) &&
+            !args.ContainsTemporaryFiles && !allTemporary &&
+            (isDeskBoxDrag || (args.AllowedEffects & NativeDropEffectPolicy.Link) != 0);
 
         NativeRightDropChoice defaultChoice = NativeRightDropChoice.Cancel;
         if (hasLaunchShortcut)

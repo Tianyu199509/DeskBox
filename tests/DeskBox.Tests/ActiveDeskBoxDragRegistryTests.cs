@@ -15,6 +15,28 @@ public sealed class ActiveDeskBoxDragRegistryTests : IDisposable
     }
 
     [Fact]
+    public void AnAliasIsNotASecondMemberOfTheSelection()
+    {
+        string a = Path.Combine(_root, "a"), b = Path.Combine(_root, "b");
+        string alias = Path.Combine(_root, "physical-a");
+        ActiveDeskBoxDragRegistry.Begin("aliased", "widget", [a, b], false, physicalPaths: [alias, b]);
+        try
+        {
+            foreach (var subset in new[] { new[] { a }, new[] { a, alias }, new[] { b, b } })
+            {
+                Assert.True(ActiveDeskBoxDragRegistry.TryMatchDetailed(subset, out var match));
+                Assert.True(match.IncompleteSelection);
+            }
+            Assert.True(ActiveDeskBoxDragRegistry.TryMatchDetailed([b, alias], out var full));
+            Assert.False(full.IncompleteSelection);
+        }
+        finally
+        {
+            ActiveDeskBoxDragRegistry.End("aliased");
+        }
+    }
+
+    [Fact]
     public void TryMatch_RecognizesAllPathsFromAnActiveDrag()
     {
         string first = Path.Combine(_root, "a.txt");

@@ -119,6 +119,11 @@ internal sealed class StackPopoverDropClaimTracker
         bool isDeskBoxOwnedSource = ActiveDeskBoxDragRegistry.TryMatchDetailed(
             ownedPaths,
             out ActiveDeskBoxDragRegistry.MatchedDragEntry matched);
+        if (isDeskBoxOwnedSource && matched.IncompleteSelection)
+        {
+            pendingDrop = PendingStackPopoverNativeDrop.Unclaimed;
+            return false;
+        }
         string matchedSessionId = isDeskBoxOwnedSource ? matched.SessionId : string.Empty;
         string matchedWidgetId = isDeskBoxOwnedSource ? matched.WidgetId : string.Empty;
         bool fromStackPopover = isDeskBoxOwnedSource && matched.FromStackPopover;

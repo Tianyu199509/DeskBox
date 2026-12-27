@@ -51,7 +51,8 @@ internal static class RecycleDropPolicy
                     StoreVirtualizedPathPolicy.IsWriteBlockedDestination(source))
                     return false;
             }
-            return !ActiveDeskBoxDragRegistry.IsActiveCollapsedStackDrag(paths);
+            return !ActiveDeskBoxDragRegistry.TryMatchDetailed(paths, out var active) ||
+                (!active.IncompleteSelection && string.IsNullOrWhiteSpace(active.StackReorderKey));
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException)
         {

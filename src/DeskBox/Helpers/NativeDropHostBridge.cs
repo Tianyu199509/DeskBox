@@ -170,23 +170,17 @@ internal sealed class NativeDropHostBridge : INativeDropHostBridge
         bool ctrl = Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Control);
         bool shift = Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Shift);
         bool alt = Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Menu);
-        if (alt || (ctrl && shift))
-        {
-            return FileDropIntent.Shortcut;
-        }
-
-        if (ctrl && !shift)
-        {
-            return FileDropIntent.Copy;
-        }
-
-        if (shift && !ctrl)
-        {
-            return FileDropIntent.Move;
-        }
-
-        return null;
+        return LegacyIntent(ctrl, shift, alt);
     }
+
+    // WM_DROPFILES supplies paths but no negotiated source grant. Only
+    // nondestructive actions may be inferred from this compatibility channel.
+    internal static FileDropIntent LegacyIntent(bool ctrl, bool shift, bool alt) =>
+        alt || (ctrl && shift) ? FileDropIntent.Shortcut :
+        shift ? FileDropIntent.None : FileDropIntent.Copy;
+
+    internal static uint LegacyEffects(bool temporary) =>
+        temporary ? NativeDropEffectPolicy.Copy : NativeDropEffectPolicy.Copy | NativeDropEffectPolicy.Link;
 
     internal static bool IsDuplicateOfRecentNativeDrop(
         IReadOnlyList<string> legacyPaths,
@@ -411,7 +405,8 @@ internal sealed class NativeDropHostBridge : INativeDropHostBridge
                         out IReadOnlyList<DroppedItemOriginKind> itemOrigins,
                         out bool stagedAny,
                         out int skippedCount);
-                FileDropIntent? forcedIntent = stagedAny ? FileDropIntent.Copy : releaseIntent;
+                FileDropIntent? forcedIntent = stagedAny && releaseIntent != FileDropIntent.Copy
+                    ? FileDropIntent.None : releaseIntent;
                 var payload = new LegacyDropFilesPayload(
                     stagedPaths,
                     itemOrigins,

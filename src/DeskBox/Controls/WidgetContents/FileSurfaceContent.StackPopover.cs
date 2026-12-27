@@ -4851,7 +4851,7 @@ public sealed partial class FileSurfaceContent
             (isDeskBoxOwnedSource ||
              allItemsTemporary ||
              (allowedEffects & NativeDropEffectPolicy.Copy) != 0);
-        bool sourceCanMove = !allItemsTemporary &&
+        bool sourceCanMove = !args.ContainsTemporaryFiles && !allItemsTemporary &&
             !sourceOrigin.HasAppExecutionAliasSource &&
             !sourceOrigin.IsMoveProtectedSystemOrSharedSource &&
             (isDeskBoxOwnedSource ||
@@ -5095,9 +5095,7 @@ public sealed partial class FileSurfaceContent
             return;
         }
 
-        uint allowedEffects = payload.ContainsTemporaryFiles
-            ? NativeDropEffectPolicy.Copy
-            : NativeDropEffectPolicy.Copy | NativeDropEffectPolicy.Move | NativeDropEffectPolicy.Link;
+        uint allowedEffects = NativeDropHostBridge.LegacyEffects(payload.ContainsTemporaryFiles);
         _ = ImportStackPopoverNativeDropAsync(
             payload.StagedPaths,
             payload.ContainsTemporaryFiles,
@@ -5548,7 +5546,8 @@ public sealed partial class FileSurfaceContent
                 !allItemsTemporary &&
                 !sourceOrigin.HasAppExecutionAliasSource &&
                 !sourceOrigin.IsMoveProtectedSystemOrSharedSource;
-            bool canShortcutOption = !allItemsTemporary &&
+            bool canShortcutOption = !containsTemporaryFiles && !allItemsTemporary &&
+                (isDeskBoxOwnedSource || (allowedEffects & NativeDropEffectPolicy.Link) != 0) &&
                 (hasTargetFolder || sourceOrigin.HasAppExecutionAliasSource);
 
             StackPopoverRightDropChoice defaultChoice = StackPopoverRightDropChoice.Cancel;
