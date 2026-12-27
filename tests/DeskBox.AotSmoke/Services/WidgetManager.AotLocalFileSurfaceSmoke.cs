@@ -7,6 +7,22 @@ namespace DeskBox.Services;
 
 public sealed partial class WidgetManager
 {
+    internal void RevealAotFileFixtureMonitor(IntPtr windowHandle)
+    {
+        if (!_occludedSuspendedWindowHandles.Contains(windowHandle) ||
+            !DeskBox.Platform.Win32Helper.IsWindowVisible(windowHandle))
+        {
+            return;
+        }
+
+        var monitors = new HashSet<IntPtr>(_occludedMonitors);
+        if (monitors.Remove(MonitorOcclusionTracker.GetMonitorFromWindow(windowHandle)))
+        {
+            App.Log("[AotLocalFile] Simulating reveal of the occluded fixture monitor.");
+            ApplyMonitorOcclusionState(monitors);
+        }
+    }
+
     internal Task<AotLocalFileSurfaceHost> GetAotLocalFileSurfaceHostAsync()
     {
         return GetAotLocalFileSurfaceHostAsync(
