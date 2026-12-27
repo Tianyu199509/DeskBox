@@ -993,8 +993,7 @@ public sealed partial class FileSurfaceContent
 
             EnsureTrackedImportStarted();
             IProgress<FileService.FileTransferProgress> progress =
-                new CallbackProgress<FileService.FileTransferProgress>(
-                    ReportImportProgress);
+                CreateImportProgress();
             try
             {
                 var results = new List<FileService.FileTransferResult>();
@@ -1402,8 +1401,7 @@ public sealed partial class FileSurfaceContent
         {
             EnsureTrackedImportStarted();
             IProgress<FileService.FileTransferProgress> progress =
-                new CallbackProgress<FileService.FileTransferProgress>(
-                    ReportImportProgress);
+                CreateImportProgress();
             var results = new List<FileService.FileTransferResult>();
             int userSkippedCount = 0;
             bool createShortcuts = intentOverride == FileDropIntent.Shortcut;

@@ -21,6 +21,7 @@ public sealed partial class FileSurfaceContent
     private bool _importCardWasShown;
     private bool _isImportCancellationPending;
     private bool _activeImportIndeterminate;
+    private FileService.FileTransferPhase? _activeImportPhase;
 
     private CancellationToken ActiveImportCancellationToken =>
         _activeImportCancellation?.Token ?? CancellationToken.None;
@@ -78,27 +79,33 @@ public sealed partial class FileSurfaceContent
         try
         {
             await Task.Delay(ImportCardShowDelay, cancellationToken);
-            if (cancellationToken.IsCancellationRequested || !_isImportBusy)
-            {
-                return;
-            }
-
             if (!DispatcherQueue.HasThreadAccess)
             {
-                DispatcherQueue.TryEnqueue(ShowImportCard);
+                DispatcherQueue.TryEnqueue(() => ShowPendingImportCard(cancellationToken));
                 return;
             }
 
-            ShowImportCard();
+            ShowPendingImportCard(cancellationToken);
         }
         catch (OperationCanceledException)
         {
         }
     }
 
+    private void ShowPendingImportCard(CancellationToken delay)
+    {
+        // A queued callback can outlive its transfer or a handoff to Shell.
+        // Check on the UI thread, after any dispatcher hop.
+        if (!delay.IsCancellationRequested && _importCardDelayCancellation?.Token == delay)
+        {
+            ShowImportCard();
+        }
+    }
+
     private void ShowImportCard()
     {
-        if (!_isImportBusy || _isDisposed)
+        if (!_isImportBusy || _isDisposed || _activeImportVisualState is not null ||
+            _activeImportPhase == FileService.FileTransferPhase.DelegatedToShell)
         {
             return;
         }
@@ -113,6 +120,12 @@ public sealed partial class FileSurfaceContent
     {
         string? dragId = ActiveDeskBoxDragRegistry.TryMatchDetailed(paths, out var source)
             ? source.SessionId : null;
+        return CreateImportProgress(dragId);
+    }
+
+    private IProgress<FileService.FileTransferProgress> CreateImportProgress(string? dragId = null)
+    {
+        var owner = _activeImportCancellation;
         int handedOff = 0;
         return new CallbackProgress<FileService.FileTransferProgress>(progress =>
         {
@@ -122,19 +135,22 @@ public sealed partial class FileSurfaceContent
             {
                 Platform.UiDispatch.RunOrDefer(() => InteractionManager?.SessionManager.HandoffDrag(dragId));
             }
-            ReportImportProgress(progress);
+            ReportImportProgress(progress, owner);
         });
     }
 
-    private void ReportImportProgress(FileService.FileTransferProgress progress)
+    private void ReportImportProgress(
+        FileService.FileTransferProgress progress,
+        CancellationTokenSource? owner)
     {
         if (!DispatcherQueue.HasThreadAccess)
         {
-            DispatcherQueue.TryEnqueue(() => ReportImportProgress(progress));
+            DispatcherQueue.TryEnqueue(() => ReportImportProgress(progress, owner));
             return;
         }
 
-        if (!_isImportBusy || _isDisposed)
+        if (!_isImportBusy || _isDisposed || owner is null ||
+            !ReferenceEquals(owner, _activeImportCancellation) || _activeImportVisualState is not null)
         {
             return;
         }
@@ -151,6 +167,7 @@ public sealed partial class FileSurfaceContent
             return;
         }
 
+        _activeImportPhase = progress.Phase;
         switch (progress.Phase)
         {
             case FileService.FileTransferPhase.Preparing:
@@ -442,6 +459,7 @@ public sealed partial class FileSurfaceContent
         }
 
         _activeImportIndeterminate = false;
+        _activeImportPhase = null;
         if (ImportProgressCard is not null)
         {
             ImportProgressCard.Visibility = Visibility.Collapsed;

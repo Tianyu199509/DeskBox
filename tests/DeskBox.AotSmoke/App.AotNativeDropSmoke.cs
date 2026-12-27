@@ -267,15 +267,18 @@ public partial class App
             AotNativeDropMutationSurfaceNames,
             expectAtMappedRoot: true);
 
-        // Runtime coverage for the acrylic card itself: the managed (non
-        // shell-delegated) transfer engine is the path a browser file or URL
-        // download drop takes, and its card MUST become visible while the
-        // surface is busy. This is the counterpart of the suppression proof
-        // above: one engine must show the card, the other must not.
+        // A clean temporary file can take the managed transfer path.
+        // Require a visible card during the transfer itself. Preparation
+        // alone cannot prove that the managed engine handled this import.
         evidence.ManagedCardImport = await InvokeAotNativeDropManagedCardImportAsync(
             result,
             host,
             paths);
+        RequireAotManagedUi(
+            result,
+            host.Surface.VerifyAotImportProgressIsolation(),
+            "NativeDropIgnoresObsoleteProgress",
+            "An obsolete callback changed the current import or showed a card after Shell took over.");
 
         bool copySemantics =
             File.Exists(paths.CopyLargeSourceFile) &&
@@ -362,15 +365,16 @@ public partial class App
                 // which owns the native progress window. The widget surface
                 // must stay busy for the transfer without painting a second,
                 // competing progress card over the Shell's own progress. The
-                // card's own show delay is 120 ms, so the busy sample is only
-                // taken once the window has outlived that delay: an earlier
-                // sample could not tell suppression from "not due yet".
+                // preflight can outlast the 120 ms card delay. Preparing is
+                // not yet Shell ownership. Observe the real phase as well
+                // as the elapsed floor, without filtering on visibility.
                 duringImport = await WaitForAotImportBusyPastCardDelayAsync(
                     host,
                     TimeSpan.FromSeconds(5));
                 RequireAotManagedUi(
                     result,
                     duringImport.IsImportBusy &&
+                    duringImport.Phase == FileService.FileTransferPhase.DelegatedToShell &&
                     !duringImport.CardVisible &&
                     duringImport.BusyElapsedMilliseconds >=
                         AotImportCardDelayProofFloorMilliseconds,
@@ -461,6 +465,7 @@ public partial class App
             RequireAotManagedUi(
                 result,
                 cardShown.IsImportBusy &&
+                cardShown.Phase == FileService.FileTransferPhase.Transferring &&
                 cardShown.CardVisible &&
                 cardShown.BackgroundIsAcrylicBrush &&
                 cardShown.CanvasZIndex == 1000,
@@ -547,8 +552,8 @@ public partial class App
                 longestBusyElapsedMilliseconds = Math.Max(
                     longestBusyElapsedMilliseconds,
                     snapshot.BusyElapsedMilliseconds ?? 0);
-                if (snapshot.BusyElapsedMilliseconds >=
-                    AotImportCardDelayProofFloorMilliseconds)
+                if (snapshot.Phase == FileService.FileTransferPhase.DelegatedToShell &&
+                    snapshot.BusyElapsedMilliseconds >= AotImportCardDelayProofFloorMilliseconds)
                 {
                     return snapshot;
                 }
@@ -562,11 +567,9 @@ public partial class App
         // of silently reporting an unprovable pass.
         throw new InvalidOperationException(
             sawBusy
-                ? $"The native-drop import busy window (longest observed " +
-                  $"{longestBusyElapsedMilliseconds} ms) never outlived the " +
-                  $"{AotImportCardDelayProofFloorMilliseconds} ms import-card " +
-                  "delay proof floor, so shell progress suppression could not " +
-                  "be proven on this run."
+                ? $"No active Shell delegation was observed after the " +
+                  $"{AotImportCardDelayProofFloorMilliseconds} ms proof floor. " +
+                  $"Longest observed busy interval was {longestBusyElapsedMilliseconds} ms."
                 : "The native-drop import never entered its busy state.");
     }
 
@@ -582,7 +585,8 @@ public partial class App
         {
             AotNativeDropProgressSnapshot snapshot =
                 host.Surface.CaptureAotNativeDropProgress();
-            if (snapshot.IsImportBusy && snapshot.CardVisible)
+            if (snapshot.IsImportBusy && snapshot.CardVisible &&
+                snapshot.Phase == FileService.FileTransferPhase.Transferring)
             {
                 return snapshot;
             }
@@ -613,8 +617,8 @@ public partial class App
                     ? $"The managed import stayed busy for " +
                       $"{longestBusyElapsedMilliseconds} ms (past the " +
                       $"{AotImportCardDelayProofFloorMilliseconds} ms card " +
-                      "delay proof floor) without ever showing its acrylic " +
-                      "progress card."
+                      "delay proof floor) without a visible acrylic card " +
+                      "during the transferring phase."
                     : $"The managed import busy window (longest observed " +
                       $"{longestBusyElapsedMilliseconds} ms) never outlived " +
                       $"the {AotImportCardDelayProofFloorMilliseconds} ms " +
@@ -851,6 +855,7 @@ public partial class App
         {
             IsImportBusy = snapshot.IsImportBusy,
             BusyElapsedMilliseconds = snapshot.BusyElapsedMilliseconds,
+            TransferPhase = snapshot.Phase?.ToString() ?? string.Empty,
             CardVisible = snapshot.CardVisible,
             CardVisibility = snapshot.CardVisibility,
             CanvasZIndex = snapshot.CanvasZIndex,
@@ -954,6 +959,7 @@ internal sealed class AotManagedUiNativeDropProgressEvidence
 {
     public bool IsImportBusy { get; set; }
     public long? BusyElapsedMilliseconds { get; set; }
+    public string TransferPhase { get; set; } = string.Empty;
     public bool CardVisible { get; set; }
     public string CardVisibility { get; set; } = string.Empty;
     public int CanvasZIndex { get; set; }

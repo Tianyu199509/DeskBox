@@ -592,7 +592,8 @@ try {
             [string]$initialHashes.moveNested) {
         throw "Native-drop destination content hashes do not match their sources."
     }
-    if (-not [bool]$mutate.result.nativeDrop.copyImport.duringImport.isImportBusy -or
+    if ([string]$mutate.result.nativeDrop.copyImport.duringImport.transferPhase -cne "DelegatedToShell" -or
+        -not [bool]$mutate.result.nativeDrop.copyImport.duringImport.isImportBusy -or
         [bool]$mutate.result.nativeDrop.copyImport.duringImport.cardVisible -or
         [bool]$mutate.result.nativeDrop.copyImport.immediatelyAfterCallback.isImportBusy -or
         [bool]$mutate.result.nativeDrop.nativePointerClear.highlightActiveAfter -or
@@ -603,7 +604,8 @@ try {
         [int]$mutate.result.nativeDrop.copyImport.duringImport.busyElapsedMilliseconds -lt 150) {
         throw "Mutate phase did not sample the shell-delegated busy window past the 150 ms import-card delay floor."
     }
-    if (-not [bool]$mutate.result.nativeDrop.managedCardImport.cardShown.cardVisible -or
+    if ([string]$mutate.result.nativeDrop.managedCardImport.cardShown.transferPhase -cne "Transferring" -or
+        -not [bool]$mutate.result.nativeDrop.managedCardImport.cardShown.cardVisible -or
         -not [bool]$mutate.result.nativeDrop.managedCardImport.cardShown.isImportBusy -or
         -not [bool]$mutate.result.nativeDrop.managedCardImport.cardShown.backgroundIsAcrylicBrush -or
         [int]$mutate.result.nativeDrop.managedCardImport.cardShown.canvasZIndex -ne 1000 -or
