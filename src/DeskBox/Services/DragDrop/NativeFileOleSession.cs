@@ -452,6 +452,7 @@ internal sealed class NativeFileOleSession
             Marshal.ThrowExceptionForHR(Put(guard, "Preferred DropEffect", BitConverter.GetBytes(Allowed == 1 ? 1u : 2u)));
             int marker = Put(guard, Marker, Guid.Parse(Id).ToByteArray());
             Marshal.ThrowExceptionForHR(marker);
+            bool preview = ShellFileDragImage.TryAttach(guard, Paths, Win32Helper.GetDpiScaleForWindow(owner, null));
             using var watch = new FileDragWatch(lifetime);
             source = new FileOleSource(lifetime, watch, () =>
             {
@@ -471,7 +472,7 @@ internal sealed class NativeFileOleSession
             long invocation = Stopwatch.GetTimestamp();
             int hr = SHDoDragDrop(owner, guard, dropSource, Allowed, out uint effect);
             watch.Dispose();
-            App.Log($"[DragC] stage=Returned session={Id} mode={FileDragTrial.Mode} prepareUs={Stopwatch.GetElapsedTime(begin, invocation).Ticks / 10} loopMs={Stopwatch.GetElapsedTime(invocation).Ticks / 10000} marker=0x{marker:X8} hr=0x{hr:X8} effect={effect} first={source.FirstKeys} last={source.LastKeys} esc={source.Escaped} queries={source.Queries} firstUs={source.FirstQueryUs} feedback={source.Effects} claim={ClaimedBy ?? "-"}");
+            App.Log($"[DragC] stage=Returned session={Id} mode={FileDragTrial.Mode} preview={preview} prepareUs={Stopwatch.GetElapsedTime(begin, invocation).Ticks / 10} loopMs={Stopwatch.GetElapsedTime(invocation).Ticks / 10000} marker=0x{marker:X8} hr=0x{hr:X8} effect={effect} first={source.FirstKeys} last={source.LastKeys} esc={source.Escaped} queries={source.Queries} firstUs={source.FirstQueryUs} feedback={source.Effects} claim={ClaimedBy ?? "-"}");
             return new(hr, effect, source.LastKeys, source.Escaped);
         }
         finally

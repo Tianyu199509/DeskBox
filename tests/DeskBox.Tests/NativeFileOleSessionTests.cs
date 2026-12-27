@@ -162,6 +162,104 @@ public sealed class NativeFileOleSessionTests
     }
 
     [Fact]
+    public void PreviewNamesOnlyTheFrozenSelectionAndNeverIncludesTheParent()
+    {
+        Assert.Equal("01-Desk-5DA19B.txt", ShellFileDragImage.Caption([Item]));
+        Assert.Equal("2  ·  09-中文 & 空格.txt", ShellFileDragImage.Caption([Lab + @"\Source\09-中文 & 空格.txt", Item]));
+        Assert.Equal("", ShellFileDragImage.Caption([]));
+        Assert.False(ShellFileDragImage.TryAttach(0, [Item], 1));
+    }
+
+    [Fact]
+    public async Task TwoGuardedDragsPublishDistinctShellPicturesAndKeepTheFileDrop()
+    {
+        var task = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var t = new Thread(() =>
+        {
+            try
+            {
+                Marshal.ThrowExceptionForHR(Win32Helper.InitializeOleOnCurrentThread());
+                try
+                {
+                    var root = Directory.CreateTempSubdirectory("DeskBox-DragImage-");
+                    try
+                    {
+                        ShellDragImage a = GetImage(root.FullName, "01-A.txt", 1);
+                        ShellDragImage b = GetImage(root.FullName, "10-B.txt", 1);
+                        ShellDragImage scaled = GetImage(root.FullName, "09-中文 & 空格.txt", 1.5);
+                        Assert.False(a.Pixels.AsSpan().SequenceEqual(b.Pixels));
+                        Assert.Equal(32, a.Height);
+                        Assert.Equal(48, scaled.Height);
+                        Assert.InRange(scaled.OffsetX, 1, scaled.Width - 1);
+                        // The Shell applies system drag translucency when serializing the image.
+                        var pixels = MemoryMarshal.Cast<byte, uint>(scaled.Pixels);
+                        var center = pixels[scaled.Width * scaled.Height / 2 + scaled.Width / 2];
+                        Assert.Equal(0u, pixels[0] >> 24);
+                        Assert.InRange(center >> 24, 128u, 255u);
+                        int visible = 0, ink = 0;
+                        for (int i = 0; i < pixels.Length; i++)
+                        {
+                            if (pixels[i] >> 24 < 128) continue;
+                            visible++;
+                            if (i % scaled.Width > 18 && (pixels[i] & 255) < 96) ink++;
+                        }
+                        Assert.True(visible * 10 > pixels.Length * 9);
+                        Assert.True(ink > 20);
+                    }
+                    finally { root.Delete(); }
+                }
+                finally { OleDropTargetNativeMethods.OleUninitialize(); }
+                task.SetResult();
+            }
+            catch (Exception ex) { task.SetException(ex); }
+        }) { IsBackground = true };
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+        await task.Task.WaitAsync(TimeSpan.FromSeconds(20));
+
+        static ShellDragImage GetImage(string root, string name, double scale)
+        {
+            var file = Path.Combine(root, name);
+            nint shell = 0, guard = 0;
+            File.WriteAllText(file, name);
+            try
+            {
+                shell = NativeShellFileDragProvider.CreateShellDataObject([file]);
+                Assert.NotEqual(0, shell);
+                guard = FileDragSourceGuardDataObject.CreateInterfacePointer(shell, effect => effect);
+                Assert.True(ShellFileDragImage.TryAttach(guard, [file], scale));
+                Assert.True(NativeShellFileDragProvider.HasFileDropFormat(guard));
+                var format = new NativeFormatEtc
+                {
+                    ClipboardFormat = Win32Helper.GetRegisteredClipboardFormat(ShellDragImageBits.FormatId),
+                    Aspect = 1, Index = -1, MediumType = 1
+                };
+                var data = new NativeOleDataObject(guard);
+                Assert.Equal(0, data.GetData(ref format, out var medium));
+                try
+                {
+                    int size = checked((int)OleDropTargetNativeMethods.GlobalSize(medium.Content));
+                    Assert.InRange(size, 24, ShellDragImageBits.MaxPayloadBytes);
+                    byte[] copy = new byte[size];
+                    nint p = OleDropTargetNativeMethods.GlobalLock(medium.Content);
+                    Assert.NotEqual(0, p);
+                    try { Marshal.Copy(p, copy, 0, size); }
+                    finally { OleDropTargetNativeMethods.GlobalUnlock(medium.Content); }
+                    Assert.True(ShellDragImageBits.TryParse(copy, out var image));
+                    return image;
+                }
+                finally { Win32Helper.ReleaseStorageMedium(ref medium); }
+            }
+            finally
+            {
+                FileDragSourceGuardDataObject.ReleaseInterfacePointer(guard);
+                NativeShellFileDragProvider.ReleaseInterface(shell);
+                File.Delete(file);
+            }
+        }
+    }
+
+    [Fact]
     public void ShellGuardReevaluatesAuthorityAndRetainsAllFilesAcrossTargets()
     {
         var dir = Directory.CreateTempSubdirectory("DeskBoxOle-");
