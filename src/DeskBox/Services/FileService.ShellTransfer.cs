@@ -1269,6 +1269,7 @@ public sealed partial class FileService
         private sealed class OperationSinkState(TransferOperation operation)
         {
             public TransferOperation Operation { get; } = operation;
+            public string DestinationKey { get; } = NormalizeExtendedPath(operation.DestinationPath);
             public string? RealizedTopDestinationPath { get; set; }
             public bool TopCompletedCallbackSeen { get; set; }
             public HistoryStamp? WrittenStamp { get; set; }
@@ -1295,7 +1296,11 @@ public sealed partial class FileService
             foreach (TransferOperation operation in operations)
             {
                 _hasSourceGuards |= operation.VerifyBeforeMove is not null || operation.OriginalSource.HasValue;
-                _states[operation.SourcePath] = new OperationSinkState(operation);
+                // Shell callbacks normally return a DOS or UNC path even for
+                // an extended-length source. Match the two representations
+                // without changing the path used to revalidate the file ID.
+                if (!_states.TryAdd(NormalizeExtendedPath(operation.SourcePath), new OperationSinkState(operation)))
+                    throw new IOException("The same Shell source appears more than once in the transfer.");
             }
         }
 
@@ -1374,7 +1379,7 @@ public sealed partial class FileService
             int unaccounted = 0;
             foreach (TransferOperation operation in _operations)
             {
-                if (!_states.TryGetValue(operation.SourcePath, out OperationSinkState? state))
+                if (!_states.TryGetValue(NormalizeExtendedPath(operation.SourcePath), out OperationSinkState? state))
                 {
                     continue;
                 }
@@ -1680,7 +1685,9 @@ public sealed partial class FileService
             {
                 candidate = @"\\" + candidate[8..];
             }
-            else if (candidate.StartsWith(@"\\?\", StringComparison.OrdinalIgnoreCase))
+            else if (candidate.StartsWith(@"\\?\", StringComparison.OrdinalIgnoreCase) &&
+                     candidate.Length >= 7 && char.IsAsciiLetter(candidate[4]) &&
+                     candidate[5] == ':' && candidate[6] == '\\')
             {
                 candidate = candidate[4..];
             }
@@ -1749,11 +1756,9 @@ public sealed partial class FileService
                     return exactState;
                 }
 
-                foreach (TransferOperation candidate in _operations)
+                foreach (var (root, nestedState) in _states)
                 {
-                    if (candidate.SourceIsDirectory &&
-                        IsStrictDescendantPath(sourcePath, candidate.SourcePath) &&
-                        _states.TryGetValue(candidate.SourcePath, out OperationSinkState? nestedState))
+                    if (nestedState.Operation.SourceIsDirectory && IsStrictDescendantPath(sourcePath, root))
                     {
                         isNestedItem = true;
                         return nestedState;
@@ -1763,10 +1768,9 @@ public sealed partial class FileService
 
             if (!string.IsNullOrWhiteSpace(destinationPath))
             {
-                foreach (TransferOperation candidate in _operations)
+                foreach (OperationSinkState destMatch in _states.Values)
                 {
-                    if (string.Equals(candidate.DestinationPath, destinationPath, StringComparison.OrdinalIgnoreCase) &&
-                        _states.TryGetValue(candidate.SourcePath, out OperationSinkState? destMatch))
+                    if (string.Equals(destMatch.DestinationKey, destinationPath, StringComparison.OrdinalIgnoreCase))
                     {
                         return destMatch;
                     }

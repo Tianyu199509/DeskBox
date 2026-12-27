@@ -826,7 +826,9 @@ public static class DeskBoxDragData
                 continue;
             }
 
-            if (!seen.Add(fullPath) || (!File.Exists(fullPath) && !Directory.Exists(fullPath)))
+            // TryBind opens each entry below. Keep the separate existence
+            // check only for preview callers which do not bind identities.
+            if (!seen.Add(fullPath) || (!captureSources && !File.Exists(fullPath) && !Directory.Exists(fullPath)))
                 continue;
 
             DroppedItemOriginKind origin = itemOrigins is not null && i < itemOrigins.Count

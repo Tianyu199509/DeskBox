@@ -3099,8 +3099,12 @@ public sealed partial class FileService
     // The BY_HANDLE view and the kernel32 handle-identity entry points live
     // in DeskBox.Platform.FileTransferNativeMethods.
 
-    internal static FileTransferSourceIdentity? TryCaptureSourceIdentity(string path)
+    internal static FileTransferSourceIdentity? TryCaptureSourceIdentity(string path) =>
+        TryCaptureSourceInfo(path, out _);
+
+    internal static FileTransferSourceIdentity? TryCaptureSourceInfo(string path, out FileAttributes attributes)
     {
+        attributes = default;
         try
         {
             // Native open (not FileStream): FILE_FLAG_BACKUP_SEMANTICS makes
@@ -3120,7 +3124,7 @@ public sealed partial class FileService
                 return null;
             }
 
-            return IdentityFromHandle(handle);
+            return ReadSourceInfo(handle, out attributes);
         }
         catch
         {
@@ -3403,13 +3407,18 @@ public sealed partial class FileService
     /// failure means an exotic provider, and identity authority is denied
     /// rather than degraded to the non-unique 64-bit index.
     /// </summary>
-    internal static FileTransferSourceIdentity? IdentityFromHandle(SafeFileHandle handle)
+    internal static FileTransferSourceIdentity? IdentityFromHandle(SafeFileHandle handle) =>
+        ReadSourceInfo(handle, out _);
+
+    private static FileTransferSourceIdentity? ReadSourceInfo(SafeFileHandle handle, out FileAttributes attributes)
     {
         if (!FileTransferNativeMethods.GetFileInformationByHandle(handle, out FileTransferNativeMethods.ByHandleFileInformation information))
         {
+            attributes = default;
             return null;
         }
 
+        attributes = (FileAttributes)information.FileAttributes;
         long length = ((long)information.FileSizeHigh << 32) | information.FileSizeLow;
         long lastWrite =
             ((long)information.LastWriteTimeHigh << 32) | information.LastWriteTimeLow;

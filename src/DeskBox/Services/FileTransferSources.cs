@@ -21,13 +21,14 @@ public sealed class FileTransferSources
         internal static Entry Read(string path)
         {
             string full = Normalize(path);
-            var attributes = File.GetAttributes(full);
-            bool directory = (attributes & FileAttributes.Directory) != 0;
-            if (FileService.TryCaptureSourceIdentity(full) is { } identity)
-                return new Entry(full, identity, directory);
+            // Read type and identity from the very same object. A second
+            // pathname lookup can race a replacement and adds I/O per item.
+            if (FileService.TryCaptureSourceInfo(full, out var attributes) is { } identity)
+                return new Entry(full, identity, (attributes & FileAttributes.Directory) != 0);
 
             // A provider without file IDs can still supply a copy. Retain
             // metadata for change detection, never as permission to move.
+            bool directory = (File.GetAttributes(full) & FileAttributes.Directory) != 0;
             FileSystemInfo info = directory ? new DirectoryInfo(full) : new FileInfo(full);
             info.Refresh();
             if (!info.Exists) throw new ChangedException();

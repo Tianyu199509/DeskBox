@@ -16,6 +16,35 @@ public sealed class ShellTransferConflictTests : IDisposable
     }
 
     [Fact]
+    public void ShellCallbackWithoutExtendedPrefixMatchesTheSameRecordedSourceOnly()
+    {
+        string source = FileAt("selected/A.txt", "one");
+        string extended = @"\\?\" + source;
+        string target = FileAt("target/A.txt", "two");
+        var sink = new FileService.ShellFileOperationProgressSink(
+            [new(extended, target)], CancellationToken.None, null, false);
+        sink.RecordTransferResult(source, target, 0x00270005);
+        Assert.Equal([source], sink.SkippedSourcePaths);
+        Assert.Equal(0, sink.BuildCompletedResults().UnaccountedOperationCount);
+        Assert.Throws<IOException>(() => new FileService.ShellFileOperationProgressSink(
+            [new(source, target), new(extended, target)], CancellationToken.None, null, false));
+    }
+
+    [Fact]
+    public void BoundIdentityAndDirectoryAttributeComeFromOneHandle()
+    {
+        string path = FileAt("selected/A.txt", "one");
+        foreach (string entry in new[] { path, Path.GetDirectoryName(path)! })
+        {
+            var id = FileService.TryCaptureSourceInfo(entry, out var attrs);
+            Assert.NotNull(id);
+            Assert.Equal(FileService.TryCaptureSourceIdentity(entry), id);
+            Assert.Equal(Directory.Exists(entry), attrs.HasFlag(FileAttributes.Directory));
+            Assert.Equal(Directory.Exists(entry), FileTransferSources.Entry.Read(entry).IsDirectory);
+        }
+    }
+
+    [Fact]
     public void InteractivePlan_PreservesExistingAndInBatchNameCollisions_BackgroundKeepsBoth()
     {
         string first = FileAt("source-a/report.txt", "first");

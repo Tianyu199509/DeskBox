@@ -20,8 +20,8 @@ internal static class FileDragSelectionStamp
             foreach (string path in paths)
             {
                 if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) || !seen.Add(path) ||
-                    (File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Offline)) != 0 ||
-                    FileService.TryCaptureSourceIdentity(path) is not { } identity ||
+                    FileService.TryCaptureSourceInfo(path, out var attributes) is not { } identity ||
+                    (attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline)) != 0 ||
                     identity.VolumeSerialNumber == 0 || identity.FileId is not { } id || id == default)
                     return null;
                 writer.Write(path);
