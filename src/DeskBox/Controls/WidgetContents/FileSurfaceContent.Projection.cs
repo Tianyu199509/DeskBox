@@ -365,20 +365,33 @@ public sealed partial class FileSurfaceContent
         {
             if (!active) return;
             active = false;
-            view.GotFocus -= Focused;
+            view.GettingFocus -= GettingFocus;
             if (view.ReadLocalValue(property) is false) view.ClearValue(property);
         }
-        void Focused(object sender, RoutedEventArgs args) => Resume();
+        void GettingFocus(UIElement sender, GettingFocusEventArgs args)
+        {
+            if (!ReferenceEquals(args.NewFocusedElement, row)) Resume();
+        }
 
         bool pending = false;
         try
         {
-            view.GotFocus += Focused;
+            view.GettingFocus += GettingFocus;
             ScrollViewer.SetBringIntoViewOnFocusChange(view, false);
             if (!row.Focus(state)) return false;
-            // An existing focus, cancellation or unload may produce no event.
-            pending = active && view.DispatcherQueue.TryEnqueue(
-                Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, Resume);
+            // WinUI can still request the scroll after GotFocus has bubbled.
+            // Cover the same two layout frames as position stabilization.
+            // A new keyboard target restores normal scrolling immediately.
+            pending = true;
+            App.SafeFireAndForget(async () =>
+            {
+                try
+                {
+                    for (int frame = 0; active && frame < 2; frame++)
+                        await WidgetTrayAnimationPreparation.WaitForColdFrameAsync();
+                }
+                finally { Resume(); }
+            });
             return true;
         }
         finally { if (!pending) Resume(); }

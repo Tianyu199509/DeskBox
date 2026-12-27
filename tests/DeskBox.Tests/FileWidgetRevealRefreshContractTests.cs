@@ -59,7 +59,9 @@ public sealed class FileWidgetRevealRefreshContractTests
         Assert.Contains("ReferenceEquals(target.Content, focusedItem)", source);
         Assert.Contains("view.ReadLocalValue(property) != DependencyProperty.UnsetValue", source);
         Assert.Contains("if (view.ReadLocalValue(property) is false) view.ClearValue(property);", source);
-        Assert.Contains("view.GotFocus -= Focused;", source);
+        Assert.Contains("view.GettingFocus -= GettingFocus;", source);
+        Assert.Contains("if (!ReferenceEquals(args.NewFocusedElement, row)) Resume();", source);
+        Assert.Contains("finally { Resume(); }", source);
         Assert.Contains("finally { if (!pending) Resume(); }", source);
         int align = deferred.IndexOf("settled = Align()", StringComparison.Ordinal);
         Assert.InRange(deferred.IndexOf("if (!OwnsFocus(restored)) return;", StringComparison.Ordinal), check + 1, align - 1);
