@@ -297,6 +297,7 @@ public sealed partial class FileSurfaceContent :
             TransferSessions_StateChanged;
         InitializeStackPopoverLifecycle();
         InitializeElevatedPointerDrag();
+        InitializeTrialDrag();
         ActualThemeChanged += FileSurfaceContent_ActualThemeChanged;
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
@@ -326,7 +327,13 @@ public sealed partial class FileSurfaceContent :
         // The confirm-extension callback is wired by the owning adapter, so
         // the leaf only records the handle its shell dialogs and popovers
         // parent to.
+        if (_hostWindowHandle != windowHandle && _useMouseDrag)
+        {
+            ++_trialGeneration;
+            ClearTrialWindows();
+        }
         _hostWindowHandle = windowHandle;
+        ObserveTrialWindows();
     }
 
     internal void SuspendItemContainerTransitionsForHostSwitch()
@@ -1054,6 +1061,9 @@ public sealed partial class FileSurfaceContent :
             return;
         }
 
+        DisarmTrial();
+        HideGestureCells();
+        ++_trialGeneration;
         SaveFolderViewport();
         DetachFolderPath();
         ObserveIconRoot(null);
@@ -1293,6 +1303,9 @@ public sealed partial class FileSurfaceContent :
         // and a handler on the items control never fires. Wire them onto each
         // container; unsubscribe first so a recycled container cannot end up
         // double-subscribed.
+        if (_gripPress is { } press && ReferenceEquals(press.Container, args.ItemContainer) &&
+            (args.InRecycleQueue || !ReferenceEquals(args.Item, press.Anchor)))
+            DisarmTrial();
         args.ItemContainer.DragStarting -= Items_DragStarting;
         args.ItemContainer.DropCompleted -= Items_DropCompleted;
         args.ItemContainer.DragStarting += Items_DragStarting;
@@ -1756,6 +1769,22 @@ public sealed partial class FileSurfaceContent :
         _popoverFlyoutBandPromoter = null;
     }
 
+    private void ResetSurfaceGestureForDrag()
+    {
+        ResetDragPayloadCache();
+        ClearFolderDropTarget();
+        HideSurfaceReorderInsertionIndicator();
+        _isSurfaceReorderDragActive = false;
+        _surfaceReorderPaths = [];
+        _surfaceReorderStackKey = null;
+        _surfaceReorderInsertionIndex = -1;
+        _surfaceReorderLastPosition = default;
+        _surfaceReorderHasLastPosition = false;
+        _surfaceReorderDraggedItem = null;
+        _surfaceReorderPathSet = null;
+        _surfaceReorderLastView = null;
+    }
+
     private async void Items_DragStarting(
         UIElement sender,
         DragStartingEventArgs e)
@@ -1765,6 +1794,27 @@ public sealed partial class FileSurfaceContent :
             $"sender={sender?.GetType().Name} " +
             $"original={e.OriginalSource?.GetType().Name} " +
             $"allowed={e.AllowedOperations}");
+
+        if (_gripPress is not null || _trialStarting)
+        {
+            e.Cancel = true;
+            DisarmTrial();
+            App.Log($"[DragC] stage=UnexpectedPlatformStart widget={WidgetId}");
+            return;
+        }
+
+        // Once the native source owns a QA item, a WinUI container must
+        // never start a second transfer from a gutter or during re-layout.
+        if (_useMouseDrag && sender is SelectorItem nativeSource &&
+            (nativeSource.DataContext as WidgetItem ?? nativeSource.Content as WidgetItem) is { } nativeItem &&
+            IsTrialFileContainer(nativeSource, nativeItem))
+        {
+            e.Cancel = true;
+            _pendingPointerDragItems = [];
+            _pressedDragAvailability = null;
+            App.Log($"[DragC] stage=ContainerStopped row={_rowPress != null} scrolling={_scrollingGestureView}");
+            return;
+        }
 
         // A press on a list row's blank remainder is pending as a marquee
         // (Explorer semantics, both buttons). The press sits on the item
@@ -1912,18 +1962,7 @@ public sealed partial class FileSurfaceContent :
         // new drag's release on the tile the previous gesture ended on.
         ClearInternalLaunchHover();
         e.Data.Properties[DeskBoxDragData.DragSessionIdProperty] = sessionId;
-        ResetDragPayloadCache();
-        ClearFolderDropTarget();
-        HideSurfaceReorderInsertionIndicator();
-        _isSurfaceReorderDragActive = false;
-        _surfaceReorderPaths = [];
-        _surfaceReorderStackKey = null;
-        _surfaceReorderInsertionIndex = -1;
-        _surfaceReorderLastPosition = default;
-        _surfaceReorderHasLastPosition = false;
-        _surfaceReorderDraggedItem = null;
-        _surfaceReorderPathSet = null;
-        _surfaceReorderLastView = null;
+        ResetSurfaceGestureForDrag();
 
         WidgetStackItem? stack = draggedItem as WidgetStackItem;
         WidgetItem[] selectedItems = stack is null
@@ -2114,14 +2153,18 @@ public sealed partial class FileSurfaceContent :
         UIElement sender,
         DropCompletedEventArgs e)
     {
+        if (_trialStarting) return;
         CompleteDragItemsSession(e.DropResult, IsFromStackPopover(sender));
     }
 
     private void CompleteDragItemsSession(
         DataPackageOperation dropResult,
-        bool fromStackPopover)
+        bool fromStackPopover,
+        FileOleOutcome? native = null)
     {
         DropReleaseSnapshot releaseSnapshot = DesktopToastHudInterop.SampleDropReleaseState();
+        if (native is { DropRequested: false })
+            releaseSnapshot = releaseSnapshot with { EscapePressed = true };
         string dragOutAction = _settingsService.Settings.FileWidget.ManagedDragOutAction;
         bool isWindows11OrLater = WindowsCompatibilityService.IsWindows11OrLater;
         DragSessionContext? context = _activeDragContext;
@@ -2164,7 +2207,7 @@ public sealed partial class FileSurfaceContent :
         // stay in the grid, and no reorder commits.
         bool alreadyConsumedByLaunch = WasLaunchConsumedRecently();
         bool launchedFromCompletedDrag =
-            !_isDisposed &&
+            native is null && !_isDisposed &&
             !alreadyConsumedByLaunch && !releaseSnapshot.EscapePressed && !claimedByOtherDeskBoxWidget &&
             ShouldLaunchFromCompletedInternalDrag(dropResult, fromStackPopover) &&
             TryLaunchInternalDragOnShortcut(movedPaths);
@@ -2176,7 +2219,7 @@ public sealed partial class FileSurfaceContent :
                 return;
             }
 
-            bool allowReleaseRecovery = ShouldRecoverUnhandledSourceDrop(
+            bool allowReleaseRecovery = native is null && ShouldRecoverUnhandledSourceDrop(
                 dropResult, handledAsStackMembership);
             if (allowReleaseRecovery && fromStackPopover &&
                 TryCompleteReleasedStackPopoverReorder(
@@ -2202,6 +2245,21 @@ public sealed partial class FileSurfaceContent :
                         hasStorageItems,
                         handledAsStackMembership,
                         fromStackPopover);
+            if (native is not null)
+            {
+                // Native Copy|Move sessions never arm the legacy Move-only retry.
+                if (!handledAsStackMembership && !claimedByOtherDeskBoxWidget &&
+                    releaseSnapshot.TargetKind != DropTargetWindowKind.DeskBoxOwnWindow)
+                {
+                    if (releaseSnapshot.IsDesktopShellView)
+                        SuppressDesktopDragOutArrivals(movedPaths);
+                    if (observation != ExternalDragObservation.None && movedPaths.Length > 0)
+                        _ = ObserveExternalDragOutAsync(movedPaths, _lifetimeCancellation.Token,
+                            brief: observation == ExternalDragObservation.Brief);
+                }
+                DesktopToastHudService.Shared.HideIfMatchingHint("drag-out-modifier-tip");
+                return;
+            }
             bool win10MoveRejectedByNonExplorer = HandleExternalDragOutObservationAndWin10Retry(
                 isWindows11OrLater,
                 dragOutAction,
@@ -4110,6 +4168,15 @@ public sealed partial class FileSurfaceContent :
         // provisional Move before any projection or target state can change.
         e.AcceptedOperation = DataPackageOperation.None;
         DragPayloadSnapshot payload = GetDragPayload(e.DataView);
+        if (NativeFileOleSession.Current is { } trial)
+        {
+            if (payload.DragSessionId != trial.Id || !trial.IsReleaseTarget(_hostWindowHandle))
+            {
+                ResetDragPayloadCache();
+                return;
+            }
+            trial.Claim(WidgetId);
+        }
         TraceTargetDropEntered("surface", payload, e);
         int? preferredManualIndex = ViewModel.IsFiltered || suppressInsertionIndex || payload.IsInternalReorder
             ? null
@@ -4218,6 +4285,7 @@ public sealed partial class FileSurfaceContent :
             return;
         }
 
+        if (RouteLocalFileDrop(e, payload, drop, insertion: preferredManualIndex, anchor: preferredStackAnchor)) return;
         string dropOperationId = Guid.NewGuid().ToString("N")[..8];
         App.Log(
             $"[DropOperation] operation={dropOperationId} widget={WidgetId} " +
@@ -4525,6 +4593,21 @@ public sealed partial class FileSurfaceContent :
 
     private DragPayloadSnapshot GetDragPayload(DataPackageView dataView)
     {
+        if (NativeFileOleSession.Current is { } trial && trial.Observe(dataView, _hostWindowHandle))
+        {
+            if (_dragPayloadSessionActive && _dragPayloadSnapshot is { } existing &&
+                existing.DragSessionId == trial.Id &&
+                string.Equals(_dragPayloadFolderPath, ViewModel.CurrentFolderPath, StringComparison.OrdinalIgnoreCase))
+                return existing;
+            ResetDragPayloadCache();
+            bool reorder=WidgetId == trial.WidgetId && (string.IsNullOrWhiteSpace(ViewModel.CurrentFolderPath) ||
+                AreAllSourcesAlreadyInDestinationLexically(trial.Paths, ViewModel.CurrentFolderPath));
+            _dragPayloadFolderPath=ViewModel.CurrentFolderPath;
+            _dragPayloadSessionActive=true;
+            return _dragPayloadSnapshot=new DragPayloadSnapshot(dataView,trial.Paths,reorder,true,null,null,
+                trial.WidgetId,DeskBoxDragData.InternalFileDragToken,trial.Id);
+        }
+
         if (_dragPayloadSessionActive && _dragPayloadSnapshot is { } cached)
         {
             if (IsSameDragPayload(dataView, cached) &&
@@ -8035,6 +8118,7 @@ public sealed partial class FileSurfaceContent :
         ResetStackInteractionVisuals();
         DisposeStackSurfacePropertyChanges();
         DisposeStackPopoverLifecycle();
+        DisposeTrialDrag();
         DisposeElevatedPointerDrag();
         EndFileDrag(_activeDragSessionId);
 

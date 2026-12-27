@@ -736,6 +736,7 @@ public sealed partial class FileSurfaceContent
 
         _activeDragHandledAsStackMembership = payload.IsInternalReorder;
         var targetFolder = new FolderNavigationDrop(target, ViewModel.MappedFolderPath);
+        if (RejectUnsupportedLocalDrop(e)) return;
         var deferral = e.GetDeferral();
         try
         {

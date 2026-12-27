@@ -171,25 +171,26 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
     /// legacy whole-row behavior instead of eating clicks.
     /// </summary>
     internal bool IsPointWithinListPrimaryContent(
-        Windows.Foundation.Point point)
+        Windows.Foundation.Point point) => NativePrimaryZone()?.Contains(point) ?? true;
+
+    internal Windows.Foundation.Rect? NativePrimaryZone()
     {
         // Details columns belong to the file. Plain list rows retain Explorer's
         // background hit zone to the right of the name.
         if (LayoutContext?.DisplayMode == ExplorerView.Details)
         {
-            return true;
+            return null;
         }
         if (_listIconHost is not { } iconHost ||
             _listTextHost is not { } textHost)
         {
-            return true;
+            return null;
         }
 
         return FileItemSelectionGeometry.BuildPrimaryContentZone(
                 BoundsRelativeToRoot(iconHost),
                 BoundsRelativeToRoot(textHost),
-                PrimaryContentZoneInflation)
-            .Contains(point);
+                PrimaryContentZoneInflation);
 
         Windows.Foundation.Rect BoundsRelativeToRoot(FrameworkElement element) =>
             element.TransformToVisual(this)
@@ -658,6 +659,12 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
         SetOpeningState(false, string.Empty);
         _pointerFeedback.ResetForReuse();
         SetVisualState(FileItemSurfaceVisualState.Normal);
+    }
+
+    internal void SetNativeHover(bool value)
+    {
+        if (value) SyncSurfaceToolTip(materializeIfNeeded: true);
+        SetVisualState(value ? _pointerFeedback.OnPointerEntered() : FileItemSurfaceVisualState.Normal);
     }
 
     private void SurfaceBorder_PointerEntered(object sender, PointerRoutedEventArgs e)
