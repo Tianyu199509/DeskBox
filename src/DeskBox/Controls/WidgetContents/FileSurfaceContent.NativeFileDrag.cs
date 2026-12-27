@@ -206,6 +206,8 @@ public sealed partial class FileSurfaceContent
             _activeDragContext = new DragSessionContext(id, paths, true, (DataPackageOperation)press.Allowed, false);
             _sourceDragSession.Begin(id);
             ActiveDeskBoxDragRegistry.Begin(id, WidgetId, paths, false);
+            _dragInteraction = InteractionManager?.BeginWidgetInteraction(
+                "file-drag", WidgetInteractionKind.FileDrag, _hostWindowHandle, id);
             App.Log($"[DragC] stage=Start session={id} widget={WidgetId} count={paths.Length} allowed={press.Allowed} pressToStartUs={Stopwatch.GetElapsedTime(press.Tick).Ticks / 10} names={string.Join("|", paths.Select(Path.GetFileName))}");
             native = new NativeFileOleSession(id, WidgetId, paths, press.Stamp, press.Allowed);
             outcome = native.RunFromOriginalWindow(_grip, lifetime);
