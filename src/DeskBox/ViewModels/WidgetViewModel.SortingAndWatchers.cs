@@ -1036,13 +1036,12 @@ public partial class WidgetViewModel
     }
 
     /// <summary>
-    /// Collapses a watcher batch to its last event per path, keeping the
-    /// surviving events in their original batch order. Shell copies and
-    /// antivirus scans report several events per path (Created plus
-    /// LastWrite/Size/Attributes Changed); classification re-reads current
-    /// disk state, so only the newest signal per path carries information
-    /// and every older duplicate would just repeat a classification and an
-    /// upsert. Renamed events are exempt: a rename carries its own old-path
+    /// Collapse redundant updates per path while keeping the surviving
+    /// events in batch order. A Changed event after a deletion may be late
+    /// metadata. Keep the deletion until a create supersedes it, because
+    /// a missing leaf alone does not let an update remove a displayed item.
+    /// The final disk classification still protects replacements and offline
+    /// roots. Renamed events are exempt: a rename carries its own old-path
     /// removal, and a later event against the renamed path (the copy engine
     /// writing the moved file) must not swallow that removal.
     /// </summary>
@@ -1058,10 +1057,19 @@ public partial class WidgetViewModel
         for (int index = 0; index < changes.Count; index++)
         {
             FolderChange change = changes[index];
-            if (change.ChangeType != WatcherChangeTypes.Renamed)
+            if (change.ChangeType == WatcherChangeTypes.Renamed)
             {
-                lastEventIndexByPath[change.FullPath] = index;
+                continue;
             }
+
+            if (change.ChangeType == WatcherChangeTypes.Changed &&
+                lastEventIndexByPath.TryGetValue(change.FullPath, out int previous) &&
+                changes[previous].ChangeType == WatcherChangeTypes.Deleted)
+            {
+                continue;
+            }
+
+            lastEventIndexByPath[change.FullPath] = index;
         }
 
         if (lastEventIndexByPath.Count == changes.Count)

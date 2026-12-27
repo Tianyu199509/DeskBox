@@ -103,6 +103,37 @@ public sealed class LargeBatchIncrementalRefreshTests
     }
 
     [Fact]
+    public void CoalesceFolderChanges_LateMetadataNotificationCannotHideAConfirmedDeletion()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "deskbox-departed.txt");
+        FolderChange change = Assert.Single(WidgetViewModel.CoalesceFolderChanges(
+        [
+            new(path, WatcherChangeTypes.Deleted),
+            new(path.ToUpperInvariant(), WatcherChangeTypes.Changed)
+        ]));
+
+        Assert.True(WidgetViewModel.ShouldRemoveExistingItem(change.ChangeType, FolderEntryRefreshStatus.NotFound));
+        Assert.False(WidgetViewModel.ShouldRemoveExistingItem(change.ChangeType, FolderEntryRefreshStatus.Available));
+        Assert.False(WidgetViewModel.ShouldRemoveExistingItem(change.ChangeType, FolderEntryRefreshStatus.AccessDenied));
+        Assert.False(WidgetViewModel.ShouldRemoveExistingItem(change.ChangeType, FolderEntryRefreshStatus.Unavailable));
+    }
+
+    [Fact]
+    public void CoalesceFolderChanges_RecreationEndsThePriorDeleteSignal()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "deskbox-recreated.txt");
+        FolderChange change = Assert.Single(WidgetViewModel.CoalesceFolderChanges(
+        [
+            new(path, WatcherChangeTypes.Deleted),
+            new(path, WatcherChangeTypes.Created),
+            new(path, WatcherChangeTypes.Changed)
+        ]));
+
+        Assert.Equal(WatcherChangeTypes.Changed, change.ChangeType);
+        Assert.False(WidgetViewModel.ShouldRemoveExistingItem(change.ChangeType, FolderEntryRefreshStatus.NotFound));
+    }
+
+    [Fact]
     public void CoalesceFolderChanges_RenameSurvivesASamePathFollowUp()
     {
         string root = Path.Combine(Path.GetTempPath(), "DeskBox-coalesce-rename");
