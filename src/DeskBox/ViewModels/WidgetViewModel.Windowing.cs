@@ -35,6 +35,7 @@ public partial class WidgetViewModel
     private bool _publishingDirectory;
 
     internal Func<IReadOnlyList<WidgetItem>, int, bool>? PublishLargeProjection { get; set; }
+    internal Func<IDisposable?>? BeginRenderWindowReorder { get; set; }
 
     internal void InstallRenderWindow(ObservableCollection<WidgetItem> rows)
     {
@@ -706,7 +707,8 @@ public partial class WidgetViewModel
                 RenderedItems,
                 EffectiveRenderTarget,
                 VisibleItemCount,
-                _progressiveRematerializationCap is null ? PublishLargeProjection : null);
+                _progressiveRematerializationCap is null ? PublishLargeProjection : null,
+                _progressiveRematerializationCap is null ? BeginRenderWindowReorder : null);
         }
         if (GroupBy != FileGrouping.None) OnPropertyChanged(nameof(Sections));
         if (VisibleItemCount > RenderWindowActivationThreshold)
@@ -731,10 +733,11 @@ public partial class WidgetViewModel
         ObservableCollection<WidgetItem> renderedItems,
         int renderTarget,
         int visibleItemCount,
-        Func<IReadOnlyList<WidgetItem>, int, bool>? publishBatch = null)
+        Func<IReadOnlyList<WidgetItem>, int, bool>? publishBatch = null,
+        Func<IDisposable?>? beginReorder = null)
     {
         int limit = Math.Max(0, Math.Min(renderTarget, visibleItemCount));
         var desired = visibleItems as IReadOnlyList<WidgetItem> ?? visibleItems.Take(limit).ToList();
-        FileItemReconciler.Apply(renderedItems, desired, limit, publishBatch);
+        FileItemReconciler.Apply(renderedItems, desired, limit, publishBatch, beginReorder);
     }
 }

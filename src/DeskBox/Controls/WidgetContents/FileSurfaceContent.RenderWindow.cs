@@ -21,6 +21,7 @@ public sealed partial class FileSurfaceContent
     private void RegisterRenderWindowScrollTracking()
     {
         ViewModel.PublishLargeProjection = TryPublishLargeProjection;
+        ViewModel.BeginRenderWindowReorder = BeginRenderWindowReorder;
         ItemsGrid.ContainerContentChanging += OnViewportContainerChanging;
         ItemsList.ContainerContentChanging += OnViewportContainerChanging;
         ItemsGrid.Loaded += ItemsView_LoadedForRenderWindow;
@@ -72,6 +73,8 @@ public sealed partial class FileSurfaceContent
     {
         if (ViewModel.PublishLargeProjection == TryPublishLargeProjection)
             ViewModel.PublishLargeProjection = null;
+        if (ViewModel.BeginRenderWindowReorder == BeginRenderWindowReorder)
+            ViewModel.BeginRenderWindowReorder = null;
         ItemsGrid.ContainerContentChanging -= OnViewportContainerChanging;
         ItemsList.ContainerContentChanging -= OnViewportContainerChanging;
         ItemsGrid.Loaded -= ItemsView_LoadedForRenderWindow;

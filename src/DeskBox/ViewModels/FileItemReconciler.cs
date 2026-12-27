@@ -21,7 +21,8 @@ internal static class FileItemReconciler
         ObservableCollection<WidgetItem> items,
         IReadOnlyList<WidgetItem> desired,
         int limit = int.MaxValue,
-        Func<IReadOnlyList<WidgetItem>, int, bool>? publishBatch = null)
+        Func<IReadOnlyList<WidgetItem>, int, bool>? publishBatch = null,
+        Func<IDisposable?>? beginReorder = null)
     {
         int end = Math.Clamp(limit, 0, desired.Count);
         int oldEnd = items.Count;
@@ -63,14 +64,15 @@ internal static class FileItemReconciler
             return;
         }
 
-        if (oldEnd == end && TrySingleChange(items, desired, start, end))
+        if (oldEnd == end && TrySingleChange(items, desired, start, end, beginReorder))
             return;
 
-        ApplyMixed(items, desired, start, oldEnd, end, publishBatch);
+        ApplyMixed(items, desired, start, oldEnd, end, publishBatch, beginReorder);
     }
 
     private static bool TrySingleChange(
-        ObservableCollection<WidgetItem> items, IReadOnlyList<WidgetItem> desired, int start, int end)
+        ObservableCollection<WidgetItem> items, IReadOnlyList<WidgetItem> desired, int start, int end,
+        Func<IDisposable?>? beginReorder)
     {
         int last = end - 1;
         if (start == last)
@@ -86,7 +88,11 @@ internal static class FileItemReconciler
         while (i < last && ReferenceEquals(items[i + 1], desired[i])) i++;
         if (i == last)
         {
-            if (ReferenceEquals(items[start], desired[last])) items.Move(start, last);
+            if (ReferenceEquals(items[start], desired[last]))
+            {
+                using var selection = beginReorder?.Invoke();
+                items.Move(start, last);
+            }
             else
             {
                 items.RemoveAt(start);
@@ -98,7 +104,11 @@ internal static class FileItemReconciler
         i = start;
         while (i < last && ReferenceEquals(items[i], desired[i + 1])) i++;
         if (i != last) return false;
-        if (ReferenceEquals(items[last], desired[start])) items.Move(last, start);
+        if (ReferenceEquals(items[last], desired[start]))
+        {
+            using var selection = beginReorder?.Invoke();
+            items.Move(last, start);
+        }
         else
         {
             items.RemoveAt(last);
@@ -112,7 +122,8 @@ internal static class FileItemReconciler
     // after removals so a bounded prefix never expands to the whole folder.
     private static void ApplyMixed(ObservableCollection<WidgetItem> items,
         IReadOnlyList<WidgetItem> desired, int start, int oldEnd, int end,
-        Func<IReadOnlyList<WidgetItem>, int, bool>? publishBatch)
+        Func<IReadOnlyList<WidgetItem>, int, bool>? publishBatch,
+        Func<IDisposable?>? beginReorder)
     {
         int length = end - start;
         var positions = new Dictionary<WidgetItem, int>(length, ReferenceEqualityComparer.Instance);
@@ -122,6 +133,7 @@ internal static class FileItemReconciler
             {
                 // An overlapping projection can contain the same reference
                 // twice. A one-to-one position map cannot represent it.
+                using var scope = beginReorder?.Invoke();
                 ApplyWithDuplicates(items, desired, start, oldEnd, end);
                 return;
             }
@@ -162,6 +174,10 @@ internal static class FileItemReconciler
                 }
             }
 
+            // The selector can lose selected rows on an in-place Move. Only
+            // bracket actual permutations, after the batch host has declined.
+            // A plain insert, removal, append or unchanged prefix stays cheap.
+            using var selection = retained != stableCount ? beginReorder?.Invoke() : null;
             if (retained != oldEnd - start)
             {
                 for (int i = oldEnd - 1; i >= start; i--)

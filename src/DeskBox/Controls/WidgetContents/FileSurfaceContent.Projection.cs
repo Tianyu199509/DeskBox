@@ -13,25 +13,45 @@ namespace DeskBox.Controls.WidgetContents;
 
 public sealed partial class FileSurfaceContent
 {
-    // Only called when the diff proves that hundreds of notifications
-    // would be real changes. Ordinary edits, moves, and page growth keep
-    // their original source and native container pool.
+    private sealed class ProjectionEdit(Action finish) : IDisposable
+    {
+        public void Dispose() => finish();
+    }
+
+    // Small reorders keep the native container pool. A large diff may install
+    // a fresh collection. WinUI can clear the selection in either case.
+    private IDisposable? BeginRenderWindowReorder() =>
+        CaptureProjectionState(replacing: false);
+
     private bool TryPublishLargeProjection(IReadOnlyList<WidgetItem> source, int count)
+    {
+        using var state = CaptureProjectionState(replacing: true);
+        if (state is null) return false;
+        // Bind the stock type, which has a native AOT WinRT projection.
+        var rows = new ObservableCollection<WidgetItem>(source.Count == count ? source : source.Take(count));
+        ViewModel.InstallRenderWindow(rows);
+        SyncActiveItemsViewSource();
+        return true;
+    }
+
+    private IDisposable? CaptureProjectionState(bool replacing)
     {
         if (_isDisposed || !DispatcherQueue.HasThreadAccess || _isSynchronizingSelection ||
             _isFolderNavigationOperationActive || HasActiveOutboundDrag || _isSurfaceReorderDragActive ||
             _isBoxSelecting || _pendingPointerDragItems.Length > 0 || HasActiveSystemContextMenu ||
             IsStackPopoverInteractionActive || HasBlockingInlineEditorOpen() ||
             ImeCompositionGuard.IsComposingOrWithinGrace())
-            return false;
+            return null;
 
         var view = GetMainItemsView();
-        if (!ReferenceEquals(view.ItemsSource, ViewModel.RenderedItems)) return false;
+        if (!ReferenceEquals(view.ItemsSource, ViewModel.RenderedItems)) return null;
+        if (!replacing && view.SelectedItems.Count == 0) return null;
+        var originalRows = ViewModel.RenderedItems;
         var focused = view.XamlRoot is { } root
             ? FocusManager.GetFocusedElement(root) as DependencyObject : null;
         if (focused is not null && focused is not SelectorItem &&
             FileItemSelectionGeometry.HasAncestor<SelectorItem>(focused))
-            return false; // a control inside a row owns the interaction
+            return null; // a control inside a row owns the interaction
 
         var focusedRow = focused as SelectorItem;
         int focusedIndex = focusedRow is null ? -1 : view.IndexFromContainer(focusedRow);
@@ -45,56 +65,60 @@ public sealed partial class FileSurfaceContent
         var (anchor, top) = CaptureBatchAnchor(view, viewer, focusedIndex,
             focusedItem is not null && selection.Contains(focusedItem));
 
-        // Keep the stock collection type: the AOT WinRT projection of a
-        // derived managed collection cannot be assumed to support selection.
-        var rows = new ObservableCollection<WidgetItem>(source.Count == count ? source : source.Take(count));
-        _isSynchronizingSelection = true;
-        try
+        var edit = new ProjectionEdit(() =>
         {
-            ViewModel.InstallRenderWindow(rows);
-            SyncActiveItemsViewSource();
-            // Restore consecutive ranges together. A large multi-selection
-            // must not trigger a second storm of per-row WinRT calls.
-            if (selection.Count > 0)
+            try
             {
-                int start = -1;
-                for (int i = 0; i <= rows.Count; i++)
+                var rows = ViewModel.RenderedItems;
+                if (_isDisposed || !ReferenceEquals(view, GetMainItemsView()) ||
+                    !ReferenceEquals(view.ItemsSource, rows) ||
+                    (!replacing && !ReferenceEquals(rows, originalRows))) return;
+                if (view.SelectedItems.Count != 0 && !selection.SetEquals(view.SelectedItems.OfType<WidgetItem>()))
+                    view.SelectedItems.Clear();
+                // Restore consecutive ranges together. A large multi-selection
+                // must not trigger a second storm of per-row WinRT calls.
+                if (selection.Count > 0 && view.SelectedItems.Count == 0)
                 {
-                    bool selected = i < rows.Count && selection.Contains(rows[i]) &&
-                        rows[i] is not WidgetStackItem { IsExpanded: true } &&
-                        !IsOpenSelectionSuppressed(rows[i]);
-                    if (selected)
+                    int start = -1;
+                    for (int i = 0; i <= rows.Count; i++)
                     {
-                        if (start < 0) start = i;
-                    }
-                    else if (start >= 0)
-                    {
-                        view.SelectRange(new Microsoft.UI.Xaml.Data.ItemIndexRange(start, (uint)(i - start)));
-                        start = -1;
+                        bool selected = i < rows.Count && selection.Contains(rows[i]) &&
+                            rows[i] is not WidgetStackItem { IsExpanded: true } &&
+                            !IsOpenSelectionSuppressed(rows[i]);
+                        if (selected)
+                        {
+                            if (start < 0) start = i;
+                        }
+                        else if (start >= 0)
+                        {
+                            view.SelectRange(new Microsoft.UI.Xaml.Data.ItemIndexRange(start, (uint)(i - start)));
+                            start = -1;
+                        }
                     }
                 }
-            }
 
-            bool restoreFocus = focusedItem is not null && focusState != FocusState.Unfocused &&
-                selection.Contains(focusedItem) && rows.Contains(focusedItem);
-            if (restoreFocus && anchor is null) anchor = focusedItem;
-            if ((offset > 0 || restoreFocus) && viewer is not null && rows.Count != 0 &&
-                (_isWindowVisible || !_hasBeenWindowVisible))
+                bool restoreFocus = focusedItem is not null && focusState != FocusState.Unfocused &&
+                    selection.Contains(focusedItem) && rows.Contains(focusedItem);
+                if (restoreFocus && anchor is null) anchor = focusedItem;
+                if ((offset > 0 || restoreFocus) && viewer is not null && rows.Count != 0 &&
+                    (_isWindowVisible || !_hasBeenWindowVisible))
+                {
+                    RestoreBatchViewport(view, viewer, rows, anchor, top, offset,
+                        restoreFocus ? focusedItem : null, focusState);
+                }
+            }
+            finally
             {
-                RestoreBatchViewport(view, viewer, rows, anchor, top, offset,
-                    restoreFocus ? focusedItem : null, focusState);
+                _isSynchronizingSelection = false;
             }
-        }
-        finally
-        {
-            _isSynchronizingSelection = false;
-        }
 
-        RefreshItemSelectionVisuals();
-        UpdateSelectionCommandBar();
-        UpdateSoleSelectionSettlement(view);
-        QueueRenderWindowViewportCoverage();
-        return true;
+            RefreshItemSelectionVisuals();
+            UpdateSelectionCommandBar();
+            UpdateSoleSelectionSettlement(view);
+            QueueRenderWindowViewportCoverage();
+        });
+        _isSynchronizingSelection = true;
+        return edit;
     }
 
     private (WidgetItem? Item, double Top) CaptureBatchAnchor(
