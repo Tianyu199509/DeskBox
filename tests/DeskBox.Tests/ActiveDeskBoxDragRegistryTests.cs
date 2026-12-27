@@ -15,6 +15,79 @@ public sealed class ActiveDeskBoxDragRegistryTests : IDisposable
     }
 
     [Fact]
+    public void ConflictHandoff_RequiresCompleteWin10GestureAndAnActualConflict()
+    {
+        string a = Path.Combine(_root, "a"), b = Path.Combine(_root, "b");
+        string alias = Path.Combine(_root, "alias"), dest = Path.Combine(_root, "dest");
+        var first = new FileService.TransferOperation(alias, Path.Combine(_root, "out"));
+        var second = new FileService.TransferOperation(b, dest);
+        Task? Pending(bool win11 = false, bool keepBoth = false, int owner = 2) =>
+            FileService.GetConflictSourceRelease([first, second], win11, owner, keepBoth, default);
+
+        ActiveDeskBoxDragRegistry.Begin("conflict", "widget", [a, b], false, physicalPaths: [alias, b]);
+        try
+        {
+            Assert.Null(Pending());
+            File.WriteAllText(dest, "preserve");
+            Assert.Null(Pending(win11: true));
+            Assert.Null(Pending(keepBoth: true));
+            Assert.Null(Pending(owner: 0));
+            Assert.Null(ActiveDeskBoxDragRegistry.GetSourceRelease([b]));
+            Assert.Null(ActiveDeskBoxDragRegistry.GetSourceRelease([a, alias]));
+            Assert.Null(ActiveDeskBoxDragRegistry.GetSourceRelease([a, dest]));
+            Task? released = Pending();
+            Assert.NotNull(released);
+            Assert.False(released.IsCompleted);
+            Assert.Same(released, ActiveDeskBoxDragRegistry.GetSourceRelease([b, a]));
+            ActiveDeskBoxDragRegistry.End("different");
+            Assert.False(released.IsCompleted);
+            ActiveDeskBoxDragRegistry.End("conflict", out string? target);
+            Assert.Null(target);
+            Assert.True(released.IsCompletedSuccessfully);
+            Assert.Null(Pending());
+            Assert.Equal("preserve", File.ReadAllText(dest));
+        }
+        finally
+        {
+            ActiveDeskBoxDragRegistry.End("conflict");
+        }
+    }
+
+    [Fact]
+    public void ConflictHandoff_RetiresOldWaitersWithoutCompletingANewerDrag()
+    {
+        string path = Path.Combine(_root, "folder");
+        var op = new FileService.TransferOperation(path, _root, true);
+        ActiveDeskBoxDragRegistry.Begin("before", "source", [path], false);
+        try
+        {
+            var old = FileService.GetConflictSourceRelease([op], false, 1, false, default);
+            Assert.NotNull(old);
+            ActiveDeskBoxDragRegistry.Begin("next", "source", [path], false);
+            Assert.True(old.IsCompletedSuccessfully);
+            var next = ActiveDeskBoxDragRegistry.GetSourceRelease([path]);
+            Assert.NotNull(next);
+            ActiveDeskBoxDragRegistry.End("before");
+            Assert.False(next.IsCompleted);
+            using var canceled = new CancellationTokenSource();
+            canceled.Cancel();
+            Assert.Throws<OperationCanceledException>(() =>
+            {
+                _ = FileService.GetConflictSourceRelease([op], false, 1, false, canceled.Token);
+            });
+            Assert.False(next.IsCompleted);
+            Assert.False(ActiveDeskBoxDragRegistry.HasActiveDragForWidget(
+                "source", DateTime.UtcNow.AddHours(1)));
+            Assert.True(next.IsCompletedSuccessfully);
+        }
+        finally
+        {
+            ActiveDeskBoxDragRegistry.End("before");
+            ActiveDeskBoxDragRegistry.End("next");
+        }
+    }
+
+    [Fact]
     public void AnAliasIsNotASecondMemberOfTheSelection()
     {
         string a = Path.Combine(_root, "a"), b = Path.Combine(_root, "b");

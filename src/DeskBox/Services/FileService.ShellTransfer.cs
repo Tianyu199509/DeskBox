@@ -88,6 +88,29 @@ public sealed partial class FileService
     private static long s_transferSequence;
     internal Func<IntPtr, ShellTransferInteraction?>? BeginShellInteraction { get; set; }
 
+    // Win10 restores the drag source's activation on DropCompleted. If
+    // CopyEngine already has a conflict prompt open, that source covers it.
+    // Check only the matching local gesture on the existing preflight worker.
+    internal static Task? GetConflictSourceRelease(
+        IReadOnlyList<TransferOperation> operations, bool isWindows11OrLater,
+        IntPtr ownerWindowHandle, bool keepBoth, CancellationToken cancellationToken)
+    {
+        if (isWindows11OrLater || ownerWindowHandle == IntPtr.Zero || keepBoth ||
+            !ActiveDeskBoxDragRegistry.HasActiveDrag)
+            return null;
+
+        Task? released = ActiveDeskBoxDragRegistry.GetSourceRelease(
+            operations.Select(static operation => operation.SourcePath).ToArray());
+        if (released is null || released.IsCompleted) return null;
+        foreach (var operation in operations)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (Path.Exists(operation.DestinationPath)) return released;
+        }
+
+        return null;
+    }
+
     private async Task<IReadOnlyList<FileTransferResult>>
         ExecuteModernShellTransferPlanAsync(
             IReadOnlyList<TransferOperation> operations,
@@ -110,6 +133,7 @@ public sealed partial class FileService
         bool leaseTransferredToSta = false;
         try
         {
+            Task? sourceRelease = null;
             await Task.Run(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -123,10 +147,28 @@ public sealed partial class FileService
                         Directory.CreateDirectory(destinationDirectory);
                     }
                 }
+                sourceRelease = GetConflictSourceRelease(operations,
+                    WindowsCompatibilityService.IsWindows11OrLater,
+                    ownerWindowHandle, keepBoth, cancellationToken);
             }, cancellationToken);
 
             using var windowScope = ownerWindowHandle != IntPtr.Zero
                 ? BeginShellInteraction?.Invoke(ownerWindowHandle) : null;
+            // Never bind Win10 Shell UI to a widget HWND or wait synchronously
+            // in a drop callback. Some providers keep the source alive until
+            // the target completes, so a missing release must not stall a drop.
+            if (sourceRelease is { IsCompleted: false })
+            {
+                var handoff = Stopwatch.StartNew();
+                try
+                {
+                    await sourceRelease.WaitAsync(TimeSpan.FromSeconds(1), cancellationToken);
+                }
+                catch (TimeoutException) { }
+                cancellationToken.ThrowIfCancellationRequested();
+                App.Log($"[FileTransfer] id={transferId} stage=conflict-handoff " +
+                    $"released={sourceRelease.IsCompleted} elapsedMs={handoff.ElapsedMilliseconds}");
+            }
             progress?.Report(CreateShellProgress(
                 FileTransferPhase.DelegatedToShell,
                 operations.Count,
