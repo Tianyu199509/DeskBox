@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using DeskBox.Helpers;
+using DeskBox.Platform;
 
 namespace DeskBox.Tests;
 
@@ -7,6 +8,60 @@ public sealed class NativeDropTargetComInteropTests
 {
     private static readonly Guid DropTargetInterfaceId =
         new("00000122-0000-0000-C000-000000000046");
+
+    [Fact]
+    public async Task DropRegistration_DoesNotRevokeAnotherOwnerOrReopenAfterDispose()
+    {
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                nint hwnd = Win32Helper.CreateWindowEx(0, "STATIC", "Drop registration",
+                    Win32Helper.WS_POPUP, 0, 0, 4, 4, 0, 0, 0, 0);
+                Assert.NotEqual(0, hwnd);
+                try
+                {
+                    using var first = new NativeDropTarget(hwnd);
+                    first.Register();
+                    first.Register();
+                    Assert.True(first.IsRegistered);
+                    using (var collision = new NativeDropTarget(hwnd))
+                    {
+                        collision.Register();
+                        Assert.False(collision.IsRegistered);
+                        Assert.True(collision.IsRegistrationResolved);
+                    }
+                    using var other = new NativeDropTarget(hwnd);
+                    other.Register();
+                    Assert.False(other.IsRegistered);
+                    first.Unregister();
+                    first.Unregister();
+                    Assert.False(first.IsRegistered);
+                    first.Register();
+                    Assert.True(first.IsRegistered);
+                    first.Dispose();
+                    first.Register();
+                    Assert.False(first.IsRegistered);
+                    using var last = new NativeDropTarget(hwnd);
+                    last.Register();
+                    Assert.True(last.IsRegistered);
+                }
+                finally
+                {
+                    Win32Helper.DestroyWindow(hwnd);
+                }
+                completed.SetResult();
+            }
+            catch (Exception ex)
+            {
+                completed.SetException(ex);
+            }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await completed.Task.WaitAsync(TimeSpan.FromSeconds(15));
+    }
 
     [Fact]
     public void PointLayout_MatchesTheOlePointlAbi()

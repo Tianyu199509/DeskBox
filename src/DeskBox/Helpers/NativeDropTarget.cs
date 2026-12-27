@@ -190,7 +190,11 @@ public sealed partial class NativeDropTarget : IDisposable
     private NativeDropDescriptionText? _lastDropDescriptionText;
     private bool _shellVisualActive;
     private bool _shellVisualShown;
-    private bool _registered;
+    // A successful RegisterDragDrop owns one OLE initialization on this STA.
+    // Keep a distinct token for each registration so a delayed release cannot
+    // revoke a newer registration for the same window.
+    private sealed record Registration(uint ThreadId, Microsoft.UI.Dispatching.DispatcherQueue? Owner);
+    private volatile Registration? _registration;
     private bool _blockedByExistingRegistration;
     private volatile bool _disposed;
     private bool _rightButtonDragActive;
@@ -375,9 +379,9 @@ public sealed partial class NativeDropTarget : IDisposable
 
     internal bool HasActiveShellDragWindow { get; private set; }
 
-    internal bool IsRegistered => _registered;
+    internal bool IsRegistered => _registration is not null;
 
-    internal bool IsRegistrationResolved => _registered || _blockedByExistingRegistration;
+    internal bool IsRegistrationResolved => IsRegistered || _blockedByExistingRegistration;
 
     /// <summary>
     /// When true, a <c>DRAGDROP_E_ALREADYREGISTERED</c> collision revokes the
@@ -428,23 +432,35 @@ public sealed partial class NativeDropTarget : IDisposable
     public void Register()
     {
         bool replaceExisting = ReplaceExistingRegistration;
-        if (_registered || (_blockedByExistingRegistration && !replaceExisting))
+        if (_disposed || IsRegistered || (_blockedByExistingRegistration && !replaceExisting))
         {
             return;
         }
 
+        uint threadId = Win32Helper.GetCurrentThreadId();
+        if (_hwnd == 0 || Win32Helper.GetWindowThreadProcessId(_hwnd, out uint pid) != threadId ||
+            pid != (uint)Environment.ProcessId)
+        {
+            return;
+        }
+
+        bool releaseOnFailure = false;
         try
         {
-            // Ensure OLE is initialized on the HWND's owning UI STA thread
-            // rather than in the static constructor (which can run on an MTA worker).
-            _ = OleDropTargetNativeMethods.OleInitialize(IntPtr.Zero);
+            // Both S_OK and S_FALSE require OleUninitialize. A failed
+            // initialization must neither register nor decrement the STA.
+            Marshal.ThrowExceptionForHR(OleDropTargetNativeMethods.OleInitialize(0));
+            releaseOnFailure = true;
+            var dispatcher = App.UiDispatcherQueue;
+            var registration = new Registration(threadId, dispatcher?.HasThreadAccess == true ? dispatcher : null);
             if (NativeDropTargetComInterop.TryRegister(
                     _hwnd,
                     _comObject,
                     replaceExisting,
                     out bool alreadyRegistered))
             {
-                _registered = true;
+                _registration = registration;
+                releaseOnFailure = false;
                 _blockedByExistingRegistration = false;
                 App.Log(
                     $"[DropTarget] Registered IDropTarget for hwnd=0x{_hwnd.ToInt64():X} " +
@@ -462,28 +478,81 @@ public sealed partial class NativeDropTarget : IDisposable
         {
             App.Log($"[DropTarget] RegisterDragDrop failed: {ex.Message}");
         }
+        finally
+        {
+            if (releaseOnFailure)
+            {
+                OleDropTargetNativeMethods.OleUninitialize();
+            }
+        }
+    }
+
+    private bool DeferToRegistrationThread(bool dispose)
+    {
+        Registration? token = _registration;
+        if (token is null || token.ThreadId == Win32Helper.GetCurrentThreadId())
+        {
+            return false;
+        }
+
+        // Never revoke or release COM references on another apartment.
+        void ReleaseIfCurrent()
+        {
+            if (ReferenceEquals(_registration, token))
+            {
+                if (dispose)
+                {
+                    Dispose();
+                }
+                else
+                {
+                    Unregister();
+                }
+            }
+        }
+        if (token.Owner?.TryEnqueue(ReleaseIfCurrent) != true)
+        {
+            App.Log("[DropTarget] Registration owner unavailable for cleanup.");
+        }
+        return true;
     }
 
     public void Unregister()
     {
-        EndNativeDragVisual();
-        if (!_registered)
+        if (DeferToRegistrationThread(dispose: false))
         {
             return;
         }
 
+        EndNativeDragVisual();
+        if (!IsRegistered)
+        {
+            return;
+        }
+
+        _registration = null;
         try
         {
             NativeDropTargetComInterop.Revoke(_hwnd);
         }
-        catch
+        catch (Exception ex)
         {
+            App.LogVerbose($"[DropTarget] RevokeDragDrop hr=0x{ex.HResult:X8}");
         }
-        _registered = false;
+        finally
+        {
+            // The window may already have been destroyed and revoked by OLE.
+            OleDropTargetNativeMethods.OleUninitialize();
+        }
     }
 
     public void Dispose()
     {
+        if (DeferToRegistrationThread(dispose: true))
+        {
+            return;
+        }
+
         _disposed = true;
         Unregister();
         ResetDragDataState();
