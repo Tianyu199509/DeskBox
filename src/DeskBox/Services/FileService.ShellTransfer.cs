@@ -898,7 +898,8 @@ public sealed partial class FileService
         IntPtr ownerWindowHandle,
         uint operationFlags,
         bool allowUndo,
-        ManagedFolderCloseTarget? managedFolder, Func<string, bool>? verifyBeforeRecycle)
+        ManagedFolderCloseTarget? managedFolder, Func<string, bool>? verifyBeforeRecycle,
+        FileTransferSessionRegistry? recycleSessions)
     {
         bool interactive = ownerWindowHandle != IntPtr.Zero;
         var watchdog = new StaOperationWatchdog(
@@ -910,14 +911,20 @@ public sealed partial class FileService
                 : null);
         StaOperationResult<ShellDeleteOutcome> result =
             s_shellTransferRunner.RunAsync(
-                () => ExecuteShellDeleteOnCurrentThread(
-                    existingPaths,
-                    ownerWindowHandle,
-                    operationFlags,
-                    interactive,
-                    allowUndo,
-                    watchdog,
-                    managedFolder, verifyBeforeRecycle),
+                () =>
+                {
+                    // The STA can outlive the caller when a Shell provider
+                    // stalls. Only the worker may relinquish the batch.
+                    using var lease = recycleSessions?.BeginRecycle(existingPaths);
+                    return ExecuteShellDeleteOnCurrentThread(
+                        existingPaths,
+                        ownerWindowHandle,
+                        operationFlags,
+                        interactive,
+                        allowUndo,
+                        watchdog,
+                        managedFolder, verifyBeforeRecycle);
+                },
                 CancellationToken.None,
                 watchdog).GetAwaiter().GetResult();
         if (!result.Started)
@@ -999,6 +1006,8 @@ public sealed partial class FileService
                 ValidateManagedFolder(managedFolder);
                 InteractionBreadcrumbRecorder.Record("managed-close", "perform-recycle");
             }
+            if (verifyBeforeRecycle is not null && !existingPaths.All(verifyBeforeRecycle))
+                throw new OperationCanceledException();
 
             watchdog.Pulse();
             int performResult = fileOperation.PerformOperations();
@@ -1037,6 +1046,11 @@ public sealed partial class FileService
         }
     }
 
+    private static bool IsNonTransferCopyEngineResult(int hr) =>
+        hr is CopyEngineNotHandledHResult or
+              CopyEngineUserIgnoredHResult or
+              CopyEnginePendingHResult;
+
     [GeneratedComClass]
     internal sealed partial class ShellDeleteProgressSink(
         IReadOnlyList<string> requestedPaths,
@@ -1051,6 +1065,7 @@ public sealed partial class FileService
         private readonly HashSet<string> _permanentlyDeleted = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, int> _failed = new(StringComparer.OrdinalIgnoreCase);
         private bool _userCanceled;
+        private bool _checkedBatch;
 
         private void Pulse()
         {
@@ -1065,30 +1080,8 @@ public sealed partial class FileService
                 performHResult == CopyEngineUserCancelledHResult ||
                 (aborted && _failed.Count == 0);
 
-            foreach (string rawPath in requestedPaths)
-            {
-                string fullPath = NormalizeExtendedPath(rawPath);
-                if (_deleted.Contains(fullPath))
-                {
-                    continue;
-                }
-
-                if (!File.Exists(fullPath) && !Directory.Exists(fullPath))
-                {
-                    _deleted.Add(fullPath);
-                    if (!allowUndo)
-                    {
-                        _permanentlyDeleted.Add(fullPath);
-                    }
-                    else
-                    {
-                        _recycled.Add(fullPath);
-                    }
-
-                    _failed.Remove(fullPath);
-                }
-            }
-
+            // A rename, an offline provider or access denial also makes a
+            // path disappear. Only PostDeleteItem can confirm what happened.
             var failures = _failed
                 .Select(kvp => new ShellDeleteItemFailure(kvp.Key, kvp.Value))
                 .ToArray();
@@ -1132,6 +1125,15 @@ public sealed partial class FileService
             {
                 try
                 {
+                    // A confirmation may have been displayed since the batch
+                    // was queued. Check every original before the first item,
+                    // then check each subsequent item at its own handoff.
+                    if (!_checkedBatch)
+                    {
+                        if (!requestedPaths.All(verifyBeforeRecycle))
+                            return ErrorCancelledHResult;
+                        _checkedBatch = true;
+                    }
                     if (NormalizeOptionalPath(TryGetShellItemPath(item)) is not { } candidate ||
                         !verifyBeforeRecycle(candidate))
                         return ErrorCancelledHResult;
@@ -1168,6 +1170,8 @@ public sealed partial class FileService
             IntPtr newlyCreatedItem)
         {
             Pulse();
+            if (IsNonTransferCopyEngineResult(deleteResult))
+                return SuccessHResult;
             string? path = NormalizeOptionalPath(TryGetShellItemPath(item));
             if (deleteResult >= 0)
             {
@@ -1662,11 +1666,6 @@ public sealed partial class FileService
                 ? ErrorCancelledHResult
                 : SuccessHResult;
         }
-
-        private static bool IsNonTransferCopyEngineResult(int hr) =>
-            hr is CopyEngineNotHandledHResult or
-                CopyEngineUserIgnoredHResult or
-                CopyEnginePendingHResult;
 
         private static string? TryGetNormalizedItemPath(IntPtr item)
         {

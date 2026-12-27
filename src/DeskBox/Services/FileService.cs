@@ -1714,7 +1714,8 @@ public sealed partial class FileService
         ShellDeleteOutcome? receipt = null;
         await DeleteEntriesWithShellCoreAsync(
             batch.Paths, recycle: true, ownerHandle, outcome => receipt = outcome,
-            requireAllSources: true, verifyBeforeRecycle: batch.Matches).ConfigureAwait(false);
+            requireAllSources: true, verifyBeforeRecycle: batch.Matches,
+            recycleSessions: TransferSessions).ConfigureAwait(false);
         return receipt ?? throw new OperationCanceledException();
     }
 
@@ -1724,7 +1725,8 @@ public sealed partial class FileService
         IntPtr ownerHandle,
         Action<ShellDeleteOutcome>? onOutcome,
         bool requireAllSources = false,
-        Func<string, bool>? verifyBeforeRecycle = null)
+        Func<string, bool>? verifyBeforeRecycle = null,
+        FileTransferSessionRegistry? recycleSessions = null)
     {
         ArgumentNullException.ThrowIfNull(paths);
         if (ownerHandle == IntPtr.Zero)
@@ -1752,7 +1754,8 @@ public sealed partial class FileService
                 normalizedPaths,
                 ownerHandle,
                 allowUndo: recycle,
-                onOutcome, requireAllSources, verifyBeforeRecycle: verifyBeforeRecycle));
+                onOutcome, requireAllSources, verifyBeforeRecycle: verifyBeforeRecycle,
+                recycleSessions: recycleSessions));
     }
 
     private static bool DeleteEntryWithShell(
@@ -1790,7 +1793,8 @@ public sealed partial class FileService
         Action<ShellDeleteOutcome>? onOutcome = null,
         bool requireAllSources = false,
         ManagedFolderCloseTarget? managedFolder = null,
-        Func<string, bool>? verifyBeforeRecycle = null)
+        Func<string, bool>? verifyBeforeRecycle = null,
+        FileTransferSessionRegistry? recycleSessions = null)
     {
         var completedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string[] existingPaths = SelectShellDeletePaths(paths, requireAllSources, completedPaths);
@@ -1828,7 +1832,7 @@ public sealed partial class FileService
             ownerHandle,
             flags,
             allowUndo,
-            managedFolder, verifyBeforeRecycle);
+            managedFolder, verifyBeforeRecycle, recycleSessions);
         foreach (string deleted in outcome.DeletedPaths)
         {
             completedPaths.Add(deleted);
