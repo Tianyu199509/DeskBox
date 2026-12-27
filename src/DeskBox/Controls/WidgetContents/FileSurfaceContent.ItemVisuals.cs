@@ -1047,15 +1047,16 @@ public sealed partial class FileSurfaceContent
                                 ActiveImportCancellationToken);
                         }
 
-                        userSkippedCount += AppendTransferResults(results, await _fileService.TransferItemsWithResultAsync(
-                            regularPaths,
-                            targetFolderPath,
-                            move,
-                            progress,
-                            ActiveImportCancellationToken,
-                            useShellProgress: true,
-                            ownerWindowHandle: _hostWindowHandle,
-                            capturedSources: capturedSources));
+                        userSkippedCount += await AppendTransferResultsAsync(
+                            results, targetFolderPath, _fileService.TransferItemsWithResultAsync(
+                                regularPaths,
+                                targetFolderPath,
+                                move,
+                                progress,
+                                ActiveImportCancellationToken,
+                                useShellProgress: true,
+                                ownerWindowHandle: _hostWindowHandle,
+                                capturedSources: capturedSources));
                     }
                 }
 
@@ -1067,13 +1068,14 @@ public sealed partial class FileSurfaceContent
                     forcedCopyPaths, capturedSources);
                 if (forcedCopyPaths.Length > 0)
                 {
-                    userSkippedCount += AppendTransferResults(results, await _fileService.TransferItemsWithResultAsync(
-                        forcedCopyPaths,
-                        targetFolderPath,
-                        move: false,
-                        progress: progress,
-                        cancellationToken: ActiveImportCancellationToken, useShellProgress: true, ownerWindowHandle: _hostWindowHandle,
-                        capturedSources: capturedSources));
+                    userSkippedCount += await AppendTransferResultsAsync(
+                        results, targetFolderPath, _fileService.TransferItemsWithResultAsync(
+                            forcedCopyPaths,
+                            targetFolderPath,
+                            move: false,
+                            progress: progress,
+                            cancellationToken: ActiveImportCancellationToken, useShellProgress: true, ownerWindowHandle: _hostWindowHandle,
+                            capturedSources: capturedSources));
                 }
 
                 if (!string.IsNullOrWhiteSpace(ViewModel.MappedFolderPath))
@@ -1122,7 +1124,8 @@ public sealed partial class FileSurfaceContent
                     ApplyCutState();
                 }
 
-                bool routedShowedSkipWarning = ShowSkippedTransferFeedback(userSkippedCount);
+                bool routedShowedSkipWarning = ShowSkippedTransferFeedback(userSkippedCount, results.Count,
+                    createShortcuts || (move && forcedCopyPaths.Length > 0) ? null : move);
                 if (batch.SkippedCount > 0)
                 {
                     ShowMaterializationSkippedWarning(batch.SkippedCount);
@@ -1461,15 +1464,16 @@ public sealed partial class FileSurfaceContent
                             ActiveImportCancellationToken);
                     }
 
-                    userSkippedCount += AppendTransferResults(results, await _fileService.TransferItemsWithResultAsync(
-                        regularPaths,
-                        targetFolderPath,
-                        move,
-                        progress,
-                        ActiveImportCancellationToken,
-                        useShellProgress: true,
-                        ownerWindowHandle: _hostWindowHandle,
-                        capturedSources: capturedSources));
+                    userSkippedCount += await AppendTransferResultsAsync(
+                        results, targetFolderPath, _fileService.TransferItemsWithResultAsync(
+                            regularPaths,
+                            targetFolderPath,
+                            move,
+                            progress,
+                            ActiveImportCancellationToken,
+                            useShellProgress: true,
+                            ownerWindowHandle: _hostWindowHandle,
+                            capturedSources: capturedSources));
                 }
             }
 
@@ -1482,13 +1486,14 @@ public sealed partial class FileSurfaceContent
                 forcedCopyPaths, capturedSources);
             if (forcedCopyPaths.Length > 0)
             {
-                userSkippedCount += AppendTransferResults(results, await _fileService.TransferItemsWithResultAsync(
-                    forcedCopyPaths,
-                    targetFolderPath,
-                    move: false,
-                    progress: progress,
-                    cancellationToken: ActiveImportCancellationToken, useShellProgress: true, ownerWindowHandle: _hostWindowHandle,
-                    capturedSources: capturedSources));
+                userSkippedCount += await AppendTransferResultsAsync(
+                    results, targetFolderPath, _fileService.TransferItemsWithResultAsync(
+                        forcedCopyPaths,
+                        targetFolderPath,
+                        move: false,
+                        progress: progress,
+                        cancellationToken: ActiveImportCancellationToken, useShellProgress: true, ownerWindowHandle: _hostWindowHandle,
+                        capturedSources: capturedSources));
             }
 
             if (!string.IsNullOrWhiteSpace(ViewModel.MappedFolderPath))
@@ -1514,7 +1519,8 @@ public sealed partial class FileSurfaceContent
             }
 
             if (!move && !createShortcuts) await ViewModel.RememberCopiesAsync(results);
-            bool showedSkipWarning = ShowSkippedTransferFeedback(userSkippedCount);
+            bool showedSkipWarning = ShowSkippedTransferFeedback(userSkippedCount, results.Count,
+                createShortcuts || (move && forcedCopyPaths.Length > 0) ? null : move);
             if (!showedSkipWarning && results.Count > 0 && createShortcuts)
             {
                 // Shortcut drops keep the in-widget feedback (its wording is

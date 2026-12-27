@@ -27,6 +27,28 @@ public sealed partial class WidgetViewModel
         if (!_historyRunning) _fileRedo.RemoveAll(x => SameScope(x.Token.Directory, directory));
     }
 
+    // A new write branches the history even when the user cancels a later
+    // collision. The request's folder, not a newly navigated view, owns it.
+    // Do not discard redo for a refusal, skip-all or zero-result cancel.
+    internal async Task<T> TrackFolderTransferAsync<T>(
+        string directory, Task<T> transfer, Func<T, int> countCompleted)
+    {
+        T result;
+        try
+        {
+            result = await transfer;
+        }
+        catch (Exception ex) when (ex is FileService.IFileTransferWithCompletedResults
+            { CompletedResults.Count: > 0 })
+        {
+            ClearFolderRedo(directory);
+            throw;
+        }
+
+        if (countCompleted(result) > 0) ClearFolderRedo(directory);
+        return result;
+    }
+
     private static void PushEdit(List<Edit> stack, Edit edit)
     {
         stack.Add(edit);
@@ -93,9 +115,10 @@ public sealed partial class WidgetViewModel
 
     internal async Task RememberCopiesAsync(IReadOnlyList<FileService.FileTransferResult> results)
     {
-        if (results.Count is 0 or > 512 || Path.GetDirectoryName(results[0].DestinationPath) is not { } folder)
+        if (results.Count == 0 || Path.GetDirectoryName(results[0].DestinationPath) is not { } folder)
             return;
         ClearFolderRedo(folder);
+        if (results.Count > 512) return;
         var receipts = await Task.Run(() =>
         {
             var batch = new List<EntryPath>();

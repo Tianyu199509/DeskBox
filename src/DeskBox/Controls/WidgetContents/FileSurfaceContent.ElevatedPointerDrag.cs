@@ -3823,14 +3823,15 @@ public sealed partial class FileSurfaceContent
             }
             else
             {
-                userSkippedCount += AppendTransferResults(results, await _fileService.TransferItemsWithResultAsync(
-                    validPaths,
-                    destinationFolder,
-                    move,
-                    progress,
-                    ActiveImportCancellationToken,
-                    useShellProgress: true,
-                    ownerWindowHandle: _hostWindowHandle));
+                userSkippedCount += await AppendTransferResultsAsync(
+                    results, destinationFolder, _fileService.TransferItemsWithResultAsync(
+                        validPaths,
+                        destinationFolder,
+                        move,
+                        progress,
+                        ActiveImportCancellationToken,
+                        useShellProgress: true,
+                        ownerWindowHandle: _hostWindowHandle));
             }
 
             OrganizationHistoryEntry? undoEntry = null;
@@ -3867,7 +3868,7 @@ public sealed partial class FileSurfaceContent
                         screenY));
             }
 
-            if (!ShowSkippedTransferFeedback(userSkippedCount) && results.Count > 0)
+            if (!ShowSkippedTransferFeedback(userSkippedCount, results.Count, move) && results.Count > 0)
             {
                 string displayName = GetOutboundTargetDisplayName(target);
                 string feedbackMessage = createShortcuts

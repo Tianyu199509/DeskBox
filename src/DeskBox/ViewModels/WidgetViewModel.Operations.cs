@@ -202,17 +202,20 @@ public partial class WidgetViewModel
         OrganizerOperationResult operation;
         try
         {
-            operation = await _organizerService.OrganizeDropAsync(
-                Config,
-                Name,
-                displayablePaths,
-                shouldMove,
-                useShellProgress,
-                ownerWindowHandle,
-                progress,
-                cancellationToken,
+            operation = await TrackFolderTransferAsync(
                 destinationFolderPath,
-                capturedSources: sources);
+                _organizerService.OrganizeDropAsync(
+                    Config,
+                    Name,
+                    displayablePaths,
+                    shouldMove,
+                    useShellProgress,
+                    ownerWindowHandle,
+                    progress,
+                    cancellationToken,
+                    destinationFolderPath,
+                    capturedSources: sources),
+                static result => result.CompletedItems.Count);
         }
         catch (Exception ex) when (
             ex is FileService.IFileTransferWithCompletedResults partial)
@@ -237,12 +240,8 @@ public partial class WidgetViewModel
         }
 
         LastImportSkippedConflictCount = operation.SkippedItemCount;
-        if (operation.CompletedItems.Count != 0)
-        {
-            ClearFolderRedo(destinationFolderPath);
-            if (!shouldMove && operation.NewCopies.Count != 0)
-                await RememberCopiesAsync(operation.NewCopies);
-        }
+        if (!shouldMove && operation.CompletedItems.Count != 0 && operation.NewCopies.Count != 0)
+            await RememberCopiesAsync(operation.NewCopies);
         LastImportUndoHistoryId =
             operation.History is { CanUndo: true, IsUndone: false } undoableHistory
                 ? undoableHistory.Id

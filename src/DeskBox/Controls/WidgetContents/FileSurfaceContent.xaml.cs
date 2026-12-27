@@ -5702,7 +5702,9 @@ public sealed partial class FileSurfaceContent :
 
             await CompleteTrackedImportAsync(ImportCompletionState.Completed);
             _lastImportCompletedItemCount = importedItemCount;
-            ShowSkippedTransferFeedback(userSkippedCount);
+            ShowSkippedTransferFeedback(userSkippedCount, importedItemCount,
+                intentOverride == FileDropIntent.Shortcut || (moveWhenMapped == true && managedCopyPaths.Length > 0)
+                    ? null : moveWhenMapped);
             // Import funnels other than the OLE-level refusal (file picker,
             // routed WinUI drop) still reach this point with short counts when
             // the ViewModel gate refused undisplayable entries. The count was
