@@ -381,7 +381,10 @@ if ([int]$auditSummary.auditProfileVersion -ne 59 -or
 if ([string]::IsNullOrWhiteSpace($DataRoot)) {
     $DataRoot = Join-Path $evidenceRoot "native-drop-preview-$runId"
 }
-$DataRoot = [System.IO.Path]::GetFullPath($DataRoot)
+$DataRoot = [System.IO.Path]::GetFullPath($DataRoot).TrimEnd('\', '/')
+# The product treats every path under its profile as copy-only. Keep the
+# real local files in a separate owned sibling on the same test volume.
+$fixtureRoot = [System.IO.Path]::GetFullPath($DataRoot + "-native-drop-" + $runId)
 $recoveryRoot = [System.IO.Path]::GetFullPath($DataRoot + "-Recovery")
 $archiveRoot = Join-Path $evidenceRoot "native-drop-runs\$runId"
 $latestSessionPath = Join-Path $evidenceRoot "native-drop-session.json"
@@ -389,13 +392,15 @@ if (-not (Test-PathEqualOrInside -Root $evidenceRoot -Candidate $DataRoot) -or
     (Test-PathEqual -Left $evidenceRoot -Right $DataRoot) -or
     -not (Test-PathEqualOrInside -Root $evidenceRoot -Candidate $recoveryRoot) -or
     (Test-PathEqual -Left $evidenceRoot -Right $recoveryRoot) -or
+    -not (Test-PathEqualOrInside -Root $evidenceRoot -Candidate $fixtureRoot) -or
+    (Test-PathEqualOrInside -Root $DataRoot -Candidate $fixtureRoot) -or
+    (Test-Path -LiteralPath $fixtureRoot) -or
     (Test-Path -LiteralPath $DataRoot) -or
     (Test-Path -LiteralPath $recoveryRoot) -or
     (Test-Path -LiteralPath $archiveRoot)) {
     throw "Refusing to replace an existing or unowned native-drop preview, recovery, or archive root."
 }
 
-$fixtureRoot = Join-Path $DataRoot "fixtures\native-drop\$runId"
 $widgetRoot = Join-Path $fixtureRoot "widget-root"
 $sourceRoot = Join-Path $fixtureRoot "sources"
 $baselineFile = Join-Path $widgetRoot "baseline.txt"
@@ -416,6 +421,14 @@ $dataDirectory = Join-Path $DataRoot "data"
 $settingsPath = Join-Path $dataDirectory "settings.json"
 
 New-Item -ItemType Directory -Path $dataDirectory -Force | Out-Null
+New-Item -ItemType Directory -Path $fixtureRoot | Out-Null
+@{
+    kind = $ownedMarkerKind
+    runId = $runId
+    repositoryRoot = $repoRoot
+    dataRoot = $DataRoot
+    fixtureRoot = $fixtureRoot
+} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $fixtureRoot $ownedMarkerName) -Encoding UTF8
 New-Item -ItemType Directory -Path $targetFolder -Force | Out-Null
 New-Item -ItemType Directory -Path $copySourceFolder -Force | Out-Null
 New-Item -ItemType Directory -Path $moveSourceFolder -Force | Out-Null
@@ -649,6 +662,8 @@ try {
         -LiteralPath $settingsPath `
         -Destination (Join-Path $archiveRoot "settings.json")
 
+    Assert-OwnedRootAndRemove -Root $fixtureRoot -ExpectedProperty "fixtureRoot"
+    $fixtureRootCleaned = -not (Test-Path -LiteralPath $fixtureRoot)
     Assert-OwnedRootAndRemove -Root $DataRoot -ExpectedProperty "dataRoot"
     $previewRootCleaned = -not (Test-Path -LiteralPath $DataRoot)
     Assert-OwnedRootAndRemove `
@@ -684,6 +699,7 @@ try {
             -not [bool]$mutate.result.nativeDrop.copyImport.immediatelyAfterCallback.isImportBusy
         productionDataFingerprintBefore = $productionBefore
         productionDataFingerprintAfter = $productionAfter
+        fixtureRootCleaned = $fixtureRootCleaned
         previewRootCleaned = $previewRootCleaned
         recoveryRootCleaned = $recoveryRootCleaned
         archiveRoot = $archiveRoot
@@ -698,6 +714,6 @@ finally {
     if (-not $runSucceeded) {
         Write-Warning (
             "Native-drop smoke did not complete; owned preview roots were " +
-            "preserved for audit: '$DataRoot', '$recoveryRoot'.")
+            "preserved for audit: '$DataRoot', '$recoveryRoot', '$fixtureRoot'.")
     }
 }

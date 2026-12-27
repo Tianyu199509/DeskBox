@@ -349,7 +349,10 @@ public partial class App
                 !immediatelyAfterCallback.IsImportBusy &&
                 !immediatelyAfterCallback.CardVisible,
                 stepPrefix + "OleCallbackReleasedBeforeProgress",
-                "The generated OLE callback did not return before the asynchronous product import began.");
+                $"Unexpected {stepPrefix} callback: registered={callbacks.TargetRegistered}, " +
+                $"enter/over/drop HR={callbacks.DragEnterHResult:X8}/{callbacks.DragOverHResult:X8}/{callbacks.DropHResult:X8}, " +
+                $"expected={expectedFeedbackEffect}, enter/over/completion={callbacks.DragEnterEffect}/{callbacks.DragOverEffect}/{callbacks.CompletionEffect}, " +
+                $"busy={immediatelyAfterCallback.IsImportBusy}, card={immediatelyAfterCallback.CardVisibility}.");
 
             await busyStarted.Task.WaitAsync(TimeSpan.FromSeconds(15));
             AotNativeDropProgressSnapshot duringImport;
