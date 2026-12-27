@@ -116,7 +116,9 @@ public sealed partial class FileSurfaceContent
                 bool restoreFocus = focusedItem is not null && focusState != FocusState.Unfocused &&
                     selection.Contains(focusedItem) && rows.Contains(focusedItem);
                 if (restoreFocus && anchor is null) anchor = focusedItem;
-                if ((offset > 0 || restoreFocus || followSelection) && viewer is not null && rows.Count != 0 &&
+            // A deliberate filter/stack change owns its new scroll position.
+            if (!_stackProjectionTransitionPending && (offset > 0 || restoreFocus || followSelection) &&
+                viewer is not null && rows.Count != 0 &&
                     (_isWindowVisible || !_hasBeenWindowVisible))
                 {
                     RestoreBatchViewport(view, viewer, rows, anchor, top, offset,
@@ -197,6 +199,7 @@ public sealed partial class FileSurfaceContent
         // Any intervening gesture, navigation or host swap owns the viewport.
         bool Current() => !_isDisposed && IsLoaded && (_isWindowVisible || !_hasBeenWindowVisible) &&
             revision == _viewportRevision && !_isFolderNavigationOperationActive &&
+            !_stackProjectionTransitionPending && !ImeCompositionGuard.IsComposingOrWithinGrace() &&
             !HasActiveOutboundDrag && !_isSurfaceReorderDragActive && !IsStackPopoverInteractionActive &&
             !HasActiveSystemContextMenu && !HasBlockingInlineEditorOpen() && !_isBoxSelecting &&
             ReferenceEquals(view, GetMainItemsView()) && ReferenceEquals(view.ItemsSource, rows) &&
@@ -257,24 +260,71 @@ public sealed partial class FileSurfaceContent
             return row.Focus(focusState);
         }
 
+        if (!Current()) return;
         if (anchor is not null) view.ScrollIntoView(anchor, ScrollIntoViewAlignment.Leading);
         view.UpdateLayout();
         Align();
         bool focusSettled = RestoreRowFocus();
 
-        // A pair of dispatcher posts can both run before the virtualizing
-        // panel commits its new extent. Use bounded frame boundaries instead.
-        // The helper also detaches the rendering handler on timeout.
+        // Focus can trigger a deferred bring-into-view. A virtualizing
+        // panel may subsequently revise item positions at the same offset.
+        // Only count stable frames after the focus request has settled.
         App.SafeFireAndForget(async () =>
         {
             int settled = 0;
-            for (int frame = 0; frame < 5; frame++)
+            int frameLimit = focusedItem is null ? 5 : 10;
+            for (int frame = 0; frame < frameLimit; frame++)
             {
                 await WidgetTrayAnimationPreparation.WaitForColdFrameAsync();
                 if (!Current()) return;
                 settled = Align() ? settled + 1 : 0;
-                if (!focusSettled && settled > 0) focusSettled = RestoreRowFocus();
-                if (settled >= 2 && focusSettled) return;
+                if (!focusSettled && settled > 0)
+                {
+                    focusSettled = RestoreRowFocus();
+                    settled = 0;
+                }
+                if (settled >= 2 && focusSettled) break;
+            }
+
+            if (!focusSettled || focusedItem is null || !ReferenceEquals(anchor, focusedItem) ||
+                view.ContainerFromItem(focusedItem) is not SelectorItem { IsLoaded: true } target)
+                return;
+
+            // Observe just the focused container through the remaining
+            // layout transition. A real scroll, focus change, or recycling
+            // of this container ends ownership of the viewport.
+            double expectedOffset = viewer.VerticalOffset;
+            bool active = true;
+            int corrections = 0;
+            void PositionChanged(FrameworkElement sender, EffectiveViewportChangedEventArgs args)
+            {
+                if (!active || !Current() || !target.IsLoaded || !viewer.IsLoaded || !target.IsSelected ||
+                    !ReferenceEquals(target.Content, focusedItem) ||
+                    Win32Helper.GetForegroundWindow() != foreground ||
+                    view.XamlRoot is not { } xamlRoot ||
+                    !ReferenceEquals(target.XamlRoot, xamlRoot) ||
+                    !ReferenceEquals(viewer.XamlRoot, xamlRoot) ||
+                    !ReferenceEquals(FocusManager.GetFocusedElement(xamlRoot), target) ||
+                    Math.Abs(viewer.VerticalOffset - expectedOffset) >= 0.5)
+                {
+                    active = false;
+                    return;
+                }
+
+                double delta = target.TransformToVisual(viewer).TransformPoint(default).Y - top;
+                double adjusted = Math.Clamp(expectedOffset + delta, 0, viewer.ScrollableHeight);
+                if (Math.Abs(adjusted - expectedOffset) < 0.5) return;
+                if (++corrections >= 3) active = false;
+                expectedOffset = adjusted;
+                viewer.ChangeView(null, adjusted, null, true);
+            }
+
+            target.EffectiveViewportChanged += PositionChanged;
+            try { await Task.Delay(380); }
+            finally
+            {
+                active = false;
+                target.EffectiveViewportChanged -= PositionChanged;
             }
         });
     }

@@ -52,6 +52,13 @@ public sealed class FileWidgetRevealRefreshContractTests
         int check = deferred.IndexOf("if (!Current()) return;", StringComparison.Ordinal);
         int restore = deferred.IndexOf("RestoreRowFocus()", StringComparison.Ordinal);
         Assert.True(check >= 0 && restore > check);
+        int restart = deferred.IndexOf("settled = 0;", restore, StringComparison.Ordinal);
+        Assert.InRange(restart, restore + 1, deferred.IndexOf("settled >= 2", StringComparison.Ordinal));
+        Assert.Contains("!_stackProjectionTransitionPending", source);
+        Assert.Contains("Math.Abs(viewer.VerticalOffset - expectedOffset)", deferred);
+        Assert.Contains("!ReferenceEquals(target.Content, focusedItem)", deferred);
+        Assert.Contains("target.EffectiveViewportChanged += PositionChanged;", deferred);
+        Assert.Contains("target.EffectiveViewportChanged -= PositionChanged;", deferred);
     }
 
     private static int CountOccurrences(string source, string value)
