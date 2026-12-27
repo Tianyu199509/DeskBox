@@ -23,6 +23,7 @@ public sealed partial class FileSurfaceContent
     private sealed record PendingProjectionFocus(
         WidgetItem Item, double Top, FocusState State, Func<bool> IsCurrent);
     private PendingProjectionFocus? _pendingProjectionFocus;
+    private Action? _endProjectionFocusScroll;
 
     // Small reorders keep the native container pool. A large diff may install
     // a fresh collection. WinUI can clear the selection in either case.
@@ -299,9 +300,12 @@ public sealed partial class FileSurfaceContent
                  !TransientInputFocusGuard.IsVisualDescendantOf(view, displacedFocus)))
                 return true;
 
+            // A placeholder can establish which selection a later sort
+            // owns, but focusing it now queues a second focus request when
+            // the real container replaces it. Wait for the actual item.
             if (view.ContainerFromItem(focusedItem) is not SelectorItem
                 { IsLoaded: true, ActualHeight: > 0, IsSelected: true } row ||
-                !IsFocusOwner(row))
+                !ReferenceEquals(row.Content, focusedItem) || !IsFocusOwner(row))
                 return false;
 
             double center = row.TransformToVisual(viewer).TransformPoint(default).Y + row.ActualHeight / 2;
@@ -424,9 +428,12 @@ public sealed partial class FileSurfaceContent
     // WinUI can queue GotFocus after Focus returns. The row is already
     // positioned, so prevent this one request from adding another scroll.
     // Use the attached property on the view to preserve the template binding.
-    private static bool FocusVisibleRow(ListViewBase view, ScrollViewer viewer,
+    private bool FocusVisibleRow(ListViewBase view, ScrollViewer viewer,
         SelectorItem row, FocusState state)
     {
+        // A new sort may overlap the previous two layout frames. End the
+        // previous request before it can reset this one during GettingFocus.
+        _endProjectionFocusScroll?.Invoke();
         var property = ScrollViewer.BringIntoViewOnFocusChangeProperty;
         if (!viewer.BringIntoViewOnFocusChange ||
             view.ReadLocalValue(property) != DependencyProperty.UnsetValue)
@@ -437,6 +444,7 @@ public sealed partial class FileSurfaceContent
         {
             if (!active) return;
             active = false;
+            _endProjectionFocusScroll = null;
             view.GettingFocus -= GettingFocus;
             if (view.ReadLocalValue(property) is false) view.ClearValue(property);
         }
@@ -449,6 +457,7 @@ public sealed partial class FileSurfaceContent
         try
         {
             view.GettingFocus += GettingFocus;
+            _endProjectionFocusScroll = Resume;
             ScrollViewer.SetBringIntoViewOnFocusChange(view, false);
             if (!row.Focus(state)) return false;
             // WinUI can still request the scroll after GotFocus has bubbled.

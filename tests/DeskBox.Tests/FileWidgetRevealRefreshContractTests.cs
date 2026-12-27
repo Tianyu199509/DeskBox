@@ -47,6 +47,7 @@ public sealed class FileWidgetRevealRefreshContractTests
         Assert.Contains("ReferenceEquals(rows[index], focusedItem)", source);
         Assert.Contains("ReferenceEquals(view.ItemFromContainer(row), focusedItem)", source);
         Assert.Contains("!IsFocusOwner(row)", source);
+        Assert.Contains("!ReferenceEquals(row.Content, focusedItem) || !IsFocusOwner(row)", source);
         Assert.Contains("IsSelected: true", source);
         Assert.Contains("center >= viewer.ViewportHeight", source);
         int nextFrame = source.IndexOf("await WidgetTrayAnimationPreparation.WaitForColdFrameAsync()", StringComparison.Ordinal);
@@ -63,6 +64,8 @@ public sealed class FileWidgetRevealRefreshContractTests
         Assert.Contains("view.ReadLocalValue(property) != DependencyProperty.UnsetValue", source);
         Assert.Contains("if (view.ReadLocalValue(property) is false) view.ClearValue(property);", source);
         Assert.Contains("view.GettingFocus -= GettingFocus;", source);
+        Assert.Contains("_endProjectionFocusScroll?.Invoke();", source);
+        Assert.Contains("_endProjectionFocusScroll = null;", source);
         Assert.Contains("if (!ReferenceEquals(args.NewFocusedElement, row)) Resume();", source);
         Assert.Contains("finally { Resume(); }", source);
         Assert.Contains("finally { if (!pending) Resume(); }", source);
