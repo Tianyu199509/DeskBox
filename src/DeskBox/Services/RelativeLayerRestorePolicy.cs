@@ -7,7 +7,7 @@ internal enum RelativeLayerRestoreDisposition
 {
     DesktopBottom,
     PreservePeerOrder,
-    BehindForeground,
+    Deferred,
 }
 
 internal static class RelativeLayerRestorePolicy
@@ -30,7 +30,8 @@ internal static class RelativeLayerRestorePolicy
         bool foregroundIsSelf,
         bool foregroundIsDeskBox)
     {
-        if (!hasForeground || foregroundIsDesktopShell)
+        if (!hasForeground) return RelativeLayerRestoreDisposition.Deferred;
+        if (foregroundIsDesktopShell)
         {
             return RelativeLayerRestoreDisposition.DesktopBottom;
         }
@@ -40,7 +41,7 @@ internal static class RelativeLayerRestorePolicy
             return RelativeLayerRestoreDisposition.PreservePeerOrder;
         }
 
-        return RelativeLayerRestoreDisposition.BehindForeground;
+        return RelativeLayerRestoreDisposition.DesktopBottom;
     }
 
     public static bool UsesPeerClickRaise(string? normalizedScope)

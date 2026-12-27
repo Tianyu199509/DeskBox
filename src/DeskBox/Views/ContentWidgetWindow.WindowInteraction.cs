@@ -827,18 +827,7 @@ public sealed partial class ContentWidgetWindow
                     return;
                 }
 
-                if (WidgetLayerService.UsesDynamicGroupClickRaiseMode())
-                {
-                    App.Current.WidgetManager?.ActivateAllVisibleWidgetsFromTitle(
-                        windowHandle);
-                }
-                else if (!WidgetLayerService.UsesDesktopPinnedMode() &&
-                         !WidgetLayerService.UsesQuickRevealMode())
-                {
-                    App.Current.WidgetManager?.RebedDynamicPassiveSiblingsAfterSingleActivation(
-                        windowHandle,
-                        "title-single-press");
-                }
+                LayerManager?.ActivateAllVisibleWidgetsFromTitle(windowHandle);
             });
         }
         if (_config.IsPositionLocked || IsCompactTransitionActive) return;
@@ -1055,6 +1044,7 @@ public sealed partial class ContentWidgetWindow
             ResumeContentFromMonitorOcclusion();
         }
 
+        LayerManager?.ForgetDesktopReturn(HWnd);
         _contentHost.OnActivated();
         // A long-hidden release dropped the decoded custom background; the
         // surface is cheap to rebuild from disk on the way back in.
@@ -1065,10 +1055,6 @@ public sealed partial class ContentWidgetWindow
         // window then floats above foreign apps with no owner for its
         // restore. Every explicit raise path has already flipped the flag
         // by now; the desktop-pinned band keeps its own activation funnels.
-        bool activatedFromRestingDynamicLayer =
-            IsAtDesktopLayer &&
-            !WidgetLayerService.UsesDesktopPinnedMode() &&
-            !WidgetLayerService.UsesQuickRevealMode();
         if (IsAtDesktopLayer && !WidgetLayerService.UsesDesktopPinnedMode())
         {
             IsAtDesktopLayer = false;
@@ -1081,12 +1067,8 @@ public sealed partial class ContentWidgetWindow
         App.Current.WidgetManager?.ReassertRaisedWidgetGroupAfterDeskBoxActivation(
             HWnd,
             "content-window-activated");
-        if ((activatedFromRestingDynamicLayer ||
-                WidgetLayerService.UsesDynamicGroupClickRaiseMode()) &&
-            App.Current.WidgetManager is not { WidgetsRaisedFromTray: true })
-        {
+        if (!WidgetLayerService.UsesDesktopPinnedMode() && !WidgetLayerService.UsesQuickRevealMode())
             DeferDynamicRestingClickRaiseScope();
-        }
     }
 
     private void QueueRestoreDesktopLayerIfForegroundLeavesDeskBox()
@@ -1145,21 +1127,34 @@ public sealed partial class ContentWidgetWindow
     {
         InvalidateWindowInteractions();
         Visible = true;
-        SuppressAppWindowCompactVisibilityNotification = true;
-        try
-        {
-            AppWindow.Show(false);
-        }
-        finally
-        {
-            SuppressAppWindowCompactVisibilityNotification = false;
-        }
-        Win32Helper.ShowWindow(HWnd, Win32Helper.SW_SHOWNOACTIVATE);
+        ShowNativeWindowWithoutActivation();
         UpdatePersistedVisibility(isVisible: true, persistVisibility);
 
         ApplyBackdropPreference();
         NotifyCompactHostVisibilityChanged(true);
         QueueVisibleContentResume();
+    }
+
+    private void ShowNativeWindowWithoutActivation()
+    {
+        if (Win32Helper.IsWindowVisible(HWnd) && MonitorAndBackdropInterop.IsIconic(HWnd) == 0)
+            return;
+
+        // Show(false) can still move an owned HWND's entire owner band.
+        // Release the old desktop owner before either show call. The caller
+        // establishes the new layer synchronously after the show.
+        WidgetLayerService.DetachFromDesktopIconLayerIfNeeded(HWnd);
+        bool suppressed = SuppressAppWindowCompactVisibilityNotification;
+        SuppressAppWindowCompactVisibilityNotification = true;
+        try
+        {
+            AppWindow.Show(false);
+            Win32Helper.ShowWindow(HWnd, Win32Helper.SW_SHOWNOACTIVATE);
+        }
+        finally
+        {
+            SuppressAppWindowCompactVisibilityNotification = suppressed;
+        }
     }
 
     private bool _isSuspendedForMonitorOcclusion;
@@ -1367,8 +1362,7 @@ public sealed partial class ContentWidgetWindow
         {
             if (!IsCurrentWindowInteraction(generation) ||
                 !Win32Helper.IsWindowInCurrentProcess(activatedHandle) ||
-                (IsDragging && HasMovedTitleBarDrag) ||
-                App.Current.WidgetManager is { WidgetsRaisedFromTray: true })
+                (IsDragging && HasMovedTitleBarDrag))
             {
                 return;
             }
@@ -1380,25 +1374,14 @@ public sealed partial class ContentWidgetWindow
                 return;
             }
 
-            if (WidgetLayerService.UsesDynamicGroupClickRaiseMode())
-            {
-                App.Current.WidgetManager?.PromotePeerWidgetsAfterDynamicBodyActivation(
-                    activatedHandle);
-            }
-            else
-            {
-                App.Current.WidgetManager?.RebedDynamicPassiveSiblingsAfterSingleActivation(
-                    activatedHandle,
-                    "content-body-single-activated");
-            }
+            LayerManager?.ApplyDynamicClick(activatedHandle, fromTitle: false);
         });
     }
 
     private void PushToBottom(bool showWindow = true)
     {
         IsRaisedFromManager = false;
-        IsAtDesktopLayer = true;
-        WidgetLayerService.MoveToDesktopBottom(HWnd, showWindow);
+        RestoreWindowToDesktop(showWindow, "content-pushed-to-desktop");
         App.LogVerbose($"[ZOrder] Content PushToBottom hwnd=0x{HWnd.ToInt64():X}");
         App.Current.WidgetManager?.QueueIdleWidgetZOrderNormalization(
             "content-pushed-to-desktop");

@@ -576,7 +576,7 @@
   "Settings.SystemEffect.StateOff": "已关闭",
   "Settings.WidgetLayerMode.Title": "格子窗口层级",
   "Settings.WidgetLayer.InfoTip.Title": "格子窗口层级",
-  "Settings.WidgetLayer.InfoTip.Description": "**动态层级**：单击格子时，格子显示在其他窗口前面。切换到其他应用后，格子返回桌面。\n\n**桌面固定层**：格子始终与桌面图标处于同一层级。使用快捷键显示格子时，格子仍位于其他窗口后面。\n\n**快捷唤起层**：使用快捷键在前台显示格子。单击格子外部时，格子自动隐藏。",
+  "Settings.WidgetLayer.InfoTip.Description": "**动态层级**　单击格子时，可将当前格子、当前显示器上的格子或所有格子带到前台。单击桌面空白处或切换到其他应用后，格子回到普通应用窗口后面。按 Win+D 后是否保留格子，由显示桌面设置决定。\n\n**桌面固定层**：格子始终与桌面图标处于同一层级。使用快捷键显示格子时，格子仍位于其他窗口后面。\n\n**快捷唤起层**：使用快捷键在前台显示格子。单击格子外部时，格子自动隐藏。",
   "Settings.WidgetLayerMode.Description": "设置格子与其他窗口的前后顺序。",
   "Settings.WidgetLayerMode.Dynamic": "动态层级",
   "Settings.WidgetLayerMode.DesktopPinned": "桌面固定层",

@@ -1328,7 +1328,8 @@ private bool PrepareTrayShowAnimationCore(bool restoreBoundsForCurrentTopology)
         if (Visible &&
             !IsHideAnimationRunning &&
             !IsDragging &&
-            !IsResizing)
+            !IsResizing && !ShouldDeferDesktopLayerRestore() &&
+            LayerManager is not { WidgetsRaisedFromTray: true })
         {
             RestoreDesktopLayer(force: true);
         }
@@ -1452,8 +1453,7 @@ IsHideAnimationRunning = true;
             ResumeContentFromMonitorOcclusion();
         }
 
-        AppWindow.Show(false);
-        Win32Helper.ShowWindow(HWnd, Win32Helper.SW_SHOWNOACTIVATE);
+        ShowNativeWindowWithoutActivation();
         WidgetLayerService.BringToFront(HWnd);
         HoldTemporaryTopMost();
     }

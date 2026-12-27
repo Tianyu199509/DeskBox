@@ -549,6 +549,10 @@ internal static partial class PathOriginClassifier
         return snapshot;
     }
 
+    // The hover cache may predate a confirmation or path replacement.
+    internal static SourceOriginSnapshot ClassifyRecycleSources(string[] paths) =>
+        ClassifySourcesUncached(paths, null, null, null);
+
     private static SourceOriginSnapshot ClassifySourcesUncached(
         string[] rawPaths,
         Func<char, DriveType>? driveTypeProbe,

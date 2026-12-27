@@ -112,29 +112,6 @@ public sealed partial class CustomWidgetNativeRenderer
         return hit is not null;
     }
 
-    internal CustomWidgetRecycleBinCard? ResolveDropTargetRecycleBinCard(
-        int? screenX,
-        int? screenY,
-        IntPtr hostHwnd)
-    {
-        if (screenX is int sx && screenY is int sy &&
-            TryGetHoveredRecycleBinCard(sx, sy, hostHwnd) is { } pointHit)
-        {
-            return pointHit;
-        }
-
-        for (int i = _activeRecycleBinCards.Count - 1; i >= 0; i--)
-        {
-            if (_activeRecycleBinCards[i].IsDragHoverActive)
-            {
-                return _activeRecycleBinCards[i];
-            }
-        }
-
-        return _activeRecycleBinCards.FirstOrDefault(
-            static card => card.IsLoaded && card.Visibility == Visibility.Visible);
-    }
-
     internal void ClearRecycleBinNativeDragHover(CustomWidgetRecycleBinCard? except = null)
     {
         foreach (CustomWidgetRecycleBinCard card in _activeRecycleBinCards)

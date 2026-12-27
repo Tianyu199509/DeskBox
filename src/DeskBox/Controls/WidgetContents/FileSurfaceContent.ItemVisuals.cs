@@ -2015,7 +2015,8 @@ public sealed partial class FileSurfaceContent
         }
         ClearExternalDropPreviewPlacement();
 
-        if (_isImportBusy ||
+        if (!RecycleDropPolicy.AllowsXaml(e.AllowedOperations, e.Modifiers) ||
+            _isImportBusy ||
             !payload.HasSurfacePathData ||
             !string.IsNullOrWhiteSpace(payload.StackReorderKey) ||
             GetEffectiveHoverPaths(payload).Contains(
@@ -2029,18 +2030,7 @@ public sealed partial class FileSurfaceContent
             return;
         }
 
-        e.AcceptedOperation =
-            e.AllowedOperations.HasFlag(DataPackageOperation.Move)
-                ? DataPackageOperation.Move
-                : e.AllowedOperations.HasFlag(DataPackageOperation.Copy)
-                    ? DataPackageOperation.Copy
-                    : DataPackageOperation.None;
-        if (e.AcceptedOperation == DataPackageOperation.None)
-        {
-            ClearFolderDropTarget();
-            return;
-        }
-
+        e.AcceptedOperation = DataPackageOperation.Move;
         SetFolderDropTarget(binBorder);
         if (payload.IsDeskBoxFileDrag)
         {
@@ -2066,7 +2056,8 @@ public sealed partial class FileSurfaceContent
 
         DragPayloadSnapshot payload = GetDragPayload(e.DataView);
         TraceTargetDropEntered("recycle-bin", payload, e);
-        if (_isImportBusy ||
+        if (!RecycleDropPolicy.AllowsXaml(e.AllowedOperations, e.Modifiers) ||
+            _isImportBusy ||
             !payload.HasSurfacePathData ||
             !string.IsNullOrWhiteSpace(payload.StackReorderKey))
         {

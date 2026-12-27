@@ -1056,7 +1056,17 @@ public sealed class TodoAndQuickCaptureReorderRegressionTests
         Assert.Contains("WS_EX_TOPMOST", rustProxyCode, StringComparison.Ordinal);
         Assert.Contains("AllowSetForegroundWindow(ASFW_ANY)", rustProxyCode, StringComparison.Ordinal);
         Assert.Contains("NativeFileDropTarget_TextDropEvent", nativeTextDropCode, StringComparison.Ordinal);
-        Assert.Contains("wasRecycleBinHovered", elevatedDragCode, StringComparison.Ordinal);
+        // Capture the release target before changing tabs. A cached hover
+        // must never authorize recycling after a menu or delayed dispatch.
+        int capture = elevatedDragCode.IndexOf("var recycleTarget = CaptureRecycleTarget(screenX, screenY);", StringComparison.Ordinal);
+        int switchTab = elevatedDragCode.IndexOf("await TryEnsureGroupTabDropTargetAsync(screenX, screenY)", StringComparison.Ordinal);
+        Assert.True(capture >= 0 && switchTab > capture);
+        Assert.Contains("!recycleTarget.Matches(CaptureRecycleTarget(screenX, screenY))", elevatedDragCode, StringComparison.Ordinal);
+        Assert.Contains("recycleTarget: recycleTarget", elevatedDragCode, StringComparison.Ordinal);
+        string dispatch = File.ReadAllText(
+            TestPaths.FromRepository("src/DeskBox/Views/ContentWidgetWindow.NativeDragDrop.cs"));
+        Assert.Contains("!recycleTarget.Matches(CaptureRecycleTarget(screenX, screenY))", dispatch, StringComparison.Ordinal);
+        Assert.DoesNotContain("droppedOnCustomRecycleBin = _nativeCustomRecycleBinHovered", dispatch, StringComparison.Ordinal);
         Assert.Contains("DetachedOutboundDragWatchdog", watchdogCode, StringComparison.Ordinal);
     }
 

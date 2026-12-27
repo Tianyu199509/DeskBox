@@ -30,9 +30,10 @@ public sealed class ShowDesktopKeepVisibleWiringTests
         string raise = Section(
             layer,
             "public static bool BringGroupToNormalBandWithoutActivation(",
-            "private static bool RestoreGroupToDesktopBottomAtomically(");
+            "private static bool RestoreWithoutHost(");
         Assert.Contains("DetachFromDesktopIconLayerIfNeeded(handle);", raise, StringComparison.Ordinal);
-        Assert.DoesNotContain("TryAttachToDesktopIconLayer(", raise, StringComparison.Ordinal);
+        Assert.DoesNotContain("TryAttachRestingWindowWithoutChangingLevel(", raise, StringComparison.Ordinal);
+        Assert.DoesNotContain("RestoreDesktopIconLayer(", raise, StringComparison.Ordinal);
 
         string zOrder = ReadSource("src/DeskBox/Services/WidgetManager.ZOrder.cs");
         Assert.DoesNotContain("ReattachHeldLeaseHandlesForShowDesktop", zOrder, StringComparison.Ordinal);

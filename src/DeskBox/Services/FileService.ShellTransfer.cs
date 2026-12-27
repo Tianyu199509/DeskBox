@@ -86,6 +86,7 @@ public sealed partial class FileService
         TimeSpan.FromSeconds(60);
 
     private static long s_transferSequence;
+    internal Func<IntPtr, ShellTransferInteraction?>? BeginShellInteraction { get; set; }
 
     private async Task<IReadOnlyList<FileTransferResult>>
         ExecuteModernShellTransferPlanAsync(
@@ -124,6 +125,8 @@ public sealed partial class FileService
                 }
             }, cancellationToken);
 
+            using var windowScope = ownerWindowHandle != IntPtr.Zero
+                ? BeginShellInteraction?.Invoke(ownerWindowHandle) : null;
             progress?.Report(CreateShellProgress(
                 FileTransferPhase.DelegatedToShell,
                 operations.Count,
@@ -165,7 +168,7 @@ public sealed partial class FileService
                     move,
                     ownerWindowHandle,
                     cancellationToken, keepBoth, itemCompleted, showElevationPrompt,
-                    activeSessionLease);
+                    activeSessionLease, windowScope);
             }
             catch (OperationCanceledException)
             {
@@ -486,13 +489,14 @@ public sealed partial class FileService
         bool keepBoth,
         Action<FileTransferResult>? itemCompleted,
         bool showElevationPrompt,
-        FileTransferSessionLease? activeSessionLease = null)
+        FileTransferSessionLease? activeSessionLease = null,
+        ShellTransferInteraction? windowScope = null)
     {
         // Interactive by construction: every caller of the modern Shell
         // engine is a user-driven transfer with an owner window.
         var watchdog = new StaOperationWatchdog(
             InteractiveShellTransferInactivityTimeout,
-            startupTimeout: InteractiveShellStartupTimeout);
+            startupTimeout: InteractiveShellStartupTimeout) { WindowScope = windowScope };
         StaOperationResult<ShellTransferOutcome> result =
             await RunStaTransferWithLeaseRetentionAsync(
                 s_shellTransferRunner,
@@ -1621,6 +1625,7 @@ public sealed partial class FileService
 
         public int UpdateProgress(uint totalWork, uint completedWork)
         {
+            if (completedWork > 0) _watchdog?.WindowScope?.Progress();
             Pulse();
             return CancellationResult();
         }
@@ -1634,12 +1639,14 @@ public sealed partial class FileService
         public int PauseTimer()
         {
             _watchdog?.PauseForUser();
+            _watchdog?.WindowScope?.Waiting(true);
             return SuccessHResult;
         }
 
         public int ResumeTimer()
         {
             _watchdog?.ResumeAfterUser();
+            _watchdog?.WindowScope?.Waiting(false);
             return SuccessHResult;
         }
 

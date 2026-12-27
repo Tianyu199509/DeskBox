@@ -1226,9 +1226,10 @@ public partial class WidgetViewModel
     /// paths were actually deleted are removed in the same pass.
     /// </summary>
     internal async Task<(FileDeleteBatchResult Result, string[] DeletedPaths)> DeleteDroppedPathsForBinAsync(
-        IReadOnlyList<string> paths,
+        RecycleDropSnapshot batch,
         IntPtr ownerHandle)
     {
+        var paths = batch.Paths;
         if (paths.Count == 0 || ownerHandle == IntPtr.Zero)
             return (new FileDeleteBatchResult(0, []), []);
 
@@ -1237,18 +1238,12 @@ public partial class WidgetViewModel
         string[] completed = [];
         try
         {
-            FileService.ShellDeleteOutcome? shellOutcome = null;
-            IReadOnlySet<string> deletedPaths =
-                await _fileService.DeleteEntriesWithShellAsync(
-                    paths,
-                    recycle: true,
-                    ownerHandle,
-                    outcome => shellOutcome = outcome,
-                    requireAllSources: true);
+            var shellOutcome = await _fileService.RecycleDroppedEntriesAsync(batch, ownerHandle);
+            var deletedPaths = shellOutcome.DeletedPaths;
             completed = deletedPaths.ToArray();
             if (shellOutcome is { RecycleLocations.Count: > 0 })
                 await RememberRecycledAsync(shellOutcome);
-            permanentlyDeletedCount = shellOutcome?.PermanentlyDeletedPaths.Count ?? 0;
+            permanentlyDeletedCount = shellOutcome.PermanentlyDeletedPaths.Count;
             if (shellOutcome is { Failures.Count: > 0 })
             {
                 foreach (FileService.ShellDeleteItemFailure failure in shellOutcome.Failures)

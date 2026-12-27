@@ -86,7 +86,7 @@ internal sealed partial class WidgetEditorPopoverWindow : Window
     private DispatcherQueueTimer? _textInputHostWatchTimer;
     private AppWindow? _ownerAppWindow;
     private IDisposable? _compactInteractionLease;
-    private bool _holdsWidgetInteraction;
+    private WidgetInteraction? _widgetInteraction;
     private string _interactionScope = "WidgetPopover";
     private string? _logicalKey;
     private FrameworkElement? _anchor;
@@ -1123,11 +1123,7 @@ internal sealed partial class WidgetEditorPopoverWindow : Window
 
     private void AcquireInteractionLeasesOnce()
     {
-        if (!_holdsWidgetInteraction)
-        {
-            _holdsWidgetInteraction = true;
-            App.Current?.WidgetManager?.BeginWidgetInteraction($"popover:{_interactionScope}");
-        }
+        _widgetInteraction ??= App.Current?.WidgetManager?.BeginWidgetInteraction($"popover:{_interactionScope}");
 
         if (_compactInteractionLease is null && _ownerWindowHandle != IntPtr.Zero)
         {
@@ -1145,11 +1141,7 @@ internal sealed partial class WidgetEditorPopoverWindow : Window
             lease.Dispose();
         }
 
-        if (_holdsWidgetInteraction)
-        {
-            _holdsWidgetInteraction = false;
-            App.Current?.WidgetManager?.EndWidgetInteraction($"popover:{_interactionScope}");
-        }
+        Interlocked.Exchange(ref _widgetInteraction, null)?.Dispose();
     }
 
     private void NotifyPopoverClosedOnce()

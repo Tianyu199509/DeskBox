@@ -184,7 +184,7 @@ public sealed class DropIntentAndOriginClassificationTests : IDisposable
     }
 
     [Fact]
-    public void TransferIntentEngine_TargetKindDecoupling_AllowsRecycleBinAndAppLaunchForProtectedSources()
+    public void TransferIntentEngine_ProtectedSourcesCannotBeRecycledButCanLaunchApplications()
     {
         var publicDesktopOrigin = new SourceOriginSnapshot(
             InboundSourceProtectionKind.SystemOrSharedProtected,
@@ -235,7 +235,7 @@ public sealed class DropIntentAndOriginClassificationTests : IDisposable
         Assert.Equal(FileDropIntent.None, dirShift.Intent);
         Assert.Equal(NativeDropEffectPolicy.None, dirShift.FeedbackEffect);
 
-        // 2. Over RecycleBinTile: Public Desktop / USB still resolves Move (deletion via Shell IFileOperation).
+        // 2. This snapshot explicitly forbids Move. A default Copy preference alone is tested separately.
         TransferIntentDecision binDecision = TransferIntentEngine.Evaluate(new TransferIntentRequest(
             Domain: TransferDomain.ExternalInbound,
             TargetKind: TransferTargetKind.RecycleBinTile,
@@ -253,8 +253,8 @@ public sealed class DropIntentAndOriginClassificationTests : IDisposable
             FollowWindows: true,
             SameVolume: false,
             SourceOrigin: publicDesktopOrigin));
-        Assert.Equal(FileDropIntent.Move, binDecision.Intent);
-        Assert.Equal(NativeDropEffectPolicy.Move, binDecision.FeedbackEffect);
+        Assert.Equal(FileDropIntent.None, binDecision.Intent);
+        Assert.Equal(NativeDropEffectPolicy.None, binDecision.FeedbackEffect);
 
         // 3. Over ApplicationShortcutTile: resolves Shortcut/Link launch regardless of source protection.
         TransferIntentDecision launchDecision = TransferIntentEngine.Evaluate(new TransferIntentRequest(

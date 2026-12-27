@@ -16,7 +16,7 @@ public sealed class WidgetZOrderRestoreContractTests
         // Band-integrity upgrades (2026-10-17) must leave through the same
         // relative-restore funnel the session restore uses — anchored behind
         // the current foreign foreground — and only on non-cohesion passes.
-        Assert.Contains("RestoreGroupPreservingForeground", method, StringComparison.Ordinal);
+        Assert.Contains("ReturnToDesktop(", method, StringComparison.Ordinal);
         Assert.Contains("if (!cohesionExit &&", method, StringComparison.Ordinal);
         Assert.DoesNotContain("MoveToDesktopBottom", method, StringComparison.Ordinal);
         Assert.DoesNotContain("SetWindowToBottom", method, StringComparison.Ordinal);
@@ -46,7 +46,7 @@ public sealed class WidgetZOrderRestoreContractTests
         // The tear gate must precede the repair exit — without the ordering
         // the relative restore could run unconditionally on idle passes.
         int tear = method.IndexOf("IsForeignWindowAboveRaisedPeers", StringComparison.Ordinal);
-        int heal = method.IndexOf("RestoreGroupPreservingForeground", StringComparison.Ordinal);
+        int heal = method.IndexOf("ReturnToDesktop(", StringComparison.Ordinal);
         Assert.True(tear >= 0 && heal > tear, "tear detection must precede the repair exit");
         // Requeue only when the tear is verified gone: the PreservePeerOrder
         // no-op "heal" must not fuel a 120ms self-requeue loop.
@@ -59,7 +59,7 @@ public sealed class WidgetZOrderRestoreContractTests
         int deferral = method.IndexOf(
             "Idle band tear deferred; DeskBox owns foreground",
             StringComparison.Ordinal);
-        int repair = method.IndexOf("RestoreGroupPreservingForeground", StringComparison.Ordinal);
+        int repair = method.IndexOf("ReturnToDesktop(", StringComparison.Ordinal);
         Assert.True(deferral >= 0 && repair > deferral,
             "the DeskBox-foreground deferral must precede the repair exit");
         Assert.Contains("IsDeskBoxForegroundWindow(sweepForeground)", method, StringComparison.Ordinal);
@@ -124,9 +124,9 @@ public sealed class WidgetZOrderRestoreContractTests
         string layerService = File.ReadAllText(TestPaths.FromRepository(
             "src/DeskBox/Services/WidgetLayerService.cs"));
 
-        Assert.Contains("RestoreGroupPreservingForeground", restore, StringComparison.Ordinal);
+        Assert.Contains("ReturnToDesktop(", restore, StringComparison.Ordinal);
         Assert.DoesNotContain("NormalizeIdleWidgetZOrder(\"raised-session-restored\")", restore, StringComparison.Ordinal);
-        Assert.Contains("case RelativeLayerRestoreDisposition.BehindForeground:", layerService, StringComparison.Ordinal);
+        Assert.Contains("DesktopPlacement result = RestoreDesktopPosition(", layerService, StringComparison.Ordinal);
         Assert.Contains("ApplyWindowOrderHighestToLowest", layerService, StringComparison.Ordinal);
     }
 
@@ -327,7 +327,7 @@ public sealed class WidgetZOrderRestoreContractTests
             activated,
             StringComparison.Ordinal);
         Assert.Contains(
-            "WidgetLayerService.MoveToDesktopBottom(HWnd, showWindow: false)",
+            "RestoreWindowToDesktop(showWindow: false,",
             restore,
             StringComparison.Ordinal);
         Assert.Contains("TopMostSafetyTimer?.Stop()", restore, StringComparison.Ordinal);
@@ -347,11 +347,11 @@ public sealed class WidgetZOrderRestoreContractTests
             StringComparison.Ordinal);
         Assert.DoesNotContain("MoveToDesktopBottom", expand, StringComparison.Ordinal);
         Assert.Contains(
-            "TryBringAbovePeerWidgetsAtDesktopLayer",
+            "HoldExpandedPeerLayerLease(",
             expand,
             StringComparison.Ordinal);
         Assert.Contains(
-            "AcquireExpandedWidgetLayerLease(\"expanded-state-desktop\")",
+            "\"expanded-state-desktop\"",
             expand,
             StringComparison.Ordinal);
 
@@ -380,7 +380,7 @@ public sealed class WidgetZOrderRestoreContractTests
             "WidgetTemporaryRaiseLeasePolicy.CanRestoreDesktopLayer(",
             StringComparison.Ordinal);
         int layerRepair = restore.IndexOf(
-            "WidgetLayerService.MoveToDesktopBottom(HWnd, showWindow: false)",
+            "RestoreWindowToDesktop(showWindow: false,",
             StringComparison.Ordinal);
 
         Assert.InRange(visibilityGuard, 0, layerRepair - 1);
@@ -395,35 +395,13 @@ public sealed class WidgetZOrderRestoreContractTests
     }
 
     [Fact]
-    public void DesktopPinnedPeerRaiseEntryPoints_SplitTrayRaiseBottomFromCapsuleBandTop()
+    public void ExpansionCannotLiftAnEntireBatchAboveANormalApp()
     {
-        string layerService = File.ReadAllText(TestPaths.FromRepository(
-            "src/DeskBox/Services/WidgetLayerService.cs"));
-        string bring = SliceMethod(
-            layerService,
-            "public static void BringAbovePeerWidgets",
-            "public static bool TryBringAbovePeerWidgetsAtDesktopLayer");
-        string tryBring = SliceMethod(
-            layerService,
-            "public static bool TryBringAbovePeerWidgetsAtDesktopLayer",
-            "public static bool EnsurePeerOrderHighestToLowest");
-
-        // Tray-raise keeps desktop-pinned widgets resting at the band bottom.
-        string pinnedBring = bring[..bring.IndexOf(
-            "DetachFromDesktopIconLayerIfNeeded",
-            StringComparison.Ordinal)];
-        Assert.Contains("MoveToDesktopBottom(windowHandle)", pinnedBring, StringComparison.Ordinal);
-        Assert.DoesNotContain("HWND_TOP", pinnedBring, StringComparison.Ordinal);
-
-        // The capsule expand raise must stay inside the desktop band while
-        // taking the top of it: attach without bottom placement, then HWND_TOP.
-        Assert.DoesNotContain(
-            "UsesDesktopPinnedMode()",
-            tryBring,
-            StringComparison.Ordinal);
-        Assert.Contains("placeAtBottom: false", tryBring, StringComparison.Ordinal);
-        Assert.Contains("HWND_TOP", tryBring, StringComparison.Ordinal);
-        Assert.DoesNotContain("MoveToDesktopBottom", tryBring, StringComparison.Ordinal);
+        string layer = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Services/WidgetLayerService.cs"));
+        string peer = SliceMethod(layer, "public static void BringAbovePeerWidgets", "private static bool IsPeerOrderAlreadyApplied");
+        Assert.Contains("OrderWithinPeerBands(handles, onlyFirstBand: true)", peer);
+        Assert.DoesNotContain("Win32Helper.HWND_TOP", peer);
+        Assert.DoesNotContain("BringWindowTemporarilyToFront(", peer);
     }
 
     [Fact]
@@ -548,37 +526,14 @@ public sealed class WidgetZOrderRestoreContractTests
     }
 
     [Fact]
-    public void DesktopLayerPeerRaise_InsertsBelowNearestForeignWindowNotGlobalTop()
+    public void PeerOrderHonorsVisibleBarriersAndTopMostBoundaries()
     {
-        string layerService = File.ReadAllText(TestPaths.FromRepository(
-            "src/DeskBox/Services/WidgetLayerService.cs"));
-        string peerRaise = SliceMethod(
-            layerService,
-            "public static bool TryBringAbovePeerWidgetsAtDesktopLayer",
-            "private static IntPtr FindInsertBelowAnchorForDesktopLayerRaise");
-        string anchor = SliceMethod(
-            layerService,
-            "private static IntPtr FindInsertBelowAnchorForDesktopLayerRaise",
-            "public static bool EnsurePeerOrderHighestToLowest");
-
-        // DefView ownership enforces only a minimum z position; HWND_TOP on a
-        // pinned window reaches the top of the whole normal band and floats
-        // the expanded capsule above every application (#574). The raise must
-        // instead insert below the nearest visible foreign window above the
-        // group — above sibling widgets, beneath every application.
-        Assert.Contains(
-            "FindInsertBelowAnchorForDesktopLayerRaise(windowHandle)",
-            peerRaise,
-            StringComparison.Ordinal);
-        Assert.DoesNotContain("Win32Helper.HWND_TOP", peerRaise, StringComparison.Ordinal);
-
-        // The anchor walk skips DeskBox/shell/invisible windows and treats
-        // the taskbar as neutral; HWND_TOP survives only as the no-foreign-
-        // window fallback where nothing can be jumped over.
-        Assert.Contains("Win32Helper.GW_HWNDPREV", anchor, StringComparison.Ordinal);
-        Assert.Contains("ClassifyWindowForBedding", anchor, StringComparison.Ordinal);
-        Assert.Contains("WidgetManager.IsTaskbarWindow", anchor, StringComparison.Ordinal);
-        Assert.Contains("return Win32Helper.HWND_TOP", anchor, StringComparison.Ordinal);
+        string source = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Features/Interaction/WidgetLayerService.DesktopOrder.cs"));
+        Assert.Contains("OrderWithinPeerBands(", source);
+        Assert.Contains("top != topMost", source);
+        Assert.Contains("Win32Helper.IsWindowVisible(hwnd)", source);
+        Assert.Contains("onlyFirstBand && !group.Contains(requested[0])", source);
     }
 
     [Fact]
@@ -624,7 +579,7 @@ public sealed class WidgetZOrderRestoreContractTests
         // expanded-capsule lease owner — bedding it would bury the expanded
         // capsule beneath sibling widgets mid-use.
         Assert.Contains(
-            "WidgetLayerService.RestoreGroupPreservingForeground",
+            "ReturnToDesktop(",
             rebed,
             StringComparison.Ordinal);
         Assert.Contains("window.WindowHandle != activeWindowHandle", rebed, StringComparison.Ordinal);
@@ -801,19 +756,9 @@ public sealed class WidgetZOrderRestoreContractTests
             "out RelativeLayerRestoreDisposition disposition",
             clear,
             StringComparison.Ordinal);
-        Assert.Contains(
-            "disposition != RelativeLayerRestoreDisposition.PreservePeerOrder",
-            clear,
-            StringComparison.Ordinal);
-        // Line-ending-agnostic form pins (the previous multi-line literal
-        // never matched a CRLF checkout): the flag write must sit inside the
-        // disposition guard and be the only unconditional-form-free write.
-        int guard = clear.IndexOf(
-            "disposition != RelativeLayerRestoreDisposition.PreservePeerOrder",
-            StringComparison.Ordinal);
-        int flagWrite = clear.IndexOf("IsAtDesktopLayer = true;", StringComparison.Ordinal);
-        Assert.True(guard >= 0 && flagWrite > guard,
-            "the bedded-flag write must live inside the disposition guard");
+        Assert.Contains("IsAtDesktopLayer = disposition == RelativeLayerRestoreDisposition.DesktopBottom", clear);
+        Assert.Contains("RelativeLayerRestoreDisposition.Deferred", clear);
+        Assert.Contains("RecordDesktopPlacement(", clear);
     }
 
     [Fact]
@@ -857,27 +802,11 @@ public sealed class WidgetZOrderRestoreContractTests
         Assert.True(refresh >= 0 && elapsed > refresh,
             "exemption refresh must precede the elapsed computation");
         Assert.Contains("[TrayBatch] Interaction watchdog", tick, StringComparison.Ordinal);
-        // A stale End from an interaction cleared by the force reset must
-        // not zero a NEW interaction opened inside the grace window.
-        Assert.Contains(
-            "_forceResetInteractionsUtc < StaleEndGraceAfterForceReset",
-            sessionManager,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "_forceResetInteractionsUtc = DateTime.UtcNow;",
-            sessionManager,
-            StringComparison.Ordinal);
-        // T2 (2026-10-18): a swallowed End parks the depth at one; the tick
-        // must reconcile it (with foreign foreground) before judging a leak,
-        // and the swallow itself must be visible in the default log.
-        Assert.Contains("ReconcilePostResetDepth", tick, StringComparison.Ordinal);
-        Assert.Contains("foregroundConsistentWithNoLiveInteraction", tick, StringComparison.Ordinal);
-        int reconcile = tick.IndexOf("ReconcilePostResetDepth", StringComparison.Ordinal);
-        int threshold = tick.IndexOf("TimeSpan threshold = ", StringComparison.Ordinal);
-        Assert.True(reconcile >= 0 && threshold > reconcile,
-            "depth reconciliation must run before the leak-threshold judgment");
-        Assert.Contains("ReconcilePostResetDepth", sessionManager, StringComparison.Ordinal);
-        Assert.Contains("_logImportant ?? _log", sessionManager, StringComparison.Ordinal);
+        // A retired identity cannot release the next gesture, even without
+        // a grace period. An outstanding Shell question is not a stale editor.
+        Assert.Contains("_epoch != token.Epoch", sessionManager, StringComparison.Ordinal);
+        Assert.Contains("_active.Remove(token.Id)", sessionManager, StringComparison.Ordinal);
+        Assert.Contains("_sessionManager.HasExternalOperation", tick, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -890,17 +819,17 @@ public sealed class WidgetZOrderRestoreContractTests
             "public void RefreshVisibleWidgetDesktopLayers(",
             "private void ApplyAppearancePreview()");
 
-        // T3 (2026-10-18): force-restoring visible windows mid-animation
-        // dismantles the band being raised; this path is also the only
-        // immediate re-layerer for visible windows on QR→dynamic switches,
-        // so a deferral during the toggle must re-invoke, not drop.
-        Assert.Contains("_isTogglingWidgetsDesktopLayer", refresh, StringComparison.Ordinal);
-        int deferredCall = refresh.IndexOf(
-            "RefreshVisibleWidgetDesktopLayers(reason);",
-            refresh.IndexOf("_isTogglingWidgetsDesktopLayer", StringComparison.Ordinal),
-            StringComparison.Ordinal);
-        Assert.True(deferredCall > 0,
-            "the deferred branch must re-invoke the refresh after the retry delay");
+        Assert.Contains("if (LayerChangeBlocked)", refresh);
+        Assert.Contains("_refreshAfterOperation = true", refresh);
+        Assert.Contains("if (_widgetsRaisedFromTray) return;", refresh);
+        string gate = SliceMethod(source, "private async Task ExecuteTrayVisibilityOperationAsync(", "public WidgetManager(");
+        Assert.True(gate.IndexOf("ApplyDeferredLayerSettings();", StringComparison.Ordinal) >
+            gate.IndexOf("_trayVisibilityOperationGate.Release();", StringComparison.Ordinal));
+        var presentation = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Features/Interaction/WidgetManager.Presentation.cs"));
+        Assert.Contains("_isTogglingWidgetsDesktopLayer || _trayVisibilityOperationGate.CurrentCount == 0", presentation);
+        Assert.Contains("if (LayerSettingsChanged()) ApplyWidgetLayerModeIfChanged();", presentation);
+        Assert.DoesNotContain("Task.Delay(", refresh);
     }
 
     private static string SliceMethod(string source, string startMarker, string endMarker)

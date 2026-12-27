@@ -82,6 +82,7 @@ public sealed partial class FileSurfaceContent
 
         public bool PointerDragRegistered { get; set; }
         public bool ResourcesReleased { get; set; }
+        public WidgetInteraction? LayerOperation { get; init; }
 
         public required bool IsStackHeader { get; init; }
 
@@ -764,7 +765,6 @@ public sealed partial class FileSurfaceContent
         }
 
         _pendingPointerDragItems = [];
-        App.Current?.WidgetManager?.BeginWidgetInteraction("elevated-pointer-drag");
         if (sourcePaths.Length > 0)
         {
             ActiveDeskBoxDragRegistry.Begin(
@@ -789,6 +789,8 @@ public sealed partial class FileSurfaceContent
             DeviceType = candidate.DeviceType,
             IsSecondaryButtonDrag = candidate.IsSecondaryButtonDrag,
             PointerDragRegistered = true,
+            LayerOperation = InteractionManager?.BeginWidgetInteraction(
+                "elevated-pointer-drag", WidgetInteractionKind.FileDrag, _hostWindowHandle, sessionId),
             IsStackHeader = effectiveIsStackHeader,
             StackReorderKey = stackReorderKey,
             FromStackPopover = candidate.FromStackPopover,
@@ -1325,7 +1327,7 @@ public sealed partial class FileSurfaceContent
             {
                 HideStackPopoverReorderIndicator();
                 ClearLaunchDropTarget();
-                if (!string.IsNullOrWhiteSpace(session.StackReorderKey))
+                if (!CanDropOnRecycleTile(session, childTarget.Path))
                 {
                     ClearFolderDropTarget();
                     session.Route = ElevatedDragTargetRoute.Blocked;
@@ -1799,7 +1801,7 @@ public sealed partial class FileSurfaceContent
         {
             PersistSurfaceReorder();
             ClearLaunchDropTarget();
-            if (!string.IsNullOrWhiteSpace(session.StackReorderKey))
+            if (!CanDropOnRecycleTile(session, iconHitItem.Path))
             {
                 ClearFolderDropTarget();
                 session.Route = ElevatedDragTargetRoute.Blocked;
@@ -2722,6 +2724,12 @@ public sealed partial class FileSurfaceContent
         });
     }
 
+    private static bool CanDropOnRecycleTile(ElevatedPointerDragSession session, string target) =>
+        (session.IsSecondaryButtonDrag || (!session.LastCtrlDown && !session.LastAltDown)) &&
+        RecycleDropPolicy.AllowsBatch(session.SourcePaths, target, stackKey: session.StackReorderKey) &&
+        RecycleDropPolicy.AllowsOrigin(PathOriginClassifier.ClassifySources(
+            session.SourcePaths, PathOriginClassifier.DefaultHoverProbeBudget));
+
     private void QueueElevatedAsyncDropCommit(
         ElevatedPointerDragSession session,
         ElevatedDragTargetRoute route,
@@ -2999,7 +3007,7 @@ public sealed partial class FileSurfaceContent
                 break;
 
             case ElevatedDragTargetRoute.SameSurfaceRecycleBinDrop:
-                if (session.TargetChildItem is { } binTile)
+                if (session.TargetChildItem is { } binTile && CanDropOnRecycleTile(session, binTile.Path))
                 {
                     if (session.IsSecondaryButtonDrag)
                     {
@@ -3251,8 +3259,7 @@ public sealed partial class FileSurfaceContent
             }
         }
 
-        App.Current?.WidgetManager?.EndWidgetInteraction(
-            "elevated-pointer-drag-completed");
+        session.LayerOperation?.Dispose();
         NotifyOutboundDragCompletedIfIdle();
     }
 
@@ -3331,9 +3338,9 @@ public sealed partial class FileSurfaceContent
                 }
 
                 if (FileItemDragPackage.IsProtectedCopyOnlySource(sourcePaths) ||
-                    PathOriginClassifier.ClassifySources(
-                        sourcePaths,
-                        TimeSpan.FromMilliseconds(80)).IsMoveProtectedSystemOrSharedSource)
+                    !RecycleDropPolicy.AllowsBatch(sourcePaths, null) ||
+                    !RecycleDropPolicy.AllowsOrigin(PathOriginClassifier.ClassifySources(
+                        sourcePaths, PathOriginClassifier.DefaultHoverProbeBudget)))
                 {
                     return T("Widget.CannotMoveToFolder");
                 }
@@ -3498,8 +3505,7 @@ public sealed partial class FileSurfaceContent
 
         bool allowDesktopRecycleBinHit =
             ElevatedShellOutboundDropInterop.ShouldAllowDesktopRecycleBinDrop(
-                Win32Helper.IsAsyncKeyPressed(VirtualKey.Control),
-                Win32Helper.IsAsyncKeyPressed(VirtualKey.Menu));
+                session.LastCtrlDown, session.LastAltDown);
         ElevatedOutboundTargetInfo target = await Task.Run(() =>
             ElevatedShellOutboundDropInterop.ResolveOutboundTarget(
                 session.LastOutboundHitHwnd,
@@ -3582,9 +3588,10 @@ public sealed partial class FileSurfaceContent
         SourceOriginSnapshot origin = PathOriginClassifier.ClassifySources(
             validPaths,
             PathOriginClassifier.DefaultDropProbeBudget);
-        if (FileItemDragPackage.IsProtectedCopyOnlySource(validPaths) ||
-            origin.HasAppExecutionAliasSource ||
-            origin.IsMoveProtectedSystemOrSharedSource)
+        if (validPaths.Length != session.SourcePaths.Length ||
+            !RecycleDropPolicy.AllowsBatch(validPaths, null, stackKey: session.StackReorderKey) ||
+            !RecycleDropPolicy.AllowsOrigin(origin) ||
+            FileItemDragPackage.IsProtectedCopyOnlySource(validPaths))
         {
             return false;
         }
@@ -3787,8 +3794,7 @@ public sealed partial class FileSurfaceContent
             }
 
             IProgress<FileService.FileTransferProgress> progress =
-                new CallbackProgress<FileService.FileTransferProgress>(
-                    ReportImportProgress);
+                CreateFileDragProgress(validPaths);
             var results = new List<FileService.FileTransferResult>();
             int userSkippedCount = 0;
 

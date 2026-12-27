@@ -174,6 +174,15 @@ public sealed partial class WidgetManager
             // Keep the foreground that originated the request. Capturing after
             // showing the windows observes DeskBox's own temporary activation
             // instead of the desktop/application the user actually invoked it from.
+            var participants = shownWindows.Select(static w => w.WindowHandle).ToHashSet();
+            if (creation is not null && _presentation.HasMembers && !WidgetLayerService.UsesQuickRevealMode())
+                ReturnToDesktop(GetLoadedDesktopWindows().Where(w =>
+                    _presentation.Contains(w.WindowHandle) && !participants.Contains(w.WindowHandle)),
+                    "creation-scope-replaced");
+            if (WidgetLayerService.UsesQuickRevealMode())
+                participants.UnionWith(GetLoadedDesktopWindows()
+                    .Where(w => w.Visible && _presentation.Contains(w.WindowHandle)).Select(w => w.WindowHandle));
+            _presentation.Begin(participants, global: creation is null);
             _foregroundAtRaiseTime = sourceForeground;
             _suppressTrayLayerRestoreUntilUtc = DateTime.UtcNow.AddMilliseconds(160);
             SetWidgetsRaisedFromTray(shownWindows.Count > 0);
@@ -689,12 +698,7 @@ public sealed partial class WidgetManager
             // Quick reveal behaves like a system flyout: it stays above the
             // newly activated application without taking focus, then releases
             // TOPMOST only from each window's hide-animation completion path.
-            WidgetLayerService.HoldGroupTopMostWithoutActivation(visibleHandles);
-            // Auxiliary surfaces that were already open before this raise
-            // (settings, search popup, desktop organization) join the band
-            // above the widgets; after the group hold, SetWindowTopMost leaves
-            // each of them above the whole widget group.
-            HoldVisibleAuxiliaryWindowsAboveRaisedWidgets();
+            if (!_sessionManager.HasPendingDialog) HoldQuickReveal(visibleHandles);
             return;
         }
 
@@ -748,7 +752,8 @@ public sealed partial class WidgetManager
                 }
 
                 List<IntPtr> handles = windows
-                    .Where(window => window.Visible && Win32Helper.IsWindow(window.WindowHandle))
+                    .Where(window => window.Visible && _presentation.Contains(window.WindowHandle) &&
+                        Win32Helper.IsWindow(window.WindowHandle))
                     .Select(window => window.WindowHandle)
                     .ToList();
                 if (handles.Count < 2 ||

@@ -8,198 +8,139 @@ public enum WidgetSessionState
     Hidden
 }
 
+internal enum WidgetInteractionKind { Control, FileDrag, Shell, Launch, Choice }
+
+/// <summary>A lifetime belongs to one operation, even across hide / show or cancellation.</summary>
+public sealed class WidgetInteraction : IDisposable
+{
+    private Action<WidgetInteraction>? _release;
+    internal WidgetInteraction(long id, long epoch, string reason, WidgetInteractionKind kind,
+        IntPtr origin, string? dragId, Action<WidgetInteraction> release)
+    {
+        Id = id;
+        Epoch = epoch;
+        Reason = reason;
+        Kind = kind;
+        Origin = origin;
+        DragId = dragId;
+        _release = release;
+    }
+
+    internal long Id { get; }
+    internal long Epoch { get; }
+    internal string Reason { get; }
+    internal WidgetInteractionKind Kind { get; }
+    internal IntPtr Origin { get; }
+    internal string? DragId { get; }
+    internal bool IsCurrent => Volatile.Read(ref _release) is not null;
+    internal void Retire() => Interlocked.Exchange(ref _release, null);
+    public void Dispose() => Interlocked.Exchange(ref _release, null)?.Invoke(this);
+}
+
 /// <summary>
-/// First-pass session coordinator. It records the widget session state only;
-/// window z-order and animation decisions remain owned by WidgetManager/windows.
+/// UI-thread state for one presentation. Releasing an old operation can never
+/// decrement another operation, including late finally blocks after a hide.
 /// </summary>
 public sealed class WidgetSessionManager
 {
-    private static readonly TimeSpan StaleEndGraceAfterForceReset = TimeSpan.FromSeconds(2);
-    private static readonly TimeSpan PostResetDepthReconcileDelay = TimeSpan.FromSeconds(3);
-
     private readonly Action<string>? _log;
     private readonly Action<string>? _logImportant;
-    private int _interactionDepth;
-    private DateTime _forceResetInteractionsUtc = DateTime.MinValue;
-    private DateTime _lastSwallowedEndUtc = DateTime.MinValue;
-    private bool _beginSinceLastSwallow;
-    private WidgetSessionState _stateBeforeInteraction = WidgetSessionState.DesktopResting;
+    private readonly Dictionary<long, WidgetInteraction> _active = [];
+    private WidgetSessionState _resting = WidgetSessionState.DesktopResting;
+    private long _nextId;
+    private long _epoch;
 
-    public WidgetSessionManager(
-        Action<string>? log = null,
-        Action<string>? logImportant = null)
+    public WidgetSessionManager(Action<string>? log = null, Action<string>? logImportant = null)
     {
         _log = log;
         _logImportant = logImportant;
     }
 
-    public WidgetSessionState State { get; private set; } = WidgetSessionState.DesktopResting;
-    public bool IsRaised => State == WidgetSessionState.RaisedSession || State == WidgetSessionState.InteractionActive;
-    public bool IsInteractionActive => _interactionDepth > 0;
+    public WidgetSessionState State => IsInteractionActive ? WidgetSessionState.InteractionActive : _resting;
+    public bool IsRaised => State is WidgetSessionState.RaisedSession or WidgetSessionState.InteractionActive;
+    public bool IsInteractionActive => _active.Count != 0;
+    internal long Epoch => _epoch;
+    internal long LastOperationId => _nextId;
+    internal bool HasFileDrag => _active.Values.Any(static op => op.Kind == WidgetInteractionKind.FileDrag);
+    internal bool HasExternalOperation => _active.Values.Any(static op => op.Kind != WidgetInteractionKind.Control);
+    internal bool HasPendingDialog => _active.Values.Any(static op =>
+        op.Kind is WidgetInteractionKind.Shell or WidgetInteractionKind.Launch or WidgetInteractionKind.Choice);
 
-    /// <summary>
-    /// Raised when IsInteractionActive flips. The display-topology gate parks
-    /// restores while an interaction (drag/resize/capsule arrangement) runs so
-    /// long interactions cannot burn the coordinator's retry budget (spec 5.6).
-    /// </summary>
     public event Action? InteractionActiveChanged;
+    internal event Action<WidgetInteraction>? InteractionCompleted;
 
-    private void OnInteractionDepthChanged()
-    {
-        try
-        {
-            InteractionActiveChanged?.Invoke();
-        }
-        catch (Exception ex)
-        {
-            _log?.Invoke($"[WidgetSession] InteractionActiveChanged handler failed: {ex.Message}");
-        }
-    }
-
-    /// <summary>
-    /// Watchdog escape hatch for a leaked interaction depth: the restore
-    /// monitor, idle normalization, and the pinned bedding watchdog all skip
-    /// while any interaction is active, and the natural resets
-    /// (MarkDesktopResting/MarkHidden) only run after a restore that the leak
-    /// itself is gating — a leak is therefore self-sustaining.
-    /// </summary>
     public void ForceResetInteractions(string reason)
     {
-        if (_interactionDepth == 0)
-        {
-            return;
-        }
-
-        _interactionDepth = 0;
-        _forceResetInteractionsUtc = DateTime.UtcNow;
-        ClearPostResetSwallowTracking();
-        OnInteractionDepthChanged();
-        SetState(_stateBeforeInteraction, reason);
-        _log?.Invoke($"[WidgetSession] interactions force-reset reason={reason}");
+        if (HasExternalOperation || !IsInteractionActive) return;
+        InvalidateInteractions(reason);
+        _logImportant?.Invoke($"[WidgetSession] stale controls released reason={reason}");
     }
 
-    public void MarkDesktopResting(string reason)
+    internal void InvalidateInteractions(string reason)
     {
-        _interactionDepth = 0;
-        ClearPostResetSwallowTracking();
-        SetState(WidgetSessionState.DesktopResting, reason);
+        _epoch++;
+        if (_active.Count == 0) return;
+        foreach (var token in _active.Values) token.Retire();
+        _active.Clear();
+        NotifyChanged();
+        _log?.Invoke($"[WidgetSession] retired epoch={_epoch} reason={reason}");
     }
 
-    public void MarkRaisedSession(string reason)
-    {
-        if (_interactionDepth > 0)
-        {
-            SetState(WidgetSessionState.InteractionActive, reason);
-            return;
-        }
-
-        SetState(WidgetSessionState.RaisedSession, reason);
-    }
+    public void MarkDesktopResting(string reason) => SetRestingState(WidgetSessionState.DesktopResting, reason);
+    public void MarkRaisedSession(string reason) => SetRestingState(WidgetSessionState.RaisedSession, reason);
 
     public void MarkHidden(string reason)
     {
-        _interactionDepth = 0;
-        ClearPostResetSwallowTracking();
-        SetState(WidgetSessionState.Hidden, reason);
+        SetRestingState(WidgetSessionState.Hidden, reason);
+        InvalidateInteractions(reason);
     }
 
-    public void BeginInteraction(string reason)
+    public WidgetInteraction BeginInteraction(string reason) =>
+        BeginInteraction(reason, WidgetInteractionKind.Control, IntPtr.Zero);
+
+    internal void ReconcileAbandonedDrags(Func<string, bool> isLive)
     {
-        _beginSinceLastSwallow = true;
-        if (_interactionDepth == 0 && State != WidgetSessionState.InteractionActive)
-        {
-            _stateBeforeInteraction = State;
-        }
-
-        _interactionDepth++;
-        if (_interactionDepth == 1)
-        {
-            OnInteractionDepthChanged();
-        }
-
-        SetState(WidgetSessionState.InteractionActive, reason);
+        if (HasPendingDialog || !HasFileDrag) return;
+        foreach (var op in _active.Values.Where(op => op.Kind == WidgetInteractionKind.FileDrag &&
+                     op.DragId is { } id && !isLive(id)).ToArray())
+            op.Dispose();
     }
 
-    public void EndInteraction(string reason)
+    internal void HandoffDrag(string dragId)
     {
-        if (_interactionDepth <= 0)
-        {
-            _log?.Invoke($"[WidgetSession] ignored end reason={reason} state={State}");
-            return;
-        }
-
-        // A watchdog force-reset may have already cleared the interaction
-        // this End belongs to; letting it through would zero a NEW
-        // interaction opened after the reset and reopen every gated funnel
-        // mid-use. Swallow ends that would zero the depth within the grace
-        // window — the watchdog's post-reset reconciliation clears the
-        // resulting phantom depth once no new interaction has begun.
-        if (_interactionDepth == 1 &&
-            DateTime.UtcNow - _forceResetInteractionsUtc < StaleEndGraceAfterForceReset)
-        {
-            _lastSwallowedEndUtc = DateTime.UtcNow;
-            _beginSinceLastSwallow = false;
-            (_logImportant ?? _log)?.Invoke(
-                $"[WidgetSession] stale end swallowed post force-reset reason={reason}");
-            return;
-        }
-
-        _interactionDepth--;
-        if (_interactionDepth == 0)
-        {
-            ClearPostResetSwallowTracking();
-            OnInteractionDepthChanged();
-        }
-
-        SetState(_interactionDepth > 0 ? WidgetSessionState.InteractionActive : _stateBeforeInteraction, reason);
+        // Payload ownership outlives the gesture. Only the matching transfer
+        // may release that gesture's layer hold. Shell UI has its own ticket.
+        _active.Values.FirstOrDefault(op => op.Kind == WidgetInteractionKind.FileDrag &&
+            op.DragId == dragId)?.Dispose();
     }
 
-    /// <summary>
-    /// Clears a phantom depth-one left by a swallowed post-reset End: once
-    /// the reconcile delay has passed with no new Begin and the foreground is
-    /// consistent with no live widget interaction (checked by the caller),
-    /// the depth cannot belong to a live interaction and every gated funnel
-    /// should reopen. A Begin after the swallow protects the depth — it may
-    /// belong to a real interaction opened since the reset.
-    /// </summary>
-    public bool ReconcilePostResetDepth(
-        DateTime utcNow,
-        bool foregroundConsistentWithNoLiveInteraction)
+    internal WidgetInteraction BeginInteraction(string reason, WidgetInteractionKind kind, IntPtr origin,
+        string? dragId = null)
     {
-        if (_interactionDepth != 1 ||
-            _lastSwallowedEndUtc == DateTime.MinValue ||
-            _beginSinceLastSwallow ||
-            utcNow - _lastSwallowedEndUtc < PostResetDepthReconcileDelay ||
-            !foregroundConsistentWithNoLiveInteraction)
-        {
-            return false;
-        }
-
-        _interactionDepth = 0;
-        ClearPostResetSwallowTracking();
-        OnInteractionDepthChanged();
-        SetState(_stateBeforeInteraction, "post-reset-depth-reconciled");
-        (_logImportant ?? _log)?.Invoke(
-            $"[WidgetSession] post-reset depth reconciled state={State}");
-        return true;
+        var token = new WidgetInteraction(++_nextId, _epoch, reason, kind, origin, dragId, Complete);
+        _active.Add(token.Id, token);
+        if (_active.Count == 1) NotifyChanged();
+        _log?.Invoke($"[WidgetSession] begin id={token.Id} epoch={_epoch} kind={kind} origin=0x{origin:X} reason={reason}");
+        return token;
     }
 
-    private void ClearPostResetSwallowTracking()
+    private void Complete(WidgetInteraction token)
     {
-        _lastSwallowedEndUtc = DateTime.MinValue;
-        _beginSinceLastSwallow = false;
+        if (_epoch != token.Epoch || !_active.Remove(token.Id)) return;
+        _log?.Invoke($"[WidgetSession] end id={token.Id} epoch={_epoch} reason={token.Reason} active={_active.Count}");
+        if (_active.Count == 0) NotifyChanged();
+        if (_epoch == token.Epoch) InteractionCompleted?.Invoke(token);
     }
 
-    private void SetState(WidgetSessionState nextState, string reason)
+    private void NotifyChanged()
     {
-        if (State == nextState)
-        {
-            _log?.Invoke($"[WidgetSession] kept state={State} reason={reason} interactions={_interactionDepth}");
-            return;
-        }
+        try { InteractionActiveChanged?.Invoke(); }
+        catch (Exception ex) { _logImportant?.Invoke($"[WidgetSession] listener failed: {ex.Message}"); }
+    }
 
-        var previousState = State;
-        State = nextState;
-        _log?.Invoke($"[WidgetSession] changed {previousState} -> {nextState} reason={reason} interactions={_interactionDepth}");
+    private void SetRestingState(WidgetSessionState state, string reason)
+    {
+        _resting = state;
+        _log?.Invoke($"[WidgetSession] state={State} resting={state} reason={reason} interactions={_active.Count}");
     }
 }

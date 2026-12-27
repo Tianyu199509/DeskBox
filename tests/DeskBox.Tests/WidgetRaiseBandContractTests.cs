@@ -73,7 +73,7 @@ public sealed class WidgetRaiseBandContractTests
     }
 
     [Fact]
-    public void QuickRevealHoldTopMost_IsUnchanged()
+    public void QuickRevealExplicitlyPromotesEachVisibleMemberWithoutActivation()
     {
         string layerService = File.ReadAllText(TestPaths.FromRepository(
             "src/DeskBox/Services/WidgetLayerService.cs"));
@@ -82,7 +82,11 @@ public sealed class WidgetRaiseBandContractTests
             "public static void HoldGroupTopMostWithoutActivation",
             "public static void BringToFront");
 
-        Assert.Contains("SetWindowTopMost(handle)", hold, StringComparison.Ordinal);
+        Assert.Contains("Win32Helper.DeferWindowPos(batch, handles[i], Win32Helper.HWND_TOPMOST", hold);
+        Assert.Contains("Win32Helper.SWP_NOOWNERZORDER", hold);
+        Assert.Contains("Win32Helper.SWP_NOACTIVATE", hold);
+        Assert.DoesNotContain("SWP_SHOWWINDOW", hold);
+        Assert.Contains("handles.All(Win32Helper.IsWindowTopMost)", hold);
     }
 
     private static string SliceMethod(string source, string startMarker, string endMarker)

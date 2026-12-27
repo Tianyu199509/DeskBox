@@ -1013,16 +1013,19 @@ public sealed partial class SearchPopupWindow
                     }
                 }
 
-                IReadOnlySet<string> deleted = await binFileService.DeleteEntriesWithShellAsync(
-                    draggedPaths,
-                    recycle: true,
-                    ownerHandle: _hwnd, onOutcome: null, requireAllSources: true);
+                IntPtr owner = _hwnd;
+                using var operation = WidgetManager.TrackWindowOperation(owner, "search-recycle", WidgetInteractionKind.Shell);
+                var batch = await Task.Run(() => RecycleDropPolicy.Capture(draggedPaths, null));
+                if (batch is null || owner != _hwnd || operation is { IsCurrent: false }) return false;
+                var receipt = await binFileService.RecycleDroppedEntriesAsync(batch, owner);
+                var deleted = receipt.DeletedPaths;
                 if (deleted.Count > 0)
                 {
                     DesktopToastHudService.Shared.TryShow(
                         new DesktopToastRequest(
                             HintId: "search-outbound-recycle-bin-receipt",
-                            Message: _localizationService.Format("Widget.MovedToRecycleBin", deleted.Count),
+                            Message: FileDeleteFeedback.Completed(_localizationService.CurrentCultureName,
+                                deleted.Count, receipt.PermanentlyDeletedPaths.Count),
                             Severity: DesktopToastSeverity.Success,
                             Priority: DesktopToastPriority.ContextualGuide,
                             DurationMs: 4000),

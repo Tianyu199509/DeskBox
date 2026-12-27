@@ -142,7 +142,7 @@ public sealed class ElevatedPointerDragSessionTeardownTests
         // Both refusals that ExecuteElevatedRecycleBinDropAsync applies at
         // release must already be reflected while hovering.
         AssertBefore(binHover, "session.StackReorderKey", "canDrop = true;");
-        AssertBefore(binHover, "IsMoveProtectedSystemOrSharedSource", "canDrop = true;");
+        AssertBefore(binHover, "RecycleDropPolicy.AllowsOrigin", "canDrop = true;");
         Assert.Equal(1, CountOf(binHover, "canDrop = true;"));
 
         string release = Section(
@@ -150,7 +150,7 @@ public sealed class ElevatedPointerDragSessionTeardownTests
             "private async Task<bool> ExecuteElevatedRecycleBinDropAsync(",
             "private async Task<bool> ExecuteElevatedShellFolderDropAsync(");
         AssertBefore(release, "session.StackReorderKey", "DeleteDroppedFilesForBinAsync(");
-        AssertBefore(release, "IsMoveProtectedSystemOrSharedSource", "DeleteDroppedFilesForBinAsync(");
+        AssertBefore(release, "RecycleDropPolicy.AllowsOrigin", "DeleteDroppedFilesForBinAsync(");
     }
 
     // The protection kind is an internal enum, so it travels into the theory

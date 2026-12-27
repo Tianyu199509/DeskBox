@@ -246,7 +246,12 @@ public sealed class WidgetPresentationAndDetachContractTests
             interaction,
             "private void ShowWithoutActivation(",
             "private void UpdatePersistedVisibility(");
-        Assert.Contains("AppWindow.Show(false);", showWithoutActivation, StringComparison.Ordinal);
+        int detach = showWithoutActivation.IndexOf("DetachFromDesktopIconLayerIfNeeded(HWnd)", StringComparison.Ordinal);
+        int show = showWithoutActivation.IndexOf("AppWindow.Show(false);", StringComparison.Ordinal);
+        Assert.True(detach >= 0 && detach < show);
+        Assert.Contains("ShowNativeWindowWithoutActivation();", showWithoutActivation, StringComparison.Ordinal);
+        Assert.Contains("ShowNativeWindowWithoutActivation();",
+            Read("src/DeskBox/Views/ContentWidgetWindow.xaml.cs"), StringComparison.Ordinal);
     }
 
     [Fact]

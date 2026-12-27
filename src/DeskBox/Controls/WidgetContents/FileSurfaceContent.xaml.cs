@@ -92,6 +92,10 @@ public sealed partial class FileSurfaceContent :
     private bool _activeDragHandledAsStackMembership;
     private string? _activeDragSessionId => _sourceDragSession.SessionId;
     private readonly FileDragSessionState _sourceDragSession = new();
+    private WidgetInteraction? _dragInteraction;
+    private UIElement? _dragCompletionSource;
+    private bool _dragSourceDetached;
+    private WidgetManager? InteractionManager => App.Current?.WidgetManager;
 
     internal Func<bool>? HostHasActiveShellDragWindowProbe { get; set; }
     private string? _lastInternalDragDecisionTrace;
@@ -1289,16 +1293,26 @@ public sealed partial class FileSurfaceContent :
             return;
         }
 
-        // DragStarting/DropCompleted are not routed events in WinUI 3: a drag
-        // the container's own CanDrag initiates raises them on the container,
-        // and a handler on the items control never fires. Wire them onto each
-        // container; unsubscribe first so a recycled container cannot end up
-        // double-subscribed.
+        // A virtualized source can leave the list before the OLE loop
+        // returns. Detach its completion only after the gesture has ended.
+        if (args.InRecycleQueue && HoldDragCompletionUntilRelease(args.ItemContainer))
+        {
+            args.ItemContainer.DragStarting -= Items_DragStarting;
+            return;
+        }
+        if (ReferenceEquals(args.ItemContainer, _dragCompletionSource)) _dragSourceDetached = false;
         args.ItemContainer.DragStarting -= Items_DragStarting;
         args.ItemContainer.DropCompleted -= Items_DropCompleted;
         if (args.InRecycleQueue) return;
         args.ItemContainer.DragStarting += Items_DragStarting;
         args.ItemContainer.DropCompleted += Items_DropCompleted;
+    }
+
+    private bool HoldDragCompletionUntilRelease(UIElement element)
+    {
+        if (!ReferenceEquals(element, _dragCompletionSource)) return false;
+        _dragSourceDetached = true;
+        return true;
     }
 
     private bool IsFromStackPopover(object? sender) =>
@@ -1790,9 +1804,18 @@ public sealed partial class FileSurfaceContent :
             return;
         }
 
+        if (sender is null)
+        {
+            e.Cancel = true;
+            return;
+        }
         if (_activeDragSessionId is { } previous) EndFileDrag(previous);
         string sessionId = Guid.NewGuid().ToString("N");
         _sourceDragSession.Prepare(sessionId);
+        _dragInteraction = InteractionManager?.BeginWidgetInteraction(
+            "file-drag", WidgetInteractionKind.FileDrag, _hostWindowHandle, sessionId);
+        _dragCompletionSource = sender;
+        _dragSourceDetached = false;
         bool fromStackPopover = IsFromStackPopover(sender);
         if (fromStackPopover)
         {
@@ -2103,7 +2126,11 @@ public sealed partial class FileSurfaceContent :
     private string? EndFileDrag(string? sessionId)
     {
         if (sessionId is null || !_sourceDragSession.Complete(sessionId)) return null;
+        if (Interlocked.Exchange(ref _dragCompletionSource, null) is { } element && _dragSourceDetached)
+            element.DropCompleted -= Items_DropCompleted;
+        _dragSourceDetached = false;
         ActiveDeskBoxDragRegistry.End(sessionId, out string? claimedBy);
+        Interlocked.Exchange(ref _dragInteraction, null)?.Dispose();
         FileDragSourceGuardDataObject.ClearActiveManagedRoot();
         StopOutboundModifierTipWatch();
         _activeDragContext = null;
@@ -2116,7 +2143,8 @@ public sealed partial class FileSurfaceContent :
         UIElement sender,
         DropCompletedEventArgs e)
     {
-        CompleteDragItemsSession(e.DropResult, IsFromStackPopover(sender));
+        if (ReferenceEquals(sender, _dragCompletionSource))
+            CompleteDragItemsSession(e.DropResult, IsFromStackPopover(sender));
     }
 
     private void CompleteDragItemsSession(
@@ -2600,8 +2628,7 @@ public sealed partial class FileSurfaceContent :
         ItemRenameTextBox.IsHitTestVisible = true;
         _itemRenameOpenedAtTick = Environment.TickCount64;
         SetItemsViewScrollingSuspended(true);
-        App.Current?.WidgetManager?.BeginWidgetInteraction(
-            "surface-file-item-rename-opened");
+        _renameInteraction ??= InteractionManager?.BeginWidgetInteraction("surface-file-item-rename-opened");
         DeskBox.Helpers.ImeCompositionGuard.AttachAncestors(ItemRenameTextBox);
 
         SelectItemNameForRename(
@@ -2672,6 +2699,7 @@ public sealed partial class FileSurfaceContent :
             return;
         }
 
+        var ticket = _renameInteraction;
         _isCommittingItemRename = true;
         try
         {
@@ -2694,11 +2722,13 @@ public sealed partial class FileSurfaceContent :
                 }
 
                 await ViewModel.RenameItemAsync(_itemRenameTarget, newName);
+                if (!ReferenceEquals(ticket, _renameInteraction)) return;
             }
             CompleteItemRename();
         }
         catch (Exception ex)
         {
+            if (!ReferenceEquals(ticket, _renameInteraction)) return;
             App.Log(
                 $"[WidgetSurface] Inline rename failed id={WidgetId}: {ex}");
             ShowFeedback(new WidgetFeedbackRequest(
@@ -2722,6 +2752,8 @@ public sealed partial class FileSurfaceContent :
         CompleteItemRename();
     }
 
+    private WidgetInteraction? _renameInteraction;
+
     private void CompleteItemRename()
     {
         bool wasRenaming =
@@ -2742,8 +2774,7 @@ public sealed partial class FileSurfaceContent :
 
         _itemRenameTarget = null;
         _itemRenameStackKey = null;
-        App.Current?.WidgetManager?.EndWidgetInteraction(
-            "surface-file-item-rename-closed");
+        Interlocked.Exchange(ref _renameInteraction, null)?.Dispose();
         if (wasRenaming)
         {
             DeskBox.Views.WidgetWindowBase.TryRequestOwnerDesktopPinnedRestoreIfIdle(
@@ -4780,52 +4811,9 @@ public sealed partial class FileSurfaceContent :
     {
         try
         {
-            var (result, deletedPaths) =
-                await ViewModel.DeleteDroppedPathsForBinAsync(
-                    paths
-                        .Where(path => !string.Equals(
-                            path,
-                            binShortcutPath,
-                            StringComparison.OrdinalIgnoreCase))
-                        .ToArray(),
-                    _hostWindowHandle);
-            UpdateEmptyState();
-            if (result.DeletedCount > 0 && result.Failures.Count == 0)
-            {
-                // The bin gained contents: its state-aware icon must
-                // re-render even though the shortcut file never changed.
-                await RefreshRecycleBinItemIconsAsync();
-                bool nukeConfirmed = result.PermanentlyDeletedCount > 0 &&
-                    result.PermanentlyDeletedCount == result.DeletedCount;
-                ShowFeedback(new WidgetFeedbackRequest(
-                    _localizationService.Format(
-                        nukeConfirmed
-                            ? "Widget.PermanentlyDeletedCount"
-                            : "Widget.MovedToRecycleBin",
-                        result.DeletedCount),
-                    WidgetFeedbackSeverity.Success,
-                    "recycle-bin-drop"));
-            }
-            else if (result.Failures.Count > 0)
-            {
-                if (result.DeletedCount > 0)
-                {
-                    await RefreshRecycleBinItemIconsAsync();
-                }
-
-                ShowFeedback(new WidgetFeedbackRequest(
-                    _localizationService.Format(
-                        "Widget.DeletePartialResult",
-                        result.DeletedCount,
-                        result.Failures.Count,
-                        result.Failures[0].Name),
-                    result.DeletedCount > 0
-                        ? WidgetFeedbackSeverity.Warning
-                        : WidgetFeedbackSeverity.Error,
-                    "recycle-bin-drop-partial"));
-            }
-            return deletedPaths;
+            return await RecycleDropAsync(paths, binShortcutPath, _openStateGeneration);
         }
+        catch (OperationCanceledException) { return []; }
         catch (FileNotFoundException)
         {
             ShowUnavailableDropFeedback();
@@ -4840,6 +4828,40 @@ public sealed partial class FileSurfaceContent :
                 "recycle-bin-drop"));
         }
         return [];
+    }
+
+    private async Task ReportRecycleDropAsync(FileDeleteBatchResult result)
+    {
+        UpdateEmptyState();
+        if (result.DeletedCount > 0 && result.Failures.Count == 0)
+        {
+            // The bin gained contents: its state-aware icon must
+            // re-render even though the shortcut file never changed.
+            await RefreshRecycleBinItemIconsAsync();
+            ShowFeedback(new WidgetFeedbackRequest(
+                FileDeleteFeedback.Completed(_localizationService.CurrentCultureName,
+                    result.DeletedCount, result.PermanentlyDeletedCount),
+                WidgetFeedbackSeverity.Success,
+                "recycle-bin-drop"));
+        }
+        else if (result.Failures.Count > 0)
+        {
+            if (result.DeletedCount > 0)
+            {
+                await RefreshRecycleBinItemIconsAsync();
+            }
+
+            ShowFeedback(new WidgetFeedbackRequest(
+                _localizationService.Format(
+                    "Widget.DeletePartialResult",
+                    result.DeletedCount,
+                    result.Failures.Count,
+                    result.Failures[0].Name),
+                result.DeletedCount > 0
+                    ? WidgetFeedbackSeverity.Warning
+                    : WidgetFeedbackSeverity.Error,
+                "recycle-bin-drop-partial"));
+        }
     }
 
     /// <summary>
@@ -5475,8 +5497,7 @@ public sealed partial class FileSurfaceContent :
         _lastImportUndoHistoryId = null;
         _lastImportDestinationPaths.Clear();
         IProgress<FileService.FileTransferProgress> progress =
-            new CallbackProgress<FileService.FileTransferProgress>(
-                ReportImportProgress);
+            CreateFileDragProgress(droppedFiles.Select(static f => f.Path).ToArray());
         var movedSourcePaths = new List<string>();
         int importedItemCount = 0;
         int userSkippedCount = 0;
@@ -5750,7 +5771,9 @@ public sealed partial class FileSurfaceContent :
                 return false;
             }
 
-            if (forcedIntent is FileDropIntent.Copy or FileDropIntent.Shortcut or FileDropIntent.None)
+            if (!RecycleDropPolicy.AllowsEffect(allowedEffects, forcedIntent) ||
+                !RecycleDropPolicy.AllowsBatch(paths, binTile.Path, containsTemporaryFiles,
+                    itemOrigins, capturedSelfDrag?.StackReorderKey, preMaterializationSkippedCount))
             {
                 return false;
             }
@@ -7725,40 +7748,25 @@ public sealed partial class FileSurfaceContent :
         bool deletingInsidePopover = _stackPopoverPopupOpen &&
             _stackPopoverHostWindow is { IsVisible: true } &&
             items.Any(IsItemInStackPopover);
-        if (deletingInsidePopover)
-        {
-            _stackPopoverSystemContextMenuOpen = true;
-        }
-
+        long generation = _stackPopoverShowGeneration;
+        long contentGeneration = _openStateGeneration;
         FileDeleteBatchResult result;
         try
         {
-            result = deletingInsidePopover &&
-                _stackPopoverHostWindow is { WindowHandle: not 0 } popoverOwner
-                    ? await ViewModel.DeleteItemsAsync(
-                        items,
-                        recycle: !permanently,
-                        ownerHandle: popoverOwner.WindowHandle)
-                    : await ViewModel.DeleteItemsAsync(
-                        items,
-                        recycle: !permanently,
-                        ownerHandle: _hostWindowHandle);
+            result = await RunFileOperationAsync(deletingInsidePopover,
+                owner => ViewModel.DeleteItemsAsync(items, recycle: !permanently, ownerHandle: owner));
         }
-        finally
-        {
-            if (deletingInsidePopover)
-            {
-                _stackPopoverSystemContextMenuOpen = false;
-            }
-        }
-
-        if (deletingInsidePopover)
+        catch (OperationCanceledException) { return; }
+        if (_isDisposed || contentGeneration != _openStateGeneration) return;
+        if (deletingInsidePopover && generation == _stackPopoverShowGeneration && _stackPopoverPopupOpen)
         {
             ReconcileStackPopover();
-            if (_stackPopoverPopupOpen && _stackPopoverItemsView is { } remainingPopoverView)
-            {
-                ActivateStackPopoverInput(remainingPopoverView);
-            }
+            // No SetForegroundWindow on completion. Only restore the original
+            // list's keyboard focus if its own window is still foreground.
+            if (generation == _stackPopoverShowGeneration && _stackPopoverPopupOpen &&
+                _stackPopoverItemsView is { } list && ActiveStackPopoverWindowHandle != IntPtr.Zero &&
+                Win32Helper.GetForegroundWindow() == ActiveStackPopoverWindowHandle)
+                list.Focus(FocusState.Programmatic);
         }
 
         UpdateEmptyState();
@@ -7771,15 +7779,9 @@ public sealed partial class FileSurfaceContent :
                 return;
             }
 
-            bool reportPermanent = permanently ||
-                (result.PermanentlyDeletedCount > 0 &&
-                 result.PermanentlyDeletedCount == result.DeletedCount);
             ShowFeedback(new WidgetFeedbackRequest(
-                _localizationService.Format(
-                    reportPermanent
-                        ? "Widget.PermanentlyDeletedCount"
-                        : "Widget.MovedToRecycleBin",
-                    result.DeletedCount),
+                FileDeleteFeedback.Completed(_localizationService.CurrentCultureName,
+                    result.DeletedCount, permanently ? result.DeletedCount : result.PermanentlyDeletedCount),
                 WidgetFeedbackSeverity.Success,
                 permanently ? "file-permanent-delete" : "file-delete"));
             return;
@@ -7821,9 +7823,8 @@ public sealed partial class FileSurfaceContent :
     {
         var target = CaptureImportTarget();
         IReadOnlyList<string> paths =
-            await FileOpenPickerService.PickFilesAsync(
-                _hostWindowHandle,
-                suggestedFolder);
+            await RunWithDialogOwnerAsync(null,
+                owner => FileOpenPickerService.PickFilesAsync(owner, suggestedFolder));
         if (paths.Count > 0)
         {
             await ImportPathsWithTrackedProgressAsync(paths, target);

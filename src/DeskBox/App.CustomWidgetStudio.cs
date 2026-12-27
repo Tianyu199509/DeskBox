@@ -197,7 +197,6 @@ public partial class App
         };
         CustomWidgetHostActionBridge.ShowDesktopToastHandler = request =>
             DesktopToastHudService.Shared.TryShow(request, SettingsService);
-        CustomWidgetHostActionBridge.RecycleEntryHandler = (path, ownerHwnd) =>
-            FileService.DeleteEntryAsync(path, recycle: true, ownerHandle: ownerHwnd);
+        CustomWidgetHostActionBridge.RecycleBatchHandler = FileService.RecycleDroppedEntriesAsync;
     }
 }

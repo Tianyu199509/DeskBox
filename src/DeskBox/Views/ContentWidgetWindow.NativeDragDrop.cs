@@ -1074,6 +1074,26 @@ public sealed partial class ContentWidgetWindow
                 : null;
     }
 
+    private static bool IsRecycleItem(WidgetItem? item) =>
+        item is not null &&
+        ItemDropBehaviorPolicy.Resolve(item) == ItemDropBehavior.RecycleBinDelete;
+
+    private RecycleDropTarget CaptureRecycleTarget(int? screenX, int? screenY)
+    {
+        if (!DispatcherQueue.HasThreadAccess || !CanProcessWindowInput ||
+            screenX is not int x || screenY is not int y) return default;
+
+        object? hit = CurrentContent switch
+        {
+            CustomWidgetContentAdapter custom when custom.HasRecycleBinDropTarget =>
+                custom.ResolveRecycleBin(x, y, HWnd),
+            FileWidgetContentAdapter when FindNativeDropDataContext<WidgetItem>(x, y) is { } item &&
+                IsRecycleItem(item) => item,
+            _ => null
+        };
+        return hit is null ? default : new(CurrentContent, hit, WindowInteractionGeneration);
+    }
+
     private void RefreshNativeDropTargetsAtPointIfOnUiThread(
         int screenX,
         int screenY,
@@ -1829,9 +1849,14 @@ public sealed partial class ContentWidgetWindow
         // native OLE callback cannot wait for a WinUI flyout without blocking
         // Explorer's drag loop, so the target keeps the source untouched and
         // lets DeskBox execute the selected operation asynchronously.
-        if (args.RightButtonDrag)
+        var recycleTarget = CaptureRecycleTarget(args.ScreenX, args.ScreenY);
+        if (recycleTarget.Requested && (ctrlDown || args.ShortcutRequested))
         {
-            QueueNativeRightButtonDropChoice(args, capturedDropItemTarget, capturedSelfDrag);
+            CleanupIfTemporary(args);
+        }
+        else if (args.RightButtonDrag)
+        {
+            QueueNativeRightButtonDropChoice(args, capturedDropItemTarget, capturedSelfDrag, recycleTarget);
         }
         else
         {
@@ -1848,7 +1873,7 @@ public sealed partial class ContentWidgetWindow
                 gestureId: args.GestureId,
                 itemOrigins: args.ItemOrigins,
                 materializationSkippedCount: args.MaterializationSkippedCount,
-                capturedSelfDrag: capturedSelfDrag);
+                capturedSelfDrag: capturedSelfDrag, recycleTarget: recycleTarget);
         }
 
         RunOnUi(NotifyCompactDropCompletedFromHost);
@@ -1867,8 +1892,9 @@ public sealed partial class ContentWidgetWindow
 
     private void QueueNativeRightButtonDropChoice(
         NativeDropIntentEventArgs args,
-        WidgetItem? capturedItemTarget = null,
-        ActiveDeskBoxDragRegistry.MatchedDragEntry? capturedSelfDrag = null)
+        WidgetItem? capturedItemTarget,
+        ActiveDeskBoxDragRegistry.MatchedDragEntry? capturedSelfDrag,
+        RecycleDropTarget recycleTarget)
     {
         // Capture before enqueueing: the caller clears
         // _nativeFileDropLaunchTarget synchronously right after this method
@@ -1893,8 +1919,9 @@ public sealed partial class ContentWidgetWindow
                     StringComparison.Ordinal);
                 WidgetItem? launchTarget = tabChanged ? null : capturedLaunchTarget;
                 WidgetItem? effectiveItemTarget = tabChanged ? null : capturedItemTarget;
+                if (!recycleTarget.Matches(CaptureRecycleTarget(args.ScreenX, args.ScreenY))) return;
                 NativeRightDropChoice choice =
-                    await ShowNativeRightButtonDropChoiceAsync(args, launchTarget, effectiveItemTarget);
+                    await ShowNativeRightButtonDropChoiceAsync(args, launchTarget, effectiveItemTarget, recycleTarget);
                 if (choice == NativeRightDropChoice.Cancel)
                 {
                     return;
@@ -1929,7 +1956,7 @@ public sealed partial class ContentWidgetWindow
                     gestureId: args.GestureId,
                     itemOrigins: args.ItemOrigins,
                     materializationSkippedCount: args.MaterializationSkippedCount,
-                    capturedSelfDrag: capturedSelfDrag);
+                    capturedSelfDrag: capturedSelfDrag, recycleTarget: recycleTarget);
             }
             catch (Exception ex)
             {
@@ -1990,22 +2017,22 @@ public sealed partial class ContentWidgetWindow
     private async Task<NativeRightDropChoice> ShowNativeRightButtonDropChoiceAsync(
         NativeDropIntentEventArgs args,
         WidgetItem? launchTarget,
-        WidgetItem? itemTarget = null)
+        WidgetItem? itemTarget,
+        RecycleDropTarget recycleTarget)
     {
         if (!CurrentContentAcceptsFileDrops() || RootGrid.XamlRoot is null)
         {
             return NativeRightDropChoice.Cancel;
         }
 
+        using var operation = WidgetManager.TrackWindowOperation(HWnd, "native-right-drop", WidgetInteractionKind.Choice);
         var completion = new TaskCompletionSource<NativeRightDropChoice>(
             TaskCreationOptions.RunContinuationsAsynchronously);
         var menu = new MenuFlyout();
 
-        bool isRecycleBinTarget =
-            (CurrentContent is CustomWidgetContentAdapter && _nativeCustomRecycleBinHovered) ||
-            (itemTarget is not null &&
-             (ItemDropBehaviorPolicy.Resolve(itemTarget) == ItemDropBehavior.RecycleBinDelete ||
-              NamespaceShortcutHelper.ResolveKind(itemTarget) == NamespaceShortcutKind.RecycleBin));
+        bool isRecycleBinTarget = recycleTarget.Requested;
+        if (IsRecycleItem(itemTarget) && !ReferenceEquals(itemTarget, recycleTarget.Item))
+            return NativeRightDropChoice.Cancel;
         if (isRecycleBinTarget)
         {
             bool binAllTemporary = args.ItemOrigins is { Count: > 0 } binOrigins
@@ -2014,12 +2041,10 @@ public sealed partial class ContentWidgetWindow
             SourceOriginSnapshot binOrigin = PathOriginClassifier.ClassifySources(
                 args.Paths,
                 PathOriginClassifier.DefaultDropProbeBudget);
-            bool binIsDeskBoxDrag = ActiveDeskBoxDragRegistry.TryMatch(args.Paths, out _, out _);
-            if (!binAllTemporary &&
-                !ActiveDeskBoxDragRegistry.IsActiveCollapsedStackDrag(args.Paths) &&
-                !binOrigin.HasAppExecutionAliasSource &&
-                !binOrigin.IsMoveProtectedSystemOrSharedSource &&
-                (binIsDeskBoxDrag || (args.AllowedEffects & NativeDropEffectPolicy.Move) != 0))
+            if (!binAllTemporary && RecycleDropPolicy.AllowsOrigin(binOrigin) &&
+                RecycleDropPolicy.AllowsEffect(args.AllowedEffects) &&
+                RecycleDropPolicy.AllowsBatch(args.Paths, itemTarget?.Path,
+                    args.ContainsTemporaryFiles, args.ItemOrigins, skipped: args.MaterializationSkippedCount))
             {
                 AddNativeRightChoice(
                     menu,
@@ -2296,7 +2321,8 @@ public sealed partial class ContentWidgetWindow
         long gestureId = 0,
         IReadOnlyList<DroppedItemOriginKind>? itemOrigins = null,
         int materializationSkippedCount = 0,
-        ActiveDeskBoxDragRegistry.MatchedDragEntry? capturedSelfDrag = null)
+        ActiveDeskBoxDragRegistry.MatchedDragEntry? capturedSelfDrag = null,
+        RecycleDropTarget recycleTarget = default)
     {
         if (paths.Count == 0)
         {
@@ -2341,7 +2367,8 @@ public sealed partial class ContentWidgetWindow
                 hasCapturedItemTarget,
                 itemOrigins,
                 materializationSkippedCount,
-                capturedSelfDrag);
+                capturedSelfDrag,
+                recycleTarget);
             return;
         }
 
@@ -2382,7 +2409,8 @@ public sealed partial class ContentWidgetWindow
                         hasCapturedItemTarget,
                         itemOrigins,
                         materializationSkippedCount,
-                        capturedSelfDrag);
+                        capturedSelfDrag,
+                        recycleTarget);
                 }))
         {
             if (containsTemporaryFiles)
@@ -2404,7 +2432,8 @@ public sealed partial class ContentWidgetWindow
         bool hasCapturedItemTarget = false,
         IReadOnlyList<DroppedItemOriginKind>? itemOrigins = null,
         int materializationSkippedCount = 0,
-        ActiveDeskBoxDragRegistry.MatchedDragEntry? capturedSelfDrag = null)
+        ActiveDeskBoxDragRegistry.MatchedDragEntry? capturedSelfDrag = null,
+        RecycleDropTarget recycleTarget = default)
     {
         if (paths.Count == 0)
         {
@@ -2424,7 +2453,8 @@ public sealed partial class ContentWidgetWindow
                     hasCapturedItemTarget,
                     itemOrigins,
                     materializationSkippedCount,
-                    capturedSelfDrag)))
+                    capturedSelfDrag,
+                    recycleTarget)))
         {
             if (containsTemporaryFiles)
             {
@@ -2445,7 +2475,8 @@ public sealed partial class ContentWidgetWindow
         bool hasCapturedItemTarget = false,
         IReadOnlyList<DroppedItemOriginKind>? itemOrigins = null,
         int materializationSkippedCount = 0,
-        ActiveDeskBoxDragRegistry.MatchedDragEntry? capturedSelfDrag = null)
+        ActiveDeskBoxDragRegistry.MatchedDragEntry? capturedSelfDrag = null,
+        RecycleDropTarget recycleTarget = default)
     {
         bool accepted = false;
         try
@@ -2467,6 +2498,7 @@ public sealed partial class ContentWidgetWindow
                 (string.Equals(dragSourceWidgetId, CurrentContent?.WidgetId, StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(dragSourceWidgetId, _config.Id, StringComparison.OrdinalIgnoreCase));
 
+            IntPtr foregroundAtDrop = Win32Helper.GetForegroundWindow();
             string? activeBeforeSwitch = CurrentContent?.WidgetId;
             if (!await TryEnsureGroupTabDropTargetAsync(screenX, screenY))
             {
@@ -2477,6 +2509,16 @@ public sealed partial class ContentWidgetWindow
             {
                 capturedItemTarget = null;
                 hasCapturedItemTarget = false;
+            }
+
+            object? dropSurface = CurrentContent;
+            long generation = WindowInteractionGeneration;
+            // Re-hit the release point after the menu/tab/dispatcher wait.
+            // Never reinterpret a normal Move as a recycle or vice versa.
+            if (!recycleTarget.Matches(CaptureRecycleTarget(screenX, screenY)))
+            {
+                (CurrentContent as CustomWidgetContentAdapter)?.ClearNativeRecycleBinDragHover();
+                return false;
             }
 
             switch (CurrentContent)
@@ -2495,6 +2537,9 @@ public sealed partial class ContentWidgetWindow
                             FindNativeDropDataContext<WidgetItem>(
                                 screenX,
                                 screenY));
+                    if ((IsRecycleItem(resolvedTargetItem) || recycleTarget.Requested) &&
+                        !ReferenceEquals(recycleTarget.Item, resolvedTargetItem))
+                        return false;
                     accepted = await file.ImportNativeDroppedFilesAsync(
                         paths,
                         containsTemporaryFiles,
@@ -2548,27 +2593,16 @@ public sealed partial class ContentWidgetWindow
                     break;
 
                 case CustomWidgetContentAdapter custom:
-                    bool droppedOnCustomRecycleBin = _nativeCustomRecycleBinHovered ||
-                        (screenX is int dropSx &&
-                         screenY is int dropSy &&
-                         custom.IsScreenPointOverRecycleBin(dropSx, dropSy, HWnd));
                     _nativeCustomRecycleBinHovered = false;
-                    if (droppedOnCustomRecycleBin)
-                    {
-                        bool allRealPaths = !containsTemporaryFiles &&
-                            (itemOrigins is null ||
-                             itemOrigins.All(static kind => kind == DroppedItemOriginKind.RealFileSystemPath));
-                        if (allRealPaths)
-                        {
-                            accepted = await custom.HandleNativeRecycleBinDropAsync(paths, screenX, screenY, HWnd) > 0;
-                        }
-                        else
-                        {
-                            custom.ClearNativeRecycleBinDragHover();
-                        }
-                        break;
-                    }
                     custom.ClearNativeRecycleBinDragHover();
+                    if (recycleTarget.Item is CustomWidgetRecycleBinCard bin)
+                    {
+                        if (!RecycleDropPolicy.AllowsEffect(allowedEffects, forcedIntent) ||
+                            !RecycleDropPolicy.AllowsBatch(paths, null, containsTemporaryFiles, itemOrigins,
+                                capturedSelfDrag?.StackReorderKey, materializationSkippedCount))
+                            return false;
+                        return await bin.HandleDroppedPathsAsync(paths) > 0;
+                    }
 
                     if (custom.ViewModel.AcceptsFileDrops)
                     {
@@ -2592,8 +2626,10 @@ public sealed partial class ContentWidgetWindow
                     break;
             }
 
-            if (!isSameWidgetInternalDrop &&
-                accepted &&
+            if (!isSameWidgetInternalDrop && !recycleTarget.Requested &&
+                accepted && IsCurrentWindowInteraction(generation) &&
+                ReferenceEquals(CurrentContent, dropSurface) && foregroundAtDrop != IntPtr.Zero &&
+                Win32Helper.GetForegroundWindow() == foregroundAtDrop &&
                 !IsClosing &&
                 Visible &&
                 !IsCompactBoundsStateActive &&

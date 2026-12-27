@@ -263,38 +263,16 @@ internal static class TransferIntentEngine
     private static TransferIntentDecision EvaluateRecycleBinTarget(
         in TransferIntentRequest request)
     {
-        // Virtual streams, provider-staged temp archives, and Shell app tiles
-        // cannot be sent to the Recycle Bin. Real filesystem items (including
-        // Public Desktop or USB items, where IFileOperation handles UAC/confirm
-        // prompts natively) always advertise deletion (Move) rather than Copy.
-        if (!request.HasFileData ||
-            request.HasVirtualFileData ||
-            request.HasShellApplicationOrNamespaceData ||
-            request.ForceCopy)
-        {
-            return new TransferIntentDecision(
-                FileDropIntent.None,
-                NativeDropEffectPolicy.None,
-                SourceCanCopy: false,
-                SourceCanMove: false);
-        }
-
-        uint effect = (request.AllowedEffects & NativeDropEffectPolicy.Move) != 0
-            ? NativeDropEffectPolicy.Move
-            : (request.AllowedEffects & NativeDropEffectPolicy.Copy) != 0
-                ? NativeDropEffectPolicy.Copy
-                : (request.AllowedEffects & NativeDropEffectPolicy.Link) != 0
-                    ? NativeDropEffectPolicy.Link
-                    : request.NoOperationMetadata
-                        ? NativeDropEffectPolicy.Move
-                        : NativeDropEffectPolicy.None;
+        bool allowed = request.HasFileData && !request.HasVirtualFileData &&
+            !request.HasShellApplicationOrNamespaceData && !request.ForceCopy &&
+            !request.ControlDown && !request.AltDown &&
+            RecycleDropPolicy.AllowsEffect(request.AllowedEffects) &&
+            RecycleDropPolicy.AllowsOrigin(request.SourceOrigin);
         return new TransferIntentDecision(
-            effect != NativeDropEffectPolicy.None
-                ? FileDropIntent.Move
-                : FileDropIntent.None,
-            effect,
+            allowed ? FileDropIntent.Move : FileDropIntent.None,
+            allowed ? NativeDropEffectPolicy.Move : NativeDropEffectPolicy.None,
             SourceCanCopy: false,
-            SourceCanMove: effect != NativeDropEffectPolicy.None);
+            SourceCanMove: allowed);
     }
 
     private static FileDropIntent ResolveDirectoryIntent(

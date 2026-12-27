@@ -208,12 +208,78 @@ public sealed class SystemPulseRecycleBinAndSearchTests
     }
 
     [Fact]
+    public async Task RecycleCard_ValidatesEverySourceAndCarriesTheOriginalBatchThroughConfirmation()
+    {
+        var folder = Directory.CreateTempSubdirectory("DeskBox-recycle-card-");
+        var previousSubmit = CustomWidgetHostActionBridge.RecycleBatchHandler;
+        var previousCanRecycle = CustomWidgetHostActionBridge.CanRecyclePathOverride;
+        var previousToast = CustomWidgetHostActionBridge.ShowDesktopToastHandler;
+        try
+        {
+            string a = Path.Combine(folder.FullName, "a.txt");
+            string b = Path.Combine(folder.FullName, "b.txt");
+            File.WriteAllText(a, "original");
+            File.WriteAllText(b, "other");
+            var service = CustomWidgetRecycleBinService.Shared;
+            int calls = 0;
+            bool validBefore = false, validAfter = true;
+            CustomWidgetHostActionBridge.ShowDesktopToastHandler = _ => true;
+            CustomWidgetHostActionBridge.CanRecyclePathOverride = path => path != b;
+            CustomWidgetHostActionBridge.RecycleBatchHandler = (batch, _) =>
+            {
+                calls++;
+                validBefore = batch.Paths.SequenceEqual([a, b]) && batch.Matches(a) && batch.Matches(b);
+                File.Move(a, a + ".kept");
+                File.WriteAllText(a, "replacement");
+                validAfter = batch.Matches(a);
+                var none = new HashSet<string>();
+                return Task.FromResult(new FileService.ShellDeleteOutcome(none, none, none, [], true, 0));
+            };
+
+            var blocked = await service.RecycleDroppedFilesWithUndoAsync([a, b], 0);
+            Assert.Equal(2, blocked.BlockedCount);
+            Assert.Equal(0, calls);
+            CustomWidgetHostActionBridge.CanRecyclePathOverride = _ => true;
+            blocked = await service.RecycleDroppedFilesWithUndoAsync([a, b + ".missing"], 0);
+            Assert.Equal(2, blocked.BlockedCount);
+            Assert.Equal(0, calls);
+
+            var canceled = await service.RecycleDroppedFilesWithUndoAsync([new Uri(a).AbsoluteUri, b], 0);
+            Assert.Equal(1, calls);
+            Assert.True(validBefore);
+            Assert.False(validAfter);
+            Assert.Equal(0, canceled.RecycledCount);
+            Assert.Empty(canceled.RecycledItems);
+            Assert.Equal("replacement", File.ReadAllText(a));
+            Assert.Equal("original", File.ReadAllText(a + ".kept"));
+            Assert.Equal("other", File.ReadAllText(b));
+
+            // Shell may finish only a subset. Never include a permanent
+            // deletion in the undo list, even with a successful HRESULT.
+            CustomWidgetHostActionBridge.RecycleBatchHandler = (_, _) =>
+                Task.FromResult(new FileService.ShellDeleteOutcome(
+                    new HashSet<string> { a, b }, new HashSet<string> { b },
+                    new HashSet<string> { a }, [], false, 0));
+            var partial = await service.RecycleDroppedFilesWithUndoAsync([a, b], 0);
+            Assert.Equal(1, partial.RecycledCount);
+            Assert.Equal("b.txt", Assert.Single(partial.RecycledItems).ItemName);
+        }
+        finally
+        {
+            CustomWidgetHostActionBridge.RecycleBatchHandler = previousSubmit;
+            CustomWidgetHostActionBridge.CanRecyclePathOverride = previousCanRecycle;
+            CustomWidgetHostActionBridge.ShowDesktopToastHandler = previousToast;
+            folder.Delete(true);
+        }
+    }
+
+    [Fact]
     public async Task RecycleBinService_RecyclesDroppedFilesWithOneClickUndoToast_AndBlocksNonRecyclableVolumes()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), $"deskbox-recycle-undo-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
 
-        Func<string, IntPtr, Task<bool>>? prevRecycle = CustomWidgetHostActionBridge.RecycleEntryHandler;
+        var prevRecycle = CustomWidgetHostActionBridge.RecycleBatchHandler;
         Func<string, string, bool>? prevRestore = CustomWidgetHostActionBridge.RestoreEntryHandler;
         Func<DesktopToastRequest, bool>? prevToast = CustomWidgetHostActionBridge.ShowDesktopToastHandler;
         Func<string, bool>? prevCanRecycle = CustomWidgetHostActionBridge.CanRecyclePathOverride;
@@ -228,11 +294,15 @@ public sealed class SystemPulseRecycleBinAndSearchTests
             DesktopToastRequest? capturedToast = null;
 
             CustomWidgetHostActionBridge.CanRecyclePathOverride = static _ => true;
-            CustomWidgetHostActionBridge.RecycleEntryHandler = (path, _) =>
+            CustomWidgetHostActionBridge.RecycleBatchHandler = (batch, _) =>
             {
+                string path = Assert.Single(batch.Paths);
+                Assert.True(batch.Matches(path));
                 deletedPaths.Add(path);
                 File.Delete(path);
-                return Task.FromResult(true);
+                var completed = new HashSet<string> { path };
+                return Task.FromResult(new FileService.ShellDeleteOutcome(
+                    completed, completed, new HashSet<string>(), [], false, 0));
             };
             CustomWidgetHostActionBridge.RestoreEntryHandler = (parent, name) =>
             {
@@ -262,7 +332,7 @@ public sealed class SystemPulseRecycleBinAndSearchTests
             Assert.Equal("draft-notes.txt", restoredPairs[0].Name);
             Assert.True(File.Exists(fileA));
 
-            // Non-recyclable volume must be blocked without invoking RecycleEntryHandler
+            // Non-recyclable volume must be blocked without invoking RecycleBatchHandler
             string fileB = Path.Combine(tempDir, "network-share-item.txt");
             File.WriteAllText(fileB, "keep safe");
             deletedPaths.Clear();
@@ -281,7 +351,7 @@ public sealed class SystemPulseRecycleBinAndSearchTests
         }
         finally
         {
-            CustomWidgetHostActionBridge.RecycleEntryHandler = prevRecycle;
+            CustomWidgetHostActionBridge.RecycleBatchHandler = prevRecycle;
             CustomWidgetHostActionBridge.RestoreEntryHandler = prevRestore;
             CustomWidgetHostActionBridge.ShowDesktopToastHandler = prevToast;
             CustomWidgetHostActionBridge.CanRecyclePathOverride = prevCanRecycle;

@@ -50,11 +50,10 @@ public abstract partial class WidgetWindowBase
     {
         if (WidgetLayerService.UsesDesktopPinnedMode())
         {
-            IsAtDesktopLayer = true;
             IsRaisedFromManager = false;
             KeepRaisedUntilDeactivate = false;
             RestoreDesktopLayerWhenIdle = false;
-            WidgetLayerService.MoveToDesktopBottom(HWnd, showWindow);
+            RestoreWindowToDesktop(showWindow, "pinned-interaction");
             App.LogVerbose($"[ZOrder] {LogPrefix} HoldTemporaryTopMost skipped pinned hwnd=0x{HWnd.ToInt64():X}");
             return;
         }
@@ -269,28 +268,29 @@ public abstract partial class WidgetWindowBase
         RestoreDesktopLayerWhenIdle = false;
     }
 
+    protected WidgetManager? LayerManager => App.Current?.WidgetManager;
+
+    protected bool RestoreWindowToDesktop(bool showWindow, string reason)
+    {
+        var result = WidgetLayerService.RestoreDesktopPosition([HWnd], showWindow, reason);
+        IsAtDesktopLayer = result.Settled();
+        LayerManager?.RecordDesktopPlacement(HWnd, result, reason);
+        return IsAtDesktopLayer;
+    }
+
     protected void ClearTopMostOnly()
     {
         IsRaisedFromManager = false;
         IntPtr foreground = WidgetLayerService.ClearTopMostPreservingForeground(
-            HWnd,
-            out RelativeLayerRestoreDisposition disposition);
-        // PreservePeerOrder deliberately leaves the window at its current
-        // level: raised before the restore, still raised after it. Marking it
-        // bedded here would blind the Deactivated funnel that owns its later
-        // descent (the flyout-Esc lingering window). The placed branches
-        // (DesktopBottom / BehindForeground) end on a resting window.
-        if (disposition != RelativeLayerRestoreDisposition.PreservePeerOrder)
-        {
-            IsAtDesktopLayer = true;
-        }
+            HWnd, out RelativeLayerRestoreDisposition disposition);
+        IsAtDesktopLayer = disposition == RelativeLayerRestoreDisposition.DesktopBottom;
+        if (disposition == RelativeLayerRestoreDisposition.Deferred)
+            LayerManager?.RecordDesktopPlacement(HWnd, DesktopPlacement.Deferred, "deactivation");
+        else if (IsAtDesktopLayer)
+            LayerManager?.ForgetDesktopReturn(HWnd);
         else
-        {
-            App.Current.WidgetManager?.QueueIdleWidgetZOrderNormalization(
-                $"{LogPrefix}-desktop-layer-restored");
-        }
-
-        App.LogVerbose($"[ZOrder] {LogPrefix} ClearTopMostOnly hwnd=0x{HWnd.ToInt64():X} fg=0x{foreground.ToInt64():X} disposition={disposition}");
+            LayerManager?.QueueIdleWidgetZOrderNormalization($"{LogPrefix}-desktop-layer-restored");
+        App.LogVerbose($"[ZOrder] {LogPrefix} ClearTopMostOnly hwnd=0x{HWnd:X} fg=0x{foreground:X} disposition={disposition}");
     }
 
     // ── Drag logic ─────────────────────────────────────────────
@@ -992,10 +992,12 @@ public abstract partial class WidgetWindowBase
 
     // ── Interaction layer helpers ──────────────────────────────
 
+    private WidgetInteraction? _groupPickerInteraction;
+
     protected void BeginInteractionLayer(string reason, bool elevate = true)
     {
         BeginCompactInteraction();
-        App.Current.WidgetManager?.BeginWidgetInteraction(reason);
+        _groupPickerInteraction ??= App.Current.WidgetManager?.BeginWidgetInteraction(reason);
         if (elevate)
         {
             ElevateForInteraction();
@@ -1005,7 +1007,7 @@ public abstract partial class WidgetWindowBase
     protected void ReleaseInteractionLayer(string reason)
     {
         EndCompactInteraction();
-        App.Current.WidgetManager?.EndWidgetInteraction(reason);
+        Interlocked.Exchange(ref _groupPickerInteraction, null)?.Dispose();
         // While the tray raised session is alive its restore monitor owns the
         // layer; outside a session this window restores itself.
         if (App.Current.WidgetManager is { WidgetsRaisedFromTray: true })
@@ -1028,9 +1030,7 @@ public abstract partial class WidgetWindowBase
     protected IDisposable AcquireFlyoutHandoff(string reason)
     {
         BeginCompactInteraction();
-        WidgetManager? widgetManager = App.Current.WidgetManager;
-        widgetManager?.BeginWidgetInteraction(reason);
-        return new FlyoutInteractionHandoff(this, widgetManager, reason);
+        return new FlyoutInteractionHandoff(this, App.Current.WidgetManager?.BeginWidgetInteraction(reason));
     }
 
     protected void QueueInteractionGuardedShow(
@@ -1063,35 +1063,16 @@ public abstract partial class WidgetWindowBase
         interactionHandoff?.Dispose();
     }
 
-    private sealed class FlyoutInteractionHandoff : IDisposable
+    private sealed class FlyoutInteractionHandoff(WidgetWindowBase host, WidgetInteraction? interaction) : IDisposable
     {
-        private WidgetWindowBase? _owner;
-        private WidgetManager? _widgetManager;
-        private readonly string _reason;
-
-        public FlyoutInteractionHandoff(
-            WidgetWindowBase owner,
-            WidgetManager? widgetManager,
-            string reason)
-        {
-            _owner = owner;
-            _widgetManager = widgetManager;
-            _reason = reason;
-        }
+        private WidgetWindowBase? _owner = host;
 
         public void Dispose()
         {
             WidgetWindowBase? owner = Interlocked.Exchange(ref _owner, null);
-            WidgetManager? widgetManager = Interlocked.Exchange(
-                ref _widgetManager,
-                null);
-            if (owner is null)
-            {
-                return;
-            }
-
+            if (owner is null) return;
             owner.EndCompactInteraction();
-            widgetManager?.EndWidgetInteraction($"{_reason}-completed");
+            interaction?.Dispose();
         }
     }
 

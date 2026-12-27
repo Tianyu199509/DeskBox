@@ -16,7 +16,9 @@ public sealed class ShellUiForegroundContractTests
             "requiredOwnerHwnd: ownerHwnd",
             monitor,
             StringComparison.Ordinal);
-        Assert.Contains("Win32Helper.SetWindowTopMost(dialogHwnd);", monitor, StringComparison.Ordinal);
+        Assert.Contains("Win32Helper.BringWindowToFront(dialogHwnd);", monitor, StringComparison.Ordinal);
+        Assert.DoesNotContain("Win32Helper.SetWindowTopMost(dialogHwnd)", monitor);
+        Assert.Contains("CanAssist(cancellationToken.IsCancellationRequested", monitor);
         Assert.Contains("Win32Helper.SetForegroundWindow(dialogHwnd)", monitor, StringComparison.Ordinal);
         Assert.DoesNotContain("SetWindowTopMost(ownerHwnd)", monitor, StringComparison.Ordinal);
     }
@@ -31,6 +33,18 @@ public sealed class ShellUiForegroundContractTests
         Assert.Contains("Task.Delay(PollInterval, cancellationToken)", monitor, StringComparison.Ordinal);
         Assert.DoesNotContain(".Wait()", monitor, StringComparison.Ordinal);
         Assert.DoesNotContain(".Result", monitor, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false, true, 1, true)]
+    [InlineData(false, true, 2, false)]
+    [InlineData(false, true, 3, false)]
+    [InlineData(false, true, 0, false)]
+    [InlineData(true, true, 1, false)]
+    [InlineData(false, false, 1, false)]
+    public void DelayedPromptCannotStealFocus(bool canceled, bool owned, int foreground, bool allowed)
+    {
+        Assert.Equal(allowed, global::DeskBox.Helpers.ShellUiForegroundMonitor.CanAssist(canceled, owned, foreground, 1, 2));
     }
 
     private static string ReadSource(string path) =>

@@ -45,6 +45,9 @@ public sealed partial class FileSurfaceContent
             $"widget={WidgetId} kind={kind}");
 
         bool dispatched = false;
+        bool pickerLaunched = false;
+        bool pickerFailed = false;
+        bool originalPopover = IsItemHostedInStackPopover(item);
         try
         {
             SetOpeningVisual(item, isOpening: true);
@@ -58,12 +61,27 @@ public sealed partial class FileSurfaceContent
             // block the same UI queue before the toast is painted.
             await Task.Yield();
 
-            var opening = RunWithDialogOwnerAsync(
-                item,
-                async ownerHwnd => await ViewModel.OpenItemAsync(
-                    item,
-                    ownerHwnd,
-                    _lifetimeCancellation.Token));
+            // The association lookup and its picker own one uninterrupted
+            // handoff. A late lookup cannot open a picker for a reused tab.
+            var opening = RunWithDialogOwnerAsync(item, async ownerHwnd =>
+            {
+                IntPtr initialForeground = Win32Helper.GetForegroundWindow();
+                var outcome = await ViewModel.OpenItemAsync(item, ownerHwnd, _lifetimeCancellation.Token);
+                if (outcome == FileService.OpenItemResult.RequiresOpenWithPicker &&
+                    !_isDisposed && generation == _openStateGeneration &&
+                    (!originalPopover || (stackPopoverGeneration == _stackPopoverShowGeneration &&
+                        IsItemHostedInStackPopover(item))))
+                {
+                    IntPtr current = Win32Helper.GetForegroundWindow();
+                    if (current == ownerHwnd || current == initialForeground ||
+                        WidgetLayerService.IsWindowOrOwnedByWidget(current, ownerHwnd))
+                    {
+                        (pickerLaunched, pickerFailed) = await ShellLaunchService.ShowOpenWithPickerAsync(
+                            ownerHwnd, item.Path, _lifetimeCancellation.Token);
+                    }
+                }
+                return outcome;
+            }, WidgetInteractionKind.Launch);
             if (!opening.IsCompleted)
             {
                 using var delay = new CancellationTokenSource();
@@ -127,25 +145,6 @@ public sealed partial class FileSurfaceContent
             }
             else if (result == FileService.OpenItemResult.RequiresOpenWithPicker)
             {
-                // No shell association: show the system application picker
-                // here, because every Shell dispatch path reports a dismissed
-                // picker as a silent success. The launcher reports a real
-                // launch (true) versus a user dismissal (false).
-                (bool launched, bool pickerFailed) = await RunWithDialogOwnerAsync(
-                    item,
-                    ownerHwnd => ShellLaunchService.ShowOpenWithPickerAsync(
-                        ownerHwnd,
-                        item.Path,
-                        _lifetimeCancellation.Token));
-
-                if (_isDisposed || generation != _openStateGeneration)
-                {
-                    return;
-                }
-
-                App.Log(
-                    $"[FileSurface] Open With picker launched={launched} " +
-                    $"path='{item.Path}'");
                 if (pickerFailed)
                 {
                     ShowFeedback(new WidgetFeedbackRequest(
@@ -154,9 +153,8 @@ public sealed partial class FileSurfaceContent
                         "file-open-failed"));
                 }
 
-                // A dismissed picker stays silent: the dialog APIs report a
-                // user dismissal as success, so it is not distinguishable
-                // from a real launch here.
+                if (!pickerLaunched || pickerFailed) return;
+                dispatched = true;
                 ClearOpenedItemSelectionAfterDispatch(
                     item,
                     stackPopoverGeneration,

@@ -64,6 +64,9 @@ internal sealed class ShowDesktopLayerSession
             return;
         }
         bool hasAppRank = ranks.TryGetValue(foreground, out int appRank);
+        var beforeRanks = ranks;
+        int beforeHost = hostRank;
+        int beforeForeground = hasAppRank ? appRank : -1;
         // A rapid desktop <-> app gesture can be coalesced into a single
         // resting sample. Pinned windows do not need a previous placement by
         // this observer to qualify for correction below the foreground app.
@@ -180,7 +183,8 @@ internal sealed class ShowDesktopLayerSession
                     $"host=0x{host:X} hostTopMost={promoted} desktopForeground={desktopForeground} " +
                     $"visibleBefore={before.Visible} minimizedBefore={before.Minimized} ownedBefore={before.Owned} " +
                     $"owned={after.Owned} visible={after.Visible} minimized={after.Minimized} cloaked={after.Cloaked} " +
-                    $"topMost={after.TopMost} eligible={widget.CanRepair} orderBefore={before.Order} orderAfter={after.Order} action={result} rank={ranks.GetValueOrDefault(hwnd,-1)} appRank={(hasAppRank ? appRank : -1)} hostRank={hostRank}");
+                    $"topMost={after.TopMost} eligible={widget.CanRepair} orderBefore={before.Order} orderAfter={after.Order} action={result} rank={ranks.GetValueOrDefault(hwnd,-1)} appRank={(hasAppRank ? appRank : -1)} hostRank={hostRank} " +
+                    $"rankBefore={beforeRanks.GetValueOrDefault(hwnd,-1)} appRankBefore={beforeForeground} hostRankBefore={beforeHost}");
             }
             _last[hwnd] = after;
         }
