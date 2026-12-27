@@ -195,6 +195,11 @@ public sealed partial class FileSurfaceContent
         bool closeAfterSpringDrop = ConsumeSpringLoadedPopoverDrop();
         ClearDragSessionVisualState();
 
+        uint acknowledgement = TransferIntentEngine.LaunchEffect(request.AllowedEffects);
+        if (acknowledgement == NativeDropEffectPolicy.None ||
+            (request.ExpectedTargetPath is { } expected &&
+             !string.Equals(targetPath, expected, StringComparison.OrdinalIgnoreCase)))
+            return ShellDropLaunchResult.Refused(NativeDropEffectPolicy.None, 0);
         UiDispatch.PostAfterCallback(() =>
             _ = LaunchStackPopoverNativeDroppedFilesAsync(
                 targetPath,
@@ -203,7 +208,7 @@ public sealed partial class FileSurfaceContent
                 containsTemp,
                 ownerHwnd,
                 closeAfterSpringDrop));
-        return ShellDropLaunchResult.Launched(NativeDropEffectPolicy.Link, 0);
+        return ShellDropLaunchResult.Launched(acknowledgement, 0);
     }
 
     private async Task LaunchStackPopoverNativeDroppedFilesAsync(
@@ -224,7 +229,7 @@ public sealed partial class FileSurfaceContent
                 !string.IsNullOrWhiteSpace(p) &&
                 (File.Exists(p) || Directory.Exists(p)))
             .ToArray());
-        if (existingPaths.Length == 0)
+        if (existingPaths.Length == 0 || existingPaths.Length != droppedPaths.Count)
         {
             if (!_isDisposed)
             {

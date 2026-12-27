@@ -1419,6 +1419,11 @@ public sealed partial class ContentWidgetWindow
         {
             file.ClearDragSessionVisualState();
         });
+        uint acknowledgement = TransferIntentEngine.LaunchEffect(request.AllowedEffects);
+        if (acknowledgement == NativeDropEffectPolicy.None ||
+            (request.ExpectedTargetPath is { } expected &&
+             !string.Equals(shortcutPath, expected, StringComparison.OrdinalIgnoreCase)))
+            return ShellDropLaunchResult.Refused(NativeDropEffectPolicy.None, 0);
         UiDispatch.PostAfterCallback(() =>
             LaunchDroppedFilesDeferred(
                 shortcutPath,
@@ -1426,11 +1431,7 @@ public sealed partial class ContentWidgetWindow
                 droppedPaths,
                 containsTemporaryFiles));
 
-        // The completion effect is decided optimistically: the shortcut owned
-        // this gesture and a Link receipt never deletes source files, so a
-        // launch that fails after the fact is reported by the refusal toast
-        // instead of retroactively rewriting the OLE outcome.
-        return ShellDropLaunchResult.Launched(NativeDropEffectPolicy.Link, 0);
+        return ShellDropLaunchResult.Launched(acknowledgement, 0);
     }
 
     /// <summary>
@@ -1477,11 +1478,9 @@ public sealed partial class ContentWidgetWindow
             return;
         }
 
-        if (existingPaths.Length == 0)
+        if (existingPaths.Length == 0 || existingPaths.Length != droppedPaths.Count)
         {
-            App.Log(
-                "[ShortcutLaunch] Refused launch: no dropped path exists on " +
-                $"disk for '{shortcutPath}'");
+            App.Log("[ShortcutLaunch] Refused launch: incomplete selection.");
             RunOnNativeFileDropUiThread(file =>
                 file.ShowShortcutLaunchRefusedFeedback(applicationName));
             if (containsTemporaryFiles)

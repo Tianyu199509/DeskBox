@@ -998,13 +998,12 @@ public static class DeskBoxDragData
                 shortcutContent,
                 new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
             ZoneIdentifierWriter.TryMarkFile(destinationPath, safeUrl);
-            App.Log(
-                $"[DragDrop] Created web InternetShortcut url='{safeUrl}' path='{destinationPath}'");
+            App.Log("[DragDrop] Created web InternetShortcut.");
             return destinationPath;
         }
         catch (Exception ex)
         {
-            App.Log($"[DragDrop] Failed to create web InternetShortcut '{safeUrl}': {ex.Message}");
+            App.Log($"[DragDrop] Failed to create web InternetShortcut: {ex.GetType().Name}");
             return null;
         }
     }
@@ -1175,6 +1174,7 @@ public sealed record DroppedFilePath(
 public sealed class DroppedFileBatch : IDisposable
 {
     private readonly string? _temporaryDirectory;
+    private bool _retainedForLaunch;
 
     internal DroppedFileBatch(
         IReadOnlyList<DroppedFilePath> files,
@@ -1190,9 +1190,19 @@ public sealed class DroppedFileBatch : IDisposable
 
     public int SkippedCount { get; }
 
+    internal Task RetainForLaunchAsync()
+    {
+        if (!Files.Any(static file => file.IsProviderTemporary)) return Task.CompletedTask;
+        // An external editor may not open its arguments until after the
+        // launch call returns. Use the native drop path's existing expiry.
+        _retainedForLaunch = true;
+        return Task.Run(() => DropStagingFileOps.MarkStagingBatchLaunchedRetention(
+            Files.Where(static file => file.IsProviderTemporary).Select(static file => file.Path)));
+    }
+
     public void Dispose()
     {
-        if (string.IsNullOrWhiteSpace(_temporaryDirectory) ||
+        if (_retainedForLaunch || string.IsNullOrWhiteSpace(_temporaryDirectory) ||
             !Directory.Exists(_temporaryDirectory))
         {
             return;

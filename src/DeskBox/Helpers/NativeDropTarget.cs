@@ -40,7 +40,10 @@ internal sealed record NativeDropLaunchRequest(
     int ScreenY,
     uint AllowedEffects,
     bool RightButtonDrag,
-    bool ContainsTemporaryFiles);
+    bool ContainsTemporaryFiles)
+{
+    internal string? ExpectedTargetPath { get; init; }
+}
 
 /// <summary>
 /// COM IDropTarget implementation that bridges native OLE drag-drop to .NET events.
@@ -1877,32 +1880,41 @@ public sealed partial class NativeDropTarget : IDisposable
         // materialization window unchanged: a newer gesture may have replaced
         // it, and stamping consumption windows from THIS drop's completion
         // would swallow the newer gesture's release.
-        if (!shellApplicationDrop &&
-            launchTargetPathAtDrop is not null &&
-            LaunchTargetPathProbe?.Invoke() == launchTargetPathAtDrop &&
-            LaunchDropHandler is { } launchHandler &&
-            !rightButtonDrag)
+        if (!shellApplicationDrop && launchTargetPathAtDrop is not null && !rightButtonDrag)
         {
-            ShellDropLaunchResult launch = launchHandler(new NativeDropLaunchRequest(
-                extractedPaths,
-                DataObject: 0,
-                keyState,
-                dropX,
-                dropY,
-                allowedEffects,
-                RightButtonDrag: false,
-                ContainsTemporaryFiles: containsTemporaryFiles));
-            if (launch.Consumed || launch.Handled)
+            // Launch intent owns this drop even if the target disappeared.
+            // Never fall through to a directory import after the wait.
+            bool transferred = false;
+            try
             {
-                if (!launch.Handled && containsTemporaryFiles)
+                if (materializationSkippedCount == 0 && (feedbackEffect & 7) != 0 &&
+                    TransferIntentEngine.LaunchEffect(allowedEffects) != NativeDropEffectPolicy.None &&
+                    string.Equals(LaunchTargetPathProbe?.Invoke(), launchTargetPathAtDrop,
+                        StringComparison.OrdinalIgnoreCase) && LaunchDropHandler is { } launchHandler)
+                {
+                    var launch = launchHandler(new NativeDropLaunchRequest(
+                        extractedPaths, DataObject: 0, keyState, dropX, dropY, allowedEffects,
+                        RightButtonDrag: false, ContainsTemporaryFiles: containsTemporaryFiles)
+                        { ExpectedTargetPath = launchTargetPathAtDrop });
+                    transferred = launch.Handled;
+                    if (launch.Consumed || launch.Handled) return;
+                }
+                ZeroResultDropBlocked?.Invoke();
+            }
+            catch (Exception ex)
+            {
+                App.Log($"[DropTarget] Deferred application drop refused: {ex.GetType().Name}");
+            }
+            finally
+            {
+                if (!transferred && containsTemporaryFiles)
                 {
                     IReadOnlyList<string> unlaunchedPaths = extractedPaths;
                     _ = Task.Run(() => NativeDropMaterializationWorker
                         .CleanupVirtualDropDirectories(unlaunchedPaths));
                 }
-
-                return;
             }
+            return;
         }
 
         if (IsImportBusy())

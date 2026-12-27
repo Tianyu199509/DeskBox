@@ -2526,11 +2526,24 @@ public sealed partial class FileSurfaceContent
         // Reading StorageItems yields past the synchronous handler body; the
         // deferral keeps the drag transaction (and the DataView) alive.
         if (RejectUnsupportedLocalDrop(e)) return;
+        e.Handled = true;
+        e.AcceptedOperation = DataPackageOperation.None;
+        MarkNativeLaunchConsumed();
+        if (hostedInPopover) MarkStackPopoverXamlDropClaimed(e.DataView);
+        var allowed = e.AllowedOperations;
+        var acknowledgement = (DataPackageOperation)TransferIntentEngine.LaunchEffect((uint)allowed);
+        if (!internalLaunch && acknowledgement == DataPackageOperation.None) return;
+        string launchPath = launchItem.Path;
+        long generation = _openStateGeneration;
         var deferral = e.GetDeferral();
         try
         {
+            // Keep the staging directory alive until the launcher has read
+            // the arguments. A successful handoff uses the editor retention
+            // policy already used by native launches.
+            using DroppedFileBatch? batch = internalLaunch ? null : await GetSurfaceDropFilesAsync(e.DataView);
             string[] paths;
-            if (internalLaunch)
+            if (batch is null)
             {
                 // An internal drag carries its already-resolved source paths, so
                 // the opened files are exactly the tiles that were dragged.
@@ -2542,8 +2555,7 @@ public sealed partial class FileSurfaceContent
             }
             else
             {
-                using DroppedFileBatch batch =
-                    await GetSurfaceDropFilesAsync(e.DataView);
+                if (batch.SkippedCount > 0) return;
                 paths = batch.Files
                     .Where(file => !string.IsNullOrWhiteSpace(file.Path))
                     .GroupBy(file => file.Path, StringComparer.OrdinalIgnoreCase)
@@ -2551,31 +2563,27 @@ public sealed partial class FileSurfaceContent
                     .ToArray();
             }
 
-            if (paths.Length == 0)
+            if (paths.Length == 0 || _isDisposed || generation != _openStateGeneration ||
+                !TryGetLaunchDropTarget(sender, out _, out var current) ||
+                !ReferenceEquals(launchItem, current) || current.Path != launchPath)
             {
                 return;
             }
 
-            // The application may accept the launch asynchronously; the routed
-            // root import must not run for this gesture either way, because the
-            // user asked to open the files with this shortcut's application.
-            MarkNativeLaunchConsumed();
-            e.Handled = true;
-            if (hostedInPopover)
-            {
-                MarkStackPopoverXamlDropClaimed(e.DataView);
-            }
             IntPtr dropOwnerHwnd = hostedInPopover
                 ? ActiveStackPopoverWindowHandle
                 : _hostWindowHandle;
             ShellLaunchOutcome launchOutcome = await ShortcutFileLauncher.LaunchWithFilesAsync(
-                launchItem.Path,
+                launchPath,
                 paths,
                 dropOwnerHwnd,
                 _lifetimeCancellation.Token);
             if (launchOutcome.MayHaveLaunched())
             {
-                e.AcceptedOperation = DataPackageOperation.Link;
+                if (batch is not null) await batch.RetainForLaunchAsync();
+                e.AcceptedOperation = internalLaunch
+                    ? DeskBoxDragData.GetFileAssociationDropCompletionOperation(e.DataView, allowed, WidgetId)
+                    : acknowledgement;
             }
             else
             {

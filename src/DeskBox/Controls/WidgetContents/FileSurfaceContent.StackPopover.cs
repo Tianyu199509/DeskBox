@@ -5191,7 +5191,8 @@ public sealed partial class FileSurfaceContent
                         !string.IsNullOrWhiteSpace(p) &&
                         (File.Exists(p) || Directory.Exists(p)))
                     .ToArray());
-                if (existingPaths.Length == 0)
+                if (existingPaths.Length == 0 || existingPaths.Length != paths.Count ||
+                    materializationSkippedCount != 0)
                 {
                     if (!_isDisposed)
                     {

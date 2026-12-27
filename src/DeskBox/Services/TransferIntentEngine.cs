@@ -227,6 +227,11 @@ internal static class TransferIntentEngine
             SourceCanMove: false);
     }
 
+    internal static uint LaunchEffect(uint allowed) =>
+        (allowed & NativeDropEffectPolicy.Link) != 0 ? NativeDropEffectPolicy.Link :
+        (allowed & NativeDropEffectPolicy.Copy) != 0 ? NativeDropEffectPolicy.Copy :
+        NativeDropEffectPolicy.None;
+
     private static TransferIntentDecision EvaluateApplicationShortcutTarget(
         in TransferIntentRequest request)
     {
@@ -242,15 +247,10 @@ internal static class TransferIntentEngine
                 SourceCanMove: false);
         }
 
-        uint effect = (request.AllowedEffects & NativeDropEffectPolicy.Link) != 0
-            ? NativeDropEffectPolicy.Link
-            : (request.AllowedEffects & NativeDropEffectPolicy.Copy) != 0
-                ? NativeDropEffectPolicy.Copy
-                : (request.AllowedEffects & NativeDropEffectPolicy.Move) != 0
-                    ? NativeDropEffectPolicy.Move
-                    : request.NoOperationMetadata
-                        ? NativeDropEffectPolicy.Link
-                        : NativeDropEffectPolicy.None;
+        // Opening an application cannot acknowledge source-side cleanup.
+        uint effect = LaunchEffect(request.AllowedEffects);
+        if (effect == NativeDropEffectPolicy.None && request.NoOperationMetadata)
+            effect = NativeDropEffectPolicy.Link;
         return new TransferIntentDecision(
             effect != NativeDropEffectPolicy.None
                 ? FileDropIntent.Shortcut

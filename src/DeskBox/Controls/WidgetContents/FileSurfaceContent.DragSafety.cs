@@ -59,15 +59,13 @@ public sealed partial class FileSurfaceContent
                 {
                     await Task.Delay(1000, cancellationToken);
                 }
-                string[] missing = await Task.Run(() => sourcePaths
-                    .Where(path => !File.Exists(path) && !Directory.Exists(path))
-                    .ToArray(), cancellationToken);
+                int missing = await Task.Run(() => sourcePaths
+                    .Count(path => !File.Exists(path) && !Directory.Exists(path)), cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
                 App.Log($"[DragProtocol] stage=SourcePresence widget={widgetId} " +
                     $"session={FormatDragSessionId(sessionId)} policy=SourceGuard " +
                     $"reported={reportedOperation} observation={observation} " +
-                    $"tracked={sourcePaths.Length} missingOrUnavailable={missing.Length} " +
-                    $"pathSample='{string.Join(" | ", missing.Take(5))}'");
+                    $"tracked={sourcePaths.Length} missingOrUnavailable={missing}");
             }
         }
         catch (OperationCanceledException)
