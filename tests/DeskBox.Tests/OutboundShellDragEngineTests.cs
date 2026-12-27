@@ -129,9 +129,12 @@ public sealed class OutboundShellDragEngineTests
         Assert.Equal(
             DataPackageOperation.None,
             FileItemDragPackage.ResolveDragOutPreferredOperation(
-                SettingsService.ManagedDragOutActionFollowWindows));
+                SettingsService.ManagedDragOutActionFollowWindows, isWindows11OrLater: true));
 
-        // Win10 FollowWindows (Decision A1): single-bit silent Copy with None preference
+        // Win10 must request its single allowed action to keep OLE receivers active.
+        Assert.Equal(DataPackageOperation.Copy,
+            FileItemDragPackage.ResolveDragOutPreferredOperation(
+                SettingsService.ManagedDragOutActionFollowWindows, isWindows11OrLater: false));
         DataPackageOperation win10FollowAllowed =
             FileItemDragPackage.ResolveDragOutAllowedOperations(
                 SettingsService.ManagedDragOutActionFollowWindows,

@@ -141,12 +141,10 @@ public static class FileItemDragPackage
         return entry;
     }
 
-    // The user's drag-out preference becomes the OLE preferred drop effect:
-    // receivers honoring it take it as the default, receivers ignoring it
-    // fall back to their own rules. FollowWindows maps to None so the
-    // target applies its native volume/modifier defaults unchanged. The
-    // preference only reaches Windows 11 targets; Windows 10 decides solely
-    // from the advertised effect set (see ResolveDragOutAllowedOperations).
+    // FollowWindows is neutral on Windows 11. On Windows 10 the WinUI
+    // broker can turn Requested=None, Allowed=Copy into no operation at all
+    // at an OLE receiver. Request the single safe effect we already allow.
+    // The independent native mouse loop negotiates its own target preference.
     internal static DataPackageOperation ResolveDragOutPreferredOperation(
         string? action,
         IEnumerable<string>? sourcePaths = null,
@@ -154,7 +152,8 @@ public static class FileItemDragPackage
         Func<string, bool>? appExecLinkProbe = null,
         bool? isDefaultCopySpecialMedia = null,
         bool controlPressed = false,
-        bool oneShotCopyFallback = false)
+        bool oneShotCopyFallback = false,
+        bool? isWindows11OrLater = null)
     {
         // AppExecutionAlias (IO_REPARSE_TAG_APPEXECLINK in WindowsApps\*.exe) is a
         // 0-byte reparse stub whose raw copy fails with 0x80070780; prefer Link so
@@ -185,7 +184,9 @@ public static class FileItemDragPackage
                     ? DataPackageOperation.Copy
                     : DataPackageOperation.Move,
             SettingsService.ManagedDragOutActionCopy => DataPackageOperation.Copy,
-            _ => DataPackageOperation.None
+            _ => (isWindows11OrLater ?? WindowsCompatibilityService.IsWindows11OrLater)
+                ? DataPackageOperation.None
+                : DataPackageOperation.Copy
         };
     }
 
@@ -420,11 +421,8 @@ public static class FileItemDragPackage
         //   routes receive Copy | Move, Explorer applies native same-volume Move /
         //   cross-volume Copy, and third-party apps (WeChat, browsers, Electron,
         //   editors) pick Copy without ever deleting originals.
-        // - Windows 10 collapses to single-bit Copy so Explorer completes
-        //   silently without its multi-effect (#32768) picker while keeping
-        //   source files 100% safe across WeChat/browsers; a one-time bottom
-        //   HUD pill offers a one-click switch to Move when dropping onto
-        //   Desktop or Explorer.
+        // - Windows 10 requests the same single Copy it offers. This avoids
+        //   both the multi-effect picker and a zero-effect WinUI handoff.
         return win11OrLater
             ? SupportedOperations
             : DataPackageOperation.Copy;
