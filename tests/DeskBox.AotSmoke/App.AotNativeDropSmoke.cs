@@ -439,14 +439,18 @@ public partial class App
         host.Surface.ImportBusyChanged += OnImportBusyChanged;
         try
         {
-            // containsTemporaryFiles routes every path through the product's
-            // ForceManagedCopy leg (the exact path a browser file or URL
-            // download drop takes): the managed chunked engine runs with
-            // useShellProgress: false while the surface tracks busy state and
-            // delays the acrylic card, so once the busy window outlives the
-            // 120 ms delay the card must be visible.
+            // ForceManagedCopy preserves temporary originals. A collision
+            // still delegates to the Shell. The first leg already populated
+            // copy-large.bin, so exercise the clean-file path with a distinct
+            // owned source and let the product choose its transfer engine.
+            string name = $"managed-{paths.RunId}.bin";
+            string managedSource = Path.Combine(paths.SourceRoot, name);
+            string expectedDestination = Path.Combine(paths.WidgetRoot, name);
+            if (File.Exists(expectedDestination) || Directory.Exists(expectedDestination))
+                throw new InvalidOperationException("Unexpected managed probe destination.");
+            await Task.Run(() => File.Copy(paths.CopyLargeSourceFile, managedSource));
             Task<bool> importTask = host.Surface.ImportNativeDroppedFilesAsync(
-                [paths.CopyLargeSourceFile],
+                [managedSource],
                 containsTemporaryFiles: true,
                 copyWhenMapped: true);
             await busyStarted.Task.WaitAsync(TimeSpan.FromSeconds(15));
@@ -480,7 +484,22 @@ public partial class App
                         widgetRootFilesBefore,
                         StringComparer.OrdinalIgnoreCase)
                     .Single());
-            await Task.Run(() => File.Delete(destinationFile));
+            await Task.Run(() =>
+            {
+                if (!IsAotManagedUiPathEqual(destinationFile, expectedDestination) ||
+                    (File.GetAttributes(destinationFile) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidOperationException("Unexpected managed probe output.");
+
+                using (var source = File.OpenRead(managedSource))
+                using (var destination = File.OpenRead(destinationFile))
+                {
+                    if (source.Length != destination.Length ||
+                        !SHA256.HashData(source).AsSpan().SequenceEqual(SHA256.HashData(destination)))
+                        throw new InvalidOperationException("Managed probe contents differ.");
+                }
+
+                File.Delete(destinationFile);
+            });
             AotLocalFileSurfaceSnapshot restoredSurface =
                 await host.Surface.WaitForAotLocalFileSurfaceAsync(
                     paths.WidgetRoot,
