@@ -215,7 +215,7 @@ internal static class Program
                 Installer = UpdatePathPolicy.Installer(UpdatePathPolicy.DefaultRoot, options.InstallerPath);
                 _lease = new UpdatePathPolicy.DirectoryLease(Path.GetDirectoryName(Installer)!);
                 if (!VerifyAndLockInstallerBeforeLaunch(Installer, options.ExpectedSha256,
-                    AuthenticodeTrustVerifier.VerifyFile, out _, out File, out int rejected)) return rejected;
+                    AuthenticodeTrustVerifier.VerifyFile, out _, out File, out int rejected, Log)) return rejected;
                 UpdatePathPolicy.ConfirmFile(Installer, File!);
                 if (!UpdateVersion.TryGetTarget(Installer, Directory, options.TargetVersion, out _))
                     return OfferInvalidExitCode;
@@ -904,31 +904,24 @@ internal static class Program
         }
     }
 
-    internal static bool VerifyInstallerIntegrityBeforeLaunch(string installerPath, string expectedSha256) =>
-        VerifyInstallerIntegrityBeforeLaunch(
-            installerPath,
-            expectedSha256,
-            static path => DeskBox.UpdaterPlatform.AuthenticodeTrustVerifier.VerifyFile(path),
-            out _);
-
+    // Verification probes use the same file lock and validation core as the
+    // updater, with their own log sink. They never append to the user's log.
     internal static bool VerifyInstallerIntegrityBeforeLaunch(
         string installerPath,
         string expectedSha256,
-        Func<string, DeskBox.UpdaterPlatform.AuthenticodeVerificationResult> signatureVerifier) =>
-        VerifyInstallerIntegrityBeforeLaunch(installerPath, expectedSha256, signatureVerifier, out _);
-
-    private static bool VerifyInstallerIntegrityBeforeLaunch(
-        string installerPath,
-        string expectedSha256,
-        Func<string, DeskBox.UpdaterPlatform.AuthenticodeVerificationResult> signatureVerifier,
-        out DeskBox.UpdaterPlatform.AuthenticodeVerificationResult verificationResult)
+        Action<string> writeLog,
+        Func<string, DeskBox.UpdaterPlatform.AuthenticodeVerificationResult>? signatureVerifier = null)
     {
         bool ok = VerifyAndLockInstallerBeforeLaunch(
             installerPath,
             expectedSha256,
-            (path, _) => signatureVerifier(path),
-            out verificationResult,
-            out FileStream? lockedStream);
+            signatureVerifier is null
+                ? AuthenticodeTrustVerifier.VerifyFile
+                : (path, _) => signatureVerifier(path),
+            out _,
+            out FileStream? lockedStream,
+            out _,
+            writeLog);
         lockedStream?.Dispose();
         return ok;
     }
@@ -938,16 +931,18 @@ internal static class Program
         string expectedSha256,
         Func<string, Microsoft.Win32.SafeHandles.SafeFileHandle?, DeskBox.UpdaterPlatform.AuthenticodeVerificationResult> signatureVerifier,
         out DeskBox.UpdaterPlatform.AuthenticodeVerificationResult verificationResult,
-        out FileStream? lockedInstallerStream) =>
+        out FileStream? lockedInstallerStream,
+        Action<string> writeLog) =>
         VerifyAndLockInstallerBeforeLaunch(installerPath, expectedSha256, signatureVerifier,
-            out verificationResult, out lockedInstallerStream, out _);
+            out verificationResult, out lockedInstallerStream, out _, writeLog);
 
     private static bool VerifyAndLockInstallerBeforeLaunch(
         string installerPath,
         string expectedSha256,
         Func<string, Microsoft.Win32.SafeHandles.SafeFileHandle?, DeskBox.UpdaterPlatform.AuthenticodeVerificationResult> signatureVerifier,
         out DeskBox.UpdaterPlatform.AuthenticodeVerificationResult verificationResult,
-        out FileStream? lockedInstallerStream, out int failure)
+        out FileStream? lockedInstallerStream, out int failure,
+        Action<string> writeLog)
     {
         failure = HashInvalidExitCode;
         verificationResult = default;
@@ -957,14 +952,14 @@ internal static class Program
         {
             if (string.IsNullOrWhiteSpace(expectedSha256))
             {
-                Log("Refusing to launch installer without an expected SHA-256 digest.");
+                writeLog("Refusing to launch installer without an expected SHA-256 digest.");
                 return false;
             }
 
             string fullPath = Path.GetFullPath(installerPath);
             if (!File.Exists(fullPath))
             {
-                Log($"Refusing to launch missing installer '{fullPath}'.");
+                writeLog($"Refusing to launch missing installer '{fullPath}'.");
                 return false;
             }
 
@@ -986,7 +981,7 @@ internal static class Program
             string actualSha256 = Convert.ToHexString(SHA256.HashData(stream));
             if (!string.Equals(actualSha256, normalizedExpected, StringComparison.OrdinalIgnoreCase))
             {
-                Log($"Installer SHA-256 mismatch before launch (expected={normalizedExpected}, actual={actualSha256}).");
+                writeLog($"Installer SHA-256 mismatch before launch (expected={normalizedExpected}, actual={actualSha256}).");
                 stream.Dispose();
                 return false;
             }
@@ -995,7 +990,7 @@ internal static class Program
             verificationResult = signatureVerifier(fullPath, stream.SafeFileHandle);
             if (!verificationResult.IsTrustedOfficialRelease)
             {
-                Log(
+                writeLog(
                     $"Refusing to launch installer failing official Authenticode verification: " +
                     $"status=0x{verificationResult.WinTrustStatus:X8}, " +
                     $"hasValidSig={verificationResult.HasAnyValidAuthenticodeSignature}, " +
@@ -1015,7 +1010,7 @@ internal static class Program
         {
             failure = StorageExitCode(ex);
             stream?.Dispose();
-            Log($"Installer integrity verification failed: {ex.Message}");
+            writeLog($"Installer integrity verification failed: {ex.Message}");
             return false;
         }
     }
