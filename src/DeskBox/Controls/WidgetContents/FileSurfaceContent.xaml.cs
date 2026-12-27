@@ -5601,8 +5601,10 @@ public sealed partial class FileSurfaceContent :
         int? nextPreferredManualIndex = preferredManualIndex;
         try
         {
+            var targetAtRead = CaptureImportTarget();
             var capturedSources = await FileTransferSources.ForImportAsync(droppedFiles, ActiveImportCancellationToken);
-            if (handoff?.CanCommit == false) throw new OperationCanceledException();
+            if (!IsCurrentImportTarget(targetAtRead, null) || handoff?.CanCommit == false)
+                throw new OperationCanceledException();
             string[] regularPaths = droppedFiles
                 .Where(file => !file.ForceManagedCopy)
                 .Select(file => file.Path)
@@ -5930,10 +5932,11 @@ public sealed partial class FileSurfaceContent :
             : preferredManualIndex;
         ClearDragSessionVisualState();
 
+        var targetAtRead = CaptureImportTarget();
         using var batch = await Task.Run(() =>
             handoff?.Borrow(paths, itemOrigins) ??
             DeskBoxDragData.ResolveDropPaths(paths, containsTemporaryFiles, itemOrigins));
-        if (_isDisposed || handoff?.CanCommit == false) return false;
+        if (!IsCurrentImportTarget(targetAtRead, null) || handoff?.CanCommit == false) return false;
         if (batch.Files.Count == 0)
         {
             if (batch.SkippedCount > 0) ShowUnavailableDropFeedback();
@@ -5988,6 +5991,7 @@ public sealed partial class FileSurfaceContent :
             ShowUnsafeDirectoryDropFeedback();
             return false;
         }
+        if (!IsCurrentImportTarget(targetAtRead, null) || handoff?.CanCommit == false) return false;
         string[] droppedPaths = droppedFiles.Select(static file => file.Path).ToArray();
         bool sameVolume = PathOriginClassifier.AreAllOnSameVolume(
             droppedPaths,
