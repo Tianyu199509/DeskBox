@@ -131,9 +131,9 @@ public sealed partial class FileSurfaceContent
                 bool restoreFocus = focusedItem is not null && focusState != FocusState.Unfocused &&
                     selection.Contains(focusedItem) && rows.Contains(focusedItem);
                 if (restoreFocus && anchor is null) anchor = focusedItem;
-            // A deliberate filter/stack change owns its new scroll position.
-            if (!_stackProjectionTransitionPending && (offset > 0 || restoreFocus || followSelection) &&
-                viewer is not null && rows.Count != 0 &&
+                // A deliberate filter/stack change owns its new scroll position.
+                if (!_stackProjectionTransitionPending && (offset > 0 || restoreFocus || followSelection) &&
+                    viewer is not null && rows.Count != 0 &&
                     (_isWindowVisible || !_hasBeenWindowVisible))
                 {
                     RestoreBatchViewport(view, viewer, rows, anchor, top, offset,
@@ -206,48 +206,87 @@ public sealed partial class FileSurfaceContent
         WidgetItem? focusedItem, FocusState focusState)
     {
         int revision = ++_viewportRevision;
-        bool observedInput = Win32Helper.TryGetLastInputTickCount(out uint input);
-        if (anchor is not null && !rows.Contains(anchor)) anchor = null;
+        bool interrupted = false;
+        SelectorItem? restored = null;
+        double expectedOffset = 0;
+        double? previousOffset = null;
+        bool superseded = false;
+        var handoff = new ProjectionScrollHandoff();
 
-        // WinUI first arranges the new source, then can bring the old
-        // keyboard index into view. Correct by identity after that commit.
-        // Any intervening gesture, navigation or host swap owns the viewport.
-        bool Current() => !_isDisposed && IsLoaded && (_isWindowVisible || !_hasBeenWindowVisible) &&
-            revision == _viewportRevision && !_isFolderNavigationOperationActive &&
-            !_stackProjectionTransitionPending && !ImeCompositionGuard.IsComposingOrWithinGrace() &&
-            !HasActiveOutboundDrag && !_isSurfaceReorderDragActive && !IsStackPopoverInteractionActive &&
-            !HasActiveSystemContextMenu && !HasBlockingInlineEditorOpen() && !_isBoxSelecting &&
-            ReferenceEquals(view, GetMainItemsView()) && ReferenceEquals(view.ItemsSource, rows) &&
-            ReferenceEquals(viewer, GetRenderWindowScrollViewer(view)) &&
-            (!observedInput || (Win32Helper.TryGetLastInputTickCount(out uint now) && now == input));
-
-        bool Align()
+        // An automation client or another control can move the viewer
+        // without a pointer or key event in this XAML tree. Notice the
+        // destination before a pending correction can overwrite it.
+        void OnNewScroll(object? sender, ScrollViewerViewChangingEventArgs args)
         {
-            if (anchor is not null)
+            if (interrupted)
             {
-                if (!rows.Contains(anchor)) return true;
-                if (view.ContainerFromItem(anchor) is not FrameworkElement { IsLoaded: true })
-                {
-                    view.ScrollIntoView(anchor, ScrollIntoViewAlignment.Leading);
-                    view.UpdateLayout();
-                }
+                // A further request belongs to its caller, even if it is a
+                // short scroll within the original page.
+                handoff.Cancel();
+                return;
+            }
 
-                if (view.ContainerFromItem(anchor) is FrameworkElement { IsLoaded: true } current)
+            if (args.NextView is not { } next ||
+                !ProjectionScrollPolicy.LeftViewport(previousOffset, next.VerticalOffset, viewer.ViewportHeight))
+                return;
+
+            interrupted = superseded = true;
+            if (!args.IsInertial && args.FinalView is { } end &&
+                Math.Abs(next.VerticalOffset - end.VerticalOffset) < 0.5 &&
+                Math.Abs(next.ZoomFactor - viewer.ZoomFactor) < 0.001)
+            {
+                handoff.Request(viewer.VerticalOffset, next.VerticalOffset);
+            }
+        }
+
+        void OnScrollCommitted(object? sender, ScrollViewerViewChangedEventArgs args)
+        {
+            handoff.Observe(viewer.VerticalOffset, viewer.ViewportHeight);
+            if (interrupted || restored is null) return;
+            if (args.IsIntermediate || !Current() || !OwnsFocus(restored))
+            {
+                interrupted = true;
+                return;
+            }
+
+            // WinUI can publish several offsets before the next frame.
+            // Follow a short, explicit scroll only while the entire row is
+            // still visible. A change in content coordinates is layout.
+            double moved = viewer.VerticalOffset - expectedOffset;
+            expectedOffset = viewer.VerticalOffset;
+            if (Math.Abs(moved) < 0.5) return;
+            double y = restored.TransformToVisual(viewer).TransformPoint(default).Y;
+            if (Math.Abs(y - top + moved) >= 0.5) return;
+            if (y < 0 || y + restored.ActualHeight > viewer.ViewportHeight)
+            {
+                interrupted = true;
+                return;
+            }
+            top = y;
+            if (revision == _viewportRevision) _pendingProjectionFocus = null;
+        }
+
+        bool StillInView()
+        {
+            if (!ProjectionScrollPolicy.LeftViewport(previousOffset, viewer.VerticalOffset, viewer.ViewportHeight))
+                return true;
+
+            // Re-estimating a long list can also produce a large offset
+            // change. It is still our layout if the same row remains visible.
+            if (anchor is not null && view.ContainerFromItem(anchor) is FrameworkElement { IsLoaded: true } row)
+            {
+                double y = row.TransformToVisual(viewer).TransformPoint(default).Y;
+                if (y < viewer.ViewportHeight && y + row.ActualHeight > 0)
                 {
-                    double delta = current.TransformToVisual(viewer).TransformPoint(default).Y - top;
-                    double target = Math.Clamp(viewer.VerticalOffset + delta, 0, viewer.ScrollableHeight);
-                    if (Math.Abs(target - viewer.VerticalOffset) < 0.5) return true;
-                    viewer.ChangeView(null, target, null, true);
+                    previousOffset = viewer.VerticalOffset;
+                    return true;
                 }
             }
-            else
-            {
-                double target = Math.Clamp(offset, 0, viewer.ScrollableHeight);
-                if (Math.Abs(target - viewer.VerticalOffset) < 0.5) return true;
-                viewer.ChangeView(null, target, null, true);
-            }
+            interrupted = true;
             return false;
         }
+
+        if (anchor is not null && !rows.Contains(anchor)) anchor = null;
 
         // Replacing the source may temporarily give an ancestor keyboard
         // focus before WinUI realizes the new container. Only return that
@@ -256,14 +295,11 @@ public sealed partial class FileSurfaceContent
         var displacedFocus = focusedItem is not null && view.XamlRoot is { } root
             ? FocusManager.GetFocusedElement(root) as DependencyObject : null;
         IntPtr foreground = focusedItem is not null ? Win32Helper.GetForegroundWindow() : IntPtr.Zero;
-        SelectorItem? restored = null;
-        double expectedOffset = 0;
-        bool positionReleased = false;
-
         bool IsFocusOwner(SelectorItem row)
         {
-            // A virtualized row may still be waiting for its Content.
-            // Require both selector mappings, even with a placeholder.
+            // During a virtualized scroll the selected container can already
+            // have an item and index while Content is still a placeholder.
+            // A different non-null content belongs to a recycled container.
             if (row.Content is { } content && !ReferenceEquals(content, focusedItem)) return false;
             int index = view.IndexFromContainer(row);
             return (uint)index < (uint)rows.Count && ReferenceEquals(rows[index], focusedItem) &&
@@ -278,31 +314,99 @@ public sealed partial class FileSurfaceContent
             ReferenceEquals(viewer.XamlRoot, xamlRoot) &&
             ReferenceEquals(FocusManager.GetFocusedElement(xamlRoot), target);
 
-        bool CanCarryFocus()
+        bool StillOwnsFocus()
         {
-            if (positionReleased || !Current() || focusedItem is null) return false;
+            if (focusedItem is null) return true;
             if (restored is not null) return OwnsFocus(restored);
             if (Win32Helper.GetForegroundWindow() != foreground || view.XamlRoot is not { } currentRoot)
                 return false;
+
             var owner = FocusManager.GetFocusedElement(currentRoot);
             if (owner is SelectorItem { IsLoaded: true, IsSelected: true } row)
                 return IsFocusOwner(row);
+
             return ReferenceEquals(owner, displacedFocus) && (displacedFocus is null ||
                 TransientInputFocusGuard.IsVisualDescendantOf(view, displacedFocus));
         }
 
+        // WinUI first arranges the new source, then can bring the old
+        // keyboard index into view. Correct by identity after that commit.
+        // Any intervening gesture, navigation or host swap owns the viewport.
+        bool SameProjection() => !_isDisposed && IsLoaded && (_isWindowVisible || !_hasBeenWindowVisible) &&
+            revision == _viewportRevision && !_isFolderNavigationOperationActive &&
+            !_stackProjectionTransitionPending && !ImeCompositionGuard.IsComposingOrWithinGrace() &&
+            !HasActiveOutboundDrag && !_isSurfaceReorderDragActive && !IsStackPopoverInteractionActive &&
+            !HasActiveSystemContextMenu && !HasBlockingInlineEditorOpen() && !_isBoxSelecting &&
+            ReferenceEquals(view, GetMainItemsView()) && ReferenceEquals(view.ItemsSource, rows) &&
+            ReferenceEquals(viewer, GetRenderWindowScrollViewer(view)) &&
+            StillOwnsFocus();
+
+        bool Current() => !interrupted && SameProjection() && StillInView();
+
+        bool Align()
+        {
+            if (anchor is not null)
+            {
+                if (!rows.Contains(anchor)) return true;
+                if (view.ContainerFromItem(anchor) is not FrameworkElement { IsLoaded: true })
+                {
+                    view.ScrollIntoView(anchor, ScrollIntoViewAlignment.Leading);
+                    view.UpdateLayout();
+                }
+
+                var container = view.ContainerFromItem(anchor);
+                if (container is not null) previousOffset = viewer.VerticalOffset;
+                if (container is FrameworkElement { IsLoaded: true } current)
+                {
+                    double delta = current.TransformToVisual(viewer).TransformPoint(default).Y - top;
+                    double target = Math.Clamp(viewer.VerticalOffset + delta, 0, viewer.ScrollableHeight);
+                    if (Math.Abs(target - viewer.VerticalOffset) < 0.5) return true;
+                    expectedOffset = target;
+                    viewer.ChangeView(null, target, null, true);
+                }
+            }
+            else
+            {
+                double target = Math.Clamp(offset, 0, viewer.ScrollableHeight);
+                if (Math.Abs(target - viewer.VerticalOffset) < 0.5) return true;
+                viewer.ChangeView(null, target, null, true);
+            }
+            return false;
+        }
+
+        // Limit automatic scrolling to the current keyboard focus transfer.
+        SelectorItem? keyboardRow = null;
+        void KeepVisibleRowInPlace(UIElement sender, BringIntoViewRequestedEventArgs args)
+        {
+            if (args.Handled || sender is not SelectorItem
+                { IsLoaded: true, IsSelected: true, FocusState: FocusState.Keyboard } row ||
+                !ReferenceEquals(row, keyboardRow) || !ReferenceEquals(args.TargetElement, row) ||
+                !SameProjection() || !IsFocusOwner(row))
+                return;
+
+            // A queued keyboard reveal can arrive after ViewChanging but
+            // before the new scroll commits. The newer destination wins.
+            if (superseded)
+            {
+                superseded = false;
+                args.Handled = true;
+                return;
+            }
+            if (interrupted || !StillInView()) return;
+
+            var point = row.TransformToVisual(viewer).TransformPoint(default);
+            if (point.Y >= -0.5 && point.Y + row.ActualHeight <= viewer.ViewportHeight + 0.5 &&
+                (viewer.ScrollableWidth <= 0.5 ||
+                 (point.X >= -0.5 && point.X + row.ActualWidth <= viewer.ViewportWidth + 0.5)))
+                args.Handled = true;
+        }
+
         bool RestoreRowFocus()
         {
-            if (focusedItem is null || view.XamlRoot is not { } currentRoot ||
-                Win32Helper.GetForegroundWindow() != foreground ||
-                !ReferenceEquals(FocusManager.GetFocusedElement(currentRoot), displacedFocus) ||
-                (displacedFocus is not null &&
-                 !TransientInputFocusGuard.IsVisualDescendantOf(view, displacedFocus)))
+            if (focusedItem is null || !StillOwnsFocus() || view.XamlRoot is not { } currentRoot ||
+                !ReferenceEquals(FocusManager.GetFocusedElement(currentRoot), displacedFocus))
                 return true;
 
-            // A placeholder can establish which selection a later sort
-            // owns, but focusing it now queues a second focus request when
-            // the real container replaces it. Wait for the actual item.
             if (view.ContainerFromItem(focusedItem) is not SelectorItem
                 { IsLoaded: true, ActualHeight: > 0, IsSelected: true } row ||
                 !ReferenceEquals(row.Content, focusedItem) || !IsFocusOwner(row))
@@ -310,115 +414,184 @@ public sealed partial class FileSurfaceContent
 
             double center = row.TransformToVisual(viewer).TransformPoint(default).Y + row.ActualHeight / 2;
             if (center < 0 || center >= viewer.ViewportHeight) return false;
-
+            if (focusState == FocusState.Keyboard && !ReferenceEquals(keyboardRow, row))
+            {
+                if (keyboardRow is not null) keyboardRow.BringIntoViewRequested -= KeepVisibleRowInPlace;
+                keyboardRow = row;
+                row.BringIntoViewRequested += KeepVisibleRowInPlace;
+            }
             if (!FocusVisibleRow(view, viewer, row, focusState)) return false;
             restored = row;
             expectedOffset = viewer.VerticalOffset;
             return true;
         }
 
+        _endProjectionFocusScroll?.Invoke();
         if (!Current()) return;
         if (anchor is not null) view.ScrollIntoView(anchor, ScrollIntoViewAlignment.Leading);
         view.UpdateLayout();
-        bool focusSettled = Align() && RestoreRowFocus();
+        Align();
+        var request = focusedItem is not null && ReferenceEquals(focusedItem, anchor)
+            ? new PendingProjectionFocus(focusedItem, top, focusState, Current) : null;
+        _pendingProjectionFocus = request;
 
-        // Focus can trigger a deferred bring-into-view. A virtualizing
-        // panel may subsequently revise item positions at the same offset.
-        // Only count stable frames after the focus request has settled.
-        App.SafeFireAndForget(async () =>
+        // The panel can still revise item positions at the same scroll
+        // offset. Count stable frames only once focus has settled.
+        async Task SettleAsync()
         {
-            // Several ViewChanged notifications can precede one frame.
-            // Capture a scroll while its displacement is still observable.
-            // Later extent estimates must not bring the old row back.
-            var request = focusedItem is not null && ReferenceEquals(anchor, focusedItem)
-                ? new PendingProjectionFocus(focusedItem, top, focusState, CanCarryFocus) : null;
-            void Scrolling(object? sender, ScrollViewerViewChangedEventArgs args)
+            bool focusSettled = RestoreRowFocus();
+            int settled = 0;
+            int frameLimit = focusedItem is null ? 5 : 10;
+            for (int frame = 0; frame < frameLimit; frame++)
             {
-                if (positionReleased || restored is null) return;
-                if (args.IsIntermediate || !Current() || !OwnsFocus(restored))
+                await WidgetTrayAnimationPreparation.WaitForColdFrameAsync();
+                if (!Current()) return;
+                settled = Align() ? settled + 1 : 0;
+                if (interrupted) return;
+                if (!focusSettled)
                 {
-                    positionReleased = true;
-                    return;
+                    focusSettled = RestoreRowFocus();
+                    settled = 0;
                 }
-
-                double scroll = viewer.VerticalOffset - expectedOffset;
-                expectedOffset = viewer.VerticalOffset;
-                if (Math.Abs(scroll) < 0.5) return;
-                double y = restored.TransformToVisual(viewer).TransformPoint(default).Y;
-                // Pure scrolling changes the offset and visual position
-                // by opposite amounts without moving the row in the content.
-                if (Math.Abs(y - top + scroll) >= 0.5) return;
-                if (y < 0 || y + restored.ActualHeight > viewer.ViewportHeight)
-                {
-                    positionReleased = true;
-                    return;
-                }
-
-                // A synchronous scroll can be followed by another estimate
-                // of the panel extent in the same frame. Keep the requested
-                // position while this row is still fully visible. Input and
-                // animated or off-screen scrolls end restoration altogether.
-                top = y;
-                if (ReferenceEquals(_pendingProjectionFocus, request)) _pendingProjectionFocus = null;
+                // A placeholder can have the final index and accept
+                // focus well before the template has its final size.
+                if (settled > 0 && focusedItem is not null && ReferenceEquals(focusedItem, anchor) &&
+                    (view.ContainerFromItem(focusedItem) is not SelectorItem { IsLoaded: true } row ||
+                     !ReferenceEquals(row.Content, focusedItem)))
+                    settled = 0;
+                if (settled >= 2 && focusSettled) break;
             }
 
-            if (request is not null) viewer.ViewChanged += Scrolling;
-            _pendingProjectionFocus = request;
+            if (!focusSettled || focusedItem is null || !ReferenceEquals(anchor, focusedItem) ||
+                view.ContainerFromItem(focusedItem) is not SelectorItem { IsLoaded: true } target)
+                return;
+
+            // Observe just the focused container through the remaining
+            // layout transition. A real scroll, focus change, or recycling
+            // of this container ends ownership of the viewport.
+            expectedOffset = viewer.VerticalOffset;
+            bool active = true;
+            int corrections = 0;
+            bool queued = false;
+            void PositionChanged(FrameworkElement sender, EffectiveViewportChangedEventArgs args)
+            {
+                // Wait until the layout callback has committed both the
+                // item position and offset before issuing another change.
+                if (!active || queued) return;
+                queued = DispatcherQueue.TryEnqueue(() =>
+                {
+                    queued = false;
+                    CheckPosition();
+                });
+            }
+
+            void CheckPosition()
+            {
+                if (!active || !Current() || !target.IsLoaded || !target.IsSelected ||
+                    !IsFocusOwner(target) ||
+                    view.XamlRoot is not { } xamlRoot ||
+                    !ReferenceEquals(FocusManager.GetFocusedElement(xamlRoot), target))
+                {
+                    active = false;
+                    return;
+                }
+
+                double delta = target.TransformToVisual(viewer).TransformPoint(default).Y - top;
+                // Re-estimating the height of earlier rows can move the
+                // scroll offset without moving this row on screen.
+                if (Math.Abs(delta) < 0.5)
+                {
+                    expectedOffset = viewer.VerticalOffset;
+                    return;
+                }
+                // If the content coordinate is unchanged, the offset
+                // was deliberately scrolled. Never undo a scroll command.
+                double moved = viewer.VerticalOffset - expectedOffset;
+                if (ProjectionScrollPolicy.IsScroll(delta, moved, viewer.ViewportHeight))
+                {
+                    interrupted = true;
+                    active = false;
+                    return;
+                }
+
+                double adjusted = Math.Clamp(viewer.VerticalOffset + delta, 0, viewer.ScrollableHeight);
+                if (Math.Abs(adjusted - viewer.VerticalOffset) < 0.5) return;
+                if (++corrections >= 3) active = false;
+                expectedOffset = adjusted;
+                viewer.ChangeView(null, adjusted, null, true);
+            }
+
+            target.EffectiveViewportChanged += PositionChanged;
             try
             {
-                int settled = 0;
-                int frameLimit = focusedItem is null ? 5 : 10;
-                for (int frame = 0; frame < frameLimit; frame++)
+                await Task.Delay(300);
+                // Moving the scroll offset can realize a different set of
+                // containers. Let that layout commit before checking the
+                // result. Only a correction warrants waiting for more frames.
+                while (active)
                 {
+                    int before = corrections;
+                    CheckPosition();
+                    if (!active || corrections == before) break;
                     await WidgetTrayAnimationPreparation.WaitForColdFrameAsync();
                     if (!Current()) return;
-                    if (positionReleased || (restored is not null && !OwnsFocus(restored))) return;
-                    settled = Align() ? settled + 1 : 0;
-                    if (!focusSettled && settled > 0)
-                    {
-                        focusSettled = RestoreRowFocus();
-                        settled = 0;
-                    }
-                    if (settled >= 2 && focusSettled) break;
+                    await WidgetTrayAnimationPreparation.WaitForColdFrameAsync();
                 }
-                if (ReferenceEquals(_pendingProjectionFocus, request)) _pendingProjectionFocus = null;
-                if (request is not null && restored is { } target && OwnsFocus(target))
-                    await WatchFocusedRowAsync(target);
             }
             finally
             {
-                positionReleased = true;
-                if (ReferenceEquals(_pendingProjectionFocus, request)) _pendingProjectionFocus = null;
-                if (request is not null) viewer.ViewChanged -= Scrolling;
+                active = false;
+                target.EffectiveViewportChanged -= PositionChanged;
+            }
+        }
+
+        // Session-wide last-input time includes mouse movement in other
+        // windows. A press, wheel or key in this XAML root takes ownership
+        // even when a child control already handled the routed event.
+        App.SafeFireAndForget(async () =>
+        {
+            var host = view.XamlRoot?.Content ?? view;
+            void StopForInput()
+            {
+                _endProjectionFocusScroll?.Invoke();
+                handoff.Cancel();
+                superseded = false;
+                interrupted = true;
             }
 
-            // A new extent can change the offset while keeping the same row
-            // in place. Keep measuring offset changes through the last layout
-            // pass. Coalesce row notifications until the next frame so the
-            // scroll and the corresponding layout are considered together.
-            async Task WatchFocusedRowAsync(SelectorItem target)
+            PointerEventHandler pointer = (_, _) => StopForInput();
+            KeyEventHandler key = (_, _) => StopForInput();
+            try
             {
-                expectedOffset = viewer.VerticalOffset;
-                int corrections = 0;
-                TaskCompletionSource changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                void PositionChanged(FrameworkElement sender, EffectiveViewportChangedEventArgs args) =>
-                    changed.TrySetResult();
+                host.AddHandler(UIElement.PointerPressedEvent, pointer, true);
+                host.AddHandler(UIElement.PointerWheelChangedEvent, pointer, true);
+                host.AddHandler(UIElement.PreviewKeyDownEvent, key, true);
+                viewer.ViewChanging += OnNewScroll;
+                viewer.ViewChanged += OnScrollCommitted;
+                await SettleAsync();
 
-                target.EffectiveViewportChanged += PositionChanged;
-                try
+                // An in-flight layout can acknowledge a jump and still
+                // commit the old page. Only finish an uncommitted, instant
+                // jump while the original row still owns this view.
+                if (handoff.Pending)
                 {
-                    Task deadline = Task.Delay(380);
-                    while (corrections < 3 && !positionReleased)
-                    {
-                        if (await Task.WhenAny(deadline, changed.Task) == deadline) return;
-                        await WidgetTrayAnimationPreparation.WaitForColdFrameAsync();
-                        if (deadline.IsCompleted || positionReleased || !Current() || !OwnsFocus(target)) return;
-                        changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                        if (Math.Abs(viewer.VerticalOffset - expectedOffset) >= 0.5) continue;
-                        if (!Align()) corrections++;
-                    }
+                    await WidgetTrayAnimationPreparation.WaitForColdFrameAsync();
+                    if (handoff.Pending && SameProjection() && anchor is not null &&
+                        view.ContainerFromItem(anchor) is FrameworkElement { IsLoaded: true } &&
+                        handoff.TryComplete(viewer.VerticalOffset, viewer.ViewportHeight,
+                            viewer.ScrollableHeight, out double destination))
+                        viewer.ChangeView(null, destination, null, true);
                 }
-                finally { target.EffectiveViewportChanged -= PositionChanged; }
+            }
+            finally
+            {
+                if (ReferenceEquals(_pendingProjectionFocus, request)) _pendingProjectionFocus = null;
+                if (keyboardRow is not null) keyboardRow.BringIntoViewRequested -= KeepVisibleRowInPlace;
+                viewer.ViewChanged -= OnScrollCommitted;
+                viewer.ViewChanging -= OnNewScroll;
+                host.RemoveHandler(UIElement.PointerPressedEvent, pointer);
+                host.RemoveHandler(UIElement.PointerWheelChangedEvent, pointer);
+                host.RemoveHandler(UIElement.PreviewKeyDownEvent, key);
             }
         });
     }
@@ -474,5 +647,51 @@ public sealed partial class FileSurfaceContent
             return true;
         }
         finally { if (!pending) Resume(); }
+    }
+}
+
+internal static class ProjectionScrollPolicy
+{
+    // A viewport-sized jump has no overlap with the last anchor. A
+    // missing baseline is normal until the panel realizes that item.
+    internal static bool LeftViewport(double? previous, double next, double height) =>
+        previous is double prior && height > 0 && Math.Abs(next - prior) >= height;
+
+    internal static bool IsScroll(double rowDelta, double offsetDelta, double height) =>
+        Math.Abs(rowDelta) >= height ||
+        (Math.Abs(offsetDelta) >= 0.5 && Math.Abs(rowDelta + offsetDelta) < 0.5);
+}
+
+// Lives in the local restore operation. No references to controls or items.
+internal struct ProjectionScrollHandoff
+{
+    private double _origin;
+    private double _destination;
+    internal bool Pending { get; private set; }
+
+    internal void Request(double origin, double destination)
+    {
+        _origin = origin;
+        _destination = destination;
+        Pending = true;
+    }
+
+    internal void Cancel() => Pending = false;
+
+    internal void Observe(double offset, double height)
+    {
+        if (Pending && (height <= 0 || Math.Abs(offset - _destination) < 0.5 ||
+            ProjectionScrollPolicy.LeftViewport(_origin, offset, height)))
+            Cancel();
+    }
+
+    internal bool TryComplete(double offset, double height, double maximum, out double destination)
+    {
+        destination = _destination;
+        Observe(offset, height);
+        bool allowed = Pending && _destination >= 0 && _destination <= maximum &&
+            ProjectionScrollPolicy.LeftViewport(offset, _destination, height);
+        Cancel();
+        return allowed;
     }
 }

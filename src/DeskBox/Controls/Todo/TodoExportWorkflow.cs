@@ -38,19 +38,13 @@ internal static class TodoExportWorkflow
 
         string defaultExtension;
         (string Label, IReadOnlyList<string> Extensions)[] choices;
-        if (options.Format == TodoExportFormat.Markdown)
-        {
-            defaultExtension = ".md";
-            choices = [("Markdown", [".md"]), (excelLabel, [".xlsx"]), (csvLabel, [".csv"])];
-        }
-        else if (options.Format == TodoExportFormat.Csv)
+        if (options.Format == TodoExportFormat.Csv)
         {
             defaultExtension = ".csv";
             choices =
             [
                 (csvLabel, [".csv"]),
-                (excelLabel, [".xlsx"]),
-                ("Markdown", [".md"])
+                (excelLabel, [".xlsx"])
             ];
         }
         else
@@ -59,8 +53,7 @@ internal static class TodoExportWorkflow
             choices =
             [
                 (excelLabel, [".xlsx"]),
-                (csvLabel, [".csv"]),
-                ("Markdown", [".md"])
+                (csvLabel, [".csv"])
             ];
         }
 

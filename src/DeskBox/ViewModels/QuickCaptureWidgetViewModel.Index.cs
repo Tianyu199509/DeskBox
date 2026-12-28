@@ -16,20 +16,6 @@ public sealed partial class QuickCaptureWidgetViewModel
         public Dictionary<string,int> RecordTags { get; } = new(StringComparer.CurrentCultureIgnoreCase);
         public Dictionary<string,int> PinTags { get; } = new(StringComparer.CurrentCultureIgnoreCase);
         public Dictionary<string,int> ArchiveTags { get; } = new(StringComparer.CurrentCultureIgnoreCase);
-        private readonly Dictionary<Dictionary<string,int>,string[]> _tagLists = [];
-
-        public IReadOnlyList<string> TagsFor(Dictionary<string,int> counts)
-        {
-            if (_tagLists.TryGetValue(counts,out var list)) return list;
-            var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (string tag in counts.Keys)
-            {
-                keys.Add(tag);
-                for (int slash = tag.IndexOf('/'); slash > 0; slash = tag.IndexOf('/',slash+1))
-                    keys.Add(tag[..slash]);
-            }
-            return _tagLists[counts] = keys.Order(StringComparer.CurrentCultureIgnoreCase).ToArray();
-        }
 
         public static NoteIndex Build(QuickCaptureStoreData data)
         {

@@ -41,6 +41,12 @@ public sealed partial class WidgetManager
         _isDeskBoxWindowPredicate = isDeskBoxWindow;
     }
 
+    // Called only before maintenance, never per animation tick. Cached
+    // adapters can still own an outbound drag after a group tab switch.
+    internal bool HasProtectedMemoryInteraction =>
+        _contentWidgets.Values.Any(static window => !window.IsClosing &&
+            window.HasProtectedMemoryInteraction);
+
     internal bool HasVisibleCollapsedWidgets
     {
         get
@@ -422,6 +428,9 @@ public sealed partial class WidgetManager
             cachedContentCount += window.ReleaseLongHiddenContentResources();
         }
 
+        if (contentHostCount > 0)
+            Views.WidgetWindowBase.TrimAllIdleSharedBackdropControllers();
+
         return new LongHiddenWidgetResourceReleaseResult(
             contentHostCount,
             cachedContentCount);
@@ -443,6 +452,7 @@ public sealed partial class WidgetManager
         long hiddenCleanupThresholdMs =
             Math.Max(30, performance.HiddenCacheCleanupDelaySeconds) * 1000L;
         long nowTickMs = Environment.TickCount64;
+        bool maintainedHiddenWindow = false;
         bool releaseRecreatableHidden = string.Equals(
             performance.HiddenCacheCleanupScope,
             PerformanceSettingsPolicy.HiddenCacheCleanupScopeAllRecreatable,
@@ -465,6 +475,7 @@ public sealed partial class WidgetManager
                 if (window.HiddenSinceTickMs > 0 &&
                     nowTickMs - window.HiddenSinceTickMs >= hiddenCleanupThresholdMs)
                 {
+                    maintainedHiddenWindow = true;
                     if (releaseRecreatableHidden)
                     {
                         released += window.ReleaseLongHiddenContentResources();
@@ -492,6 +503,9 @@ public sealed partial class WidgetManager
                 released += window.TrimDetachedInactiveGroupContentViewsForVisibleIdle();
             }
         }
+
+        if (maintainedHiddenWindow)
+            Views.WidgetWindowBase.TrimAllIdleSharedBackdropControllers();
 
         return released;
     }

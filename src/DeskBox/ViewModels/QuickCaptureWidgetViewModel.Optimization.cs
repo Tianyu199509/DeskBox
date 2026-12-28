@@ -13,17 +13,6 @@ public sealed record QuickCaptureFilterChipDescriptor(
 public sealed partial class QuickCaptureWidgetViewModel
 {
     private string? _activeTagFilter;
-    private Dictionary<string,int> _taskLinks = new(StringComparer.Ordinal);
-    internal void ApplyTaskLinks(Dictionary<string,int> counts)
-    {
-        if (_isDisposed) return;
-        foreach (var old in _taskLinks.Keys)
-            if (!counts.ContainsKey(old) && _itemViewModelCache.TryGetValue(old,out var row)) row.SetTaskLinks(0);
-        foreach (var pair in counts)
-            if (_itemViewModelCache.TryGetValue(pair.Key,out var row)) row.SetTaskLinks(pair.Value);
-        _taskLinks = counts;
-    }
-
     private bool _showArchived;
     private int _archivedCount;
     private string? _mirrorFolderPath;

@@ -14,7 +14,7 @@ public interface ISettingsDataActions
     Task<(int ActiveCount, int RecentCount)> GetQuickCaptureCountsAsync();
 
     /// <summary>
-    /// Clears all data and replays the first-run guide on the widget.
+    /// Clears live notes and recent entries. The empty view supplies guidance without inserting any content.
     /// </summary>
     Task ClearQuickCaptureDataAsync();
 

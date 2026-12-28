@@ -2282,7 +2282,7 @@ public partial class App : Application
                     SettingsService,
                     localizationService,
                     () => ToggleTrayWidgetsAsync("global-hotkey"));
-                ConfigureCaptureKeys(GlobalHotkeyService);
+                Log("[Init] GlobalHotkeyService created after widget restore");
             }
             catch (Exception ex)
             {
@@ -2475,6 +2475,7 @@ public partial class App : Application
             return;
         }
 
+        s_memoryMaintenance.Invalidate();
         WidgetManager?.ApplyMonitorOcclusionState(occludedMonitors);
         SyncFullscreenAndUpdateTopologyGatePolling();
         ReconcileQuiescenceWorkingSetTrimSchedule();
@@ -5640,7 +5641,8 @@ public partial class App : Application
             }
 
             bool isVisibleIdleCandidate =
-                MemoryCleanupPolicy.IsVisibleIdleCandidate(activity);
+                MemoryCleanupPolicy.IsVisibleIdleCandidate(activity) &&
+                !s_memoryMaintenance.IsRunning && !IsMemoryMaintenanceBlocked();
             DateTimeOffset maintenanceDueAt = DateTimeOffset.UtcNow;
             if (!_visibleIdleMemoryTracker.Observe(
                     maintenanceDueAt,
@@ -5658,6 +5660,12 @@ public partial class App : Application
                 out long workingSetBefore,
                 out long privateBytesBefore);
 
+            if (WidgetManager?.HasProtectedMemoryInteraction == true)
+            {
+                nextScheduleDelay = GetVisibleIdleMaintenanceScheduleDelay(performance);
+                return;
+            }
+
             Localized.PruneDeadTargets();
             WidgetTextShadow.CompactTrackedReferences();
             LocalizationService?.TrimInactiveLocaleDictionaries();
@@ -5671,7 +5679,6 @@ public partial class App : Application
             TimeSpan? lyricsPendingDelay =
                 DeskBox.Services.Lyrics.LocalFileLyricsProvider.TrimIdleDirectoryIndex();
             WidgetManager?.ReleaseIdleWidgetDetachPlacementPreview();
-            WidgetManager?.RunLongHiddenNoRebuildMaintenance();
             if (string.Equals(
                     performance.HiddenCacheCleanupScope,
                     PerformanceSettingsPolicy.HiddenCacheCleanupScopeAllRecreatable,
@@ -5777,7 +5784,8 @@ public partial class App : Application
             IsInProcessDeskBoxWindow(Win32Helper.WindowFromPoint(cursor));
         return new MemoryCleanupActivitySnapshot(
             HasVisibleWidgets: visibility.HasNativeVisibleWidgets,
-            IsWidgetInteractionActive: widgetManager?.IsWidgetInteractionActive == true,
+            IsWidgetInteractionActive: widgetManager?.IsWidgetInteractionActive == true ||
+                                       (!visibility.HasNativeVisibleWidgets && visibility.LogicalVisibleCount > 0),
             IsSettingsOpen: IsSettingsHostBlockingMemoryCleanup || GetVisibleSettingsWindowHandle() != IntPtr.Zero,
             IsOnboardingOpen: _onboardingWindow is not null,
             IsSearchPopupVisible: _searchPopupWindow?.IsBlockingMemoryCleanup == true ||
@@ -5808,7 +5816,7 @@ public partial class App : Application
     {
         CancelBackgroundMemoryCleanupDelay();
         Win32Helper.TrySetCurrentProcessMemoryPriority(lowPriority: false);
-        Current._immediateHiddenWorkingSetTrimTracker.CancelPending();
+        Current._hiddenTrimTransition.CancelPending();
 
         int generation = Interlocked.Increment(
             ref s_backgroundMemoryCleanupGeneration);
@@ -5873,6 +5881,7 @@ public partial class App : Application
 
     internal static void NotifyMemoryCleanupActivity()
     {
+        s_memoryMaintenance.Invalidate();
         if (Application.Current is App app)
         {
             app._visibleIdleMemoryTracker.Reset();
@@ -6379,6 +6388,67 @@ public partial class App : Application
                 }
 
                 if (dueStages.HasFlag(
+                        BackgroundMemoryCleanupStage.LongHiddenMaintenance))
+                {
+                    if (!CanRunBackgroundMemoryCleanup())
+                    {
+                        state.ActivityRetryCount++;
+                        activityBackoffAttempt++;
+                        TimeSpan retryDelay =
+                            MemoryCleanupPolicy.GetCappedBackgroundRetryDelay(
+                                activityBackoffAttempt,
+                                BackgroundMemoryCleanupRetryDelaySeconds,
+                                BackgroundMemoryCleanupMaximumRetryDelaySeconds);
+                        await Task.Delay(retryDelay, cancellationToken);
+                        continue;
+                    }
+
+                    PerformanceLogger.Mark(
+                        "BackgroundMemoryLongHiddenMaintenanceTriggered",
+                        $"generation={generation}");
+                    // Release the disconnected resources once, even if the last
+                    // collection is still in cooldown. A retry only runs the
+                    // outstanding GC stage. Never rewalk all hosts on a retry.
+                    int hostCount;
+                    int releasedCachedContents = 0;
+                    if (string.Equals(cleanupScope,
+                            PerformanceSettingsPolicy.HiddenCacheCleanupScopeAllRecreatable,
+                            StringComparison.Ordinal))
+                    {
+                        var release = WidgetManager?.ReleaseLongHiddenInactiveContent() ?? default;
+                        hostCount = release.ContentHostCount;
+                        releasedCachedContents = release.CachedContentCount;
+                        state.ReleasedCachedContentCount += releasedCachedContents;
+                    }
+                    else
+                    {
+                        hostCount = WidgetManager?.RunLongHiddenNoRebuildMaintenance().ContentHostCount ?? 0;
+                    }
+                    state.MaintainedContentHostCount += hostCount;
+                    string maintenanceDetails =
+                        $"generation={generation} " +
+                        $"hosts={hostCount} " +
+                        $"releasedCachedContents={releasedCachedContents} " +
+                        $"fullViewRebuilds=0 warmViewsPreserved=true";
+                    Log(
+                        $"[Memory] Long-hidden no-rebuild maintenance completed " +
+                        maintenanceDetails);
+                    PerformanceLogger.Mark(
+                        "LongHiddenWidgetNoRebuildMaintenanceCompleted",
+                        maintenanceDetails);
+                    state.CompletedStages |=
+                        BackgroundMemoryCleanupStage.LongHiddenMaintenance;
+                    activityBackoffAttempt = 0;
+                    loggedWaitReason = null;
+                    if (releasedCachedContents > 0)
+                    {
+                        await Task.Yield();
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (generation != Volatile.Read(ref s_backgroundMemoryCleanupGeneration)) return;
+                    }
+                }
+
+                if (dueStages.HasFlag(
                         BackgroundMemoryCleanupStage.DeepFinalizerCollection))
                 {
                     // Warm retention deliberately stops at cache eviction. A
@@ -6452,59 +6522,6 @@ public partial class App : Application
                             BackgroundMemoryCleanupStage.DeepFinalizerCollection;
                     }
 
-                    activityBackoffAttempt = 0;
-                    loggedWaitReason = null;
-                }
-
-                if (dueStages.HasFlag(
-                        BackgroundMemoryCleanupStage.LongHiddenMaintenance))
-                {
-                    if (!CanRunBackgroundMemoryCleanup())
-                    {
-                        state.ActivityRetryCount++;
-                        activityBackoffAttempt++;
-                        TimeSpan retryDelay =
-                            MemoryCleanupPolicy.GetCappedBackgroundRetryDelay(
-                                activityBackoffAttempt,
-                                BackgroundMemoryCleanupRetryDelaySeconds,
-                                BackgroundMemoryCleanupMaximumRetryDelaySeconds);
-                        await Task.Delay(retryDelay, cancellationToken);
-                        continue;
-                    }
-
-                    PerformanceLogger.Mark(
-                        "BackgroundMemoryLongHiddenMaintenanceTriggered",
-                        $"generation={generation}");
-                    LongHiddenWidgetMaintenanceResult maintenanceResult =
-                        WidgetManager?.RunLongHiddenNoRebuildMaintenance() ??
-                        default;
-                    state.MaintainedContentHostCount +=
-                        maintenanceResult.ContentHostCount;
-                    int releasedCachedContents = 0;
-                    if (string.Equals(
-                            cleanupScope,
-                            PerformanceSettingsPolicy.HiddenCacheCleanupScopeAllRecreatable,
-                            StringComparison.Ordinal))
-                    {
-                        LongHiddenWidgetResourceReleaseResult releaseResult =
-                            WidgetManager?.ReleaseLongHiddenInactiveContent() ??
-                            default;
-                        releasedCachedContents = releaseResult.CachedContentCount;
-                        state.ReleasedCachedContentCount += releasedCachedContents;
-                    }
-                    string maintenanceDetails =
-                        $"generation={generation} " +
-                        $"hosts={maintenanceResult.ContentHostCount} " +
-                        $"releasedCachedContents={releasedCachedContents} " +
-                        $"fullViewRebuilds=0 warmViewsPreserved=true";
-                    Log(
-                        $"[Memory] Long-hidden no-rebuild maintenance completed " +
-                        maintenanceDetails);
-                    PerformanceLogger.Mark(
-                        "LongHiddenWidgetNoRebuildMaintenanceCompleted",
-                        maintenanceDetails);
-                    state.CompletedStages |=
-                        BackgroundMemoryCleanupStage.LongHiddenMaintenance;
                     activityBackoffAttempt = 0;
                     loggedWaitReason = null;
                 }
@@ -6606,7 +6623,7 @@ public partial class App : Application
 
     private bool CanRunBackgroundMemoryCleanup()
     {
-        if (!CanArmBackgroundMemoryCleanup(out _))
+        if (s_memoryMaintenance.IsRunning || !CanArmBackgroundMemoryCleanup(out _))
         {
             return false;
         }
@@ -6616,7 +6633,8 @@ public partial class App : Application
         // before touching caches or running the finalizer collection.
         MemoryCleanupActivitySnapshot activity =
             CaptureMemoryCleanupActivity();
-        return MemoryCleanupPolicy.IsDeepCleanupCandidate(activity);
+        return MemoryCleanupPolicy.IsDeepCleanupCandidate(activity) &&
+            !IsMemoryMaintenanceBlocked() && WidgetManager?.HasProtectedMemoryInteraction != true;
     }
 
     private string DescribeBackgroundMemoryCleanupBlockReason()
@@ -6658,10 +6676,8 @@ public partial class App : Application
             return Task.FromResult(false);
         }
 
-        using var process = Process.GetCurrentProcess();
-        process.Refresh();
-        long workingSetBefore = process.WorkingSet64;
-        long privateBytesBefore = process.PrivateMemorySize64;
+        _ = Win32Helper.TryGetCurrentProcessMemoryBytes(
+            out long workingSetBefore, out long privateBytesBefore);
         long managedHeapBefore = GC.GetGCMemoryInfo().HeapSizeBytes;
 
         Localized.PruneDeadTargets();
@@ -6734,14 +6750,15 @@ public partial class App : Application
                 "[Memory] Background soft cleanup completed while UI activity resumed");
         }
 
-        process.Refresh();
+        _ = Win32Helper.TryGetCurrentProcessMemoryBytes(
+            out long workingSetAfter, out long privateBytesAfter);
         long managedHeapAfter = GC.GetGCMemoryInfo().HeapSizeBytes;
         Log(
             $"[Memory] Background soft cleanup completed hiddenSeconds={hiddenDelaySeconds} " +
             $"workingSetBeforeMB={workingSetBefore / (1024.0 * 1024):F1} " +
-            $"workingSetAfterMB={process.WorkingSet64 / (1024.0 * 1024):F1} " +
+            $"workingSetAfterMB={workingSetAfter / (1024.0 * 1024):F1} " +
             $"privateBeforeMB={privateBytesBefore / (1024.0 * 1024):F1} " +
-            $"privateAfterMB={process.PrivateMemorySize64 / (1024.0 * 1024):F1} " +
+            $"privateAfterMB={privateBytesAfter / (1024.0 * 1024):F1} " +
             $"managedHeapBeforeMB={managedHeapBefore / (1024.0 * 1024):F1} " +
             $"managedHeapAfterMB={managedHeapAfter / (1024.0 * 1024):F1} " +
             $"cleanupScope={cleanupScope} result={state.SoftCleanupResult} " +
@@ -6768,37 +6785,12 @@ public partial class App : Application
             return false;
         }
 
-        LongHiddenWidgetResourceReleaseResult preCollectRelease =
-            WidgetManager?.ReleaseLongHiddenInactiveContent() ?? default;
-        state.ReleasedCachedContentCount += preCollectRelease.CachedContentCount;
-        if (preCollectRelease.CachedContentCount > 0)
-        {
-            await Task.Yield();
-        }
-
-        return await RunBackgroundDeepMemoryCleanupCoreAsync(
-            generation,
-            triggerReason,
-            state);
-    }
-
-    private async Task<bool> RunBackgroundDeepMemoryCleanupCoreAsync(
-        int generation,
-        string triggerReason,
-        BackgroundMemoryCleanupOutcomeState state)
-    {
-        if (generation !=
-                Volatile.Read(ref s_backgroundMemoryCleanupGeneration) ||
-            !CanRunBackgroundMemoryCleanup())
-        {
-            return false;
-        }
-
         MemoryCleanupDiagnosticSnapshot before =
             CaptureMemoryCleanupDiagnosticSnapshot();
-        MemoryReclaimResult reclaimResult = await Task.Run(
-            () => MemoryReclaimer.TryCollect(
-                $"background:{triggerReason}"));
+        MemoryReclaimResult reclaimResult = await CollectWhenIdleAsync(
+            $"background:{triggerReason}",
+            () => generation == Volatile.Read(ref s_backgroundMemoryCleanupGeneration) &&
+                  CanArmBackgroundMemoryCleanup(out _));
         state.DeepReclaimResult = reclaimResult.Status.ToString();
         state.DeepReclaimExecuted = reclaimResult.Executed;
         state.DeepReclaimDurationMilliseconds =
@@ -6806,21 +6798,14 @@ public partial class App : Application
         state.DeepReclaimReleasedHeapBytes =
             reclaimResult.ReleasedHeapBytes;
 
-        // The pre-1.4.5 idle trim: page everything out once the user is fully
-        // away. This stage only runs after every widget is hidden and all
-        // activity gates cleared, so no visible surface can jitter from the
-        // back-faults. Advancing the epoch lets widgets re-prime warmed layout
-        // state lazily when they come back.
-        bool workingSetTrimmed = false;
-        if (reclaimResult.Executed &&
-            SettingsService.Settings.Performance.IdleWorkingSetTrimEnabled)
-        {
-            workingSetTrimmed = Win32Helper.TrimWorkingSet();
-            CompleteWorkingSetTrim(workingSetTrimmed, triggerReason);
-        }
+        // Never trim as a side effect of a collection. A reveal, settings
+        // change or a new hidden session can arrive while finalizers run.
+        if (generation != Volatile.Read(ref s_backgroundMemoryCleanupGeneration) ||
+            IsShuttingDown || !CanRunBackgroundMemoryCleanup())
+            return reclaimResult.Executed;
 
-        if (reclaimResult.Status is MemoryReclaimStatus.SkippedCooldown
-            or MemoryReclaimStatus.SkippedInProgress)
+        const bool workingSetTrimmed = false;
+        if (reclaimResult.Deferred)
         {
             LogVerbose(
                 $"[Memory] Deep finalizer cleanup deferred " +
@@ -6854,19 +6839,15 @@ public partial class App : Application
             $"releasedPrivateMB={reclaimResult.ReleasedPrivateBytes / (1024.0 * 1024):F1} " +
             $"reason={triggerReason}");
 
-        // A cooldown or in-progress veto must not consume the deep stage: the
-        // scheduler used to treat it as completed, so the finalizer collection
-        // never actually ran for that hidden session. Returning false makes
-        // the pipeline back off and retry until the cooldown window elapses.
-        return reclaimResult.Status is not (MemoryReclaimStatus.SkippedCooldown
-            or MemoryReclaimStatus.SkippedInProgress);
+        return true;
     }
 
     private bool CanRunDeepMemoryCleanup(out string blockReason)
     {
         MemoryCleanupActivitySnapshot activity =
             CaptureMemoryCleanupActivity();
-        if (!MemoryCleanupPolicy.IsDeepCleanupCandidate(activity))
+        if (!MemoryCleanupPolicy.IsDeepCleanupCandidate(activity) ||
+            IsMemoryMaintenanceBlocked() || WidgetManager?.HasProtectedMemoryInteraction == true)
         {
             if (activity.IsSettingsOpen)
             {
@@ -6939,9 +6920,13 @@ public partial class App : Application
 
         MemoryCleanupDiagnosticSnapshot before =
             CaptureMemoryCleanupDiagnosticSnapshot();
-        MemoryReclaimResult reclaimResult = await Task.Run(
-            () => MemoryReclaimer.TryCollect($"heavy-operation:{reason}"));
-        if (reclaimResult.Status is MemoryReclaimStatus.SkippedCooldown or MemoryReclaimStatus.SkippedInProgress)
+        MemoryReclaimResult reclaimResult = await CollectWhenIdleAsync(
+            $"heavy-operation:{reason}",
+            () => generation == Volatile.Read(ref s_lightMemoryCleanupGeneration) &&
+                  (requiredBackgroundGeneration is null ||
+                   requiredBackgroundGeneration == Volatile.Read(ref s_backgroundMemoryCleanupGeneration)));
+        if (generation != Volatile.Read(ref s_lightMemoryCleanupGeneration)) return;
+        if (reclaimResult.Deferred)
         {
             ScheduleHeavyOperationDeepMemoryCleanupRetry(reason, requiredBackgroundGeneration, reclaimResult.Detail, reclaimResult.Status == MemoryReclaimStatus.SkippedCooldown);
             return;

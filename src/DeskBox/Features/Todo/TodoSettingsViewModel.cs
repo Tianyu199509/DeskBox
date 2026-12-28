@@ -297,6 +297,7 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
         {
             _recognition = _settings.ReadRecognition();
             OnPropertyChanged(nameof(RecognizeTime));
+            OnPropertyChanged(nameof(RecognitionSummaryText));
             OnPropertyChanged(nameof(MorningTime));
             OnPropertyChanged(nameof(NoonTime));
             OnPropertyChanged(nameof(AfternoonTime));
@@ -641,6 +642,7 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
             }
 
             OnPropertyChanged(nameof(ContentSummaryText));
+            OnPropertyChanged(nameof(ListSummaryText));
             if (_isSyncingPresentation)
             {
                 return;
@@ -661,6 +663,7 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
             }
 
             OnPropertyChanged(nameof(ContentSummaryText));
+            OnPropertyChanged(nameof(ListSummaryText));
             OnPropertyChanged(nameof(NewTaskPositionIndex));
             if (_isSyncingPresentation)
             {
@@ -692,6 +695,7 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
             }
 
             OnPropertyChanged(nameof(ContentSummaryText));
+            OnPropertyChanged(nameof(ListSummaryText));
             if (_isSyncingPresentation)
             {
                 return;
@@ -789,8 +793,9 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
 
     public string ContentTextSizeValueText => $"{ContentTextSize:0.#}px";
 
-    public string TextSizeSummaryText =>
-        $"{ListTextSizeValueText} · {ContentTextSizeValueText}";
+    public string TextSizeSummaryText => HasCustomTextSizeOverride
+        ? _format("Settings.Content.TextSizes", [ListTextSizeValueText, ContentTextSizeValueText])
+        : _format("Settings.Content.InheritedSize", [ListTextSizeValueText]);
 
     public bool HasCustomTextSizeOverride => _hasCustomTextSizeOverride;
 
@@ -842,6 +847,13 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
     public string VisibleTabsText => string.Join(
         " · ",
         DefaultFilterValues.Where(IsTabSelected).Select(GetDefaultFilterDisplayName));
+
+    public string ListSummaryText => _format("Settings.Todo.ListSummary",
+        [GetPreviewLineDisplayName(ItemPreviewLineCount), GetNewTaskPositionDisplayName(NewTaskPosition)]);
+
+    public string RecognitionSummaryText => _localize(RecognizeTime
+        ? "Settings.Todo.Recognition.Example"
+        : "Settings.Toggle.Off");
 
     public string ContentSummaryText => string.Join(
         " · ",
@@ -1155,6 +1167,7 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
         OnPropertyChanged(nameof(AllDayReminderTimeOfDay));
         OnPropertyChanged(nameof(CanEditAllDayReminderTime));
         OnPropertyChanged(nameof(ContentSummaryText));
+        OnPropertyChanged(nameof(ListSummaryText));
         OnPropertyChanged(nameof(FooterDisplaySummaryText));
         OnPropertyChanged(nameof(TextSizeSummaryText));
         OnPropertyChanged(nameof(HasCustomTextSizeOverride));
@@ -1168,6 +1181,7 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
     /// </summary>
     public void RefreshLocalization()
     {
+        OnPropertyChanged(nameof(RecognitionSummaryText));
         _cachedDefaultFilterNames = null;
         _cachedLayoutModeNames = null;
         _cachedNewTaskPositionNames = null;
@@ -1195,6 +1209,7 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
         OnPropertyChanged(nameof(WideLayoutSummaryText));
         OnPropertyChanged(nameof(TabsSummaryText));
         OnPropertyChanged(nameof(ContentSummaryText));
+        OnPropertyChanged(nameof(ListSummaryText));
         OnPropertyChanged(nameof(ReminderSummaryText));
         OnPropertyChanged(nameof(AllDayReminderTimeText));
         OnPropertyChanged(nameof(CanEditAllDayReminderTime));
@@ -1373,7 +1388,8 @@ public sealed partial class TodoSettingsViewModel : ObservableObject, IDisposabl
                 _settings.SetContentTextSize(normalized, scheduleSave: false);
             }
 
-            SetProperty(ref _hasCustomTextSizeOverride, _settings.HasCustomTextSizeOverride, nameof(HasCustomTextSizeOverride));
+            if (SetProperty(ref _hasCustomTextSizeOverride, _settings.HasCustomTextSizeOverride, nameof(HasCustomTextSizeOverride)))
+                OnPropertyChanged(nameof(TextSizeSummaryText));
             committed = true;
             return true;
         }

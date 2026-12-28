@@ -413,11 +413,6 @@ public sealed partial class TodoWidgetContent
                 string text = await Platform.ClipboardAccess.ReadTextAsync(dataView);
                 if (!string.IsNullOrWhiteSpace(text) && ViewModel is not null)
                 {
-                    if (text.AsSpan().Trim().ContainsAny('\r', '\n'))
-                    {
-                        PreviewPaste(text);
-                        return true;
-                    }
                     IReadOnlyList<TodoItemViewModel> createdItems = await ViewModel.AddPastedTextItemsWithUndoAsync(text);
                     if (createdItems.Count > 0)
                     {

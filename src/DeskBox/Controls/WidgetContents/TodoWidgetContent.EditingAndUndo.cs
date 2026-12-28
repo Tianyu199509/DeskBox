@@ -362,7 +362,7 @@ public sealed partial class TodoWidgetContent
         _isClosingDetail = true;
         try
         {
-            if (!await PlayDetailExitAnimationAsync(item))
+            if (!CanLeaveDetail(item))
             {
                 return;
             }
@@ -905,15 +905,8 @@ public sealed partial class TodoWidgetContent
 
     private async Task<bool> SetCompletedWithFeedbackAsync(
         TodoItemViewModel item,
-        bool isCompleted,
-        bool childrenConfirmed = false)
+        bool isCompleted)
     {
-        if (isCompleted && !childrenConfirmed && ConfirmPendingSteps(item))
-        {
-            ApplyCompletionDwellPreview(item, previewCompleted: null);
-            return false;
-        }
-
         if (ViewModel is null)
         {
             return false;
@@ -983,18 +976,8 @@ public sealed partial class TodoWidgetContent
             return false;
         }
 
-        if (isCompleted && item.Item.GeneratedNextItemId is { } nextId &&
-            ViewModel.FindItem(nextId) is { DueDate: { } nextDate } next)
+        if (!isCompleted)
         {
-            string date = nextDate.LocalDateTime.ToString(next.HasDueTime ? "g" : "d");
-            if (next.Recurrence?.ChinaWorkdays == true && !TodoCalendarHasYear(nextDate.LocalDateTime.Year))
-                date += " · " + TaskLabel("Todo.Repeat.Fallback");
-            TaskResult.Show(ViewModel.Localization.Format("Content.NextDue",date),
-                TaskLabel("Common.Open"), () => _ = OpenDetailItemAsync(next.Id));
-        }
-        else if (!isCompleted)
-        {
-            _taskResult?.Hide();
             ShowTodoStatus("Todo.Status.MarkedActive");
         }
         else if (!ViewModel.CanUndoLastAction)

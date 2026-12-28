@@ -6,6 +6,7 @@ internal enum MemoryReclaimStatus
 {
     Completed,
     SkippedCooldown,
+    SkippedActivity,
     SkippedInProgress,
     Failed
 }
@@ -28,6 +29,12 @@ internal readonly record struct MemoryReclaimResult(
     string Detail)
 {
     internal bool Executed => Status == MemoryReclaimStatus.Completed;
+
+    internal bool Deferred => Status is MemoryReclaimStatus.SkippedInProgress
+        or MemoryReclaimStatus.SkippedActivity or MemoryReclaimStatus.SkippedCooldown;
+
+    internal static MemoryReclaimResult DeferredResult(MemoryReclaimStatus status) =>
+        new(status, 0, 0, 0, 0, 0, 0, 0, status.ToString());
 
     internal long ReleasedHeapBytes => Math.Max(
         0,
@@ -76,7 +83,8 @@ internal static class MemoryReclaimer
     internal static MemoryReclaimResult TryCollect(
         string reason,
         bool bypassCooldown = false,
-        bool updateCooldown = true)
+        bool updateCooldown = true,
+        Func<bool>? isCurrent = null)
     {
         reason = string.IsNullOrWhiteSpace(reason)
             ? "unspecified"
@@ -110,6 +118,9 @@ internal static class MemoryReclaimer
             long heapBeforeBytes = GetHeapSizeBytes();
             long privateBeforeBytes = GetPrivateBytes();
 
+            if (isCurrent?.Invoke() == false)
+                return MemoryReclaimResult.DeferredResult(MemoryReclaimStatus.SkippedActivity);
+
             // The first pass makes unreachable wrapper graphs eligible for
             // finalization. Waiting here is deliberate: releasing the native
             // WinRT references is the reason this operation exists.
@@ -120,24 +131,26 @@ internal static class MemoryReclaimer
                 compacting: false);
             GC.WaitForPendingFinalizers();
 
-            // A second pass reclaims objects that became unreachable when their
-            // finalizers released the native references, compacts both LOH and
-            // SOH, and allows the runtime (with ConserveMemory=9 + DATAS) to
-            // decommit empty GC segment pages back to the OS.
-            System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
-                System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
-            GC.Collect(
-                GC.MaxGeneration,
-                GCCollectionMode.Aggressive,
-                blocking: true,
-                compacting: true);
-            GC.WaitForPendingFinalizers();
+            // An input event can arrive while the finalizers run. The first
+            // pass already performed a collection, so account for its cooldown
+            // even when the second blocking pass is no longer appropriate.
+            bool compact = isCurrent?.Invoke() != false;
+            if (compact)
+            {
+                System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
+                    System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(
+                    GC.MaxGeneration,
+                    GCCollectionMode.Aggressive,
+                    blocking: true,
+                    compacting: true);
+                GC.WaitForPendingFinalizers();
 
-            // WinUI 3 / DirectComposition free their C++ visual and shader peers
-            // onto the process's Win32 NT/LFH heaps during finalization above.
-            // Without HeapOptimizeResources, freed pages stay committed inside
-            // 16 MB NT heap segments and inflate Commit Size indefinitely.
-            _ = Platform.Win32Helper.OptimizeProcessHeaps();
+                // WinUI peers release their native resources onto the NT
+                // heaps. Offer the freed segments back only while still idle.
+                if (isCurrent?.Invoke() != false)
+                    _ = Platform.Win32Helper.OptimizeProcessHeaps();
+            }
 
             if (updateCooldown)
             {
@@ -159,7 +172,7 @@ internal static class MemoryReclaimer
                 privateBeforeBytes,
                 privateAfterBytes,
                 GetElapsedMilliseconds(startedTimestamp),
-                reason);
+                compact ? reason : $"{reason}:resumed-before-compaction");
         }
         catch (Exception ex)
         {
@@ -232,19 +245,8 @@ internal static class MemoryReclaimer
         }
     }
 
-    private static long GetPrivateBytes()
-    {
-        try
-        {
-            using Process process = Process.GetCurrentProcess();
-            process.Refresh();
-            return process.PrivateMemorySize64;
-        }
-        catch
-        {
-            return 0;
-        }
-    }
+    private static long GetPrivateBytes() =>
+        Platform.Win32Helper.TryGetCurrentProcessMemoryBytes(out _, out long bytes) ? bytes : 0;
 
     private static long GetElapsedMilliseconds(long startedTimestamp) =>
         (long)Math.Max(

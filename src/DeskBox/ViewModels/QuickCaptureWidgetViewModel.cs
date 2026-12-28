@@ -120,26 +120,6 @@ public sealed partial class QuickCaptureWidgetViewModel : ObservableObject, IDis
         }
     }
 
-    internal bool DenseList => Config.Metadata.GetValueOrDefault("Content.Density") == "Tight";
-    public double RowHeight => DenseList ? 34 : Math.Round(42 + LayoutDensityScale * 14);
-    public Thickness RowSpacing => new(10, DenseList ? 3 : Math.Round(4 + LayoutDensityScale * 5),
-        10, DenseList ? 3 : Math.Round(4 + LayoutDensityScale * 5));
-    public Thickness RowBleed => new(-RowSpacing.Left,-RowSpacing.Top,-RowSpacing.Right,-RowSpacing.Bottom);
-
-    internal void ToggleListDensity()
-    {
-        Config.Metadata["Content.Density"] = DenseList ? "Normal" : "Tight";
-        _settingsService?.SaveDebounced();
-        NotifyRowMetrics();
-    }
-
-    private void NotifyRowMetrics()
-    {
-        OnPropertyChanged(nameof(RowHeight));
-        OnPropertyChanged(nameof(RowSpacing));
-        OnPropertyChanged(nameof(RowBleed));
-    }
-
     public string DisplayName => Config.IsDefaultTitle || string.IsNullOrWhiteSpace(Config.Name)
         ? _localizationService.T("QuickCapture.Name")
         : Config.Name;
@@ -202,8 +182,6 @@ public sealed partial class QuickCaptureWidgetViewModel : ObservableObject, IDis
     public string SearchCancelText => _localizationService.T("Common.Cancel");
 
     public string InputPlaceholderText => _localizationService.T("QuickCapture.InputPlaceholder");
-
-    public string BuildTaskText => _localizationService.T("QuickCapture.ConvertToTodo");
 
     public string AddNoteText => _localizationService.T("QuickCapture.AddNote");
 
@@ -376,7 +354,6 @@ public sealed partial class QuickCaptureWidgetViewModel : ObservableObject, IDis
                 OnPropertyChanged(nameof(RootPadding));
                 OnPropertyChanged(nameof(DetailPageMargin));
                 OnPropertyChanged(nameof(RootRowSpacing));
-                NotifyRowMetrics();
                 OnPropertyChanged(nameof(ItemPadding));
                 OnPropertyChanged(nameof(ItemMargin));
                 OnPropertyChanged(nameof(ItemChromeMargin));
@@ -537,6 +514,11 @@ public sealed partial class QuickCaptureWidgetViewModel : ObservableObject, IDis
     public string PinnedTabText => PinnedCount > 0
         ? _localizationService.Format("QuickCapture.Tab.Pinned", PinnedCount)
         : PinnedTabLabelText;
+
+    public string EmptyStateHint => _localizationService.T(
+        HasSearchText ? "QuickCapture.Empty.SearchText" :
+        HasActiveFilter ? "Content.Empty.Filter" :
+        IsPinnedView ? "QuickCapture.Empty.PinnedText" : "QuickCapture.Empty.RecordsText");
 
     public string EmptyStateTitle
     {

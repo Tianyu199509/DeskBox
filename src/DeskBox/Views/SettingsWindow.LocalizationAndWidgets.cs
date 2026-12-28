@@ -316,7 +316,12 @@ public sealed partial class SettingsWindow
             : new ContentDialog
             {
                 XamlRoot = SettingsRoot.XamlRoot,
-                Title = _localizationService.Format("Settings.FeatureWidgets.ResetDialogTitle", widgetName),
+                Title = kind switch
+                {
+                    WidgetKind.Todo => _localizationService.T("Settings.Todo.ResetWidget.Title"),
+                    WidgetKind.QuickCapture => _localizationService.T("Settings.QuickCapture.ResetWidget.Title"),
+                    _ => _localizationService.Format("Settings.FeatureWidgets.ResetDialogTitle", widgetName)
+                },
                 PrimaryButtonText = _localizationService.T("Settings.FeatureWidgets.ResetConfirm"),
                 CloseButtonText = _localizationService.T("Common.Cancel"),
                 DefaultButton = ContentDialogButton.Close,

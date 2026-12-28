@@ -346,6 +346,7 @@ public sealed partial class FileSurfaceContent
             return;
         }
 
+        App.NoteMemorySensitiveInput();
         QueueIconViewport(popover: false);
         // The expanded-label overlay is positioned against the viewport;
         // scrolling invalidates that position, so collapse it rather than

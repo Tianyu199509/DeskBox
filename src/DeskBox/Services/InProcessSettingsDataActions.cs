@@ -11,7 +11,6 @@ using DeskBox.Models;
 public sealed class InProcessSettingsDataActions : ISettingsDataActions
 {
     private readonly QuickCaptureService _quickCaptureService;
-    private readonly LocalizationService _localizationService;
     private readonly Func<ClipboardHistoryService?>? _clipboardServiceProvider;
     private readonly AppDataRootMigrationService? _appDataRootMigrationService;
 
@@ -24,7 +23,7 @@ public sealed class InProcessSettingsDataActions : ISettingsDataActions
         Func<Task>? quiesceBeforeDataRootCommitAsync = null)
     {
         _quickCaptureService = quickCaptureService;
-        _localizationService = localizationService;
+        _ = localizationService; // Keep the existing host constructor compatible. Clear must not create a note.
         _clipboardServiceProvider = clipboardServiceProvider;
         if (settingsService is not null)
         {
@@ -44,13 +43,7 @@ public sealed class InProcessSettingsDataActions : ISettingsDataActions
     public Task<(int ActiveCount, int RecentCount)> GetQuickCaptureCountsAsync() =>
         _quickCaptureService.GetCountsAsync();
 
-    public async Task ClearQuickCaptureDataAsync()
-    {
-        await _quickCaptureService.ClearAsync();
-        await WidgetFirstRunGuideFactory.EnsureQuickCaptureGuideAsync(
-            _quickCaptureService,
-            _localizationService);
-    }
+    public Task ClearQuickCaptureDataAsync() => _quickCaptureService.ClearAsync();
 
     public Task ClearQuickCaptureRecentAsync() =>
         _quickCaptureService.ClearRecentAsync();

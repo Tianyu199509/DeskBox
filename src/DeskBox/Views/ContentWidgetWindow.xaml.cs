@@ -1715,6 +1715,12 @@ IsHideAnimationRunning = true;
         object? sender,
         WidgetFeedbackRequestedEventArgs e)
     {
+        if (e.IsDismissal)
+        {
+            ContentWidgetShell.ClearFeedback(e.Request.DeduplicationKey);
+            return;
+        }
+
         if (!e.PresentedInline || IsWidgetCollapsed)
             ContentWidgetShell.ShowFeedback(e.Request);
     }

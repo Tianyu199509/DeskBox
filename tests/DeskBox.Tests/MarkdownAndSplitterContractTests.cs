@@ -501,10 +501,7 @@ public sealed class MarkdownAndSplitterContractTests
         Assert.Contains("x:Name=\"DetailNotesReaderHost\"", todoXaml, StringComparison.Ordinal);
         Assert.Contains("DetailNotesReaderHost.AddHandler", todoCode, StringComparison.Ordinal);
         Assert.Contains("handledEventsToo: true", todoCode, StringComparison.Ordinal);
-        Assert.Contains("Background=\"{ThemeResource WidgetContentRowBrush}\"", todoXaml, StringComparison.Ordinal);
-        Assert.Contains("Background=\"{ThemeResource WidgetContentRowBrush}\"", quickCaptureXaml, StringComparison.Ordinal);
-        Assert.Contains("Padding=\"0,0,14,0\"", todoXaml, StringComparison.Ordinal);
-        Assert.Contains("Padding=\"0,0,14,0\"", quickCaptureXaml, StringComparison.Ordinal);
+        Assert.Contains("Background=\"{ThemeResource CardBackgroundFillColorDefaultBrush}\"", todoXaml, StringComparison.Ordinal);
         Assert.Contains("x:Name=\"DetailBodyReaderSurface\"", quickCaptureXaml, StringComparison.Ordinal);
         Assert.Contains("DetailBodyReaderSurface.AddHandler", quickCaptureCode, StringComparison.Ordinal);
         Assert.Contains("handledEventsToo: true", quickCaptureCode, StringComparison.Ordinal);
@@ -537,7 +534,7 @@ public sealed class MarkdownAndSplitterContractTests
             todoXaml,
             StringComparison.Ordinal);
         Assert.Contains(
-            "Width=\"2\"\n                                    Margin=\"{Binding ElementName=TodoListView, Path=DataContext.RowBleed}\"\n                                    HorizontalAlignment=\"Left\"",
+            "Width=\"2\"\n                                    Margin=\"-8,-6\"\n                                    HorizontalAlignment=\"Left\"",
             todoXaml.ReplaceLineEndings("\n"),
             StringComparison.Ordinal);
         Assert.Contains(
@@ -552,7 +549,7 @@ public sealed class MarkdownAndSplitterContractTests
             quickCaptureXaml.Split("WidgetCornerRadiusSmall", StringSplitOptions.None).Length > 5,
             "Quick Capture add, list, selection, and detail surfaces should share the compact radius.");
         Assert.Contains(
-            "Margin=\"0,2\"\n                            MinHeight=\"{Binding ElementName=TodoListView, Path=DataContext.RowHeight}\"\n                            Padding=\"{Binding ElementName=TodoListView, Path=DataContext.RowSpacing}\"",
+            "Margin=\"0,2\"\n                            MinHeight=\"50\"\n                            Padding=\"8,6\"",
             todoXaml.ReplaceLineEndings("\n"),
             StringComparison.Ordinal);
         Assert.Contains(

@@ -280,8 +280,7 @@ public sealed partial class WidgetManager
             WidgetKind = WidgetKind.Todo,
             BoundsCoordinateVersion = WidgetConfig.CurrentBoundsCoordinateVersion,
             Width = Math.Max(_settingsService.Settings.DefaultWidgetWidth, 320),
-            Height = Math.Max(_settingsService.Settings.DefaultWidgetHeight, 420),
-            Metadata = { ["Todo.NewList"] = "1", ["Todo.ListOrder"] = "Due" }
+            Height = Math.Max(_settingsService.Settings.DefaultWidgetHeight, 420)
         };
 
         ApplyNewWidgetPlacement(config, new() { IconCells = cells });
@@ -302,8 +301,7 @@ public sealed partial class WidgetManager
     /// A brand-new Todo widget gets a brand-new id — but a cloud restore
     /// may already have parked todo stores under foreign source ids
     /// (unmapped orphans). Adopt the newest one so the restored data shows
-    /// up instead of the widget appearing empty. First-use examples are
-    /// presented on demand and never inserted into the restored user library.
+    /// up instead of the widget appearing empty. Empty lists explain the first action in the view.
     /// </summary>
     private async Task TryAdoptOrphanedTodoStoreAsync(WidgetConfig config)
     {
@@ -422,22 +420,10 @@ public sealed partial class WidgetManager
         await TodoWidgetStore.DeleteForWidgetAsync(widgetsRoot, orphanId);
     }
 
-    internal Task<TodoReminderTargetPresentationResult> ShowTodoReminderTargetAsync(
-        string? widgetId, string? itemId, bool preferTodayFilter) =>
-        PresentTodoSurfaceAsync(widgetId, itemId, preferTodayFilter);
-
-    internal async Task ShowTodoCalendarDayAsync(string widgetId, DateOnly date)
-    {
-        if (!HasTodoDestination || !_settingsService.Settings.WidgetLayout.Widgets.Any(
-            c => c.Id == widgetId && IsSyncableTodo(c))) return;
-        await PresentTodoSurfaceAsync(widgetId, null, false, date);
-    }
-
-    private async Task<TodoReminderTargetPresentationResult> PresentTodoSurfaceAsync(
+    internal async Task<TodoReminderTargetPresentationResult> ShowTodoReminderTargetAsync(
         string? widgetId,
         string? itemId,
-        bool preferTodayFilter,
-        DateOnly? date = null)
+        bool preferTodayFilter)
     {
         ContentWidgetWindow? window = null;
         if (!string.IsNullOrWhiteSpace(widgetId))
@@ -458,16 +444,16 @@ public sealed partial class WidgetManager
             }
         }
 
-        window ??= date.HasValue ? await CreateTodoWidgetAsync(revealPeers: false) : await CreateTodoWidgetAsync();
+        window ??= await CreateTodoWidgetAsync();
         await window.ContentReadyTask;
         window.PrepareSurfaceForExternalInteraction();
         if (window.CurrentContent?.View is TodoWidgetContent todoContent)
         {
             bool surfaceLoaded = await WaitForTodoReminderSurfaceLoadedAsync(
                 todoContent);
-            bool itemPresented = date is { } selectedDay
-                ? await todoContent.RevealDayAsync(selectedDay)
-                : todoContent.RevealReminderItem(itemId, preferTodayFilter);
+            bool itemPresented = todoContent.RevealReminderItem(
+                itemId,
+                preferTodayFilter);
             bool surfaceReady = surfaceLoaded &&
                 await WaitForTodoReminderSurfaceCommitAsync(todoContent);
             bool requiresItem = !string.IsNullOrWhiteSpace(itemId);
@@ -2085,13 +2071,201 @@ public sealed partial class WidgetManager
 
     public async Task<int> ConvertQuickCaptureItemsToTodoAsync(IReadOnlyList<QuickCaptureItem> items)
     {
-        if (items is not { Count: > 0 }) return 0;
-        var plan = NoteActions.DefaultSelection(items, _localizationService.T("QuickCapture.Untitled"));
-        return (await CreateTaskLinksAsync(plan, null, false)).Created.Count;
+        if (items is null || items.Count == 0)
+        {
+            return 0;
+        }
+
+        var validItems = items
+            .Where(item => item is not null && !item.IsDeleted)
+            .ToList();
+        if (validItems.Count == 0)
+        {
+            return 0;
+        }
+
+        WidgetConfig? todoConfig = _settingsService.Settings.WidgetLayout.Widgets
+            .FirstOrDefault(w => w.WidgetKind == WidgetKind.Todo && !w.IsDisabled && !IsDeleted(w.Id));
+        if (todoConfig is null)
+        {
+            ContentWidgetWindow createdWindow = await CreateTodoWidgetAsync();
+            todoConfig = _settingsService.Settings.WidgetLayout.Widgets
+                .FirstOrDefault(w => string.Equals(w.Id, createdWindow.Identity.WidgetId, StringComparison.Ordinal));
+            if (todoConfig is null)
+            {
+                return 0;
+            }
+        }
+
+        int? liveCreatedCount = await RunLiveTodoMutationOnUiAsync(
+            todoConfig.Id,
+            adapter => adapter.ViewModel.ImportQuickCaptureItemsAsync(
+                validItems,
+                applyActiveFilterContext: false),
+            count => count > 0);
+        if (liveCreatedCount.HasValue)
+        {
+            return liveCreatedCount.Value;
+        }
+
+        var store = new TodoWidgetStore(todoConfig.Id);
+        TodoWidgetData data = await store.LoadAsync();
+        string fallbackTitle = _localizationService.T("QuickCapture.Untitled");
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        bool insertAtTop = string.Equals(
+            Contracts.TodoOptionKinds.NormalizeNewTaskPosition(_settingsService.Settings.Todo.TodoNewTaskPosition),
+            Contracts.TodoOptionKinds.NewTaskPositionTop,
+            StringComparison.Ordinal);
+
+        var createdTodos = new List<TodoItem>();
+        foreach (QuickCaptureItem source in validItems)
+        {
+            IReadOnlyList<(string Title, bool IsCompleted, List<TodoStep> Steps, string? Notes)> blueprints =
+                QuickCaptureTagParser.SplitItemsForTodoConversion(source, fallbackTitle);
+
+            for (int index = 0; index < blueprints.Count; index++)
+            {
+                (string title, bool isCompleted, List<TodoStep> steps, string? notes) = blueprints[index];
+                var todoItem = new TodoItem
+                {
+                    Text = title,
+                    IsCompleted = isCompleted,
+                    CompletedAt = isCompleted ? now : null,
+                    IsImportant = source.IsPinned,
+                    Steps = steps,
+                    Notes = notes,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+
+                if (index == 0)
+                {
+                    foreach (TodoAttachment attachment in source.Attachments ?? [])
+                    {
+                        if (string.IsNullOrWhiteSpace(attachment.FilePath))
+                        {
+                            continue;
+                        }
+
+                        TodoAttachment cloned = attachment.Clone();
+                        if (cloned.IsManagedCopy && File.Exists(cloned.FilePath))
+                        {
+                            TodoAttachment? imported = await AttachmentStorageService.ImportPathAsync(
+                                cloned.FilePath,
+                                Path.Combine(store.AttachmentDirectory, todoItem.Id),
+                                copyToManagedStorage: true);
+                            if (imported is not null)
+                            {
+                                todoItem.Attachments.Add(imported);
+                                continue;
+                            }
+                        }
+
+                        todoItem.Attachments.Add(cloned);
+                    }
+                }
+
+                createdTodos.Add(todoItem);
+            }
+        }
+
+        if (createdTodos.Count == 0)
+        {
+            return 0;
+        }
+
+        if (insertAtTop)
+        {
+            foreach (TodoItem existing in data.Items)
+            {
+                existing.SortOrder += createdTodos.Count;
+            }
+
+            for (int i = 0; i < createdTodos.Count; i++)
+            {
+                createdTodos[i].SortOrder = i;
+                data.Items.Insert(i, createdTodos[i]);
+            }
+        }
+        else
+        {
+            foreach (TodoItem created in createdTodos)
+            {
+                created.SortOrder = data.Items.Count;
+                data.Items.Add(created);
+            }
+        }
+
+        await store.SaveAsync(data);
+        await RefreshTodoWidgetAsync(todoConfig.Id);
+        return createdTodos.Count;
     }
 
-    public async Task<int> ConvertTodoItemsToQuickCaptureAsync(IReadOnlyList<TodoItem> items, bool forcePin = false) =>
-        items is not { Count: > 0 } ? 0 : (await CreateNoteLinksAsync(items, forcePin)).Length;
+    public async Task<int> ConvertTodoItemsToQuickCaptureAsync(
+        IReadOnlyList<TodoItem> items,
+        bool forcePin = false)
+    {
+        if (items is null || items.Count == 0)
+        {
+            return 0;
+        }
+
+        var validItems = items
+            .Where(item => item is not null && !item.IsDeleted)
+            .ToList();
+        if (validItems.Count == 0)
+        {
+            return 0;
+        }
+
+        WidgetConfig? qcConfig = _settingsService.Settings.WidgetLayout.Widgets
+            .FirstOrDefault(w => w.WidgetKind == WidgetKind.QuickCapture && !w.IsDisabled && !IsDeleted(w.Id));
+        if (qcConfig is null)
+        {
+            await CreateOrShowQuickCaptureWidgetAsync(reveal: true);
+        }
+
+        string fallbackTitle = _localizationService.T("Todo.Reminder.Untitled");
+        bool copyAttachments = string.Equals(
+            Contracts.AttachmentStorageModes.Normalize(_settingsService.Settings.QuickCapture.AttachmentStorageMode),
+            Contracts.AttachmentStorageModes.Copy,
+            StringComparison.Ordinal);
+        int createdCount = 0;
+
+        for (int index = validItems.Count - 1; index >= 0; index--)
+        {
+            TodoItem source = validItems[index];
+            (string? title, string body, bool pin) =
+                QuickCaptureTagParser.FormatTodoForQuickCapture(source, fallbackTitle);
+
+            QuickCaptureWriteResult result = await _quickCaptureService.AddDetailedItemWithResultAsync(
+                title,
+                body,
+                QuickCaptureAppearancePreset.Default,
+                TextContentFormat.Markdown,
+                pin: forcePin || pin);
+
+            if (!result.Saved || result.Item is null)
+            {
+                continue;
+            }
+
+            createdCount++;
+            string[] existingAttachmentPaths = (source.Attachments ?? [])
+                .Select(att => att.FilePath)
+                .Where(path => !string.IsNullOrWhiteSpace(path) && File.Exists(path))
+                .ToArray()!;
+            if (existingAttachmentPaths.Length > 0)
+            {
+                await _quickCaptureService.AddAttachmentsAsync(
+                    result.Item.Id,
+                    existingAttachmentPaths,
+                    copyToManagedStorage: copyAttachments);
+            }
+        }
+
+        return createdCount;
+    }
 
     private async Task<string?> SaveQuickCaptureLinkToFolderAsync(QuickCaptureItem item, string targetFolderPath)
     {
@@ -2835,13 +3009,11 @@ public sealed partial class WidgetManager
         if (kind == WidgetKind.Todo && _todoSettings is not null)
         {
             _todoSettings.CommitEnabledState(enabled);
-            CaptureHotkeys?.RestoreCaptureKeys();
             return;
         }
         if (kind == WidgetKind.QuickCapture && _quickCaptureSettings is not null)
         {
             _quickCaptureSettings.CommitEnabledState(enabled);
-            CaptureHotkeys?.RestoreCaptureKeys();
             return;
         }
         FeatureWidgetSettings.SetEnabled(_settingsService.Settings, kind, enabled);

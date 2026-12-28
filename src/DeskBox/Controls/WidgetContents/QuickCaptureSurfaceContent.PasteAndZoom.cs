@@ -1,4 +1,3 @@
-using System.Numerics;
 using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.Platform;
@@ -7,7 +6,6 @@ using DeskBox.ViewModels;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
@@ -66,7 +64,11 @@ public sealed partial class QuickCaptureSurfaceContent
                     {
                         foreach (DroppedFilePath file in batch.Files)
                         {
-                            await TryAddPendingDropAttachmentAsync(_pendingDetailAttachments, file);
+                            if (!_pendingDetailAttachments.Any(existing =>
+                                    string.Equals(existing.Path, file.Path, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                _pendingDetailAttachments.Add(file);
+                            }
                         }
 
                         MarkDetailDirty();
@@ -150,12 +152,7 @@ public sealed partial class QuickCaptureSurfaceContent
 
             if (Platform.ClipboardAccess.Contains(dataView, StandardDataFormats.Text))
             {
-                string text = await Platform.ClipboardAccess.ReadTextAsync(dataView) ?? string.Empty;
-                if (text.Length > QuickCaptureService.MaxItemBodyCharacters)
-                {
-                    ShowLongNoteWarning(text);
-                    return true;
-                }
+                string text = (await Platform.ClipboardAccess.ReadTextAsync(dataView))?.Trim() ?? string.Empty;
                 if (!string.IsNullOrWhiteSpace(text))
                 {
                     QuickCaptureWriteResult res = await ViewModel.AddDetailedItemWithResultAsync(
@@ -406,87 +403,11 @@ public sealed partial class QuickCaptureSurfaceContent
 
     private void PlaySinglePaneNavigationTransition(bool enteringDetail)
     {
-        if (_isDisposed ||
-            _isDualPane ||
-            !IsLoaded ||
-            _isCompactCollapsed ||
-            _isResponsiveLayoutTransitionActive)
-        {
-            return;
-        }
+        if (_isDisposed || _isDualPane || !IsLoaded || _isCompactCollapsed ||
+            _isResponsiveLayoutTransitionActive || _isInteractiveResizeActive) return;
 
-        UIElement target = enteringDetail ? DetailPage : ListPage;
-        UIElement other = enteringDetail ? ListPage : DetailPage;
-        DetailPageTransitionHelper.Reset(other);
-        if (!WindowsCompatibilityService.AreAnimationsEnabled)
-        {
-            DetailPageTransitionHelper.Reset(target);
-            return;
-        }
-
-        ElementCompositionPreview.SetIsTranslationEnabled(target, true);
-        var visual = ElementCompositionPreview.GetElementVisual(target);
-        var compositor = visual.Compositor;
-        visual.StopAnimation("Opacity");
-        visual.StopAnimation("Translation");
-
-        var easing = compositor.CreateCubicBezierEasingFunction(
-            new Vector2(0.16f, 1f),
-            new Vector2(0.3f, 1f));
-        var opacityAnimation = compositor.CreateScalarKeyFrameAnimation();
-        opacityAnimation.Duration = TimeSpan.FromMilliseconds(160);
-        opacityAnimation.InsertKeyFrame(0f, 0.32f);
-        opacityAnimation.InsertKeyFrame(1f, 1f, easing);
-
-        var translationAnimation = compositor.CreateVector3KeyFrameAnimation();
-        translationAnimation.Duration = TimeSpan.FromMilliseconds(160);
-        translationAnimation.InsertKeyFrame(0f, new Vector3(enteringDetail ? 14f : -14f, 0f, 0f));
-        translationAnimation.InsertKeyFrame(1f, Vector3.Zero, easing);
-
-        target.Opacity = 1;
-        target.Translation = Vector3.Zero;
-        visual.Opacity = 1f;
-        visual.StartAnimation("Opacity", opacityAnimation);
-        visual.StartAnimation("Translation", translationAnimation);
-    }
-
-    private static void PlayExpandEntranceAnimation(UIElement? element)
-    {
-        if (element is null)
-        {
-            return;
-        }
-
-        if (!WindowsCompatibilityService.AreAnimationsEnabled)
-        {
-            DetailPageTransitionHelper.Reset(element);
-            return;
-        }
-
-        ElementCompositionPreview.SetIsTranslationEnabled(element, true);
-        var visual = ElementCompositionPreview.GetElementVisual(element);
-        var compositor = visual.Compositor;
-        visual.StopAnimation("Opacity");
-        visual.StopAnimation("Translation");
-
-        var easing = compositor.CreateCubicBezierEasingFunction(
-            new Vector2(0.16f, 1f),
-            new Vector2(0.3f, 1f));
-        var opacityAnimation = compositor.CreateScalarKeyFrameAnimation();
-        opacityAnimation.Duration = TimeSpan.FromMilliseconds(140);
-        opacityAnimation.InsertKeyFrame(0f, 0f);
-        opacityAnimation.InsertKeyFrame(1f, 1f, easing);
-
-        var translationAnimation = compositor.CreateVector3KeyFrameAnimation();
-        translationAnimation.Duration = TimeSpan.FromMilliseconds(140);
-        translationAnimation.InsertKeyFrame(0f, new Vector3(0f, -6f, 0f));
-        translationAnimation.InsertKeyFrame(1f, Vector3.Zero, easing);
-
-        element.Opacity = 1;
-        element.Translation = Vector3.Zero;
-        visual.Opacity = 1f;
-        visual.StartAnimation("Opacity", opacityAnimation);
-        visual.StartAnimation("Translation", translationAnimation);
+        WidgetEditorMotion.Reset(enteringDetail ? ListPage : DetailPage);
+        WidgetEditorMotion.Navigate(enteringDetail ? DetailPage : ListPage, enteringDetail);
     }
 
     private static T? FindFirstDescendantOfType<T>(DependencyObject root)

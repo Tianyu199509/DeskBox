@@ -82,16 +82,26 @@
                 <StackPanel Orientation="Horizontal" Spacing="2">
                     <Button
                         x:Name="EditButton"
+                        Width="Auto" MaxWidth="110" Padding="6,0"
                         Click="EditButton_Click"
                         Style="{StaticResource PopoutHeaderIconButtonStyle}">
-                        <FontIcon FontSize="13" Glyph="&#xE70F;" />
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <FontIcon VerticalAlignment="Center" FontSize="13" Glyph="&#xE70F;" />
+                            <TextBlock x:Name="EditCaption" MaxWidth="74" VerticalAlignment="Center" FontSize="13"
+                                FontWeight="SemiBold" MaxLines="1" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
                     </Button>
                     <Button
                         x:Name="DoneButton"
+                        Width="Auto" MaxWidth="110" Padding="6,0"
                         Click="DoneButton_Click"
                         Style="{StaticResource PopoutHeaderIconButtonStyle}"
                         Visibility="Collapsed">
-                        <FontIcon FontSize="13" Glyph="&#xE73E;" />
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <FontIcon VerticalAlignment="Center" FontSize="13" Glyph="&#xE73E;" />
+                            <TextBlock x:Name="DoneCaption" MaxWidth="74" VerticalAlignment="Center" FontSize="13"
+                                FontWeight="SemiBold" MaxLines="1" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
                     </Button>
                 </StackPanel>
 

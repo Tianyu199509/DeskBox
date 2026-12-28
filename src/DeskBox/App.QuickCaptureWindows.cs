@@ -34,18 +34,6 @@ public partial class App
             startEditing);
     }
 
-    private void ConfigureCaptureKeys(Services.GlobalHotkeyService service)
-    {
-        if (WidgetManager is not { } manager) return;
-        manager.CaptureHotkeys = service;
-        service.CaptureRequested = async kind =>
-        {
-            if (kind == Models.WidgetKind.QuickCapture) ShowQuickJotWindow();
-            else if (kind == Models.WidgetKind.Todo)
-                await manager.CreateTodoWidgetAsync(focusNewInput: true, revealPeers: false);
-        };
-    }
-
     public void ShowQuickJotWindow()
     {
         IntPtr prev = Win32Helper.GetForegroundWindow();

@@ -366,7 +366,7 @@ public sealed class TodoWidgetContentAdapter :
         bool wideSelectionWasAutomatic = MaterializedView is TodoWidgetContent todoContent
             ? todoContent.WideSelectionWasAutomatic
             : _pendingWideSelectionWasAutomatic;
-        return new TodoTransientState(wideSelectionWasAutomatic,ViewModel.CaptureDraft());
+        return new TodoTransientState(wideSelectionWasAutomatic);
     }
 
     public void RestoreTransientState(object? state)
@@ -377,7 +377,6 @@ public sealed class TodoWidgetContentAdapter :
         }
 
         _pendingWideSelectionWasAutomatic = todoState.WideSelectionWasAutomatic;
-        ViewModel.RestoreDraft(todoState.Draft);
         if (MaterializedView is TodoWidgetContent todoContent)
         {
             todoContent.WideSelectionWasAutomatic = todoState.WideSelectionWasAutomatic;
@@ -395,7 +394,7 @@ public sealed class TodoWidgetContentAdapter :
     }
 
     private sealed record TodoTransientState(
-        bool WideSelectionWasAutomatic, TodoWidgetViewModel.InputDraft? Draft);
+        bool WideSelectionWasAutomatic);
 
     internal bool CanImportExternalDrop(DataPackageView dataView)
     {
@@ -457,10 +456,8 @@ public sealed class TodoWidgetContentAdapter :
                 if (importedCount > 0)
                 {
                     RaiseHibernatedTodoFeedback("Todo.Dropped", WidgetFeedbackSeverity.Success);
+                    return true;
                 }
-                // The same drop may already be linked. Do not create an
-                // unrelated second item from its text/file payload.
-                return true;
             }
 
             if (DeskBoxDragData.HasDroppedFiles(dataView))

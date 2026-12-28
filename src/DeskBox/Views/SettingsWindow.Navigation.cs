@@ -466,6 +466,15 @@ public sealed partial class SettingsWindow
         string targetHeaderKey,
         int searchGeneration)
     {
+        // Plain text has no network-image opt-in. Show the format selector
+        // without changing the format or granting permission on the user's behalf.
+        if (targetSectionTag == "QuickCaptureSettings" &&
+            targetHeaderKey == "Settings.QuickCapture.RemoteImages.Title" &&
+            !_quickCaptureSettingsViewModel.ShowRemoteImages)
+        {
+            targetHeaderKey = "Settings.QuickCapture.Format.Title";
+        }
+
         section.UpdateLayout();
         FrameworkElement? target = FindSettingsSearchTargetWithLocation(
             section,
@@ -508,7 +517,11 @@ public sealed partial class SettingsWindow
             }
 
             section.UpdateLayout();
-            FrameworkElement effectiveTarget = ResolveVisibleSettingsSearchTarget(target, section);
+            FrameworkElement effectiveTarget = owningExpander is not null &&
+                targetSectionTag is "TodoSettings" or "QuickCaptureSettings" &&
+                target.Visibility != Visibility.Visible
+                    ? ResolveContentSettingPrerequisite(owningExpander, expanderItemIndex, targetHeaderKey)
+                    : ResolveVisibleSettingsSearchTarget(target, section);
             effectiveTarget.StartBringIntoView(new BringIntoViewOptions
             {
                 AnimationDesired = WindowsCompatibilityService.ShouldAnimate,
@@ -517,6 +530,26 @@ public sealed partial class SettingsWindow
             HighlightSettingsSearchTarget(effectiveTarget);
             FocusSettingsSearchTarget(effectiveTarget);
         });
+    }
+
+    private static FrameworkElement ResolveContentSettingPrerequisite(
+        SettingsExpander owner, int index, string headerKey)
+    {
+        // A search must never change a preference. Direct the user to the
+        // switch that would reveal this row, or to the group for optional actions.
+        if (headerKey is "Settings.QuickCapture.ClearTitle" or "Settings.QuickCapture.ImageCacheTitle"
+            or "Settings.Content.UseAppearance")
+        {
+            return owner;
+        }
+
+        for (int i = Math.Min(index, owner.Items.Count) - 1; i >= 0; i--)
+        {
+            if (owner.Items[i] is SettingsCard { Visibility: Visibility.Visible } option)
+                return option;
+        }
+
+        return owner;
     }
 
     private static void RealizeSettingsExpanderItem(SettingsExpander expander, int itemIndex)
@@ -1153,7 +1186,7 @@ public sealed partial class SettingsWindow
         }
         if (sectionTag == "QuickCaptureSettings")
         {
-            _ = ViewModel.RefreshQuickCaptureImageCacheInfoAsync();
+            RefreshNoteDataWhenExpanded();
         }
         UpdateSearchSettingsActivity();
         UpdateBackupSettingsActivity();
@@ -1224,7 +1257,15 @@ public sealed partial class SettingsWindow
         // before animating so the page does not visibly grow while sliding.
         enteringSection.UpdateLayout();
         float enterOffsetX = DetermineNavigationEnterOffset(previousSectionTag, sectionTag);
-        DetailPageTransitionHelper.PlayNavigationEnter(enteringSection, enterOffsetX);
+        if (sectionTag is "TodoSettings" or "QuickCaptureSettings" ||
+            (sectionTag == "FeatureWidgets" && previousSectionTag is "TodoSettings" or "QuickCaptureSettings"))
+        {
+            enterOffsetX = WidgetEditorMotion.Navigate(enteringSection, forward: sectionTag != "FeatureWidgets");
+        }
+        else
+        {
+            DetailPageTransitionHelper.PlayNavigationEnter(enteringSection, enterOffsetX);
+        }
 
         // Inline sibling sections (the file-grid page riding along with
         // AppearanceDetail, the hotkey page with Interaction, the reset page

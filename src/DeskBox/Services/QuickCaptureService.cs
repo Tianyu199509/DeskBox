@@ -213,8 +213,7 @@ public sealed partial class QuickCaptureService
 
     internal async Task<QuickCaptureWriteResult> AddComposedItemAsync(
         string? title, string body, QuickCaptureAppearancePreset appearancePreset,
-        TextContentFormat contentFormat, bool pin, IReadOnlyList<DroppedFilePath> files, bool copyLinked,
-        string? sourceTask = null, IReadOnlyList<string>? additionalTags = null)
+        TextContentFormat contentFormat, bool pin, IReadOnlyList<DroppedFilePath> files, bool copyLinked)
     {
         contentFormat = NormalizeContentFormat(contentFormat);
         string normalizedBody = NormalizeBody(body, contentFormat);
@@ -254,17 +253,11 @@ public sealed partial class QuickCaptureService
         try
         {
             await EnsureLoadedCoreAsync();
-            if (_store.IsReadOnly) throw new InvalidOperationException("note.read_only");
-            if (sourceTask is not null &&
-                _data!.Items.FirstOrDefault(row => !row.IsDeleted && row.ExternalSource == "deskbox" &&
-                    row.ExternalId == sourceTask) is { } prior)
-                return new QuickCaptureWriteResult(true, false, Clone(prior));
+            if (_store.IsReadOnly) throw new InvalidOperationException("Quick Capture data is read-only.");
             var now = DateTimeOffset.UtcNow;
             var item = new QuickCaptureItem
             {
                 Id = itemId,
-                ExternalSource = sourceTask is null ? null : "deskbox",
-                ExternalId = sourceTask,
                 Body = normalizedBody,
                 ContentFormat = contentFormat,
                 Title = normalizedTitle,
@@ -283,8 +276,6 @@ public sealed partial class QuickCaptureService
                 UpdatedAt = now
             };
 
-            if (additionalTags is { Count: > 0 })
-                item.Tags = item.Tags.Concat(additionalTags).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (primaryImage is not null) item.Type = QuickCaptureItemType.Image;
             foreach (var existing in _data!.Items)
             {
@@ -458,7 +449,7 @@ public sealed partial class QuickCaptureService
         {
             await EnsureLoadedCoreAsync();
             var item = _data!.Items.FirstOrDefault(entry => string.Equals(entry.Id, itemId, StringComparison.Ordinal));
-            if (item is null || item.IsDeleted || (isPinned && item.ArchivedAt.HasValue) || item.IsPinned == isPinned)
+            if (item is null || item.IsDeleted || item.IsPinned == isPinned)
             {
                 return false;
             }
@@ -504,8 +495,7 @@ public sealed partial class QuickCaptureService
         {
             await EnsureLoadedCoreAsync();
             var targets = _data!.Items
-                .Where(item => !item.IsDeleted && (!isPinned || !item.ArchivedAt.HasValue) &&
-                               selectedIds.Contains(item.Id) && item.IsPinned != isPinned)
+                .Where(item => !item.IsDeleted && selectedIds.Contains(item.Id) && item.IsPinned != isPinned)
                 .OrderBy(item => item.SortOrder)
                 .ToList();
             if (targets.Count == 0)

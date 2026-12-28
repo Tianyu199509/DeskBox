@@ -20,12 +20,6 @@ public sealed class QuickCaptureMarkdownMirrorService : IDisposable
     private readonly object _debounceLock = new();
     private CancellationTokenSource? _debounceCts;
     private bool _disposed;
-    internal sealed record ExportStatus(string Folder, DateTimeOffset At, int FilesWritten, bool Succeeded);
-    private ExportStatus? _lastExport;
-    internal ExportStatus? LastExport => Volatile.Read(ref _lastExport);
-
-    internal static string LocalFilePath(string root, QuickCaptureItem note) =>
-        Path.Combine(root, BuildMirrorFileName(note, GetShortId(note.Id)));
 
     public QuickCaptureMarkdownMirrorService(QuickCaptureService quickCaptureService)
     {
@@ -66,23 +60,19 @@ public sealed class QuickCaptureMarkdownMirrorService : IDisposable
         }
 
         await _syncGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        string? root = null;
         try
         {
-            // A disabled mirror should not clone the entire note store after each keystroke.
-            var snapshot = await _quickCaptureService.GetLocalMirrorSnapshotAsync().ConfigureAwait(false);
-            if (snapshot?.MirrorFolderPath is not { Length: > 0 } mirrorRoot)
+            QuickCaptureStoreData snapshot = await _quickCaptureService.GetDataAsync().ConfigureAwait(false);
+            string? mirrorRoot = snapshot.MirrorFolderPath;
+            if (string.IsNullOrWhiteSpace(mirrorRoot))
             {
-                Volatile.Write(ref _lastExport, null);
                 return 0;
             }
 
-            root = mirrorRoot;
             string normalizedRoot = Path.GetFullPath(mirrorRoot.Trim());
             if (DragDrop.StoreVirtualizedPathPolicy.IsWriteBlockedDestination(normalizedRoot))
             {
-                Volatile.Write(ref _lastExport, new ExportStatus(root, DateTimeOffset.Now, 0, false));
-                App.Log("[QuickCaptureMirror] Blocked export into a virtualized app data folder.");
+                App.Log($"[QuickCaptureMirror] Skipping mirror sync into Store-virtualized AppData path: '{normalizedRoot}'");
                 return 0;
             }
 
@@ -95,7 +85,6 @@ public sealed class QuickCaptureMarkdownMirrorService : IDisposable
             var expectedFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var activeShortIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             int writtenCount = 0;
-            bool complete = true;
 
             foreach (QuickCaptureItem item in activeItems)
             {
@@ -149,12 +138,10 @@ public sealed class QuickCaptureMarkdownMirrorService : IDisposable
                 }
                 catch (Exception ex)
                 {
-                    complete = false;
-                    App.Log($"[QuickCaptureMirror] Stale file cleanup failed hr=0x{ex.HResult:X8}");
+                    App.Log($"[QuickCaptureMirror] Failed to remove stale mirror file '{existingFile}': {ex.Message}");
                 }
             }
 
-            Volatile.Write(ref _lastExport, new ExportStatus(root, DateTimeOffset.Now, writtenCount, complete));
             return writtenCount;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -163,8 +150,7 @@ public sealed class QuickCaptureMarkdownMirrorService : IDisposable
         }
         catch (Exception ex)
         {
-            if (root is not null) Volatile.Write(ref _lastExport, new ExportStatus(root, DateTimeOffset.Now, 0, false));
-            App.Log($"[QuickCaptureMirror] Mirror export failed hr=0x{ex.HResult:X8}");
+            App.Log($"[QuickCaptureMirror] Mirror sync failed: {ex.Message}");
             return 0;
         }
         finally
