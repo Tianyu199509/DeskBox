@@ -1,3 +1,4 @@
+using DeskBox.Services.DragDrop;
 using DeskBox.Models;
 using DeskBox.Platform;
 using DeskBox.Services;
@@ -75,7 +76,8 @@ public sealed partial class FileSurfaceContent
             Win32Helper.SWP_NOMOVE | Win32Helper.SWP_NOSIZE | Win32Helper.SWP_NOACTIVATE |
             Win32Helper.SWP_NOOWNERZORDER);
 
-    private async Task<string[]> RecycleDropAsync(IReadOnlyList<string> paths, string binPath, long generation)
+    private async Task<string[]> RecycleDropAsync(IReadOnlyList<string> paths, string binPath, long generation,
+        FileDragSelectionStamp? original, Func<bool>? currentBin)
     {
         bool fromPopover = _stackPopoverPopupOpen && (_stackPopoverDragActive ||
             _stackPopoverItemsView?.Items.OfType<WidgetItem>().Any(item =>
@@ -83,8 +85,11 @@ public sealed partial class FileSurfaceContent
         return await RunFileOperationAsync(fromPopover, async owner =>
         {
             string[] snapshot = paths.ToArray();
-            var batch = await Task.Run(() => RecycleDropPolicy.Capture(snapshot, binPath));
-            if (batch is null || _isDisposed || generation != _openStateGeneration || owner == IntPtr.Zero)
+            var batch = await Task.Run(() => original == null ||
+                FileDragSelectionStamp.IsUnchangedLocalBatch(snapshot, original)
+                ? RecycleDropPolicy.Capture(snapshot, binPath) : null);
+            if (batch is null || _isDisposed || generation != _openStateGeneration || owner == IntPtr.Zero ||
+                currentBin?.Invoke() == false || original?.MatchesRecycle(batch) == false)
             {
                 if (!_isDisposed) ShowUnavailableDropFeedback();
                 return Array.Empty<string>();

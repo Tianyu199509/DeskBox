@@ -647,6 +647,10 @@ public sealed partial class ContentWidgetWindow
         DataPackageView dataView,
         DataPackageOperation allowedOperations)
     {
+        // Handled child events (Todo rows, notes, clipboard, file icons)
+        // must register the actual receiving window, just like an empty surface.
+        if (!IsClosing && DeskBox.Services.DragDrop.NativeFileOleSession.Current is { } local &&
+            local.Observe(dataView, HWnd)) return;
         if (IsClosing ||
             CurrentContent is not FileWidgetContentAdapter file ||
             file.IsImportBusy ||

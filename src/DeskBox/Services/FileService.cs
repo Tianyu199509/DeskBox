@@ -85,6 +85,7 @@ public sealed partial class FileService
             if (move)
                 DragDrop.StoreVirtualizedPathPolicy.ThrowIfWriteBlockedDestination(SourcePath);
             OriginalSource?.Verify(SourcePath, move);
+            OriginalSource?.Destination?.Verify(Path.GetDirectoryName(DestinationPath)!);
         }
 
         internal void ValidateReplay()
@@ -1285,6 +1286,7 @@ public sealed partial class FileService
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
+            capturedSources?.ValidateDestination(normalizedDestinationFolder);
             var sources = capturedSources ?? FileTransferSources.Capture(normalizedSourcePaths, cancellationToken);
             if (capturedSources is not null)
                 sources.Verify(normalizedSourcePaths, move, cancellationToken);
@@ -1395,6 +1397,10 @@ public sealed partial class FileService
         bool leaseOwnedByShellWorker = false;
         try
         {
+            // FromDrop already rejects mixed reservations. All planned
+            // entries here belong to the same validated batch.
+            var pinned = operations.Count == 0 ? null : operations[0].OriginalSource?.Destination;
+            if (pinned != null) transferSession.RetainDestination(pinned);
             if (allowShellElevation)
             {
                 if (ownerWindowHandle == IntPtr.Zero)
@@ -1431,7 +1437,7 @@ public sealed partial class FileService
                 App.Log($"[FileTransfer] Interactive fast-path routed to managed engine count={operations.Count} move={move}");
             }
 
-            if (useShellProgress || progress is not null ||
+            if (pinned != null || useShellProgress || progress is not null ||
                 cancellationToken.CanBeCanceled || onItemError is not null)
             {
                 // Keep synchronous filesystem probes, partial-file cleanup and

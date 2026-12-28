@@ -81,11 +81,12 @@ internal static partial class ManagedPath
         return physical;
     }
 
-    internal static SafeFileHandle OpenDirectory(string path, bool follow)
+    internal static SafeFileHandle OpenDirectory(string path, bool follow, bool pinName = false)
     {
-        // FILE_READ_ATTRIBUTES, OPEN_EXISTING, BACKUP_SEMANTICS. Pin the
-        // physical directory against rename/delete during use.
-        var handle = CreateFileW(path, 0x80, follow ? 7u : 3u, 0, 3,
+        // An attributes-only open is exempt from Windows sharing checks.
+        // FILE_TRAVERSE participates in them without requiring directory listing.
+        uint access = pinName ? 0x80u | 0x20u : 0x80u;
+        var handle = CreateFileW(path, access, follow ? 7u : 3u, 0, 3,
             0x02000000u | (follow ? 0u : 0x00200000u), 0);
         if (!handle.IsInvalid) return handle;
         int error = Marshal.GetLastPInvokeError();

@@ -2,6 +2,7 @@ using System.Globalization;
 using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.Services;
+using DeskBox.Services.DragDrop;
 using Microsoft.UI;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
@@ -2042,6 +2043,7 @@ public sealed partial class CustomWidgetNativeRenderer
                     out DataPackageOperation negotiated,
                     out string _))
             {
+                NativeFileOleSession.Current?.Observe(e.DataView, NativeFileOleSession.Host(zoneBorder));
                 e.AcceptedOperation = negotiated;
                 zoneBorder.BorderBrush = dragBorder;
                 zoneBorder.Background = dragBg;
@@ -2069,6 +2071,19 @@ public sealed partial class CustomWidgetNativeRenderer
             }
 
             e.Handled = true;
+            if (NativeFileOleSession.Current != null)
+            {
+                var manifest = _viewModel.Manifest;
+                NativeFileOleSession.TryReceive(e, _viewModel.Config.Id, NativeFileOleSession.Host(zoneBorder),
+                    () => zoneBorder.IsLoaded && !_viewModel.IsDisposedInternal &&
+                        ReferenceEquals(_viewModel.Manifest, manifest),
+                    batch => _viewModel.HandleStructuredDropAsync(
+                        new CustomWidgetStructuredDropPayload("files",
+                            FilePaths: batch.Files.Select(file => file.Path).ToArray()),
+                        spec.OnDropActions, effectiveZoneMode, effectiveAccept));
+                return;
+            }
+            if (NativeFileOleSession.IsRetired(e)) return;
             DragOperationDeferral deferral = e.GetDeferral();
             FireAndForgetSafeUi(async () =>
             {

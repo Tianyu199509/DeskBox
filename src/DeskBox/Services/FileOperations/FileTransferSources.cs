@@ -9,6 +9,7 @@ public sealed class FileTransferSources
 {
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.OrdinalIgnoreCase);
 
+    private DragDrop.DragDirectoryLease? _destination;
     private FileTransferSources() { }
 
     internal sealed class ChangedException : IOException
@@ -18,6 +19,8 @@ public sealed class FileTransferSources
 
     internal readonly record struct Entry(string Path, FileService.FileTransferSourceIdentity Identity, bool IsDirectory)
     {
+        internal DragDrop.DragDirectoryLease? Destination { get; init; }
+
         internal static Entry Read(string path)
         {
             string full = Normalize(path);
@@ -98,10 +101,11 @@ public sealed class FileTransferSources
     internal static FileTransferSources? FromDrop(IReadOnlyList<DroppedFilePath> files)
     {
         if (!files.Any(f => f.OriginalSource.HasValue)) return null;
-        var result = new FileTransferSources();
+        var result = new FileTransferSources { _destination = files[0].OriginalSource?.Destination };
         foreach (var file in files)
         {
             if (file.OriginalSource is not { } original ||
+                !ReferenceEquals(original.Destination, result._destination) ||
                 !StringComparer.OrdinalIgnoreCase.Equals(original.Path, Normalize(file.Path)))
                 throw new ChangedException();
             if (!result._entries.TryAdd(original.Path, original) && result._entries[original.Path] != original)
@@ -109,6 +113,8 @@ public sealed class FileTransferSources
         }
         return result;
     }
+
+    internal void ValidateDestination(string folder) => _destination?.Verify(folder);
 
     internal Entry Get(string path) =>
         _entries.TryGetValue(Normalize(path), out Entry entry) ? entry : throw new ChangedException();

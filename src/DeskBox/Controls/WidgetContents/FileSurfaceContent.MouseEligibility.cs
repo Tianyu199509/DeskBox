@@ -1,3 +1,4 @@
+using DeskBox.Services;
 using DeskBox.Models;
 using DeskBox.ViewModels;
 using DeskBox.Services.DragDrop;
@@ -14,7 +15,7 @@ public sealed partial class FileSurfaceContent
 
     // Only realized cells and the current selection are considered. While
     // classification is pending WinUI still owns the entire input sequence.
-    private readonly Dictionary<DragCandidate, bool> _mouseCandidates = new();
+    private readonly Dictionary<DragCandidate, FileTransferSources.Entry?> _mouseCandidates = new();
     private string? _mouseFolder;
     private bool? _localFolder;
     private int _probeRevision;
@@ -30,18 +31,36 @@ public sealed partial class FileSurfaceContent
         _probeRunning = false;
     }
 
-    private void RetryViaPlatform()
+    private void RetryViaPlatform(bool notify = false)
     {
         // Never replay input. In particular, a Shell failure or missing
         // completion receipt cannot tell us whether the target took the data.
+        bool first = Environment.TickCount64 >= _nativeRetryAfter;
         _nativeRetryAfter = Environment.TickCount64 + 15000;
         HideGestureCells();
         ResetMouseCandidates();
+        if (_isDisposed || !_useMouseDrag) return;
+        _ = ResumeNativeAfterRetryAsync(_nativeRetryAfter, _lifetimeCancellation.Token);
+        if (notify && first && _isWindowVisible)
+            ShowFeedback(new WidgetFeedbackRequest(T("Common.OperationFailedRetry"),
+                WidgetFeedbackSeverity.Warning, "native-drag-retry"));
+    }
+
+    private async Task ResumeNativeAfterRetryAsync(long deadline, CancellationToken token)
+    {
+        try
+        {
+            while (deadline == _nativeRetryAfter && deadline > Environment.TickCount64)
+                await Task.Delay((int)Math.Max(1, deadline - Environment.TickCount64), token);
+            if (deadline == _nativeRetryAfter && !_isDisposed && _useMouseDrag && IsLoaded)
+                CheckNativeMouseLayout(null, null);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
     private bool ReadyForMouse(WidgetItem item) =>
         !item.IsCloudUnhydrated && item is not WidgetStackItem &&
-        _mouseCandidates.TryGetValue(new DragCandidate(item), out bool allowed) && allowed;
+        _mouseCandidates.TryGetValue(new DragCandidate(item), out var entry) && entry.HasValue;
 
     private void FilterNativeCells(ListViewBase view, string folder)
     {
@@ -62,7 +81,7 @@ public sealed partial class FileSurfaceContent
             if (item.IsCloudUnhydrated || item is WidgetStackItem ||
                 !Win10FileDragPolicy.Matches(item.Path, folder)) return false;
             var key = new DragCandidate(item);
-            if (_mouseCandidates.TryGetValue(key, out bool allowed)) return allowed;
+            if (_mouseCandidates.TryGetValue(key, out var entry)) return entry.HasValue;
             if (!_probeRunning) (missing ??= []).Add(key);
             return false;
         }
@@ -92,7 +111,7 @@ public sealed partial class FileSurfaceContent
         try
         {
             var token = _lifetimeCancellation.Token;
-            bool[] results = new bool[batch.Length];
+            var results = new FileTransferSources.Entry?[batch.Length];
             bool local = await Task.Run(() =>
             {
                 if (!Win10FileDragPolicy.CanUseFolder(folder)) return false;
@@ -100,7 +119,8 @@ public sealed partial class FileSurfaceContent
                 {
                     token.ThrowIfCancellationRequested();
                     if (Volatile.Read(ref _probeRevision) != revision) return false;
-                    results[i] = Win10FileDragPolicy.CanUseItem(batch[i].Path);
+                    if (Win10FileDragPolicy.CanUseItem(batch[i].Path))
+                        results[i] = FileDragSelectionStamp.ReadLocal(batch[i].Path);
                 }
                 return true;
             }, token);

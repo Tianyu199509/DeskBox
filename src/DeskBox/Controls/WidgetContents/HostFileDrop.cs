@@ -1,4 +1,5 @@
 using DeskBox.Helpers;
+using DeskBox.Models;
 using DeskBox.Services;
 using Windows.ApplicationModel.DataTransfer;
 
@@ -16,8 +17,12 @@ internal sealed class HostFileDrop
     private int _completed;
     private int _moved;
 
-    internal HostFileDrop(DroppedFileBatch batch, Func<bool> targetIsCurrent)
+    private readonly WidgetItem? _item;
+    internal bool Accepts(WidgetItem? item) => ReferenceEquals(_item, item) && CanCommit;
+
+    internal HostFileDrop(DroppedFileBatch batch, Func<bool> targetIsCurrent, WidgetItem? item = null)
     {
+        _item = item;
         _files = batch.SkippedCount == 0 ? batch.Files.ToArray() : [];
         _targetIsCurrent = targetIsCurrent;
     }

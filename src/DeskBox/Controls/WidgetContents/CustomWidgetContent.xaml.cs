@@ -1,6 +1,7 @@
 using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.Services;
+using DeskBox.Services.DragDrop;
 using DeskBox.ViewModels;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -984,6 +985,16 @@ public sealed partial class CustomWidgetContent : UserControl, IDisposable
         }
 
         e.Handled = true;
+        if (NativeFileOleSession.Current != null)
+        {
+            var manifest = _viewModel.Manifest;
+            NativeFileOleSession.TryReceive(e, _viewModel.Config.Id, NativeFileOleSession.Host(this),
+                () => !_isDisposed && IsLoaded && _viewModel.AcceptsFileDrops &&
+                    ReferenceEquals(_viewModel.Manifest, manifest),
+                batch => _viewModel.ImportDroppedFilesAsync(batch.Files.Select(file => file.Path).ToArray()));
+            return;
+        }
+        if (NativeFileOleSession.IsRetired(e)) return;
         DragOperationDeferral deferral = e.GetDeferral();
         try
         {

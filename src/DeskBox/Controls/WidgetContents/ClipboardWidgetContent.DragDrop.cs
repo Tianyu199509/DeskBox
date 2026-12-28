@@ -1,3 +1,4 @@
+using DeskBox.Services.DragDrop;
 using DeskBox.Contracts;
 using DeskBox.Helpers;
 using DeskBox.Models;
@@ -417,6 +418,15 @@ public sealed partial class ClipboardWidgetContent
     private async void RootGrid_Drop(object sender, DragEventArgs e)
     {
         e.Handled = true;
+        if (NativeFileOleSession.Current != null)
+        {
+            var model = ViewModel;
+            NativeFileOleSession.TryReceive(e, model.Config.Id, NativeFileOleSession.Host(this),
+                () => IsLoaded && ReferenceEquals(ViewModel, model),
+                async batch => await HandleNativeDroppedFilesAsync(batch.Files) > 0);
+            return;
+        }
+        if (NativeFileOleSession.IsRetired(e)) return;
         DataPackageOperation allowedOperations = e.AllowedOperations;
         DragOperationDeferral deferral = e.GetDeferral();
         try

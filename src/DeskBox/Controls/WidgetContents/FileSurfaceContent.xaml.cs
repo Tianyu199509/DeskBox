@@ -4197,6 +4197,7 @@ public sealed partial class FileSurfaceContent :
 
     private async void Root_Drop(object sender, DragEventArgs e)
     {
+        if (NativeFileOleSession.IsRetired(e)) return;
         var drop = CaptureSurfaceDrop(e);
         bool suppressInsertionIndex = _suppressNextDropInsertionIndex;
         _suppressNextDropInsertionIndex = false;
@@ -4633,7 +4634,7 @@ public sealed partial class FileSurfaceContent :
 
     private DragPayloadSnapshot GetDragPayload(DataPackageView dataView)
     {
-        if (NativeFileOleSession.Current is { } trial && trial.Observe(dataView, _hostWindowHandle))
+        if (NativeFileOleSession.Current is { } trial && trial.Observe(dataView, _hostWindowHandle, ActiveStackPopoverWindowHandle))
         {
             if (_dragPayloadSessionActive && _dragPayloadSnapshot is { } existing &&
                 existing.DragSessionId == trial.Id &&
@@ -4897,11 +4898,12 @@ public sealed partial class FileSurfaceContent :
     /// </summary>
     private async Task<string[]> DeleteDroppedFilesForBinAsync(
         IReadOnlyList<string> paths,
-        string binShortcutPath)
+        string binShortcutPath,
+        FileDragSelectionStamp? original = null, Func<bool>? currentBin = null)
     {
         try
         {
-            return await RecycleDropAsync(paths, binShortcutPath, _openStateGeneration);
+            return await RecycleDropAsync(paths, binShortcutPath, _openStateGeneration, original, currentBin);
         }
         catch (OperationCanceledException) { return []; }
         catch (FileNotFoundException)
@@ -5832,7 +5834,7 @@ public sealed partial class FileSurfaceContent :
         HostFileDrop? handoff = null)
     {
         if (_isDisposed || _isImportBusy || !AllowsNavigationDrop(targetItem) ||
-            (handoff != null && (targetItem != null || !handoff.CanCommit)))
+            (handoff != null && !handoff.Accepts(targetItem)))
         {
             return false;
         }
@@ -5918,6 +5920,7 @@ public sealed partial class FileSurfaceContent :
         // folder. With no line, the folder target remains authoritative.
         if (preferredManualIndex.HasValue || preferredStackAnchor.HasValue)
         {
+            if (handoff != null && targetItem != null) return false;
             targetItem = null;
         }
         bool activateManualSortOnSuccess =
@@ -6037,7 +6040,7 @@ public sealed partial class FileSurfaceContent :
                     ? FileDropIntent.Shortcut
                     : null,
                 preferredStackMemberIndex: preferredStackMemberIndex,
-                sourceWidgetIdOverride: effectiveSourceWidgetId);
+                sourceWidgetIdOverride: effectiveSourceWidgetId, nativeHandoff: handoff);
             if (stackImported && preMaterializationSkippedCount > 0)
             {
                 ShowMaterializationSkippedWarning(preMaterializationSkippedCount);
@@ -6075,7 +6078,7 @@ public sealed partial class FileSurfaceContent :
                 intentOverride: intent == FileDropIntent.Shortcut
                     ? FileDropIntent.Shortcut
                     : null,
-                sourceWidgetIdOverride: effectiveSourceWidgetId);
+                sourceWidgetIdOverride: effectiveSourceWidgetId, nativeHandoff: handoff);
             if (folderOutcome.CompletedCount > 0 && preMaterializationSkippedCount > 0)
             {
                 ShowMaterializationSkippedWarning(preMaterializationSkippedCount);

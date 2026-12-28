@@ -236,7 +236,8 @@ internal sealed class CustomWidgetRecycleBinService
     public async Task<CustomWidgetRecycleBatchOutcome> RecycleDroppedFilesWithUndoAsync(
         IReadOnlyList<string> rawPaths,
         IntPtr ownerHwnd,
-        string? cultureName = null)
+        string? cultureName = null,
+        DragDrop.FileDragSelectionStamp? original = null, Func<bool>? currentTarget = null)
     {
         if (rawPaths is not { Count: > 0 })
         {
@@ -251,8 +252,10 @@ internal sealed class CustomWidgetRecycleBinService
         int blockedCount = 0;
         int failedCount = 0;
         var sources = rawPaths.ToArray();
-        var verified = await Task.Run(() => PrepareDrop(sources)).ConfigureAwait(false);
-        if (verified is null)
+        var verified = await Task.Run(() => original == null ||
+            DragDrop.FileDragSelectionStamp.IsUnchangedLocalBatch(sources, original)
+            ? PrepareDrop(sources) : null).ConfigureAwait(currentTarget != null);
+        if (verified is null || original?.MatchesRecycle(verified) == false || currentTarget?.Invoke() == false)
         {
             blockedCount = sources.Length;
         }

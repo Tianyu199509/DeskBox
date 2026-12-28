@@ -119,6 +119,9 @@ public sealed partial class FileSurfaceContent
                             Win10FileDragPolicy.IsPromotedContact(GetMessageExtraInfo()) ||
                             (GetCurrentInputMessageSource(out var source) != 0 && source.DeviceType is 4 or 8))
                             return HTTRANSPARENT;
+                        if (!_checkingRegion && _gripPress == null && _rightItem == null &&
+                            !CanBeginAt(ScreenFromParam(lparam), bind: false))
+                            return HTTRANSPARENT;
                         return Win32Helper.HTCLIENT;
                     case WM_POINTERDOWN:
                         _contactId = (uint)(keys & 0xffff);
@@ -285,18 +288,20 @@ public sealed partial class FileSurfaceContent
         SetCapture(hwnd);
         if (GetCapture() != hwnd)
         {
-            RetryViaPlatform();
+            RetryViaPlatform(notify: true);
             return;
         }
-        string? stamp = null;
+        FileDragSelectionStamp? stamp = null;
         try
         {
             // A failed preflight must not turn a click into a broken drag or
             // let a replacement at the same path take over an old gesture.
             if (items.All(ReadyForMouse) && Win10FileDragPolicy.SameFolder(SurfaceDestination, paths))
             {
-                StartPressedDragAvailabilityCheck(items);
-                stamp = FileDragSelectionStamp.Capture(paths);
+                // Freeze the exact entries that made this cell eligible. Do not
+                // open hundreds of paths on every click or trust a refreshed name.
+                stamp = FileDragSelectionStamp.Capture(paths,
+                    i => _mouseCandidates.GetValueOrDefault(new DragCandidate(items[i])));
             }
         }
         catch (Exception ex) { App.Log($"[DragC] stage=PreflightFailed hr={ex.HResult:X8}"); }
@@ -363,8 +368,13 @@ public sealed partial class FileSurfaceContent
         try
         {
             var owner = _grip;
-            var ok = press.Stamp != null && await TakeDragAvailability(press.Paths).WaitAsync(_lifetimeCancellation.Token);
-            if (!ok && ReferenceEquals(_gripPress, press)) RetryViaPlatform();
+            string folder = SurfaceDestination;
+            var token = _lifetimeCancellation.Token;
+            var ok = press.Stamp != null && await Task.Run(() =>
+                Win10FileDragPolicy.NormalSelection(press.Paths, folder) &&
+                FileDragSelectionStamp.IsSame(press.Paths, press.Stamp), token)
+                .WaitAsync(TimeSpan.FromSeconds(3), token);
+            if (!ok && ReferenceEquals(_gripPress, press)) RejectNativePress();
             if (ok && press.Artwork != null)
                 await press.Artwork.GiveFirstFrameAsync(_lifetimeCancellation.Token);
             if (!ok || !ReferenceEquals(_gripPress, press) || GetCapture() != owner ||
@@ -385,7 +395,11 @@ public sealed partial class FileSurfaceContent
             finally { _nativeMouseStarting = false; CheckNativeMouseLayout(null, null); }
         }
         catch (OperationCanceledException) when (_lifetimeCancellation.IsCancellationRequested) { }
-        catch (Exception ex) { App.Log($"[DragC] stage=GripError message={ex.Message}"); }
+        catch (Exception ex)
+        {
+            if (ReferenceEquals(_gripPress, press)) RejectNativePress();
+            App.Log($"[DragC] stage=GripError hr={ex.HResult:X8}");
+        }
         finally
         {
             if (ReferenceEquals(_gripPress, press)) ReleaseGripPress();

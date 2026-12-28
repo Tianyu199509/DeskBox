@@ -234,6 +234,7 @@ public sealed partial class ContentWidgetWindow
             return;
         }
 
+        if (CurrentContent is { } receiver && TryQueueLocalWidgetDrop(e, receiver.WidgetId, switchTab: false)) return;
         DataPackageOperation allowedOperations = e.AllowedOperations;
         var deferral = e.GetDeferral();
         try
@@ -490,6 +491,7 @@ public sealed partial class ContentWidgetWindow
                 currentFolderPath: null,
                 memberConfig.MappedFolderPath,
                 SettingsService.Settings.FileWidget.DefaultManagedStorageRootPath);
+            DeskBox.Services.DragDrop.NativeFileOleSession.Current?.WatchFolder(destination);
             bool sameVolume = sourcePaths.Length == 0 ||
                 (destination.Length > 0 &&
                  PathOriginClassifier.AreAllOnSameVolume(
@@ -555,6 +557,21 @@ public sealed partial class ContentWidgetWindow
         return DeskBoxDragData.GetFileAssociationOperation(dataView, allowedOperations);
     }
 
+    private static Task<bool> ActivateDropMemberAsync(string id) =>
+        App.Current?.WidgetManager?.SwitchWidgetGroupMemberAsync(id, WidgetGroupSwitchOrigin.DragHover)
+            ?? Task.FromResult(false);
+
+    private void PrepareGroupFileReceiver(FileWidgetContentAdapter file)
+    {
+        file.SetHostWindowHandle(HWnd);
+        file.HostHasActiveShellDragWindowProbe = () => HasActiveNativeShellDragWindow;
+        if (file.Surface is null && !IsCompactBoundsStateActive)
+        {
+            EnsureCollapsedContentViewAttached();
+            ArmCollapsedContentHibernationIfSettled();
+        }
+    }
+
     private async Task HandleInactiveGroupTabRoutedDropAsync(string targetMemberId, DragEventArgs e)
     {
         if (IsSelfWidgetDrag(e.DataView, targetMemberId))
@@ -564,6 +581,7 @@ public sealed partial class ContentWidgetWindow
             return;
         }
 
+        if (TryQueueLocalWidgetDrop(e, targetMemberId, switchTab: true)) return;
         DataPackageOperation allowedOperations = e.AllowedOperations;
         bool ctrlDown = Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Control);
         bool shiftDown = Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Shift);
@@ -575,10 +593,7 @@ public sealed partial class ContentWidgetWindow
         var deferral = e.GetDeferral();
         try
         {
-            if (App.Current?.WidgetManager is not { } manager ||
-                !await manager.SwitchWidgetGroupMemberAsync(
-                    targetMemberId,
-                    WidgetGroupSwitchOrigin.DragHover))
+            if (!await ActivateDropMemberAsync(targetMemberId))
             {
                 e.AcceptedOperation = DataPackageOperation.None;
                 return;
@@ -602,14 +617,7 @@ public sealed partial class ContentWidgetWindow
                     return;
                 }
 
-                file.SetHostWindowHandle(HWnd);
-                file.HostHasActiveShellDragWindowProbe = () => HasActiveNativeShellDragWindow;
-                if (file.Surface is null && !IsCompactBoundsStateActive)
-                {
-                    EnsureCollapsedContentViewAttached();
-                    ArmCollapsedContentHibernationIfSettled();
-                }
-
+                PrepareGroupFileReceiver(file);
                 DataPackageOperation supported = DeskBoxDragData.GetFileTransferOperations(
                     e.DataView,
                     allowedOperations);

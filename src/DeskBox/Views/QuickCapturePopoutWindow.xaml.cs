@@ -1,3 +1,4 @@
+using DeskBox.Services.DragDrop;
 using System.Runtime.InteropServices;
 using DeskBox.Controls;
 using DeskBox.Controls.WidgetContents;
@@ -1435,6 +1436,7 @@ public sealed partial class QuickCapturePopoutWindow : Window
 
         if (DeskBoxDragData.HasDroppedFiles(e.DataView))
         {
+            NativeFileOleSession.Current?.Observe(e.DataView, NativeFileOleSession.Host(RootGrid));
             e.AcceptedOperation = DeskBoxDragData.GetFileAssociationOperation(
                 e.DataView,
                 e.AllowedOperations);
@@ -1466,6 +1468,15 @@ public sealed partial class QuickCapturePopoutWindow : Window
         }
 
         e.Handled = true;
+        if (NativeFileOleSession.Current != null)
+        {
+            string? original = _itemId;
+            NativeFileOleSession.TryReceive(e, original ?? "quick-jot", NativeFileOleSession.Host(RootGrid),
+                () => !_isClosed && RootGrid.IsLoaded && original == _itemId,
+                async selection => { await AttachDroppedFilesAsync(selection.Files); return true; });
+            return;
+        }
+        if (NativeFileOleSession.IsRetired(e)) return;
         DataPackageOperation allowedOperations = e.AllowedOperations;
         var deferral = e.GetDeferral();
         DroppedFileBatch? batch = null;

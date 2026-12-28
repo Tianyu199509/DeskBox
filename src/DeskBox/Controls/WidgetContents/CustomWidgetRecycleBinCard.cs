@@ -1,3 +1,4 @@
+using DeskBox.Services.DragDrop;
 using System.Numerics;
 using DeskBox.Helpers;
 using DeskBox.Platform;
@@ -430,7 +431,10 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
         AnimateDragHoverVisuals(active, durationMs: active ? 167 : 120);
     }
 
-    public async Task<int> HandleDroppedPathsAsync(IReadOnlyList<string> paths)
+    public Task<int> HandleDroppedPathsAsync(IReadOnlyList<string> paths) =>
+        RecyclePathsAsync(paths, null);
+
+    private async Task<int> RecyclePathsAsync(IReadOnlyList<string> paths, FileDragSelectionStamp? original)
     {
         SetDragHover(false);
         if (!_isInteractiveAllowed || _isDisposed || paths is not { Count: > 0 })
@@ -441,8 +445,11 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
         IntPtr owner = _ownerHwndResolver();
         if (!Win32Helper.IsWindowInCurrentProcess(owner)) return 0;
         using var operation = WidgetManager.TrackWindowOperation(owner, "custom-recycle", WidgetInteractionKind.Shell);
+        bool CurrentTarget() => IsLoaded && !_isDisposed && _isInteractiveAllowed &&
+            operation is not { IsCurrent: false } && owner == _ownerHwndResolver();
         CustomWidgetRecycleBatchOutcome outcome = await CustomWidgetRecycleBinService.Shared
-            .RecycleDroppedFilesWithUndoAsync(paths, owner, _cultureResolver());
+            .RecycleDroppedFilesWithUndoAsync(paths, owner, _cultureResolver(), original,
+                original == null ? null : CurrentTarget);
         if (outcome.RecycledCount > 0 && !_isDisposed && owner == _ownerHwndResolver() &&
             operation is not { IsCurrent: false })
             PlaySwallowAnimation();
@@ -891,6 +898,17 @@ internal sealed partial class CustomWidgetRecycleBinCard : Grid, IDisposable
             SetDragHover(false);
             return;
         }
+        if (NativeFileOleSession.Current is { } session)
+        {
+            var owner = _ownerHwndResolver();
+            SetDragHover(false);
+            NativeFileOleSession.TryReceive(e, "custom-recycle-bin", owner,
+                () => IsLoaded && !_isDisposed && _isInteractiveAllowed && owner == _ownerHwndResolver(),
+                async batch => await RecyclePathsAsync(batch.Files.Select(f => f.Path).ToArray(), session.Stamp) > 0,
+                recycle: true);
+            return;
+        }
+        if (NativeFileOleSession.IsRetired(e)) return;
         DragOperationDeferral deferral = e.GetDeferral();
         try
         {

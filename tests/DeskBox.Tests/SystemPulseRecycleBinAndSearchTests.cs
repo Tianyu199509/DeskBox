@@ -244,6 +244,15 @@ public sealed class SystemPulseRecycleBinAndSearchTests
             Assert.Equal(2, blocked.BlockedCount);
             Assert.Equal(0, calls);
 
+            var original = DeskBox.Services.DragDrop.FileDragSelectionStamp.Capture([a, b]);
+            Assert.NotNull(original);
+            int checkedTarget = 0;
+            var retired = await service.RecycleDroppedFilesWithUndoAsync([a, b], 0, original: original,
+                currentTarget: () => { checkedTarget++; return false; });
+            Assert.Equal(1, checkedTarget);
+            Assert.Equal(0, calls);
+            Assert.Empty(retired.RecycledItems);
+            Assert.Equal("original", File.ReadAllText(a));
             var canceled = await service.RecycleDroppedFilesWithUndoAsync([new Uri(a).AbsoluteUri, b], 0);
             Assert.Equal(1, calls);
             Assert.True(validBefore);

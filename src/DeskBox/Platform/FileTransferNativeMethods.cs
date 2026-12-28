@@ -10,6 +10,40 @@ namespace DeskBox.Platform;
 internal static unsafe partial class FileTransferNativeMethods
 {
     [StructLayout(LayoutKind.Sequential)]
+    private struct RenameInfo
+    {
+        internal uint Replace;
+        internal nint Root;
+        internal int Bytes;
+        internal ushort First;
+    }
+
+    [LibraryImport("kernel32.dll", EntryPoint = "SetFileInformationByHandle", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool Rename(SafeFileHandle handle, int kind, byte* info, int count);
+
+    // Never replace an existing destination. This only renames the exact
+    // handle whose full identity was just compared to the press snapshot.
+    internal static void RenameVerified(SafeFileHandle handle, string path)
+    {
+        string name = StorageMigrationNativeMethods.Extended(Path.GetFullPath(path));
+        int bytes = checked(name.Length * sizeof(char));
+        byte[] data = new byte[checked(sizeof(RenameInfo) + bytes)];
+        fixed (byte* start = data)
+        {
+            var info = (RenameInfo*)start;
+            info->Bytes = bytes;
+            name.AsSpan().CopyTo(new Span<char>(&info->First, name.Length));
+            if (!Rename(handle, 3, start, data.Length))
+            {
+                int error = Marshal.GetLastPInvokeError();
+                throw new IOException("The selected file could not be moved by handle.",
+                    unchecked((int)0x80070000) | error);
+            }
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     internal struct ByHandleFileInformation
     {
         public uint FileAttributes;

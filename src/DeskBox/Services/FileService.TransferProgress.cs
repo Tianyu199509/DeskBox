@@ -115,6 +115,8 @@ public sealed partial class FileService
                     {
                         IReadOnlyList<FileTransferResult>? mergedLeafResults = null;
                         var movedIdentities = move ? new List<(FileTransferSourceIdentity, FileTransferSourceIdentity)>() : null;
+                        var bound = operation.OriginalSource is { Destination: not null, IsDirectory: false }
+                            ? operation.OriginalSource : null;
                         if (move)
                         {
                             operation.ValidateReplay();
@@ -125,7 +127,7 @@ public sealed partial class FileService
                                 reporter,
                                 cancellationToken,
                                 interactiveSameVolumeLockDelegate,
-                                movedIdentities);
+                                movedIdentities, bound);
                         }
                         else
                         {
@@ -134,7 +136,7 @@ public sealed partial class FileService
                                 operation.SourcePath,
                                 operation.DestinationPath,
                                 reporter,
-                                cancellationToken);
+                                cancellationToken, bound);
                         }
 
                         var transferResult = new FileTransferResult(
@@ -371,16 +373,17 @@ public sealed partial class FileService
         string sourcePath,
         string destinationPath,
         TransferProgressReporter reporter,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        FileTransferSources.Entry? bound = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (File.Exists(sourcePath))
+        if (bound.HasValue || File.Exists(sourcePath))
         {
             await CopyFileWithProgressAsync(
                 sourcePath,
                 destinationPath,
                 reporter,
-                cancellationToken);
+                cancellationToken, bound);
             return;
         }
 
@@ -401,17 +404,18 @@ public sealed partial class FileService
         TransferProgressReporter reporter,
         CancellationToken cancellationToken,
         Func<string, string, CancellationToken, Task>? interactiveSameVolumeLockDelegate = null,
-        List<(FileTransferSourceIdentity, FileTransferSourceIdentity)>? movedIdentities = null)
+        List<(FileTransferSourceIdentity, FileTransferSourceIdentity)>? movedIdentities = null,
+        FileTransferSources.Entry? bound = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (File.Exists(sourcePath))
+        if (bound.HasValue || File.Exists(sourcePath))
         {
             await MoveFileWithProgressAsync(
                 sourcePath,
                 destinationPath,
                 reporter,
                 cancellationToken,
-                movedIdentities: movedIdentities);
+                movedIdentities: movedIdentities, bound: bound);
             return null;
         }
 
@@ -442,7 +446,8 @@ public sealed partial class FileService
             string sourceFilePath,
             string destinationFilePath,
             TransferProgressReporter reporter,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            FileTransferSources.Entry? bound = null)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(destinationFilePath)!);
         var sourceInfo = new FileInfo(sourceFilePath);
@@ -456,7 +461,7 @@ public sealed partial class FileService
             SafeFileHandle sourceHandle = OpenSourceHandleRejectingLinks(
                 sourceFilePath,
                 GenericReadAccess,
-                ShareRead | ShareWrite | ShareDelete,
+                bound.HasValue ? ShareRead : ShareRead | ShareWrite | ShareDelete,
                 FileFlagOverlapped | FileFlagSequentialScan,
                 out bool rejectedAsLink,
                 out int openError);
@@ -479,6 +484,8 @@ public sealed partial class FileService
                 4096,
                 isAsync: true);
             sourceIdentity = IdentityFromHandle(source.SafeFileHandle);
+            if (bound is { } original && sourceIdentity != original.Identity)
+                throw new FileTransferSources.ChangedException();
             (destination, destinationIdentity) = await CopyFileCoreAsync(
                 source,
                 sourceInfo,
@@ -647,13 +654,27 @@ public sealed partial class FileService
             cancellationToken,
             forceChunkedForTesting: true);
 
+    internal static void MoveVerifiedFile(FileTransferSources.Entry source, string destination,
+        CancellationToken cancellationToken)
+    {
+        if (source.IsDirectory || source.Destination == null) throw new FileTransferSources.ChangedException();
+        using var handle = OpenSourceHandleRejectingLinks(source.Path, GenericReadAccess | DeleteAccess,
+            ShareRead, FileFlagSequentialScan, out _, out _);
+        if (handle.IsInvalid || IdentityFromHandle(handle) != source.Identity)
+            throw new FileTransferSources.ChangedException();
+        source.Destination.Verify(Path.GetDirectoryName(destination)!);
+        cancellationToken.ThrowIfCancellationRequested();
+        FileTransferNativeMethods.RenameVerified(handle, destination);
+    }
+
     private static async Task MoveFileWithProgressAsync(
         string sourceFilePath,
         string destinationFilePath,
         TransferProgressReporter reporter,
         CancellationToken cancellationToken,
         bool forceChunkedForTesting = false,
-        List<(FileTransferSourceIdentity, FileTransferSourceIdentity)>? movedIdentities = null)
+        List<(FileTransferSourceIdentity, FileTransferSourceIdentity)>? movedIdentities = null,
+        FileTransferSources.Entry? bound = null)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(destinationFilePath)!);
         var sourceInfo = new FileInfo(sourceFilePath);
@@ -678,16 +699,20 @@ public sealed partial class FileService
         {
             if (canUseAtomicMove)
             {
-                await Task.Run(
-                    () => File.Move(sourceFilePath, destinationFilePath),
-                    cancellationToken);
+                if (bound is { } original)
+                    MoveVerifiedFile(original, destinationFilePath, cancellationToken);
+                else
+                    await Task.Run(
+                        () => File.Move(sourceFilePath, destinationFilePath),
+                        cancellationToken);
                 reporter.AddBytes(sourceLength, sourceInfo.Name, force: true);
                 Win32Helper.NotifyShellItemMoved(sourceFilePath, destinationFilePath);
                 return;
             }
         }
+        // A refused verified rename must never retry the path as a fresh move.
         catch (IOException) when (
-            File.Exists(sourceFilePath) &&
+            bound == null && File.Exists(sourceFilePath) &&
             !File.Exists(destinationFilePath))
         {
             // Cross-volume moves cannot be renamed atomically. Copy in chunks
@@ -751,6 +776,8 @@ public sealed partial class FileService
                     "object identity could not be read on this file system.");
             }
 
+            if (bound is { } requested && requested.Identity != sourceIdentity)
+                throw new FileTransferSources.ChangedException();
             from = sourceIdentity;
             (destination, to) = await CopyFileCoreAsync(
                 source,

@@ -47,6 +47,7 @@ public sealed partial class FileSurfaceContent
         bool noOperationMetadata =
             supported == DataPackageOperation.None;
         string destination = drop?.Destination ?? destinationFolderPath ?? SurfaceDestination;
+        if (!drop.HasValue) DeskBox.Services.DragDrop.NativeFileOleSession.Current?.WatchFolder(destination);
         if (drop.HasValue && !string.Equals(destination,
                 destinationFolderPath ?? SurfaceDestination, StringComparison.OrdinalIgnoreCase))
             return FileDropIntent.None;

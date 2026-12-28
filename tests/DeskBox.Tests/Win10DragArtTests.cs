@@ -51,7 +51,7 @@ public sealed class Win10DragArtTests
             Assert.True(Win10FileDragPolicy.CanUseFolder(dir.FullName));
             Assert.True(Win10FileDragPolicy.CanUseItem(file));
             Assert.True(Win10FileDragPolicy.NormalSelection([file], dir.FullName));
-            string? stamp = FileDragSelectionStamp.Capture([file]);
+            var stamp = FileDragSelectionStamp.Capture([file]);
             Assert.True(FileDragSelectionStamp.IsUnchangedLocalBatch([file], stamp));
             File.Move(file, file + ".old");
             Assert.False(Win10FileDragPolicy.NormalSelection([file], dir.FullName));

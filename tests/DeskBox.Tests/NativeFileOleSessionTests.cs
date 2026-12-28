@@ -509,7 +509,7 @@ public sealed class NativeFileOleSessionTests
             File.WriteAllText(a, "aaa");
             File.WriteAllText(b, "bbb");
             string[] paths = [a, b];
-            string? expected = FileDragSelectionStamp.Capture(paths);
+            var expected = FileDragSelectionStamp.Capture(paths);
             Assert.NotNull(expected);
             Assert.True(FileDragSelectionStamp.IsSame(paths, expected));
             Assert.False(FileDragSelectionStamp.IsSame([a], expected));
@@ -548,7 +548,7 @@ public sealed class NativeFileOleSessionTests
             var a = Path.Combine(temp.FullName, "a.txt");
             File.WriteAllText(a, "a");
             string[] paths = [dir.FullName, a];
-            string? stamp = FileDragSelectionStamp.Capture(paths);
+            var stamp = FileDragSelectionStamp.Capture(paths);
             Assert.NotNull(stamp);
             Assert.True(FileDragSelectionStamp.IsSame(paths, stamp));
             File.AppendAllText(a, "longer");

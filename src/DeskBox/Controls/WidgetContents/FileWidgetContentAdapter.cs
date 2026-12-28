@@ -663,6 +663,10 @@ public sealed class FileWidgetContentAdapter :
         Surface?.CloseOpenStackPopover();
     }
 
+    internal string LocalDropFolder => TransferIntentEngine.ResolveProspectiveManagedDestination(
+        ViewModel.CurrentFolderPath, ViewModel.MappedFolderPath,
+        _settingsService.Settings.FileWidget.DefaultManagedStorageRootPath);
+
     internal Func<bool> CaptureHostDropTarget()
     {
         string Destination() => TransferIntentEngine.ResolveProspectiveManagedDestination(
@@ -1067,6 +1071,7 @@ public sealed class FileWidgetContentAdapter :
         string[] sourcePaths = isInternal
             ? DeskBoxDragData.GetRawInternalSourcePaths(e.DataView).ToArray()
             : [];
+        DeskBox.Services.DragDrop.NativeFileOleSession.Current?.WatchFolder(LocalDropFolder);
         FileDropIntent intent = EvaluateHibernatedHostDropIntent(
             sourcePaths,
             supported,
@@ -1139,6 +1144,20 @@ public sealed class FileWidgetContentAdapter :
         bool altDown = Win32Helper.IsKeyPressed(Windows.System.VirtualKey.Menu);
         var stillCurrent = CaptureHostDropTarget();
         e.Handled = true;
+        if (DeskBox.Services.DragDrop.NativeFileOleSession.Current is { } local)
+        {
+            var host = _hostWindowHandle;
+            var intent = local.LocalIntent(e);
+            DeskBox.Services.DragDrop.NativeFileOleSession.TryReceive(e, WidgetId, host,
+                () => host == _hostWindowHandle && stillCurrent() && local.WidgetId != WidgetId,
+                batch => ImportNativeDroppedFilesAsync(local.Paths, false, forcedIntent: intent,
+                    allowedEffects: local.Allowed, sourceWidgetIdOverride: local.WidgetId,
+                    itemOrigins: batch.Files.Select(f => f.OriginKind).ToArray(),
+                    handoff: new HostFileDrop(batch, stillCurrent)), LocalDropFolder,
+                rejected: NotifyUnavailableDrop);
+            return;
+        }
+        if (DeskBox.Services.DragDrop.NativeFileOleSession.IsRetired(e)) return;
         var deferral = e.GetDeferral();
         try
         {

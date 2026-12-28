@@ -1,3 +1,4 @@
+using DeskBox.Services.DragDrop;
 using System.ComponentModel;
 using DeskBox.Services;
 using DeskBox.Helpers;
@@ -373,6 +374,18 @@ public sealed partial class TodoWidgetContent
 
         e.Handled = true;
         SetTodoItemHoverState(border, false);
+        if (NativeFileOleSession.Current != null)
+        {
+            var model = ViewModel;
+            string rowId = item.Id;
+            NativeFileOleSession.TryReceive(e, model.WidgetId, NativeFileOleSession.Host(this),
+                () => !_isDisposed && IsLoaded && border.IsLoaded && ReferenceEquals(model, ViewModel) &&
+                    ReferenceEquals(border.DataContext, item) && item.Id == rowId,
+                batch => ImportNativeDroppedFilesAsync(batch.Files, item));
+            ResetTodoReorderVisualState();
+            return;
+        }
+        if (NativeFileOleSession.IsRetired(e)) return;
         DataPackageOperation allowedOperations = e.AllowedOperations;
         var deferral = e.GetDeferral();
         try
@@ -1174,6 +1187,19 @@ public sealed partial class TodoWidgetContent
         }
 
         e.Handled = true;
+        if (NativeFileOleSession.Current != null && ViewModel is { } model)
+        {
+            bool detailOpen = model.IsDetailPageOpen;
+            var selected = detailOpen ? model.SelectedDetailItem : null;
+            NativeFileOleSession.TryReceive(e, model.WidgetId, NativeFileOleSession.Host(this),
+                () => !_isDisposed && IsLoaded && ReferenceEquals(model, ViewModel) &&
+                    detailOpen == model.IsDetailPageOpen && (!detailOpen ||
+                        selected != null && ReferenceEquals(selected, model.SelectedDetailItem)),
+                batch => ImportNativeDroppedFilesAsync(batch.Files, selected));
+            ResetTodoReorderVisualState();
+            return;
+        }
+        if (NativeFileOleSession.IsRetired(e)) return;
         DataPackageOperation allowedOperations = e.AllowedOperations;
         var deferral = e.GetDeferral();
         try

@@ -103,6 +103,9 @@ internal sealed class RecycleDropSnapshot(
 {
     internal IReadOnlyList<string> Paths => paths;
 
+    internal bool MatchesIdentity(string path, FileService.FileTransferSourceIdentity expected) =>
+        identities.TryGetValue(RecycleDropPolicy.Normalize(path), out var actual) && actual == expected;
+
     internal bool Matches(string path)
     {
         string normalized = RecycleDropPolicy.Normalize(path);

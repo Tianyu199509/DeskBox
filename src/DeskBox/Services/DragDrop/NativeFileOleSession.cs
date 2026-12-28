@@ -127,7 +127,7 @@ internal sealed partial class FileOleSource : IFileOleSource, IFileOleSourceNoti
             }
             int decision = _watch?.Decide(action) ?? action;
             if (decision == Drop && _watch != null)
-                NativeFileOleSession.Current?.SetReleaseTarget(_lastTarget);
+                NativeFileOleSession.Current?.SetReleaseTarget(_lastTarget, keys, _lastFeedback);
             return decision;
         }
         catch { return Cancel; }
@@ -159,7 +159,7 @@ internal readonly record struct FileOleOutcome(int HResult, uint Effect, uint La
         };
 }
 
-internal sealed class NativeFileOleSession
+internal sealed partial class NativeFileOleSession
 {
     private static NativeFileOleSession? s_current;
     internal static NativeFileOleSession? Current => Volatile.Read(ref s_current);
@@ -170,11 +170,13 @@ internal sealed class NativeFileOleSession
     internal string[] Paths { get; }
     internal string? OriginFolder { get; init; }
     internal DragIconFrame[]? Preview { get; init; }
+    internal bool SelectionChanged { get; private set; }
     internal bool ObservedOwnTarget { get; private set; }
     internal string? ClaimedBy { get; private set; }
-    internal string? Stamp { get; }
+    internal FileDragSelectionStamp? Stamp { get; }
+    private CancellationToken _sourceLifetime;
     internal uint Allowed { get; }
-    internal NativeFileOleSession(string id, string widgetId, string[] paths, string? stamp = null, uint allowed = Both)
+    internal NativeFileOleSession(string id, string widgetId, string[] paths, FileDragSelectionStamp? stamp = null, uint allowed = Both)
     {
         Id = id;
         WidgetId = widgetId;
@@ -183,20 +185,29 @@ internal sealed class NativeFileOleSession
         Allowed = allowed is 1 or Both ? allowed : throw new ArgumentOutOfRangeException(nameof(allowed));
     }
     private FileDragTarget _releasedTarget;
-    private Func<Task<bool>>? _deferred;
-    private nint _lastLocalView;
+    private readonly NativeDropReservation _pending = new();
+    private nint _lastLocalView, _lastPopup;
 
     internal bool AcceptsRelease(FileDragTarget target, nint hit, uint feedback, uint keys)
     {
         if (hit == 0 || target.ProcessId == 0 || target.Window == 0 ||
-            target.ProcessId == (uint)Environment.ProcessId && !IsView(target, _lastLocalView)) return false;
+            target.ProcessId == (uint)Environment.ProcessId &&
+            !IsView(target, _lastLocalView) && !IsView(target, _lastPopup)) return false;
         var trust = (feedback & 7) == 1
             ? OutboundMoveTargetTrust.Untrusted
             : DesktopToastHudInterop.ClassifyHitMoveTargetTrust(hit, target.ProcessId);
         return Win10FileDragPolicy.CanDeliver(Allowed, feedback, keys, trust) &&
             target.StillContains(hit);
     }
-    internal void SetReleaseTarget(FileDragTarget target) => _releasedTarget = target;
+    private uint _releaseClaimed;
+    internal void SetReleaseTarget(FileDragTarget target, uint keys, uint feedback)
+    {
+        if (_releaseClaimed != 0) return;
+        _releasedTarget = target;
+        _releaseKeys = keys;
+        _releaseEffect = feedback;
+        _releaseClaimed = 1;
+    }
     internal bool IsReleaseTarget(nint host) => IsView(_releasedTarget, host);
     private static bool IsView(FileDragTarget w, nint host)
     {
@@ -207,21 +218,21 @@ internal sealed class NativeFileOleSession
     }
     internal bool Defer(string widgetId, Func<Task<bool>> work)
     {
-        if (!ReferenceEquals(Current, this) || _deferred != null || ClaimedBy is { } owner && owner != widgetId) return false;
+        if (!ReferenceEquals(Current, this) || ClaimedBy is { } owner && owner != widgetId ||
+            !_pending.TryReserve(work)) return false;
         Claim(widgetId);
-        _deferred = work;
         return true;
     }
     internal async Task CompleteTargetAsync(FileOleOutcome result, CancellationToken lifetime)
     {
-        var action = Interlocked.Exchange(ref _deferred, null);
+        var action = _pending.Take(result, _releaseKeys, lifetime);
         if (action == null) return;
+        _sourceLifetime = lifetime;
         await Task.Yield();
         bool applied = false;
         try
         {
-            if (result.DropRequested && result.ReportedOperation == DataPackageOperation.Copy &&
-                !lifetime.IsCancellationRequested && Current == null)
+            if (!lifetime.IsCancellationRequested && Current == null)
                 applied = await action();
         }
         catch (Exception ex)
@@ -234,12 +245,16 @@ internal sealed class NativeFileOleSession
         }
     }
 
-    internal bool Observe(DataPackageView view, nint receivingView = 0)
+    internal bool Observe(DataPackageView view, nint receivingView = 0, nint popup = 0)
     {
         if (!ReferenceEquals(this, Current)) return false;
         bool mark;
         try { mark = view.Contains(Marker); } catch { return false; }
-        if (mark && receivingView != 0) _lastLocalView = receivingView;
+        if (mark && receivingView != 0)
+        {
+            if (_lastLocalView != receivingView || popup != 0) _lastPopup = popup;
+            _lastLocalView = receivingView;
+        }
         if (!ObservedOwnTarget)
         {
             ObservedOwnTarget = true;
@@ -352,6 +367,7 @@ internal sealed class NativeFileOleSession
             source = new FileOleSource(lifetime, watch, () =>
             {
                 if (FileDragSelectionStamp.IsUnchangedLocalBatch(Paths, Stamp)) return true;
+                SelectionChanged = true;
                 App.Log($"[DragC] stage=RejectedChangedSelection session={Id}");
                 return false;
             });

@@ -407,6 +407,13 @@ public sealed class FileTransferSessionLease : IDisposable
 
     public string? OperationId => _operationId;
 
+    private IDisposable? _destination;
+    internal void RetainDestination(DragDrop.DragDirectoryLease destination)
+    {
+        if (_registry == null || _destination != null) throw new InvalidOperationException();
+        _destination = destination.Retain();
+    }
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0 ||
@@ -416,6 +423,7 @@ public sealed class FileTransferSessionLease : IDisposable
             return;
         }
 
-        _registry.End(_operationId);
+        try { _registry.End(_operationId); }
+        finally { Interlocked.Exchange(ref _destination, null)?.Dispose(); }
     }
 }

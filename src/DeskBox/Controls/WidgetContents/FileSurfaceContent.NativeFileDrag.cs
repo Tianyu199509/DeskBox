@@ -18,7 +18,7 @@ public sealed partial class FileSurfaceContent
 {
     private sealed record MouseDragPress(Point Down, WidgetItem Anchor,
         WidgetItem[] Selection, string[] Paths, ListViewBase View, SelectorItem Container,
-        string? Folder, nint Owner, long Tick, string? Stamp, bool Control, bool Shift)
+        string? Folder, nint Owner, long Tick, FileDragSelectionStamp? Stamp, bool Control, bool Shift)
     {
         internal IconCapture? Artwork { get; init; }
         internal bool Awaiting { get; set; }
@@ -162,6 +162,12 @@ public sealed partial class FileSurfaceContent
     internal static bool ReachedMouseDragThreshold(Point from, Point to, double scale, int cx, int cy) =>
         Math.Abs(to.X - from.X) * scale >= Math.Max(1, cx) || Math.Abs(to.Y - from.Y) * scale >= Math.Max(1, cy);
 
+    private void RejectNativePress()
+    {
+        RetryViaPlatform();
+        if (!_isDisposed && _isWindowVisible) ShowUnavailableDropFeedback();
+    }
+
     private async Task RunNativeMouseDragAsync(MouseDragPress press, int generation)
     {
         string id = Guid.NewGuid().ToString("N");
@@ -182,8 +188,8 @@ public sealed partial class FileSurfaceContent
                 !ReferenceEquals(press.View.ItemFromContainer(press.Container), press.Anchor) ||
                 !items.Select(i => i.Path).SequenceEqual(paths, StringComparer.OrdinalIgnoreCase) ||
                 items.Any(i => !press.View.Items.Contains(i)) ||
-                !Win10FileDragPolicy.NormalSelection(paths, SurfaceDestination) ||
-                !FileDragSelectionStamp.IsSame(paths, press.Stamp) || TryBlockTransferMutation(items) ||
+                !Win10FileDragPolicy.SameFolder(SurfaceDestination, paths) ||
+                press.Stamp == null || TryBlockTransferMutation(items) ||
                 HasActiveTransferSource(paths) || !Win32Helper.IsPrimaryMouseButtonDown() ||
                 Win32Helper.IsAsyncKeyPressed(VirtualKey.Escape))
             {
@@ -218,11 +224,16 @@ public sealed partial class FileSurfaceContent
             };
             outcome = native.RunFromOriginalWindow(_grip, lifetime);
             if (outcome.HResult < 0 || (!outcome.EnteredLoop && !lifetime.IsCancellationRequested))
-                RetryViaPlatform();
+                RetryViaPlatform(notify: !outcome.EnteredLoop && !lifetime.IsCancellationRequested &&
+                    Win32Helper.IsPrimaryMouseButtonDown() && !Win32Helper.IsAsyncKeyPressed(VirtualKey.Escape));
+            else if (native.SelectionChanged && !_isDisposed && _isWindowVisible)
+                RejectNativePress();
         }
         catch (Exception ex)
         {
-            RetryViaPlatform();
+            // Once the provider could have been exposed, do not suggest a
+            // retry on an ambiguous result. A target may already have acted.
+            RetryViaPlatform(notify: native == null && !lifetime.IsCancellationRequested);
             App.Log($"[DragC] stage=Failed session={id} hr=0x{ex.HResult:X8}");
         }
         finally

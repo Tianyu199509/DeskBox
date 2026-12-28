@@ -38,7 +38,7 @@ public sealed partial class FileSurfaceContent
         Environment.TickCount64 >= _nativeRetryAfter &&
         Win10FileDragPolicy.LocalForm(SurfaceDestination);
 
-    private bool CanBeginAt(Win32Helper.POINT point)
+    private bool CanBeginAt(Win32Helper.POINT point, bool bind = true)
     {
         if (!_useMouseDrag || !AcceptsNativeItems || _grip == 0 || _gripPress != null || _rightItem != null) return false;
         var client = point;
@@ -58,6 +58,19 @@ public sealed partial class FileSurfaceContent
                 !ReferenceEquals(view.ItemFromContainer(container), item) ||
                 !ReadyForMouse(item) || !Win10FileDragPolicy.Matches(item.Path, SurfaceDestination) ||
                 !TryGetScreenPointInElement(view, point.X, point.Y, out _)) return false;
+            // Layout notifications can lag a selection change. Decline the
+            // initial hit before taking the mouse, while WinUI can still
+            // own this gesture. Never synthesize a second press.
+            if (!bind)
+            {
+                var selected = view.SelectedItems;
+                if (selected.Count > Win10FileDragPolicy.SelectionLimit) return false;
+                if (selected.Count > 1)
+                    foreach (var chosen in selected)
+                        if (chosen is not WidgetItem file || !ReadyForMouse(file) ||
+                            !Win10FileDragPolicy.Matches(file.Path, SurfaceDestination)) return false;
+                return true;
+            }
             _gripSurface = surface; _gripItem = item;
             return true;
         }

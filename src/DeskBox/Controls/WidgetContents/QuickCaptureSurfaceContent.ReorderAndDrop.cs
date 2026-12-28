@@ -1,3 +1,4 @@
+using DeskBox.Services.DragDrop;
 using DeskBox.Contracts;
 using DeskBox.Helpers;
 using DeskBox.Models;
@@ -120,6 +121,78 @@ public sealed partial class QuickCaptureSurfaceContent
         if (_isInternalQuickCaptureDrag)
         {
             ClearQuickCaptureReorderDropState();
+        }
+    }
+
+    private async void QuickCaptureItem_Drop(
+        object sender,
+        DragEventArgs e)
+    {
+        if (sender is not Border
+            {
+                DataContext: QuickCaptureItemViewModel item
+            } border)
+        {
+            return;
+        }
+
+        if (_isInternalQuickCaptureDrag)
+        {
+            await DropQuickCaptureItemAtRowAsync(border, item, e);
+            return;
+        }
+
+        if (!DeskBoxDragData.HasDroppedFiles(e.DataView))
+        {
+            return;
+        }
+
+        e.Handled = true;
+        ApplyQuickCaptureItemDropState(border, active: false);
+        if (NativeFileOleSession.Current != null)
+        {
+            var model = ViewModel;
+            string rowId = item.Id;
+            NativeFileOleSession.TryReceive(e, WidgetId, NativeFileOleSession.Host(this),
+                () => !_isDisposed && IsLoaded && border.IsLoaded && ReferenceEquals(model, ViewModel) &&
+                    ReferenceEquals(border.DataContext, item) && item.Id == rowId,
+                batch => ImportNativeDroppedFilesAsync(batch.Files, item));
+            return;
+        }
+        if (NativeFileOleSession.IsRetired(e)) return;
+        DataPackageOperation allowedOperations = e.AllowedOperations;
+        var deferral = e.GetDeferral();
+        try
+        {
+            using DroppedFileBatch batch = await DeskBoxDragData.TryGetDroppedFilesAsync(e.DataView);
+            QuickCaptureItemViewModel? updated = await ViewModel.AddAttachmentsAsync(item, batch.Files);
+            e.AcceptedOperation = updated is null
+                ? DataPackageOperation.None
+                : DeskBoxDragData.GetFileAssociationDropCompletionOperation(e.DataView, allowedOperations, WidgetId);
+            if (updated is not null)
+            {
+                RefreshOpenDetailIfMatchingTarget(updated);
+                RaiseFeedback(
+                    T("QuickCapture.Dropped"),
+                    WidgetFeedbackSeverity.Success,
+                    "quick-attach");
+            }
+        }
+        catch (Exception ex)
+        {
+            App.Log(
+                $"[WidgetSurface] Quick Capture item drop failed " +
+                $"id={WidgetId}: {ex}");
+            e.AcceptedOperation = DataPackageOperation.None;
+            RaiseFeedback(
+                T("Common.OperationFailedRetry"),
+                WidgetFeedbackSeverity.Error,
+                "quick-attach-error");
+        }
+        finally
+        {
+            ApplyQuickCaptureItemDropState(border, active: false);
+            deferral.Complete();
         }
     }
 
@@ -635,6 +708,20 @@ public sealed partial class QuickCaptureSurfaceContent
 
         e.Handled = true;
         Point dropPoint = e.GetPosition(this);
+        if (NativeFileOleSession.Current != null)
+        {
+            var model = ViewModel;
+            var item = _detailItem;
+            bool composing = _isInlineComposerOpen, creating = _isCreatingDetail;
+            bool detail = _showDetailInSinglePane, dual = _isDualPane;
+            NativeFileOleSession.TryReceive(e, WidgetId, NativeFileOleSession.Host(this),
+                () => !_isDisposed && IsLoaded && ReferenceEquals(model, ViewModel) &&
+                    ReferenceEquals(item, _detailItem) && composing == _isInlineComposerOpen &&
+                    creating == _isCreatingDetail && detail == _showDetailInSinglePane && dual == _isDualPane,
+                batch => ImportNativeDroppedFilesCoreAsync(batch.Files, null, dropPoint));
+            return;
+        }
+        if (NativeFileOleSession.IsRetired(e)) return;
         var deferral = e.GetDeferral();
         try
         {

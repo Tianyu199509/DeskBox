@@ -557,6 +557,7 @@ public sealed partial class FileSurfaceContent
 
         ObserveFolderNavigationSpringBack(button);
 
+        DeskBox.Services.DragDrop.NativeFileOleSession.Current?.WatchFolder(targetPath);
         FileDropIntent intent = payload.IsInternalReorder
             ? ResolveElevatedInternalFolderIntent(hoverPaths, targetPath)
             : ResolveSurfaceDropIntent(
@@ -620,8 +621,8 @@ public sealed partial class FileSurfaceContent
 
         _activeDragHandledAsStackMembership = payload.IsInternalReorder;
         var targetFolder = new FolderNavigationDrop(target, ViewModel.MappedFolderPath);
-        if (RejectUnsupportedLocalDrop(e)) return;
         var drop = CaptureSurfaceDrop(e, targetPath);
+        if (RouteLocalFileDrop(e, payload, drop, targetFolder)) return;
         var dataView = e.DataView;
         var deferral = e.GetDeferral();
         try

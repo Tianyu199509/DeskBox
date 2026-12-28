@@ -3517,67 +3517,6 @@ public sealed partial class QuickCaptureSurfaceContent :
         }
     }
 
-    private async void QuickCaptureItem_Drop(
-        object sender,
-        DragEventArgs e)
-    {
-        if (sender is not Border
-            {
-                DataContext: QuickCaptureItemViewModel item
-            } border)
-        {
-            return;
-        }
-
-        if (_isInternalQuickCaptureDrag)
-        {
-            await DropQuickCaptureItemAtRowAsync(border, item, e);
-            return;
-        }
-
-        if (!DeskBoxDragData.HasDroppedFiles(e.DataView))
-        {
-            return;
-        }
-
-        e.Handled = true;
-        ApplyQuickCaptureItemDropState(border, active: false);
-        DataPackageOperation allowedOperations = e.AllowedOperations;
-        var deferral = e.GetDeferral();
-        try
-        {
-            using DroppedFileBatch batch = await DeskBoxDragData.TryGetDroppedFilesAsync(e.DataView);
-            QuickCaptureItemViewModel? updated = await ViewModel.AddAttachmentsAsync(item, batch.Files);
-            e.AcceptedOperation = updated is null
-                ? DataPackageOperation.None
-                : DeskBoxDragData.GetFileAssociationDropCompletionOperation(e.DataView, allowedOperations, WidgetId);
-            if (updated is not null)
-            {
-                RefreshOpenDetailIfMatchingTarget(updated);
-                RaiseFeedback(
-                    T("QuickCapture.Dropped"),
-                    WidgetFeedbackSeverity.Success,
-                    "quick-attach");
-            }
-        }
-        catch (Exception ex)
-        {
-            App.Log(
-                $"[WidgetSurface] Quick Capture item drop failed " +
-                $"id={WidgetId}: {ex}");
-            e.AcceptedOperation = DataPackageOperation.None;
-            RaiseFeedback(
-                T("Common.OperationFailedRetry"),
-                WidgetFeedbackSeverity.Error,
-                "quick-attach-error");
-        }
-        finally
-        {
-            ApplyQuickCaptureItemDropState(border, active: false);
-            deferral.Complete();
-        }
-    }
-
     private Task DropQuickCaptureItemAtRowAsync(
         Border border,
         QuickCaptureItemViewModel targetItem,

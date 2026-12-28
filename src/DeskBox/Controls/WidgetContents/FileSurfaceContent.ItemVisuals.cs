@@ -1,3 +1,4 @@
+using DeskBox.Services.DragDrop;
 using System.Diagnostics;
 using DeskBox.Controls;
 using DeskBox.Contracts;
@@ -857,7 +858,7 @@ public sealed partial class FileSurfaceContent
                 {
                     MarkStackPopoverXamlDropClaimed(e.DataView);
                 }
-                await HandleRecycleBinDropAsync(e, binTile);
+                await HandleRecycleBinDropAsync(e, binTile, hostedInPopover);
                 return;
             }
 
@@ -914,7 +915,8 @@ public sealed partial class FileSurfaceContent
         }
 
         var drop = CaptureSurfaceDrop(e, targetFolderPath);
-        if (RouteLocalFileDrop(e, payload, drop, targetFolder)) return;
+        if (RouteLocalFileDrop(e, payload, drop, targetFolder,
+            receiver: hostedInPopover ? ActiveStackPopoverWindowHandle : _hostWindowHandle)) return;
         var deferral = e.GetDeferral();
         bool move = false;
         string? sourceWidgetId = null;
@@ -1353,7 +1355,8 @@ public sealed partial class FileSurfaceContent
         WidgetItem targetFolder,
         bool move,
         FileDropIntent? intentOverride = null,
-        string? sourceWidgetIdOverride = null)
+        string? sourceWidgetIdOverride = null,
+        HostFileDrop? nativeHandoff = null)
     {
         // Reset the shared import bookkeeping: subfolder imports do not flow
         // through ImportDroppedFilesAsync, so stale counters or a stale undo
@@ -1369,6 +1372,7 @@ public sealed partial class FileSurfaceContent
             return new FolderImportOutcome(false, 0, false, null);
         }
 
+        if (nativeHandoff?.CanCommit == false) return new FolderImportOutcome(false, 0, false, null);
         string targetFolderPath = ItemDropBehaviorPolicy.TryGetFolderDropDestinationPath(
             targetFolder,
             out string resolvedFolderPath)
@@ -1431,6 +1435,7 @@ public sealed partial class FileSurfaceContent
             int userSkippedCount = 0;
             bool createShortcuts = intentOverride == FileDropIntent.Shortcut;
             var capturedSources = await FileTransferSources.ForImportAsync(droppedFiles, ActiveImportCancellationToken);
+            if (nativeHandoff?.CanCommit == false) throw new OperationCanceledException();
             string[] regularPaths = droppedFiles
                 .Where(file => !file.ForceManagedCopy)
                 .Select(file => file.Path)
@@ -1735,7 +1740,8 @@ public sealed partial class FileSurfaceContent
         bool? moveWhenMapped,
         FileDropIntent? intentOverride = null,
         int? preferredStackMemberIndex = null,
-        string? sourceWidgetIdOverride = null)
+        string? sourceWidgetIdOverride = null,
+        HostFileDrop? nativeHandoff = null)
     {
         // Reset the shared import bookkeeping at entry: a metadata-only stack
         // add (items already in this folder) performs no transfer, and stale
@@ -1834,10 +1840,11 @@ public sealed partial class FileSurfaceContent
             bool added;
             using (ViewModel.SuppressLayoutUndoScope())
             {
+                if (nativeHandoff?.CanCommit == false) throw new OperationCanceledException();
                 IReadOnlyList<string> movedSourcePaths = await ImportDroppedFilesAsync(
                     droppedFiles,
                     moveWhenMapped,
-                    intentOverride);
+                    intentOverride, handoff: nativeHandoff);
                 if (movedSourcePaths.Count > 0 &&
                     !string.IsNullOrWhiteSpace(matchedSourceWidgetId) &&
                     !string.Equals(matchedSourceWidgetId, WidgetId, StringComparison.OrdinalIgnoreCase) &&
@@ -2070,7 +2077,8 @@ public sealed partial class FileSurfaceContent
 
     private async Task HandleRecycleBinDropAsync(
         DragEventArgs e,
-        WidgetItem binTile)
+        WidgetItem binTile,
+        bool hostedInPopover)
     {
         e.Handled = true;
         // The destination deletes; never complete the drag with a transfer
@@ -2101,7 +2109,7 @@ public sealed partial class FileSurfaceContent
         string? sourceWidgetId = TryGetString(
             e.DataView.Properties,
             DeskBoxDragData.SourceWidgetIdProperty);
-        if (RejectUnsupportedLocalDrop(e)) return;
+        if (RouteLocalRecycle(e, payload, binTile, hostedInPopover)) return;
         var deferral = e.GetDeferral();
         try
         {
@@ -2205,7 +2213,9 @@ public sealed partial class FileSurfaceContent
         // claims the gesture: the arming DragOver above already discarded the
         // reorder state, and the completion resolves the release as a launch,
         // so no reorder ever commits.
-        e.AcceptedOperation = internalLaunch
+        e.AcceptedOperation = internalLaunch && NativeFileOleSession.Current != null
+            ? e.AllowedOperations & DataPackageOperation.Copy
+            : internalLaunch
             ? e.AllowedOperations.HasFlag(DataPackageOperation.Move)
                 ? DataPackageOperation.Move
                 : e.AllowedOperations.HasFlag(DataPackageOperation.Copy)
@@ -2532,7 +2542,7 @@ public sealed partial class FileSurfaceContent
         RestoreDropContentOpacity();
         // Reading StorageItems yields past the synchronous handler body; the
         // deferral keeps the drag transaction (and the DataView) alive.
-        if (RejectUnsupportedLocalDrop(e)) return;
+        if (RouteLocalLaunch(e, payload, sender, launchItem, hostedInPopover)) return;
         e.Handled = true;
         e.AcceptedOperation = DataPackageOperation.None;
         MarkNativeLaunchConsumed();
@@ -3191,7 +3201,8 @@ public sealed partial class FileSurfaceContent
             bool closeAfterAsyncSpringDrop = ReferenceEquals(sender, _stackPopoverSurface) &&
                 ConsumeSpringLoadedPopoverDrop();
             var drop = CaptureSurfaceDrop(e);
-            if (RejectUnsupportedLocalDrop(e)) return;
+            if (RouteLocalFileDrop(e, payload, drop, stack, memberIndex: preferredStackMemberIndex,
+                receiver: ReferenceEquals(sender, _stackPopoverSurface) ? ActiveStackPopoverWindowHandle : _hostWindowHandle)) return;
             var deferral = e.GetDeferral();
             BeginTrackedImport();
             try
