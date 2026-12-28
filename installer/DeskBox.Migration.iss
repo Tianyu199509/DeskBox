@@ -326,6 +326,11 @@ begin
   // found there are upgraded in place instead of being treated as disposable
   // legacy copies.
   Result := PrepareDirectInstallPlan;
+  if not Result then Exit;
+  if DirectInstallUpgrade then PlannedTargetState := InstallProfileState(ExistingInstallPath);
+  if PendingPerUserMigrationSourcePath <> '' then
+    PlannedMigrationState := InstallProfileState(PendingPerUserMigrationSourcePath);
+  Log('DeskBox install owner=' + PlannedInstallOwner + ' update mode=' + DeskBoxInstallUpdateMode(''));
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
@@ -367,6 +372,16 @@ begin
      (IsDeskBoxInstallPath(WizardDirValue) and
       ((not DirectInstallUpgrade) or (not SameInstallPath(WizardDirValue, ExistingInstallPath)))) then
   begin
+    Result := SetupMessage(msgSetupAborted);
+    Exit;
+  end;
+  if (DirectInstallUpgrade and ((PlannedTargetState = '') or
+       (not SameInstallPath(WizardDirValue, ExistingInstallPath)) or
+       (InstallProfileState(WizardDirValue) <> PlannedTargetState))) or
+     ((PendingPerUserMigrationSourcePath <> '') and ((PlannedMigrationState = '') or
+       (InstallProfileState(PendingPerUserMigrationSourcePath) <> PlannedMigrationState))) then
+  begin
+    Log('DeskBox setup stopped because the installation or profile owner changed.');
     Result := SetupMessage(msgSetupAborted);
     Exit;
   end;

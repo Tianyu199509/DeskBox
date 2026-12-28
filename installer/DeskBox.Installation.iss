@@ -25,7 +25,9 @@ var
   InstalledProxyFailure: string;
   DirectInstallUpgrade: Boolean;
   AutomaticUpdate: Boolean;
-  PlannedInstallOwner, PendingRollbackFloor: string;
+  PlannedInstallOwner, PendingRollbackFloor, PendingRollbackFrom: string;
+  ProfileSwitchApproved: Boolean;
+  PlannedTargetState, PlannedMigrationState: string;
   ExistingInstallPath: string;
   ExistingInstallCount: Integer;
   ExistingInstallCandidates: string;
@@ -1071,6 +1073,8 @@ end;
 function BuildPerUserMigrateAllUsersParams: string;
 begin
   Result := '/ALLUSERS /MIGRATEPERUSER /LANG=' + ActiveLanguage;
+  if (PlannedInstallOwner = 'WinGet') or (PlannedInstallOwner = 'Scoop') then
+    Result := Result + ' /DESKBOXOWNER=' + Uppercase(PlannedInstallOwner);
 end;
 
 function ResolvePerUserUninstallerPath(InstallPath: string; var UninstallerPath: string): Boolean;
@@ -1587,88 +1591,7 @@ begin
      (not HasInstallerCmdArg('/DESKBOXOWNER=SCOOP')));
 end;
 
-function ReadDeskBoxOwner(Path: string): string;
-var
-  Value: string;
-begin
-  Result := '';
-  if HasMachineRegistrationForPath(Path) then
-  begin
-    if RegQueryStringValue(HKEY_LOCAL_MACHINE, DeskBoxInstallStateKey, 'InstallOwner', Value) then
-      Result := Uppercase(Value);
-  end
-  else if HasCurrentUserRegistrationForPath(Path) then
-    if RegQueryStringValue(HKEY_CURRENT_USER, DeskBoxInstallStateKey, 'InstallOwner', Value) then
-      Result := Uppercase(Value);
-end;
-
-function DeskBoxInstallOwner(Param: string): string;
-begin
-  Result := PlannedInstallOwner;
-end;
-
-function DeskBoxRollbackFloor(Param: string): string;
-begin
-  Result := PendingRollbackFloor;
-end;
-
-function InspectManualVersion(Path: string): Boolean;
-var
-  OldMS, OldLS, NewMS, NewLS: Cardinal;
-  Floor: string;
-  Hive: Integer;
-begin
-  Result := True;
-  if not IsDeskBoxInstallPath(Path) then Exit;
-  Result := False;
-  if not GetVersionNumbers(AddBackslash(Path) + DeskBoxLegacyExeName, OldMS, OldLS) then Exit;
-  if not GetVersionNumbers(ExpandConstant('{srcexe}'), NewMS, NewLS) then Exit;
-  Result := True;
-  if ReadDeskBoxOwner(Path) = 'ROLLBACK' then
-  begin
-    Hive := HKEY_CURRENT_USER;
-    if HasMachineRegistrationForPath(Path) then Hive := HKEY_LOCAL_MACHINE;
-    if RegQueryStringValue(Hive, DeskBoxInstallStateKey, 'RollbackFloor', Floor) then
-      if Length(Floor) = 16 then
-      begin
-        OldMS := StrToIntDef('$' + Copy(Floor, 1, 8), OldMS);
-        OldLS := StrToIntDef('$' + Copy(Floor, 9, 8), OldLS);
-      end;
-  end;
-  if (NewMS > OldMS) or ((NewMS = OldMS) and (NewLS >= OldLS)) then Exit;
-  Result := False;
-  Log('DeskBox downgrade rejected unless explicitly approved in isolated rollback mode.');
-  if IsSilentInstallerRun or HasInstallerCmdArg('/MIGRATEPERUSER') then Exit;
-#ifdef MyAppRuntimeArchitecture
-  if MsgBox(ExpandConstant('{cm:ProfileRollback}'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then Exit;
-  PlannedInstallOwner := 'Rollback';
-  PendingRollbackFloor := Format('%.8x%.8x', [OldMS, OldLS]);
-  Result := True;
-#endif
-end;
-
-function ValidOwnerForTarget(Path: string; AutoMode: Boolean): Boolean;
-var
-  Previous: string;
-begin
-  Result := False;
-  if ManagedByAnotherInstaller(Path) then Exit;
-  if IsDeskBoxInstallPath(Path) and (not HasMachineRegistrationForPath(Path)) and
-     (not HasCurrentUserRegistrationForPath(Path)) then Exit;
-  Previous := ReadDeskBoxOwner(Path);
-  if AutoMode then
-  begin
-    Result := ((Previous = '') or (Previous = 'DIRECT')) and
-      (HasMachineRegistrationForPath(Path) or HasCurrentUserRegistrationForPath(Path));
-    Exit;
-  end;
-  if (Previous = 'SCOOP') and (not HasInstallerCmdArg('/DESKBOXOWNER=SCOOP')) then Exit;
-  if (Previous = 'WINGET') and (not HasInstallerCmdArg('/DESKBOXOWNER=WINGET')) then Exit;
-  if (Previous <> '') and (Previous <> 'DIRECT') and (Previous <> 'ROLLBACK') and
-     (Previous <> Uppercase(PlannedInstallOwner)) then Exit;
-  if (Previous = 'DIRECT') and (PlannedInstallOwner = 'Independent') then Exit;
-  Result := True;
-end;
+#include "DeskBox.InstallProfiles.iss"
 
 function AllowDeskBoxDesktopIcon: Boolean;
 var
@@ -1694,14 +1617,13 @@ begin
   DirectInstallUpgrade := False;
   AutomaticUpdate := False;
   PendingRollbackFloor := '';
-  PlannedInstallOwner := 'Direct';
-  if HasInstallerCmdArg('/DESKBOXOWNER=WINGET') then PlannedInstallOwner := 'WinGet';
-  if HasInstallerCmdArg('/DESKBOXOWNER=SCOOP') then PlannedInstallOwner := 'Scoop';
-#ifndef DeskBoxUseSignTool
-  PlannedInstallOwner := 'Independent';
-#endif
-  PendingPerUserMigrationSourcePath := '';
-  PendingPerUserMigrationAutoStart := False;
+  PendingRollbackFrom := '';
+  ProfileSwitchApproved := False;
+  if not SelectRequestedOwner then
+  begin
+    Log('DeskBox refused an invalid or conflicting install owner.');
+    Exit;
+  end;
   CollectDirectInstallCandidates;
 
   ExplicitDirectory := '';
@@ -1729,12 +1651,14 @@ begin
   // Only resume the exact, recorded scope change. A second unrelated
   // installation must never be selected as a cleanup candidate.
   if (ExistingInstallCount = 2) and IsAdminInstallMode and (not IsSilentInstallerRun) and
+     (PlannedInstallOwner <> 'Independent') and
      RegQueryStringValue(HKEY_CURRENT_USER, 'Software\DeskBox\InstallHandoff', 'PendingMachineTarget', PendingTarget) and
      RegQueryStringValue(HKEY_CURRENT_USER, DeskBoxInstallStateKey, 'InstallLocation', PendingSource) and
      InstallCandidateListContains(PendingTarget) and InstallCandidateListContains(PendingSource) and
      (not SameInstallPath(PendingSource, PendingTarget)) and HasMachineRegistrationForPath(PendingTarget) and
      HasCurrentUserRegistrationForPath(PendingSource) and (not IsOtherUserProfileInstallPath(PendingSource)) and
      ((ExplicitDirectory = '') or SameInstallPath(ExplicitDirectory, PendingTarget)) and
+     (ReadDeskBoxOwner(PendingSource) <> 'ROLLBACK') and (ReadDeskBoxOwner(PendingTarget) <> 'ROLLBACK') and
      ValidOwnerForTarget(PendingTarget, False) and ValidOwnerForTarget(PendingSource, False) then
   begin
     if (not InspectManualVersion(PendingTarget)) or (PlannedInstallOwner = 'Rollback') then Exit;
@@ -1761,6 +1685,7 @@ begin
 
   if ExistingInstallCount = 1 then
   begin
+    if not ConfirmIndependentUpgrade(ExistingInstallPath) then Exit;
     if not ValidOwnerForTarget(ExistingInstallPath, False) then
     begin
 #ifdef MyAppRuntimeArchitecture
@@ -1793,7 +1718,7 @@ begin
         IsPerUserProfileInstallPath(ExistingInstallPath)) then
     begin
       if (PlannedInstallOwner <> 'Rollback') and
-         CanMigrateCurrentUserInstallPath(ExistingInstallPath) and
+         CanMoveInstallScope(ExistingInstallPath) and
          IsPerUserMigrationTargetCompatible(ExplicitDirectory, ExistingInstallPath) and
          (HasInstallerCmdArg('/MIGRATEPERUSER') or
           (not IsSilentInstallerRun) or
@@ -1865,7 +1790,7 @@ begin
        (not HasInstallerCmdArg('/MIGRATEPERUSER')) and
        (not IsSilentInstallerRun) and
        (ExplicitDirectory = '') and
-       CanMigrateCurrentUserInstallPath(ExistingInstallPath) then
+       CanMoveInstallScope(ExistingInstallPath) then
     begin
       MigrationButtons := [
         ExpandConstant('{cm:PerUserMigrateToAllUsersButton}'),

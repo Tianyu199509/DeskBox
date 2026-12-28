@@ -3928,7 +3928,7 @@ settings.FocusClickedWidgetOnRaise = false;
 
     public static string GetDefaultManagedStorageRootPath()
     {
-        return Path.Combine(
+        return ManagedStoragePathService.IsolatedStorageDefault() ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             "DeskBox");
     }

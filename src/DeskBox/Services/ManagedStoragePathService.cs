@@ -59,6 +59,7 @@ internal static class ManagedStoragePathService
     /// </summary>
     public static string GetRecommendedPath()
     {
+        if (IsolatedStorageDefault() is { } isolated) return isolated;
         string userProfilePath = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string systemDriveRoot = GetSystemDriveRoot(userProfilePath);
         bool isStoreChannel = AppDistributionService.Current.IsMicrosoftStore;
@@ -68,6 +69,14 @@ internal static class ManagedStoragePathService
             EnumerateDriveCandidates(),
             candidatePath => ValidateStorageRootCandidate(candidatePath, isStoreChannel).IsValid);
     }
+
+    // The recommended drive and the fallback home directory are shared by
+    // real installations. A new isolated profile must use neither by default.
+    // Never rewrite an existing layout, mapped folder or user-selected root.
+    internal static string? IsolatedStorageDefault() =>
+        Distribution.InstallationIdentity.IsHostExecutable
+            ? DeskBoxDataPathService.Current.IsolatedStorageDefault
+            : null;
 
     internal static string BuildDriveStorageRootPath(string driveRootPath)
     {

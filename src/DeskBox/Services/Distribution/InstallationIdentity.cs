@@ -18,13 +18,20 @@ internal sealed record InstallationIdentity(InstallOwner Owner, InstallScope Sco
 
     internal static bool CanBePreferredDirect(string? owner, string directory) =>
         ParseOwner(owner, directory) is InstallOwner.Direct or InstallOwner.WinGet or InstallOwner.Scoop;
-    internal bool CanSelfUpdate => Registered && Owner == InstallOwner.Direct &&
+    // A registered manual build can use the normal profile without acquiring
+    // automatic update privileges. Absence of this value is the legacy case.
+    internal bool ManualUpdatesOnly { get; init; }
+    internal string ProfileSummary =>
+        $"owner={Owner} scope={Scope} registered={Registered} isolated={IsIndependent} manualUpdates={ManualUpdatesOnly}";
+    internal bool CanSelfUpdate => Registered && !ManualUpdatesOnly && Owner == InstallOwner.Direct &&
         Scope is InstallScope.CurrentUser or InstallScope.AllUsers;
     internal string Key => Owner is InstallOwner.Store or InstallOwner.Steam ? Owner.ToString()
         : Owner + "-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
             Path.TrimEndingDirectorySeparator(Directory).ToUpperInvariant())))[..20];
-    internal string IsolatedDataRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "DeskBox-Independent", Key);
+    // Null delegates to the existing default/custom-root resolver. Test
+    // and rollback directories are stable across upgrades of the same slot.
+    internal string? ProfileOverride(string localAppData) => IsIndependent
+        ? Path.Combine(localAppData, "DeskBox-Independent", Key) : null;
 
     internal static InstallationIdentity Resolve(AppDistributionService distribution)
     {
@@ -54,8 +61,11 @@ internal sealed record InstallationIdentity(InstallOwner Owner, InstallScope Sco
                 string? registered = marked ?? RegisteredDirectory(uninstall, directory);
                 if (registered == null) continue;
                 var scope = hive == RegistryHive.LocalMachine ? InstallScope.AllUsers : InstallScope.CurrentUser;
-                var owner = ParseOwner(marked != null ? marker?.GetValue("InstallOwner") as string : null, registered);
-                return Identity(owner, scope) with { Directory = registered };
+                // A stale marker for another directory must not override an
+                // exact legacy uninstall registration in this hive/view.
+                return FromRegistration(registered, scope, architecture, build,
+                    marked != null ? marker?.GetValue("InstallOwner") : null,
+                    marked != null ? marker?.GetValue("InstallUpdateMode") : null);
             }
             catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException)
             {
@@ -67,6 +77,18 @@ internal sealed record InstallationIdentity(InstallOwner Owner, InstallScope Sco
 #else
         return Identity(InstallOwner.Independent, InstallScope.Unregistered, false);
 #endif
+    }
+
+    internal static InstallationIdentity FromRegistration(string directory, InstallScope scope,
+        string architecture, string build, object? owner, object? updateMode)
+    {
+        // An unknown or malformed marker is not a legacy installation.
+        var parsed = owner is null or string ? ParseOwner(owner as string, directory) : InstallOwner.Independent;
+        return new(parsed, scope, directory, architecture, build, true)
+        {
+            ManualUpdatesOnly = updateMode is not null &&
+                !string.Equals(updateMode as string, "Default", StringComparison.OrdinalIgnoreCase)
+        };
     }
 
     internal static InstallOwner ParseOwner(string? owner, string directory)

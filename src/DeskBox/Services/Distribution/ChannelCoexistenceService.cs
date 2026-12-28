@@ -527,10 +527,11 @@ internal static class ChannelCoexistenceService
             // The uninstall key can point to the very same isolated build.
             // Apply its marker to both registration routes before offering it.
             using var marker = baseKey.OpenSubKey(DirectInstallSubkey, writable: false);
-            string? owner = marker?.GetValue("InstallLocation") is string registered &&
+            object? owner = marker?.GetValue("InstallLocation") is string registered &&
                 InstallationIdentity.SameInstallLocation(normalized, registered)
-                    ? marker?.GetValue("InstallOwner") as string : null;
-            if (InstallationIdentity.CanBePreferredDirect(owner, normalized)) return normalized;
+                    ? marker?.GetValue("InstallOwner") : null;
+            if (owner is null or string &&
+                InstallationIdentity.CanBePreferredDirect(owner as string, normalized)) return normalized;
         }
         catch
         {

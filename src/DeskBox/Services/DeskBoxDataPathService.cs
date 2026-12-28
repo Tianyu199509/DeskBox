@@ -69,9 +69,9 @@ public sealed class DeskBoxDataPathService
                 if (existing is null)
                 {
                     string? devOverride = ResolveConfiguredRoot();
-                    if (string.IsNullOrWhiteSpace(devOverride) && Distribution.InstallationIdentity.IsHostExecutable &&
-                        AppDistributionService.Current.Installation is { IsIndependent: true } independent)
-                        devOverride = independent.IsolatedDataRoot;
+                    if (string.IsNullOrWhiteSpace(devOverride) && Distribution.InstallationIdentity.IsHostExecutable)
+                        devOverride = AppDistributionService.Current.Installation.ProfileOverride(
+                            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
                     existing = new(
                         devOverride,
                         deferStoreMigration: true,
@@ -253,6 +253,8 @@ public sealed class DeskBoxDataPathService
     public string RootPath { get; }
     public string DefaultProductionRootPath { get; }
     public bool IsDevelopmentRoot { get; }
+    internal string? IsolatedStorageDefault =>
+        IsDevelopmentRoot ? Path.Combine(RootPath, "storage", "DeskBox") : null;
     public bool IsCustomUserDataRoot { get; }
     public bool IsConfiguredCustomRootUnavailable { get; }
     public string? UnavailableCustomRootPath { get; }

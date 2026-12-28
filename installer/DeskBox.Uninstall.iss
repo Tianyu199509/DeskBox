@@ -45,6 +45,7 @@ const
 
 var
   PurgeDeskBoxAppData: Boolean;
+  PreserveRegularProfile: Boolean;
 
 function DeskBoxMultiByteToWideChar(
   CodePage: Cardinal;
@@ -1517,7 +1518,19 @@ end;
 function InitializeUninstall: Boolean;
 var
   HasProfileSettings: Boolean;
+  Owner: string;
 begin
+  // Capture ownership before Inno removes the registration. An isolated
+  // build must not inspect, offer shortcuts for, or purge regular user data.
+  Owner := ReadDeskBoxOwner(ExpandConstant('{app}'));
+  PreserveRegularProfile := (Owner <> '') and (Owner <> 'DIRECT') and
+    (Owner <> 'WINGET') and (Owner <> 'SCOOP');
+  if PreserveRegularProfile then
+  begin
+    PurgeDeskBoxAppData := False;
+    Result := True;
+    Exit;
+  end;
   if IsAdminInstallMode then
   begin
     // A machine-wide uninstaller can run under a different administrator
@@ -1655,8 +1668,11 @@ begin
     RemoveAppCompatFlag;
     RemoveNotificationRegistration;
     RemoveDeskBoxProtocolRegistration;
-    CleanupDirectShellContextMenuState;
-    RemoveDeskBoxDataDirectories;
+    if not PreserveRegularProfile then
+    begin
+      CleanupDirectShellContextMenuState;
+      RemoveDeskBoxDataDirectories;
+    end;
     if PurgeDeskBoxAppData then
       Log('DeskBox uninstall removed local app data and recovery snapshots.')
     else

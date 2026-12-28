@@ -691,7 +691,7 @@ public partial class App : Application
 
         StartupService.Configure(StartupServiceFactory.Create(DistributionService, SettingsService));
         UnhandledException += OnUnhandledException;
-        Log($"Distribution channel={DistributionService.ChannelName} packaged={DistributionService.IsPackaged}");
+        Log($"Distribution channel={DistributionService.ChannelName} packaged={DistributionService.IsPackaged} {DistributionService.Installation.ProfileSummary}");
 
         string? coldStartProtocolUri = DeskBoxProtocolActivationService.TryExtractProtocolUri(
             commandLineArgs,
