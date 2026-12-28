@@ -308,7 +308,7 @@ public sealed partial class FileSurfaceContent
         _gripPress = new MouseDragPress(new Point(pt.X, pt.Y), item, items, paths, view, container,
             ViewModel.CurrentFolderPath, _hostWindowHandle, tick, stamp, control, shift)
         {
-            Artwork = stamp != null && !_nativeDouble ? BeginIconCapture(item, items) : null
+            Artwork = stamp != null ? BeginIconCapture(item, items) : null
         };
         App.Log($"[DragC] stage=Pressed widget={WidgetId} point=mouse grip=1 selected={items.Length} ctrl={control} shift={shift} prepUs={Stopwatch.GetElapsedTime(tick).Ticks / 10} down={Win32Helper.IsPrimaryMouseButtonDown()}");
     }

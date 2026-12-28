@@ -102,11 +102,15 @@ public sealed partial class FileSurfaceContent
             var source = image.Source;
             if (!image.IsLoaded || !ReferenceEquals(image.DataContext, item) ||
                 !ReferenceEquals(source, item.DisplayIcon)) return null;
+            if (source is not BitmapSource bitmap) return null;
+            var (width, height) = DragIconComposer.RenderSize(bitmap.PixelWidth, bitmap.PixelHeight, edge);
+            if (width == 0 || height == 0) return null;
             var snapshot = new RenderTargetBitmap();
-            await snapshot.RenderAsync(image, edge, edge);
+            await snapshot.RenderAsync(image, width, height);
             if (!image.IsLoaded || !ReferenceEquals(image.DataContext, item) ||
                 !ReferenceEquals(image.Source, source)) return null;
             var pixels = (await snapshot.GetPixelsAsync()).ToArray();
+            if (!ReferenceEquals(image.DataContext, item) || !ReferenceEquals(image.Source, source)) return null;
             var frame = new DragIconFrame(pixels, snapshot.PixelWidth, snapshot.PixelHeight);
             if (frame.Valid)
                 for (int i = 3; i < pixels.Length; i += 4)

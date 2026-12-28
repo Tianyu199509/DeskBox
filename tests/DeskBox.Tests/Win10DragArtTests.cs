@@ -93,6 +93,16 @@ public sealed class Win10DragArtTests
         Assert.True(three.Pixels[Index(35, 7)] > 200);
     }
 
+    [Theory]
+    [InlineData(576, 324, 112, 112, 63)]
+    [InlineData(324, 576, 112, 63, 112)]
+    [InlineData(1, 8000, 56, 1, 56)]
+    [InlineData(128, 128, 56, 56, 56)]
+    [InlineData(0, 96, 56, 0, 0)]
+    [InlineData(1, 1, 513, 0, 0)]
+    public void RenderTargetKeepsDecodedAspectBeforeCompositing(int w, int h, int edge, int width, int height)
+        => Assert.Equal((width, height), DragIconComposer.RenderSize(w, h, edge));
+
     [Fact]
     public void WideImageKeepsItsAspectAndTransparentBorder()
     {

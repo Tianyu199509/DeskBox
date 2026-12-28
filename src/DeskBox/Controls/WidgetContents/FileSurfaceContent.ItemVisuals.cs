@@ -649,6 +649,7 @@ public sealed partial class FileSurfaceContent
         // (it reads as an active drag) after an opened file's app takes the
         // foreground.
         _pendingPointerDragItems = [];
+        if (_activeDragSessionId is null) _platformCapture = null;
         if (!IsHostedInStackPopover(sender))
         {
             SchedulePostPointerActivationFocusHealIfPending();

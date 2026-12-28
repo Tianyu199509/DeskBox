@@ -29,6 +29,15 @@ internal static class DragIconComposer
     internal const int MaxLayers = 3;
     internal const int IconDip = 56;
 
+    // RenderTargetBitmap stretches its input to the requested rectangle,
+    // even for a XAML Image with Stretch=Uniform. Scale the long side only.
+    internal static (int Width, int Height) RenderSize(int width, int height, int edge)
+    {
+        if (width <= 0 || height <= 0 || edge is < 1 or > 512) return default;
+        double ratio = (double)edge / Math.Max(width, height);
+        return (Math.Max(1, (int)Math.Round(width * ratio)), Math.Max(1, (int)Math.Round(height * ratio)));
+    }
+
     // Index 0 is the item under the pointer. Layering never changes the
     // payload order, the actual item count, or selection validation.
     internal static ShellDragImage Compose(IReadOnlyList<DragIconFrame> frames, double scale)
@@ -56,9 +65,7 @@ internal static class DragIconComposer
     private static void Draw(byte[] target, int size, DragIconFrame frame,
         int left, int top, int edge, int opacity, int shadow)
     {
-        double factor = (double)edge / Math.Max(frame.Width, frame.Height);
-        int width = Math.Max(1, (int)Math.Round(frame.Width * factor));
-        int height = Math.Max(1, (int)Math.Round(frame.Height * factor));
+        var (width, height) = RenderSize(frame.Width, frame.Height, edge);
         left += (edge - width) / 2;
         top += (edge - height) / 2;
         var source = frame.Pixels;

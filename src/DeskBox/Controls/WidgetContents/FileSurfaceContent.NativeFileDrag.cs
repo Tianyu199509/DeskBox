@@ -217,7 +217,8 @@ public sealed partial class FileSurfaceContent
                 Preview = ResolveDragIcons(press.Artwork, items, press.Anchor)
             };
             outcome = native.RunFromOriginalWindow(_grip, lifetime);
-            if (outcome.HResult < 0 || !outcome.EnteredLoop && !lifetime.IsCancellationRequested) RetryViaPlatform();
+            if (outcome.HResult < 0 || (!outcome.EnteredLoop && !lifetime.IsCancellationRequested))
+                RetryViaPlatform();
         }
         catch (Exception ex)
         {
