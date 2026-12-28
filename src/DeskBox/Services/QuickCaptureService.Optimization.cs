@@ -14,19 +14,6 @@ public sealed record QuickCaptureMergeResult(
 
 public sealed partial class QuickCaptureService
 {
-    internal async Task<QuickCaptureStoreData?> GetLocalMirrorSnapshotAsync()
-    {
-        await _gate.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            await EnsureLoadedCoreAsync().ConfigureAwait(false);
-            if (_store.IsReadOnly || _data is null || string.IsNullOrWhiteSpace(_data.MirrorFolderPath))
-                return null;
-            return Clone(_data);
-        }
-        finally { _gate.Release(); }
-    }
-
     public async Task<string?> GetMirrorFolderPathAsync()
     {
         await EnsureLoadedAsync();
@@ -138,133 +125,58 @@ public sealed partial class QuickCaptureService
             : SetArchivedAsync([itemId], archived);
     }
 
-    internal async Task<bool> RepairAttachmentAsync(string noteId, TodoAttachment expected, string path)
+    public async Task<int> SetArchivedAsync(IEnumerable<string> itemIds, bool archived)
     {
-        var current = await GetLinkedNotesAsync([noteId]);
-        if (!current.TryGetValue(noteId, out var source) ||
-            !source.Attachments.Any(a => a.Id == expected.Id && a.FilePath == expected.FilePath)) return false;
-        var replacement = await AttachmentStorageService.RecoverMissingPathAsync(expected, path, _store.AttachmentDirectory);
-        if (replacement is null) return false;
+        var selectedIds = itemIds
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .ToHashSet(StringComparer.Ordinal);
+        if (selectedIds.Count == 0)
+        {
+            return 0;
+        }
+
         await _gate.WaitAsync();
         try
         {
             await EnsureLoadedCoreAsync();
-            var note = _data!.Items.FirstOrDefault(row => row.Id == noteId && !row.IsDeleted);
-            if (note is null || note.Attachments.Any(a =>
-                string.Equals(a.FilePath, replacement.FilePath, StringComparison.OrdinalIgnoreCase))) return false;
-            int index = note.Attachments.FindIndex(a => a.Id == expected.Id && a.FilePath == expected.FilePath);
-            if (index < 0) return false;
-            note.Attachments[index] = replacement;
-            if (string.Equals(note.ImagePath, expected.FilePath, StringComparison.OrdinalIgnoreCase))
+            var targets = _data!.Items
+                .Where(item => !item.IsDeleted &&
+                               !item.IsRecent &&
+                               selectedIds.Contains(item.Id) &&
+                               (item.ArchivedAt.HasValue != archived))
+                .ToList();
+            if (targets.Count == 0)
             {
-                note.ImagePath = note.Attachments.FirstOrDefault(a => a.Type == "image")?.FilePath;
-                note.ContentHash = null;
-                if (note.ImagePath is null) note.Type = QuickCaptureItemType.Text;
+                return 0;
             }
-            note.UpdatedAt = DateTimeOffset.UtcNow;
-            await SaveCoreAsync();
-            return true;
-        }
-        finally { _gate.Release(); }
-    }
 
-    internal async Task<QuickCaptureItem?> ApplyChecklistReviewAsync(
-        QuickCaptureItem expected, string body, Func<bool>? stillValid = null)
-    {
-        if (body.Length != expected.Body.Length || body == expected.Body) return null;
-        await _gate.WaitAsync();
-        try
-        {
-            await EnsureLoadedCoreAsync();
-            var note = _data!.Items.FirstOrDefault(row => row.Id == expected.Id && !row.IsDeleted && !row.IsRecent);
-            if (note is null || note.UpdatedAt != expected.UpdatedAt || note.Body != expected.Body ||
-                note.ContentFormat != TextContentFormat.Markdown || IsBeingEdited(note.Id) ||
-                stillValid?.Invoke() == false) return null;
-            var before = ChecklistReview.Fingerprint(note);
-            var adjusted = Clone(note);
-            adjusted.Body = body;
-            if (before is null || before != ChecklistReview.Fingerprint(adjusted)) return null;
-            note.Body = body;
-            note.UpdatedAt = DateTimeOffset.UtcNow;
-            await SaveCoreAsync();
-            return Clone(note);
-        }
-        finally { _gate.Release(); }
-    }
-
-    internal sealed record ArchiveChange(string Id, DateTimeOffset? PreviousArchive, int PreviousPin,
-        DateTimeOffset WrittenAt, bool Archived);
-
-    public async Task<int> SetArchivedAsync(IEnumerable<string> itemIds, bool archived) =>
-        (await ChangeArchiveAsync(itemIds, archived)).Count;
-
-    internal async Task<IReadOnlyList<ArchiveChange>> ChangeArchiveAsync(IEnumerable<string> itemIds, bool archived)
-    {
-        var ids = itemIds.Where(id => !string.IsNullOrWhiteSpace(id)).ToHashSet(StringComparer.Ordinal);
-        if (ids.Count == 0) return [];
-        await _gate.WaitAsync();
-        try
-        {
-            await EnsureLoadedCoreAsync();
-            var changes = new List<ArchiveChange>();
-            var now = DateTimeOffset.UtcNow;
-            foreach (var item in _data!.Items)
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            bool unpinnedAny = false;
+            foreach (QuickCaptureItem item in targets)
             {
-                if (item.IsDeleted || item.IsRecent || !ids.Contains(item.Id) || item.ArchivedAt.HasValue == archived)
-                    continue;
-                changes.Add(new ArchiveChange(item.Id, item.ArchivedAt, item.IsPinned ? Math.Max(0, item.PinnedSortOrder) : -1, now, archived));
                 item.ArchivedAt = archived ? now : null;
-                if (archived)
+                if (archived && item.IsPinned)
                 {
                     item.IsPinned = false;
                     item.PinnedSortOrder = -1;
+                    unpinnedAny = true;
                 }
+
                 item.UpdatedAt = now;
             }
-            if (changes.Count == 0) return [];
-            if (changes.Any(c => c.PreviousPin >= 0)) NormalizePinnedSortOrders(_data.Items);
-            await SaveCoreAsync();
-            return changes;
-        }
-        finally { _gate.Release(); }
-    }
 
-    internal async Task<int> UndoArchiveAsync(IReadOnlyList<ArchiveChange> changes)
-    {
-        if (changes.Count == 0) return 0;
-        await _gate.WaitAsync();
-        try
-        {
-            await EnsureLoadedCoreAsync();
-            var selected = changes.ToDictionary(row => row.Id, StringComparer.Ordinal);
-            var returning = new List<(QuickCaptureItem Item, int Index)>();
-            int restored = 0;
-            foreach (var item in _data!.Items)
+            if (unpinnedAny)
             {
-                if (item.IsDeleted || !selected.TryGetValue(item.Id, out var change) ||
-                    item.UpdatedAt != change.WrittenAt || item.ArchivedAt.HasValue != change.Archived) continue;
-                item.ArchivedAt = change.PreviousArchive;
-                item.UpdatedAt = DateTimeOffset.UtcNow;
-                if (change.PreviousPin >= 0 && item.ArchivedAt is null)
-                    returning.Add((item, change.PreviousPin));
-                restored++;
+                NormalizePinnedSortOrders(_data.Items);
             }
-            if (restored == 0) return 0;
-            if (returning.Count > 0)
-            {
-                var order = _data.Items.Where(item => !item.IsDeleted && item.IsPinned && item.ArchivedAt is null)
-                    .OrderBy(item => item.PinnedSortOrder).ToList();
-                foreach (var (row, index) in returning.OrderBy(entry => entry.Index))
-                {
-                    row.IsPinned = true;
-                    order.Insert(Math.Min(index, order.Count), row);
-                }
-                for (int i = 0; i < order.Count; i++) order[i].PinnedSortOrder = i;
-            }
+
             await SaveCoreAsync();
-            return restored;
+            return targets.Count;
         }
-        finally { _gate.Release(); }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     public async Task<QuickCaptureMergeResult> MergeItemsAsync(IReadOnlyList<string> orderedItemIds)

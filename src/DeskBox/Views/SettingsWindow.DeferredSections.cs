@@ -34,7 +34,7 @@ public sealed partial class SettingsWindow
         }
         if (_currentSettingsSection == "QuickCaptureSettings")
         {
-            _ = ViewModel.RefreshQuickCaptureImageCacheInfoAsync();
+            RefreshNoteDataWhenExpanded();
         }
         if (_currentSettingsSection == "SearchSettings" &&
             _settingsSectionElements.TryGetValue("SearchSettings", out FrameworkElement? search) &&

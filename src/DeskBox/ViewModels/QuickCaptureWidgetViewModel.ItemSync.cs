@@ -11,7 +11,6 @@ namespace DeskBox.ViewModels;
 
 public sealed partial class QuickCaptureWidgetViewModel
 {
-    internal IReadOnlyList<string> AvailableTags { get; private set; } = [];
     private Task RefreshFromDataAsync(QuickCaptureStoreData data)
     {
         if (_isDisposed)
@@ -37,7 +36,6 @@ public sealed partial class QuickCaptureWidgetViewModel
         var tagCounts = ShowArchived ? _noteIndex.ArchiveTags : IsPinnedView ? _noteIndex.PinTags : _noteIndex.RecordTags;
         // An empty intersection stays empty until the user clears the filter.
         // A view switch must not silently broaden a previous tag selection.
-        AvailableTags = _noteIndex.TagsFor(tagCounts);
         var chips = new List<QuickCaptureFilterChipDescriptor>(tagCounts.Count + 1);
         foreach (var pair in tagCounts
                      .OrderByDescending(entry => entry.Value)
@@ -164,7 +162,6 @@ public sealed partial class QuickCaptureWidgetViewModel
             _itemViewModelCache[model.Id] = viewModel;
         }
 
-        viewModel.SetTaskLinks(_taskLinks.GetValueOrDefault(model.Id));
         viewModel.Update(model);
         viewModel.UpdateAppearance(TextSize, IconSize, ContentTextSize);
         viewModel.UpdateSearchText(SearchText);
@@ -194,12 +191,9 @@ public sealed partial class QuickCaptureWidgetViewModel
         }
     }
 
-    public string EmptyActionText => _localizationService.T(
-        HasSearchText || HasActiveFilter ? "Content.ClearFilter" : RecordCount == 0 ? "Content.FirstUse" : "QuickCapture.Name");
-
     private void UpdateEmptyStateText()
     {
-        OnPropertyChanged(nameof(EmptyActionText));
+        OnPropertyChanged(nameof(EmptyStateHint));
         if (HasSearchText || HasActiveFilter)
         {
             EmptyStateTitle = _localizationService.T("QuickCapture.Empty.SearchTitle");

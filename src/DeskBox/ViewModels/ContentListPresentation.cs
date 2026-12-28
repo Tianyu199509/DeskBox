@@ -37,31 +37,23 @@ public sealed partial class TodoListPresentation : ObservableObject
         }
     }
 
-    public double RowHeight => _owner.RowHeight;
-    public Thickness RowSpacing => _owner.RowSpacing;
-    public Thickness RowBleed => _owner.RowBleed;
     public double SmallIconSize => _owner.SmallIconSize;
     public double SecondaryTextSize => _owner.SecondaryTextSize;
-    public string AddPlaceholderText => _owner.AddPlaceholderText;
-    public string ConvertToQuickCaptureText => _owner.ConvertToQuickCaptureText;
     public string DueDateText => _owner.DueDateText;
     public string CopyText => _owner.CopyText;
     public double TextSize => _owner.TextSize;
+    public int ItemPreviewLineCount => _owner.ItemPreviewLineCount;
     public double ItemTextLineHeight => _owner.ItemTextLineHeight;
 
     private void ForwardPresentationChange(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is null or "" or
-            nameof(RowHeight) or
-            nameof(RowSpacing) or
-            nameof(RowBleed) or
             nameof(SmallIconSize) or
             nameof(SecondaryTextSize) or
-            nameof(AddPlaceholderText) or
-            nameof(ConvertToQuickCaptureText) or
             nameof(DueDateText) or
             nameof(CopyText) or
             nameof(TextSize) or
+            nameof(ItemPreviewLineCount) or
             nameof(ItemTextLineHeight))
         {
             OnPropertyChanged(e);
@@ -102,10 +94,6 @@ public sealed partial class QuickCaptureListPresentation : ObservableObject
         }
     }
 
-    public double RowHeight => _owner.RowHeight;
-    public Thickness RowSpacing => _owner.RowSpacing;
-    public Thickness RowBleed => _owner.RowBleed;
-    public string BuildTaskText => _owner.BuildTaskText;
     public string DetailPopoutText => _owner.DetailPopoutText;
     public string DetailCopyText => _owner.DetailCopyText;
     public int ItemPreviewLineCount => _owner.ItemPreviewLineCount;
@@ -115,10 +103,6 @@ public sealed partial class QuickCaptureListPresentation : ObservableObject
     private void ForwardPresentationChange(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is null or "" or
-            nameof(RowHeight) or
-            nameof(RowSpacing) or
-            nameof(RowBleed) or
-            nameof(BuildTaskText) or
             nameof(DetailPopoutText) or
             nameof(DetailCopyText) or
             nameof(ItemPreviewLineCount) or

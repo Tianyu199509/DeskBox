@@ -262,12 +262,6 @@ internal sealed partial class TodoSchedulePresenter
     {
         var value = _draft.Current;
         var list = Menu();
-        if (value.ReminderPreview(_prefs, _loc) is { } preview)
-            list.Children.Add(new TextBlock
-            {
-                Text = preview, FontSize = 12, TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(8, 4, 8, 5)
-            });
         Button? focus = null;
         void Add(int? offset, string label)
         {
@@ -291,12 +285,6 @@ internal sealed partial class TodoSchedulePresenter
         }
         Add(null, T("Todo.Reminder.DefaultShort"));
         Add(TodoReminderOptions.ReminderOff, T("Todo.Reminder.Off"));
-        Option(list, T("Content.Notifications"), async () =>
-        {
-            CloseMenu();
-            try { await Launcher.LaunchUriAsync(new Uri("ms-settings:notifications")); }
-            catch (Exception error) { App.Log($"[Todo] Notification settings unavailable hr=0x{error.HResult:X8}"); }
-        }, false);
         string custom = focus is null ? value.Offset?.ToString(CultureInfo.InvariantCulture) ?? "" : "";
         var field = NumberRow(list, T("Todo.Schedule.Lead"), custom, 0,
             TodoReminderOptions.MaximumLeadMinutes, lead => ChangeReminder(lead), out var commit);

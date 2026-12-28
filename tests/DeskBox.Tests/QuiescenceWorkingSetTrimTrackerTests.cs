@@ -32,7 +32,7 @@ public sealed class QuiescenceWorkingSetTrimTrackerTests
         tracker.Observe(now, activity, () => workingSet);
 
     [Fact]
-    public void VisibleBackground_TrimsOnceAfterFiveSecondQuiet_ThenUsesGrowthBackstop()
+    public void VisibleBackground_TrimsOnceAfterQuiet_ThenUsesGrowthBackstop()
     {
         var tracker = new QuiescenceWorkingSetTrimTracker();
 
@@ -92,40 +92,36 @@ public sealed class QuiescenceWorkingSetTrimTrackerTests
         Assert.Equal("growth-backstop", grown.Reason);
     }
 
-    [Fact]
-    public void VisibleForegroundAndAmbient_WaitFifteenSeconds_AndLeavingForegroundPreservesCountdown()
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void PresenceVetoesTrimAndQuietStartsWhenUserLeaves(bool foreground, bool hover)
     {
-        foreach (var snapshot in new[] { VisibleForeground, VisibleBackgroundAmbient })
-        {
-            var tracker = new QuiescenceWorkingSetTrimTracker();
-            Observe(tracker, T0, snapshot);
+        var tracker = new QuiescenceWorkingSetTrimTracker();
+        var present = VisibleBackground with { IsDeskBoxForeground = foreground, IsPointerOverDeskBox = hover };
+        Observe(tracker, T0, VisibleBackground);
+        var due = T0.AddMinutes(10);
+        var blocked = Observe(tracker, due, present);
+        Assert.False(blocked.ShouldTrim);
+        Assert.Equal("blocked:presence", blocked.Reason);
+        Assert.Equal(QuiescenceWorkingSetTrimTracker.VisibleForegroundMonitorInterval,
+            tracker.GetNextEvaluationDelay(due, present));
+        Assert.False(Observe(tracker, due.AddMinutes(1), present).ShouldTrim);
+        var leave = due.AddMinutes(2);
+        Assert.False(Observe(tracker, leave, VisibleBackground).ShouldTrim);
+        Assert.True(Observe(tracker,
+            leave + QuiescenceWorkingSetTrimTracker.VisibleBackgroundQuietDuration, VisibleBackground).ShouldTrim);
+    }
 
-            var atFiveSeconds = Observe(tracker, T0 + TimeSpan.FromSeconds(5), snapshot);
-            Assert.False(atFiveSeconds.ShouldTrim);
-            Assert.Equal("waiting-for-quiet", atFiveSeconds.Reason);
-
-            var atFifteenSeconds = Observe(
-                tracker,
-                T0 + QuiescenceWorkingSetTrimTracker.VisibleForegroundQuietDuration,
-                snapshot);
-            Assert.True(atFifteenSeconds.ShouldTrim);
-            Assert.True(atFifteenSeconds.EpisodeTrim);
-        }
-
-        // User clicks DeskBox at T0 (VisibleForeground), then switches to another window before T+5s:
-        // VisibleBackground trims right at T+5s without resetting the quiet timer.
-        var transitionTracker = new QuiescenceWorkingSetTrimTracker();
-        Observe(transitionTracker, T0, VisibleForeground);
-        Assert.Equal(
-            QuiescenceWorkingSetTrimTracker.VisibleBackgroundQuietDuration,
-            transitionTracker.GetNextEvaluationDelay(T0, VisibleForeground));
-
-        var switchedToBackground = Observe(
-            transitionTracker,
-            T0 + QuiescenceWorkingSetTrimTracker.VisibleBackgroundQuietDuration,
-            VisibleBackground);
-        Assert.True(switchedToBackground.ShouldTrim);
-        Assert.Equal(QuiescenceTrimTier.VisibleBackground, switchedToBackground.Tier);
+    [Fact]
+    public void AmbientWorkUsesTheLongerDefaultQuietWindow()
+    {
+        var tracker = new QuiescenceWorkingSetTrimTracker();
+        Observe(tracker, T0, VisibleBackgroundAmbient);
+        Assert.False(Observe(tracker, T0.AddSeconds(30), VisibleBackgroundAmbient).ShouldTrim);
+        Assert.True(Observe(tracker, T0 + QuiescenceWorkingSetTrimTracker.VisibleForegroundQuietDuration,
+            VisibleBackgroundAmbient).ShouldTrim);
     }
 
     [Fact]
@@ -363,9 +359,9 @@ public sealed class QuiescenceWorkingSetTrimTrackerTests
         var tracker = new QuiescenceWorkingSetTrimTracker();
         tracker.ConfigureQuietDuration(TimeSpan.FromSeconds(10));
 
-        Assert.False(Observe(tracker, T0, VisibleForeground).ShouldTrim);
-        Assert.Equal(TimeSpan.FromSeconds(10), tracker.GetNextEvaluationDelay(T0, VisibleForeground));
-        var due = Observe(tracker, T0 + TimeSpan.FromSeconds(10), VisibleForeground);
+        Assert.False(Observe(tracker, T0, VisibleBackground).ShouldTrim);
+        Assert.Equal(TimeSpan.FromSeconds(10), tracker.GetNextEvaluationDelay(T0, VisibleBackground));
+        var due = Observe(tracker, T0 + TimeSpan.FromSeconds(10), VisibleBackground);
         Assert.True(due.ShouldTrim);
         tracker.CommitTrim(T0 + TimeSpan.FromSeconds(10));
 

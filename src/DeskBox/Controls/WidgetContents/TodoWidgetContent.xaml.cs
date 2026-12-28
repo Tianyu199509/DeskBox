@@ -216,12 +216,11 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
         }
     }
 
+    private readonly ReadingPositions<TodoItemViewModel> _taskPositions = new(row => row.Id);
+
     private void TodoWidgetContent_Loaded(object sender, RoutedEventArgs e)
     {
         DispatcherQueue.TryEnqueue(CheckRowSource);
-        RefreshActionBar();
-        ClassicFilterHost.ContextRequested -= ClassicFilterHost_ContextRequested;
-        ClassicFilterHost.ContextRequested += ClassicFilterHost_ContextRequested;
         if (ViewModel is not null)
         {
             ViewModel.PropertyChanged -= ViewModel_PropertyChanged;
@@ -297,7 +296,7 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
 
         if (DetailPage is not null)
         {
-            DetailPageTransitionHelper.Reset(DetailPage);
+            WidgetEditorMotion.Reset(DetailPage);
         }
 
         CloseCustomDueDateOverlay();
@@ -383,6 +382,30 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
         else
         {
             WidgetSegmentedLayoutHelper.ApplyNaturalItemWidths(TodoFilterSegmented);
+        }
+
+        // On a narrow widget, keep each filter name legible before spending
+        // space on counts. The tooltip and accessible name retain both.
+        if (ViewModel is not { } vm || TodoFilterSegmented.ActualWidth <= 0)
+        {
+            return;
+        }
+
+        double slot = TodoFilterSegmented.ActualWidth / Math.Max(1, vm.VisibleTabCount);
+        bool compact = slot < (vm.Items.Count >= 100 ? 5.6 : 4.9) * vm.SegmentTextSize;
+        foreach (var item in TodoFilterSegmented.Items.OfType<CommunityToolkit.WinUI.Controls.SegmentedItem>())
+        {
+            if (item.Content is not Viewbox { Child: Grid { Children.Count: 2 } content } label ||
+                content.Children[1] is not Border count)
+            {
+                continue;
+            }
+
+            // The toolkit presenter adds 12 DIPs on each side even when
+            // Padding is zero. Reclaim the interior only, never fix item widths.
+            label.Margin = new Thickness(-9, 0, -9, 0);
+            label.MaxWidth = Math.Max(24, slot - 6);
+            count.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         }
     }
 
@@ -615,12 +638,6 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
     {
         if (!_isDisposed && e.PropertyName == nameof(TodoWidgetViewModel.VisibleItemsSource))
             DispatcherQueue.TryEnqueue(CheckRowSource);
-
-        if (e.PropertyName is nameof(TodoWidgetViewModel.SelectedFilter) or nameof(TodoWidgetViewModel.ClassicHeader)
-            or nameof(TodoWidgetViewModel.TabBarVisibility) or nameof(TodoWidgetViewModel.TotalCount)
-            or nameof(TodoWidgetViewModel.VisibleTabCount) or nameof(TodoWidgetViewModel.IsInitialized)
-            or nameof(TodoWidgetViewModel.SortByDeadline) or nameof(TodoWidgetViewModel.SegmentTextSize))
-            RefreshActionBar();
         if (e.PropertyName is nameof(TodoWidgetViewModel.IsSearchOpen) or nameof(TodoWidgetViewModel.SearchBarVisibility) &&
             ViewModel?.IsSearchOpen == true)
         {
@@ -652,7 +669,7 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
             }
         }
 
-        if (e.PropertyName == nameof(TodoWidgetViewModel.VisibleTabCount))
+        if (e.PropertyName is nameof(TodoWidgetViewModel.VisibleTabCount) or nameof(TodoWidgetViewModel.SegmentTextSize))
         {
             ApplySegmentedLayout();
             RefreshFilterButtons();
@@ -682,6 +699,11 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
             else if (_isDualPane && ViewModel?.IsDetailPageOpen != true)
             {
                 EnsureWideDetailSelection();
+            }
+            else if (_isClosingDetail && !_isDualPane && !_isResponsiveLayoutTransitionActive &&
+                     !_isInteractiveResizeActive && IsLoaded)
+            {
+                WidgetEditorMotion.Navigate(ListArea, forward: false);
             }
         }
 
@@ -728,7 +750,11 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
                 return;
             }
 
-            DetailPageTransitionHelper.PlayEnter(DetailPage);
+            if (!_isDualPane && !_isResponsiveLayoutTransitionActive && !_isInteractiveResizeActive && IsLoaded)
+            {
+                WidgetEditorMotion.Reset(ListArea);
+                WidgetEditorMotion.Navigate(DetailPage, forward: true);
+            }
         });
     }
 
@@ -806,8 +832,6 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
         ClearCopySelection();
         CloseCustomDueDateOverlay();
         CloseTodoEdit();
-        if (ViewModel.SelectedFilter == TodoFilter.CalendarDay && string.IsNullOrWhiteSpace(ViewModel.InputText) &&
-            ViewModel.ContextDate is { } day) ViewModel.SetDraftDueDate(day, hasDueTime: false);
         DispatcherQueue.TryEnqueue(() =>
         {
             if (_isDisposed)
@@ -893,14 +917,58 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
         OpenAddEditor();
     }
 
-    private async void QuickAddBar_SubmitRequested(object? sender, EventArgs e)
-    {
-        if (ViewModel is null)
-        {
-            return;
-        }
+    private bool _addingTask;
+    private WidgetFeedbackRequestedEventArgs? _inlineSaveError;
 
-        await SubmitQuickDraftAsync(QuickAddBar.ContinueAfterSave);
+    private void DismissInlineSaveError()
+    {
+        if (_inlineSaveError is not { } error) return;
+        _inlineSaveError = null;
+        FeedbackRequested?.Invoke(this, error.Dismiss());
+    }
+
+    private async void QuickAddBar_SubmitRequested(object? sender, bool closeAfterSave)
+    {
+        if (ViewModel is not { } vm || _addingTask) return;
+        _addingTask = true;
+        TodoItemViewModel? added = null;
+        try
+        {
+            added = await vm.AddInputAsync();
+            if (added is null || _isDisposed || vm != ViewModel) return;
+            DismissInlineSaveError();
+            if (vm.NeedsPresentationRefresh) vm.RefreshAfterWrite();
+            if (vm.VisibleItems.Contains(added))
+                TodoListView.ScrollIntoView(added);
+            else
+                ShowTodoStatus("Todo.Status.Saved");
+            // Clicking Save finishes a single entry. The user's keyboard
+            // shortcut keeps the field open for entering a list of tasks.
+            if (QuickAddBar.IsComposerOpen)
+            {
+                if (closeAfterSave && string.IsNullOrEmpty(vm.InputText))
+                    QuickAddBar.CloseComposer(clearDraft: false);
+                else
+                    QuickAddBar.FocusInput();
+            }
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[Todo] Submit hr=0x{ex.HResult:X8}");
+            if (!_isDisposed && vm == ViewModel)
+            {
+                if (added is not null) ShowTodoStatus("Todo.Status.Saved");
+                else
+                {
+                    _inlineSaveError = new(new WidgetFeedbackRequest(
+                        vm.Localization.T("Common.OperationFailedRetry"),
+                        WidgetFeedbackSeverity.Error, "todo-save-failed"));
+                    FeedbackRequested?.Invoke(this, _inlineSaveError);
+                    if (QuickAddBar.IsComposerOpen) QuickAddBar.FocusInput();
+                }
+            }
+        }
+        finally { _addingTask = false; }
     }
 
     private void QuickAddBar_ExpandRequested(object? sender, EventArgs e)
@@ -910,6 +978,7 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
 
     private void QuickAddBar_EscapeUnfocusRequested(object? sender, EventArgs e)
     {
+        DismissInlineSaveError();
         Focus(FocusState.Programmatic);
     }
 
@@ -925,7 +994,7 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
             return;
         }
 
-        await ChooseOverdueAsync();
+        await ViewModel.RescheduleOverdueToTodayAsync();
     }
 
     private void QuickAddBar_DueDateFlyoutRequested(object? sender, FrameworkElement anchor)
@@ -1028,14 +1097,12 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
 
     private async void TodoFilterSegmented_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_isChangingTodoFilter || ViewModel is null || TaskActionHost?.Visibility == Visibility.Visible)
+        if (_isChangingTodoFilter || ViewModel is null)
+        {
             return;
-        await ChangeFilterAsync(GetSelectedSegmentFilter());
-    }
+        }
 
-    private async Task ChangeFilterAsync(TodoFilter filter)
-    {
-        if (_isChangingTodoFilter || ViewModel is null) return;
+        TodoFilter filter = GetSelectedSegmentFilter();
         if (ViewModel.SelectedFilter == filter)
         {
             RefreshFilterButtons();
@@ -1178,10 +1245,6 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
             flyout.Items.Add(CreateRecurrenceItem(item, recurrenceMode));
         }
         AddDailyBoundaryMenu(flyout, item);
-        AddSkipOccurrence(flyout, item);
-        if (!item.IsCompleted)
-            ContentActionBar.Command(flyout, TaskLabel("Todo.Repeat.Custom"),
-                () => DispatcherQueue.TryEnqueue(() => OpenCalendarRule(item)));
 
         flyout.ShowAt(button, new FlyoutShowOptions { Placement = FlyoutPlacementMode.Bottom });
     }
@@ -1241,7 +1304,7 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
                 return;
             }
 
-            if (!await PlayDetailExitAnimationAsync(item))
+            if (!CanLeaveDetail(item))
             {
                 return;
             }
@@ -1269,25 +1332,20 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
         }
     }
 
-    private async Task<bool> PlayDetailExitAnimationAsync(TodoItemViewModel expectedItem)
+    private bool CanLeaveDetail(TodoItemViewModel expectedItem)
     {
-        if (DetailPage is null)
-        {
-            return ReferenceEquals(ViewModel?.SelectedDetailItem, expectedItem);
-        }
-
-        long generation = ++_detailTransitionGeneration;
-        DetailPage.IsHitTestVisible = false;
-        await DetailPageTransitionHelper.PlayExitAsync(DetailPage);
-        return generation == _detailTransitionGeneration &&
-               ReferenceEquals(ViewModel?.SelectedDetailItem, expectedItem);
+        // Saving can yield long enough to select a different row. Only dismiss
+        // the original one, and cancel any queued entrance before returning.
+        if (_isDisposed || !ReferenceEquals(ViewModel?.SelectedDetailItem, expectedItem)) return false;
+        _detailTransitionGeneration++;
+        return true;
     }
 
     private void ResetDetailTransition()
     {
         if (DetailPage is not null)
         {
-            DetailPageTransitionHelper.Reset(DetailPage);
+            WidgetEditorMotion.Reset(DetailPage);
             DetailPage.IsHitTestVisible = true;
         }
 
@@ -1750,10 +1808,11 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
             return;
         }
 
-        if (!ViewModel.IsSearchOpen)
-            _taskPositions.Leave(-1, TodoListView, ViewModel.VisibleItems);
+        bool opening = !ViewModel.IsSearchOpen;
+        if (opening) _taskPositions.Leave(-1, TodoListView, ViewModel.VisibleItems);
         EnsureSearchBarRealized();
         ViewModel.IsSearchOpen = true;
+        if (opening) WidgetEditorMotion.Reveal(TodoSearchBarHost);
         DeskBox.Views.WidgetWindowBase.TryActivateOwnerForKeyboardInput(this, "todo-search");
         if (TodoSearchTextBox is not null && DispatcherQueue is { } dq)
         {
@@ -1774,6 +1833,7 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
             return;
         }
 
+        WidgetEditorMotion.Reset(TodoSearchBarHost);
         bool returnToList = ViewModel.IsSearchOpen && ViewModel.HasSearchQuery;
         ViewModel.SearchQuery = string.Empty;
         ViewModel.IsSearchOpen = false;

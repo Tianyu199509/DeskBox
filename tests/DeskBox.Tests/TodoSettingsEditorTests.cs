@@ -49,6 +49,45 @@ public sealed class TodoSettingsEditorTests : IDisposable
     }
 
     [Fact]
+    public void SwitchingOffParentPreferencesKeepsUserChoicesUntilReenabled()
+    {
+        var (settings, _, editor) = CreateEditor(_root);
+        editor.AfternoonTime = new TimeSpan(16, 30, 0);
+        editor.RecognizeTime = false;
+        Assert.Equal("Settings.Toggle.Off", editor.RecognitionSummaryText);
+        editor.RecognizeTime = true;
+        Assert.Equal(new TimeSpan(16, 30, 0), editor.AfternoonTime);
+        Assert.Equal("Settings.Todo.Recognition.Example", editor.RecognitionSummaryText);
+
+        editor.AllDayReminderTimeMinutes = 630;
+        editor.AllDayRemindersEnabled = false;
+        editor.RemindersEnabled = false;
+        editor.RemindersEnabled = true;
+        Assert.False(editor.CanEditAllDayReminderTime);
+        Assert.False(editor.AllDayRemindersEnabled);
+        editor.AllDayRemindersEnabled = true;
+        Assert.True(editor.CanEditAllDayReminderTime);
+        Assert.Equal(630, settings.Settings.Todo.TodoAllDayReminderTimeMinutes);
+        string tabs = editor.VisibleTabsText;
+        editor.ShowTabBar = false;
+        editor.ShowTabBar = true;
+        Assert.Equal(tabs, editor.VisibleTabsText);
+    }
+
+    [Fact]
+    public void LabelledSizeAndListSummariesTrackChangesAndReset()
+    {
+        var (_, _, editor) = CreateEditor(_root);
+        Assert.Contains("Settings.Content.InheritedSize", editor.TextSizeSummaryText);
+        editor.ContentTextSize = 15.5;
+        Assert.Contains("Settings.Content.TextSizes", editor.TextSizeSummaryText);
+        editor.ResetTextSizesToGlobal();
+        Assert.Contains("Settings.Content.InheritedSize", editor.TextSizeSummaryText);
+        editor.NewTaskPosition = TodoOptionKinds.NewTaskPositionBottom;
+        Assert.Contains("Settings.Todo.NewTaskPosition.Bottom", editor.ListSummaryText);
+    }
+
+    [Fact]
     public void Constructor_ProjectsPersistedStateFromTheReadSnapshot()
     {
         (_, _, TodoSettingsViewModel editor) = CreateEditor(

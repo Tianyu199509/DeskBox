@@ -138,7 +138,10 @@ public sealed partial class TodoWidgetContent
             return false;
         }
 
-        return await SetCheckedStepAsync(item, step, checkBox.IsChecked == true);
+        return await ViewModel.SetStepCompletedAsync(
+            item.Id,
+            step.Id,
+            checkBox.IsChecked == true);
     }
 
     private async void DetailStepTextBox_LostFocus(object sender, RoutedEventArgs e)

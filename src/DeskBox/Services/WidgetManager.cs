@@ -334,7 +334,7 @@ public sealed partial class WidgetManager
                 hasNativeVisibleWidgets;
         _lastNativeWidgetVisibilityForMemoryCleanup = hasNativeVisibleWidgets;
 
-        App.Current.ObserveWidgetVisibilityForImmediateWorkingSetTrim(visibility, reason);
+        App.Current.ObserveWidgetVisibilityForMemoryMaintenance(visibility);
         _setMonitorOcclusionPausedAction?.Invoke(!hasNativeVisibleWidgets);
         RefreshCompositorPressureSnapshot();
 

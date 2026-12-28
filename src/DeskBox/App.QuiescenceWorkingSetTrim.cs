@@ -51,9 +51,9 @@ public partial class App
     private readonly QuiescenceWorkingSetTrimTracker _quiescenceWorkingSetTrimTracker = new();
     private DispatcherQueueTimer? _quiescenceWorkingSetTrimTimer;
     private DispatcherQueueTimer? _postStartupMemorySettleTimer;
+    private long _lastObservedInputTick;
     private int _postStartupMemorySettleAttempts;
     private int _noThumbnailLedgerPrewarmClaimed;
-    private int _quiescenceWorkingSetTrimRunning;
 
     private bool IsQuiescenceWorkingSetTrimEnabled =>
         SettingsService.Settings.Performance.IdleWorkingSetTrimEnabled;
@@ -61,7 +61,7 @@ public partial class App
     /// <summary>
     /// User-selected quiet time before an idle working-set trim (settings:
     /// 空闲时压缩内存占用). Shared by the quiescence tracker and the
-    /// immediate-hidden grace.
+    /// grace period after the tray animation finishes.
     /// </summary>
     private TimeSpan GetIdleWorkingSetTrimDelay() =>
         TimeSpan.FromSeconds(
@@ -168,7 +168,10 @@ public partial class App
         _quiescenceWorkingSetTrimTimer.Tick += QuiescenceWorkingSetTrimTimer_Tick;
     }
 
-    internal void ReconcileQuiescenceWorkingSetTrimSchedule()
+    internal void ReconcileQuiescenceWorkingSetTrimSchedule() =>
+        ReconcileQuiescenceWorkingSetTrimSchedule(null);
+
+    private void ReconcileQuiescenceWorkingSetTrimSchedule(TimeSpan? minimumDelay)
     {
         if (IsShuttingDown)
         {
@@ -192,6 +195,12 @@ public partial class App
             return;
         }
 
+        if (_hiddenTrimTransition.IsWaitingForTray)
+        {
+            _quiescenceWorkingSetTrimTimer?.Stop();
+            return;
+        }
+
         DateTimeOffset now = DateTimeOffset.UtcNow;
         ApplyIdleWorkingSetTrimDelay();
         QuiescenceTrimActivitySnapshot activity = CaptureQuiescenceTrimActivity();
@@ -211,7 +220,8 @@ public partial class App
 
         EnsureQuiescenceWorkingSetTrimTimerCreated();
         _quiescenceWorkingSetTrimTimer!.Stop();
-        _quiescenceWorkingSetTrimTimer.Interval = nextDelay.Value;
+        _quiescenceWorkingSetTrimTimer.Interval = minimumDelay is { } floor && nextDelay.Value < floor
+            ? floor : nextDelay.Value;
         _quiescenceWorkingSetTrimTimer.Start();
     }
 
@@ -261,9 +271,7 @@ public partial class App
             });
         }
 
-        MemoryCleanupActivitySnapshot activity = CaptureMemoryCleanupActivity();
-        bool isUserBusy = IsImmediateReclaimUserBusyNow(activity);
-        if (isUserBusy)
+        if (!CanStartMemoryMaintenance())
         {
             _postStartupMemorySettleAttempts++;
             if (_postStartupMemorySettleAttempts == 3)
@@ -279,51 +287,32 @@ public partial class App
         _postStartupMemorySettleTimer!.Tick -= PostStartupMemorySettleTimer_Tick;
         _postStartupMemorySettleTimer = null;
 
-        // Read on the UI thread: the setting and the activity snapshot below
-        // are captured before leaving for the collection.
-        bool workingSetTrimAllowed = IsWorkingSetTrimAllowed();
-        _ = Task.Run(async () =>
+        RunIdleCrashDumpCleanupInBackground();
+        if (MemoryReclaimer.GetRemainingCooldown() > TimeSpan.Zero ||
+            s_memoryMaintenance.IsRunning || !IsStartupCollectionWorthwhile())
         {
-            if (IsShuttingDown)
-            {
-                return;
-            }
+            LogVerbose("[Memory] Post-startup GC settle skipped reason=recent-or-small");
+            return;
+        }
 
-            MemoryReclaimResult result = MemoryReclaimer.TryCollect(
-                "post-startup-settle",
-                bypassCooldown: true,
-                updateCooldown: false);
-            bool workingSetTrimmed = false;
-            long workingSetAfter = Environment.WorkingSet;
-            if (result.Executed &&
-                !IsShuttingDown &&
-                workingSetTrimAllowed &&
-                await CanTrimWorkingSetNowAsync().ConfigureAwait(false))
-            {
-                workingSetTrimmed = Win32Helper.TrimWorkingSet();
-                workingSetAfter = CompleteWorkingSetTrim(
-                    workingSetTrimmed,
-                    "post-startup-settle");
-                RequestQuiescenceScheduleReconcile();
-            }
-
+        SafeFireAndForget(async () =>
+        {
+            MemoryReclaimResult result = await CollectWhenIdleAsync("post-startup-settle");
             Log(
                 $"[Memory] Post-startup GC settle status={result.Status} " +
                 $"heapBeforeMB={result.HeapBeforeBytes / (1024.0 * 1024):F1} " +
                 $"heapAfterMB={result.HeapAfterBytes / (1024.0 * 1024):F1} " +
                 $"privateBeforeMB={result.PrivateBeforeBytes / (1024.0 * 1024):F1} " +
                 $"privateAfterMB={result.PrivateAfterBytes / (1024.0 * 1024):F1} " +
-                $"workingSetTrimmed={workingSetTrimmed} " +
-                $"workingSetAfterMB={workingSetAfter / (1024.0 * 1024):F1} " +
-                $"durationMs={result.DurationMilliseconds}");
-            RunIdleCrashDumpCleanupInBackground();
+                $"workingSetTrimmed=false durationMs={result.DurationMilliseconds}");
         });
     }
 
     private DispatcherQueueTimer? _deferredFeatureMemoryReclaimTimer;
     private DispatcherBackupTimer? _dispatcherBackupTimer;
     private string _pendingFeatureMemoryReclaimReason = "feature-disabled";
-    private int _deferredFeatureMemoryReclaimRunning;
+    private long _featureMemoryReclaimGeneration;
+    private long _featureReclaimEpoch;
 
     private DispatcherBackupTimer CreateSmartDispatcherBackupTimer()
     {
@@ -421,6 +410,8 @@ public partial class App
             return;
         }
 
+        _featureMemoryReclaimGeneration++;
+        _featureReclaimEpoch = MemoryReclaimer.CompletedReclaimEpoch;
         _pendingFeatureMemoryReclaimReason = string.IsNullOrWhiteSpace(reason)
             ? "feature-disabled"
             : reason;
@@ -428,138 +419,65 @@ public partial class App
         {
             _deferredFeatureMemoryReclaimTimer = UiDispatcherQueue.CreateTimer();
             _deferredFeatureMemoryReclaimTimer.IsRepeating = false;
-            _deferredFeatureMemoryReclaimTimer.Interval = TimeSpan.FromMilliseconds(2200);
             _deferredFeatureMemoryReclaimTimer.Tick += DeferredFeatureMemoryReclaimTimer_Tick;
         }
 
         _deferredFeatureMemoryReclaimTimer.Stop();
+        _deferredFeatureMemoryReclaimTimer.Interval = TimeSpan.FromMilliseconds(2200);
         _deferredFeatureMemoryReclaimTimer.Start();
     }
 
     private void DeferredFeatureMemoryReclaimTimer_Tick(DispatcherQueueTimer sender, object args)
     {
         sender.Stop();
-        if (IsShuttingDown ||
-            Interlocked.CompareExchange(ref _deferredFeatureMemoryReclaimRunning, 1, 0) != 0)
-        {
-            return;
-        }
+        if (IsShuttingDown) return;
 
         string reason = _pendingFeatureMemoryReclaimReason;
-        Localized.PruneDeadTargets();
-        Helpers.WidgetTextShadow.CompactTrackedReferences();
-
-        // The disabled feature is commonly applied while the desktop is busy:
-        // a music view model constructed with lyrics off (startup restore,
-        // capsule rehydration) reaches this tick 2.2 s later, which can land in
-        // the middle of a drag or a show animation. The blocking compacting
-        // collection would freeze both, so an in-flight interaction or
-        // animation skips the reclaim; the hidden deep-cleanup path collects
-        // later.
-        MemoryCleanupActivitySnapshot activity = CaptureMemoryCleanupActivity();
-        bool hasActiveVisualWork = WidgetManager?.HasActiveVisualWork == true;
-        if (MemoryCleanupPolicy.IsImmediateReclaimBlocked(activity, hasActiveVisualWork))
+        long generation = _featureMemoryReclaimGeneration;
+        // A different collection that completed after this release already
+        // covered it. Don't queue another full GC just to expire a cooldown.
+        if (_featureReclaimEpoch != MemoryReclaimer.CompletedReclaimEpoch) return;
+        if (!CanStartMemoryMaintenance() || s_memoryMaintenance.IsRunning)
         {
-            Volatile.Write(ref _deferredFeatureMemoryReclaimRunning, 0);
-            Log(
-                "[Memory] Feature-disable reclaim skipped reason=interaction-or-animation " +
-                $"activeVisualWork={hasActiveVisualWork} trigger={reason}");
+            RetryFeatureReclaim(generation);
             return;
         }
 
-        bool workingSetTrimAllowed =
-            !MemoryCleanupPolicy.IsImmediateReclaimUserBusy(activity, hasActiveVisualWork) &&
-            IsWorkingSetTrimAllowed();
-        _ = Task.Run(async () =>
+        Localized.PruneDeadTargets();
+        Helpers.WidgetTextShadow.CompactTrackedReferences();
+        SafeFireAndForget(async () =>
         {
-            try
+            MemoryReclaimResult result = await CollectWhenIdleAsync(
+                $"feature-disable:{reason}", () => generation == _featureMemoryReclaimGeneration);
+            if (result.Deferred)
             {
-                if (IsShuttingDown)
-                {
-                    return;
-                }
-
-                MemoryReclaimResult result = MemoryReclaimer.TryCollect(
-                    $"feature-disable:{reason}",
-                    bypassCooldown: true,
-                    updateCooldown: false);
-                bool workingSetTrimmed = false;
-                long workingSetAfter = Environment.WorkingSet;
-                if (result.Executed &&
-                    !IsShuttingDown &&
-                    workingSetTrimAllowed &&
-                    await CanTrimWorkingSetNowAsync().ConfigureAwait(false))
-                {
-                    workingSetTrimmed = Win32Helper.TrimWorkingSet();
-                    workingSetAfter = CompleteWorkingSetTrim(
-                        workingSetTrimmed,
-                        $"feature-disable:{reason}");
-                    RequestQuiescenceScheduleReconcile();
-                }
-
-                Log(
-                    $"[Memory] Feature-disable reclaim reason={reason} status={result.Status} " +
-                    $"heapBeforeMB={result.HeapBeforeBytes / (1024.0 * 1024):F1} " +
-                    $"heapAfterMB={result.HeapAfterBytes / (1024.0 * 1024):F1} " +
-                    $"workingSetTrimmed={workingSetTrimmed} " +
-                    $"workingSetAfterMB={workingSetAfter / (1024.0 * 1024):F1}");
+                RetryFeatureReclaim(generation);
+                return;
             }
-            finally
-            {
-                Volatile.Write(ref _deferredFeatureMemoryReclaimRunning, 0);
-            }
+
+            Log(
+                $"[Memory] Feature-disable reclaim reason={reason} status={result.Status} " +
+                $"heapBeforeMB={result.HeapBeforeBytes / (1024.0 * 1024):F1} " +
+                $"heapAfterMB={result.HeapAfterBytes / (1024.0 * 1024):F1} " +
+                $"workingSetTrimmed=false durationMs={result.DurationMilliseconds}");
         });
     }
 
-    // Upper bound on the UI-thread re-read in front of an immediate trim. The
-    // UI thread services the probe at normal priority; a queue that stays busy
-    // longer than this is itself a reason not to trim under the user.
-    private static readonly TimeSpan WorkingSetTrimRecheckTimeout = TimeSpan.FromSeconds(2);
-
-    /// <summary>
-    /// Whether the immediate reclaim paths may trim the working set at all:
-    /// the idle-trim master switch, read on the UI thread before the reclaim
-    /// leaves for the thread pool.
-    /// </summary>
-    private bool IsWorkingSetTrimAllowed() =>
-        IsQuiescenceWorkingSetTrimEnabled && !ShouldSuppressWorkingSetTrimForWarmCapsules;
-
-    /// <summary>
-    /// User-busy snapshot for the immediate reclaim paths. Must run on the UI
-    /// thread: both inputs are live UI-thread state.
-    /// </summary>
-    private bool IsImmediateReclaimUserBusyNow(MemoryCleanupActivitySnapshot? activity = null) =>
-        MemoryCleanupPolicy.IsImmediateReclaimUserBusy(
-            activity ?? CaptureMemoryCleanupActivity(),
-            WidgetManager?.HasActiveVisualWork == true);
-
-    /// <summary>
-    /// Fail-closed re-check for a working-set trim that was approved before a
-    /// blocking collection: the collection can take long enough for the user
-    /// to come back. The gates are re-read on the UI thread; no answer within
-    /// <see cref="WorkingSetTrimRecheckTimeout"/>, a shut-down dispatcher, or
-    /// any dispatch failure means "do not trim".
-    /// </summary>
-    private async Task<bool> CanTrimWorkingSetNowAsync()
+    private void RetryFeatureReclaim(long generation)
     {
-        try
-        {
-            bool userBusy = await Platform.UiDispatch
-                .RunAsync<bool>(() => Task.FromResult(IsImmediateReclaimUserBusyNow()))
-                .WaitAsync(WorkingSetTrimRecheckTimeout)
-                .ConfigureAwait(false);
-            return !userBusy;
-        }
-        catch (Exception)
-        {
-            // Fail closed: timeout, shutdown cancel, or a failed probe all
-            // mean the activity gates are unknown, and unknown is busy.
-            return false;
-        }
+        if (IsShuttingDown || generation != _featureMemoryReclaimGeneration ||
+            _featureReclaimEpoch != MemoryReclaimer.CompletedReclaimEpoch ||
+            _deferredFeatureMemoryReclaimTimer is not { } timer) return;
+        timer.Interval = ResolveDeepReclaimCooldownRetryDelay(
+            MemoryReclaimer.GetRemainingCooldown(), 1, 15, 30);
+        timer.Start();
     }
 
     private void StopQuiescenceWorkingSetTrim()
     {
+        s_memoryMaintenance.Invalidate();
+        _hiddenTrimTransition.CancelPending();
+        _featureMemoryReclaimGeneration++;
         ClipboardOcrService.IdleEngineReleased -= OnClipboardOcrIdleEngineReleased;
         Helpers.IconHelper.WarmBudgetExceeded -= OnWarmCacheBudgetExceeded;
         if (_deferredFeatureMemoryReclaimTimer is not null)
@@ -600,13 +518,22 @@ public partial class App
 
     private QuiescenceTrimActivitySnapshot CaptureQuiescenceTrimActivity()
     {
+        // The last input may already be outside the short animation guard
+        // when the timer wakes. It must still restart the configured delay.
+        long lastInput = s_memoryMaintenance.LastInputTick;
+        if (lastInput != _lastObservedInputTick)
+        {
+            _lastObservedInputTick = lastInput;
+            _quiescenceWorkingSetTrimTracker.NoteActivity();
+        }
+
         MemoryCleanupActivitySnapshot activity = CaptureMemoryCleanupActivity();
         bool hasUnoccludedVisibleWidgets =
             WidgetManager?.HasUnoccludedVisibleWidgets ?? activity.HasVisibleWidgets;
         return new QuiescenceTrimActivitySnapshot(
             HasVisibleWidgets: hasUnoccludedVisibleWidgets,
             IsWidgetInteractionActive: activity.IsWidgetInteractionActive,
-            HasActiveVisualWork: WidgetManager?.HasActiveVisualWork == true,
+            HasActiveVisualWork: IsMemoryMaintenanceBlocked(),
             IsTransientUiOpen:
                 activity.IsSettingsOpen ||
                 activity.IsOnboardingOpen ||
@@ -621,10 +548,7 @@ public partial class App
     private void QuiescenceWorkingSetTrimTimer_Tick(DispatcherQueueTimer sender, object args)
     {
         sender.Stop();
-        if (Volatile.Read(ref _quiescenceWorkingSetTrimRunning) != 0)
-        {
-            return;
-        }
+        if (_hiddenTrimTransition.IsWaitingForTray) return;
 
         if (!IsQuiescenceWorkingSetTrimEnabled ||
             WidgetManager is not { } manager ||
@@ -660,54 +584,67 @@ public partial class App
 
     private async Task RunQuiescenceWorkingSetTrimAsync(QuiescenceTrimDecision decision)
     {
-        if (Interlocked.Exchange(ref _quiescenceWorkingSetTrimRunning, 1) != 0)
+        long started = Stopwatch.GetTimestamp();
+        long workingSetBefore = 0;
+        long privateBefore = 0;
+
+        bool StillDue()
         {
-            return;
+            if (!IsQuiescenceWorkingSetTrimEnabled || _hiddenTrimTransition.IsWaitingForTray ||
+                _postStartupMemorySettleTimer?.IsRunning == true ||
+                WidgetManager is not { } manager ||
+                manager.CaptureMemoryCleanupVisibilitySnapshot().LoadedWindowCount == 0)
+                return false;
+
+            var activity = CaptureQuiescenceTrimActivity();
+            var recheck = _quiescenceWorkingSetTrimTracker.Observe(DateTimeOffset.UtcNow,
+                activity, static () => Environment.WorkingSet);
+            if (!recheck.ShouldTrim || recheck.Tier != decision.Tier ||
+                !Win32Helper.TryGetCurrentProcessMemoryBytes(out workingSetBefore, out privateBefore))
+                return false;
+
+            return MemoryCleanupPolicy.CanTrim(
+                    CaptureMemoryCleanupActivity(), activity.HasActiveVisualWork,
+                    IsQuiescenceWorkingSetTrimEnabled, PhysicalMemoryPressure.IsLow(),
+                    workingSetBefore, privateBefore) &&
+                !manager.HasProtectedMemoryInteraction;
         }
 
-        try
+        long workingSetAfter = 0;
+        bool trimmed = await s_memoryMaintenance.RunAsync(
+            () => ConfirmIdleAsync(StillDue),
+            current =>
+            {
+                if (!current() || !Win32Helper.TrimWorkingSet()) return false;
+                workingSetAfter = CompleteWorkingSetTrim(true, $"quiescence:{decision.Tier}");
+                return true;
+            },
+            busy: false, cancelled: false);
+
+        if (trimmed)
         {
-            if (ShouldSuppressWorkingSetTrimForWarmCapsules)
-            {
-                return;
-            }
-
-            QuiescenceTrimDecision recheck = _quiescenceWorkingSetTrimTracker.Observe(
-                DateTimeOffset.UtcNow,
-                CaptureQuiescenceTrimActivity(),
-                static () => Environment.WorkingSet);
-            if (!recheck.ShouldTrim)
-            {
-                Log(
-                    $"[Memory] Quiescence working-set trim skipped " +
-                    $"reason={recheck.Reason} tier={decision.Tier}");
-                return;
-            }
-
-            long workingSetBefore = Environment.WorkingSet;
-            long started = Stopwatch.GetTimestamp();
-            bool trimmed = await Task.Run(Win32Helper.TrimWorkingSet);
-            long workingSetAfter = CompleteWorkingSetTrim(
-                trimmed,
-                $"quiescence:{decision.Tier}");
+            _ = Win32Helper.TryGetCurrentProcessMemoryBytes(out _, out long privateAfter);
             Log(
-                $"[Memory] Quiescence working-set trim completed trimmed={trimmed} " +
+                $"[Memory] Quiescence working-set trim completed trimmed=True " +
                 $"tier={decision.Tier} quietSeconds={decision.QuietDuration.TotalSeconds:F1} " +
                 $"durationMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1} " +
                 $"workingSetBeforeMB={workingSetBefore / (1024.0 * 1024):F1} " +
-                $"workingSetAfterMB={workingSetAfter / (1024.0 * 1024):F1}");
+                $"workingSetAfterMB={workingSetAfter / (1024.0 * 1024):F1} " +
+                $"privateBeforeMB={privateBefore / (1024.0 * 1024):F1} " +
+                $"privateAfterMB={privateAfter / (1024.0 * 1024):F1}");
         }
-        finally
-        {
-            Volatile.Write(ref _quiescenceWorkingSetTrimRunning, 0);
-            ReconcileQuiescenceWorkingSetTrimSchedule();
-        }
+
+        // A warm visible desktop can remain above 80 MiB indefinitely.
+        // Never turn a protection veto into a 250 ms polling loop.
+        TimeSpan? retry = trimmed ? null :
+            workingSetBefore > 0 ? QuiescenceWorkingSetTrimTracker.BelowEpisodeFloorRetryInterval :
+            QuiescenceWorkingSetTrimTracker.BlockedRetryInterval;
+        ReconcileQuiescenceWorkingSetTrimSchedule(retry);
     }
 
     /// <summary>
-    /// Shared bookkeeping for every working-set trim path. Tells the
-    /// quiescence tracker a trim happened so its cooldown and settle gates
-    /// account for trims it did not initiate.
+    /// Record successful trims separately from view teardown. Only the
+    /// quiescence timer can authorize a process-wide trim.
     /// </summary>
     private long CompleteWorkingSetTrim(bool trimmed, string reason)
     {

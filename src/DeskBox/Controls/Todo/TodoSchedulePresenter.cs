@@ -125,9 +125,17 @@ internal sealed partial class TodoSchedulePresenter
         }
         if (part is TodoSchedulePart.All or TodoSchedulePart.Quick or TodoSchedulePart.Reminder)
         {
+            bool disabled = _prefs?.TodoReminderEnabled == false ||
+                (!value.Timed && _prefs?.TodoAllDayReminderEnabled == false);
             string reminder = ReminderLabel(value, _prefs, _loc.CurrentCultureName);
-            Chip("\uE916", reminder, ShowAlarm, clearKey: value.Offset == TodoReminderOptions.ReminderOff
-                ? null : "Todo.Reminder.Off", clear: () => ChangeReminder(TodoReminderOptions.ReminderOff));
+            // The compact row needs the effective time. Preserve the source of
+            // an inherited reminder in the tooltip and its accessible name.
+            string caption = part == TodoSchedulePart.Quick && value.Timed && value.Offset is null && !disabled
+                ? ReminderLabel(value, _prefs, _loc.CurrentCultureName, includeSource: false)
+                : reminder;
+            Chip("\uE916", caption, ShowAlarm, clearKey: disabled || value.Offset == TodoReminderOptions.ReminderOff
+                ? null : "Todo.Reminder.Off", clear: () => ChangeReminder(TodoReminderOptions.ReminderOff),
+                accessibleLabel: $"{T("Todo.Menu.Reminder")} · {reminder}");
         }
         if (part is TodoSchedulePart.All or TodoSchedulePart.Quick or TodoSchedulePart.Repeat)
         {
@@ -146,7 +154,7 @@ internal sealed partial class TodoSchedulePresenter
         }
     }
 
-    internal static string ReminderLabel(TodoSchedule value, TodoSettingsSlice? prefs, string cultureName)
+    internal static string ReminderLabel(TodoSchedule value, TodoSettingsSlice? prefs, string cultureName, bool includeSource = true)
     {
         string Text(string key) => LocalizationService.TranslateForCulture(cultureName, key);
         if (value.Offset == TodoReminderOptions.ReminderOff) return Text("Todo.Reminder.Off");
@@ -166,9 +174,14 @@ internal sealed partial class TodoSchedulePresenter
             return LocalizationService.FormatForCulture(cultureName, "Todo.Reminder.AtClock", clock);
         }
         int effective = value.Offset ?? prefs?.TodoDefaultReminderOffsetMinutes ?? 5;
-        string label = effective == 0 ? Text("Todo.Reminder.AtDueTime")
-            : string.Format(Text("Todo.Reminder.MinutesBefore"), effective);
-        return value.Offset.HasValue ? label : string.Format(Text("Todo.Reminder.Default"), label);
+        string label = effective switch
+        {
+            0 => Text("Todo.Reminder.AtDueTime"),
+            60 => Text("Todo.Reminder.OneHourBefore"),
+            1440 => Text("Todo.Reminder.OneDayBefore"),
+            _ => string.Format(Text("Todo.Reminder.MinutesBefore"), effective)
+        };
+        return value.Offset.HasValue || !includeSource ? label : string.Format(Text("Todo.Reminder.Default"), label);
     }
 
     private string CompactDate(DateTimeOffset date, bool timed)
@@ -194,7 +207,8 @@ internal sealed partial class TodoSchedulePresenter
         return timed ? $"{day} {date:t}" : day;
     }
 
-    private void Chip(string glyph, string label, Action<Button> open, string? clearKey = null, Action? clear = null)
+    private void Chip(string glyph, string label, Action<Button> open, string? clearKey = null,
+        Action? clear = null, string? accessibleLabel = null)
     {
         bool removable = clearKey is not null && clear is not null;
         var content = new Grid { ColumnSpacing = _compact ? 3 : 5 };
@@ -222,7 +236,7 @@ internal sealed partial class TodoSchedulePresenter
             BorderThickness = removable ? new Thickness(1, 1, 0, 1) : new Thickness(1),
             CornerRadius = removable ? new CornerRadius(8, 0, 0, 8) : new CornerRadius(8)
         };
-        NameControl(button, label);
+        NameControl(button, accessibleLabel ?? label);
         button.Click += (_, _) => open(button);
         _chips.Add(button);
         button.PreviewKeyDown += (_, e) =>

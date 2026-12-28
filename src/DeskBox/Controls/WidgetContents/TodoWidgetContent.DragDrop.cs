@@ -441,7 +441,7 @@ public sealed partial class TodoWidgetContent
         }
 
         int selectedIndex = GetFilterSegmentIndex(ViewModel.SelectedFilter);
-        if (TaskActionHost?.Visibility != Visibility.Visible && TodoFilterSegmented.SelectedIndex != selectedIndex)
+        if (TodoFilterSegmented.SelectedIndex != selectedIndex)
         {
             TodoFilterSegmented.SelectedIndex = selectedIndex;
         }
@@ -746,18 +746,10 @@ public sealed partial class TodoWidgetContent
         if (ViewModel is null ||
             string.IsNullOrWhiteSpace(draggedItemId) ||
             ViewModel.FindItem(draggedItemId) is not { } draggedTodoItem ||
-            !ViewModel.CanDropOnTask(draggedTodoItem, targetItem))
+            !ViewModel.CanReorderItemsTogether(draggedTodoItem, targetItem))
         {
             e.AcceptedOperation = DataPackageOperation.None;
             ClearTodoReorderDropState();
-            return;
-        }
-
-        if (ViewModel.IsCalendarOrder)
-        {
-            e.AcceptedOperation = DeskBoxDragData.ResolveInternalMetadataOperation(e.AllowedOperations);
-            ClearTodoReorderDropState();
-            ReviewTaskMove(draggedTodoItem, targetItem);
             return;
         }
 
@@ -823,7 +815,7 @@ public sealed partial class TodoWidgetContent
             TodoListView,
             "TodoItemRoot",
             listPosition.Y,
-            candidate => ViewModel.CanDropOnTask(draggedTodoItem, candidate),
+            candidate => ViewModel.CanReorderItemsTogether(draggedTodoItem, candidate),
             out targetBorder,
             out targetItem,
             out insertAfter,
@@ -883,7 +875,7 @@ public sealed partial class TodoWidgetContent
     private bool CanReorderTodoItemsInElevatedSession(
         TodoItemViewModel draggedItem,
         TodoItemViewModel candidate) =>
-        ViewModel?.CanDropOnTask(draggedItem, candidate) == true;
+        ViewModel?.CanReorderItemsTogether(draggedItem, candidate) == true;
 
     private void OnElevatedTodoDragStarted(TodoItemViewModel draggedItem)
     {
@@ -901,14 +893,8 @@ public sealed partial class TodoWidgetContent
         bool insertAfter)
     {
         if (ViewModel is null ||
-            !ViewModel.CanDropOnTask(draggedItem, targetItem))
+            !ViewModel.CanReorderItemsTogether(draggedItem, targetItem))
         {
-            return;
-        }
-
-        if (ViewModel.IsCalendarOrder)
-        {
-            ReviewTaskMove(draggedItem, targetItem);
             return;
         }
 
@@ -1235,15 +1221,18 @@ public sealed partial class TodoWidgetContent
                     return false;
                 }
 
-                // A content drag also advertises plain text and files. It is
-                // one gesture: never import the fallback after deduplication.
-                if (LinkManager is not { } manager || !IsLoaded) return false;
-                var notes = qcItems.Where(n => !n.IsDeleted).Select(n => n.CloneForStorage()).ToArray();
-                if (notes.Length == 0) return false;
-                await TaskLinkPicker.ShowAsync(RootGrid, manager, ViewModel.Localization, notes,
-                    ShowDroppedTaskResult, message => TaskResult.Show(message),
-                    initialDate: ViewModel.ContextDate);
-                return true;
+                int importedCount = await ViewModel.ImportQuickCaptureItemsAsync(qcItems);
+                if (importedCount > 0)
+                {
+                    if (!ViewModel.CanUndoLastAction)
+                    {
+                        ShowUndoToast(
+                            App.Current.LocalizationService.T("Todo.Dropped"),
+                            clearUndoOnHide: false);
+                    }
+
+                    return true;
+                }
             }
 
             if (DeskBoxDragData.HasDroppedFiles(dataView))

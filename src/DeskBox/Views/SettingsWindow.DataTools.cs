@@ -22,6 +22,33 @@ namespace DeskBox.Views;
 
 public sealed partial class SettingsWindow
 {
+    private Task? _pendingNoteDataRefresh;
+
+    private void QuickCaptureData_Expanded(object? sender, EventArgs args) =>
+        RefreshNoteDataWhenExpanded();
+
+    private void RefreshNoteDataWhenExpanded()
+    {
+        if (_isClosed || _pendingNoteDataRefresh is { IsCompleted: false }) return;
+        var expander = FindCreatedSectionElement<CommunityToolkit.WinUI.Controls.SettingsExpander>(
+            "QuickCaptureSettings", "QuickCaptureDataExpander");
+        if (expander?.IsExpanded == true)
+            _pendingNoteDataRefresh = ViewModel.RefreshQuickCaptureImageCacheInfoAsync();
+    }
+
+    private async Task ExplainNoteActionFailureAsync(string titleKey)
+    {
+        if (_isClosed || SettingsRoot.XamlRoot is null) return;
+        try
+        {
+            await ShowInfoDialogAsync(_localizationService.T(titleKey), _localizationService.T("Common.OperationFailedRetry"));
+        }
+        catch (Exception ex)
+        {
+            App.LogVerbose($"[QuickCaptureSettings] Could not display failure: {ex.HResult:X8}");
+        }
+    }
+
     private async void ClearQuickCaptureDataButton_Click(object sender, RoutedEventArgs e)
     {
         if (SettingsRoot.XamlRoot is null)
@@ -31,7 +58,29 @@ public sealed partial class SettingsWindow
 
         try
         {
-            var (recordCount, _) = await _dataActions.GetQuickCaptureCountsAsync();
+            var (recordCount, recentCount) = await _dataActions.GetQuickCaptureCountsAsync();
+            if (recordCount == 0 && recentCount == 0)
+            {
+                _quickCaptureSettingsViewModel.UpdateNoteCount(0, 0);
+                await ShowDialogWhenFreeAsync(() => new ContentDialog
+                {
+                    XamlRoot = SettingsRoot.XamlRoot,
+                    Title = _localizationService.T("QuickCapture.Empty.RecordsTitle"),
+                    CloseButtonText = _localizationService.T("Common.GotIt")
+                });
+                return;
+            }
+
+            string warning = recentCount > 0
+                ? _localizationService.Format("QuickCapture.ClearDataWithLegacy", recordCount, recentCount)
+                : _localizationService.Format("QuickCapture.ClearDataDescriptionWithCount", recordCount);
+            if (_quickCaptureSettingsViewModel.HasMirrorFolder)
+            {
+                warning += Environment.NewLine + Environment.NewLine +
+                    _localizationService.T("QuickCapture.ClearMirrorWarning");
+            }
+            if (_isClosed || SettingsRoot.XamlRoot is null) return;
+
             var dialog = new ContentDialog
             {
                 XamlRoot = SettingsRoot.XamlRoot,
@@ -41,11 +90,7 @@ public sealed partial class SettingsWindow
                 DefaultButton = ContentDialogButton.Close,
                 Content = new TextBlock
                 {
-                    Text = recordCount > 0
-                        ? _localizationService.Format(
-                            "QuickCapture.ClearDataDescriptionWithCount",
-                            recordCount)
-                        : _localizationService.T("QuickCapture.ClearDataDescription"),
+                    Text = warning,
                     TextWrapping = TextWrapping.Wrap
                 }
             };
@@ -61,6 +106,7 @@ public sealed partial class SettingsWindow
         catch (Exception ex)
         {
             App.Log($"[SettingsWindow] ClearQuickCaptureData failed: {ex.Message}");
+            await ExplainNoteActionFailureAsync("Settings.QuickCapture.ClearTitle");
         }
     }
 
@@ -97,6 +143,7 @@ public sealed partial class SettingsWindow
         catch (Exception ex)
         {
             App.Log($"[SettingsWindow] CleanupQuickCaptureImageCache failed: {ex.Message}");
+            await ExplainNoteActionFailureAsync("Settings.QuickCapture.ImageCacheTitle");
         }
     }
 
@@ -124,10 +171,11 @@ public sealed partial class SettingsWindow
         catch (Exception ex)
         {
             App.Log($"[QuickCaptureSettings] Failed to pick mirror folder: {ex}");
+            await ExplainNoteActionFailureAsync("Settings.QuickCapture.MirrorFolder.Browse");
         }
     }
 
-    private void QuickCaptureMirrorFolderOpenButton_Click(object sender, RoutedEventArgs e)
+    private async void QuickCaptureMirrorFolderOpenButton_Click(object sender, RoutedEventArgs e)
     {
         string? folderPath = _quickCaptureSettingsViewModel.MirrorFolderPath;
         if (string.IsNullOrWhiteSpace(folderPath))
@@ -143,6 +191,7 @@ public sealed partial class SettingsWindow
         catch (Exception ex)
         {
             App.Log($"[QuickCaptureSettings] Failed to open mirror folder: {ex}");
+            await ExplainNoteActionFailureAsync("Settings.QuickCapture.MirrorFolder.Open");
         }
     }
 
@@ -156,6 +205,7 @@ public sealed partial class SettingsWindow
         catch (Exception ex)
         {
             App.Log($"[QuickCaptureSettings] Failed to clear mirror folder: {ex}");
+            await ExplainNoteActionFailureAsync("Settings.QuickCapture.MirrorFolder.Clear");
         }
     }
 

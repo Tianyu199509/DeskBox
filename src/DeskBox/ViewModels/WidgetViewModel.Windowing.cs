@@ -30,7 +30,16 @@ public partial class WidgetViewModel
     private const int ProgressiveRematerializationInitialSlice = 24;
     private const int ProgressiveRematerializationSliceChunk = 24;
 
-    public ObservableCollection<WidgetItem> RenderedItems { get; } = [];
+    private ObservableCollection<WidgetItem> _renderedItems = [];
+    public ObservableCollection<WidgetItem> RenderedItems => _renderedItems;
+
+    internal Func<IReadOnlyList<WidgetItem>, int, bool>? PublishLargeProjection { get; set; }
+
+    internal void InstallRenderWindow(ObservableCollection<WidgetItem> rows)
+    {
+        _renderedItems = rows;
+        OnPropertyChanged(nameof(RenderedItems));
+    }
 
     private int _renderWindowBudget = RenderWindowInitialSize;
     private int? _progressiveRematerializationCap;
@@ -655,7 +664,8 @@ public partial class WidgetViewModel
             source,
             RenderedItems,
             EffectiveRenderTarget,
-            VisibleItemCount);
+            VisibleItemCount,
+            _progressiveRematerializationCap is null ? PublishLargeProjection : null);
         if (GroupBy != FileGrouping.None) OnPropertyChanged(nameof(Sections));
         if (VisibleItemCount > RenderWindowActivationThreshold)
         {
@@ -670,49 +680,19 @@ public partial class WidgetViewModel
     }
 
     /// <summary>
-    /// Pure prefix mirror shared with behavior tests: renders the first
-    /// <paramref name="renderTarget"/> visible items in place (move/insert/
-    /// remove by index, never a Reset). The caller derives
-    /// <paramref name="renderTarget"/> from the threshold rule and the
-    /// budget; nothing here writes the budget back.
+    /// Apply the bounded projection in place for ordinary changes. When
+    /// the actual edit count is large a surface may opt into a single
+    /// replacement. The current budget is never inferred from the old count.
     /// </summary>
     internal static void ReconcileRenderWindowPrefix(
         IEnumerable<WidgetItem> visibleItems,
         ObservableCollection<WidgetItem> renderedItems,
         int renderTarget,
-        int visibleItemCount)
+        int visibleItemCount,
+        Func<IReadOnlyList<WidgetItem>, int, bool>? publishBatch = null)
     {
-        int targetCount = Math.Min(renderTarget, visibleItemCount);
-        var desired = visibleItems as IReadOnlyList<WidgetItem> ?? visibleItems.Take(targetCount).ToList();
-        targetCount = Math.Min(targetCount, desired.Count);
-        for (int targetIndex = 0; targetIndex < targetCount; targetIndex++)
-        {
-            WidgetItem desiredItem = desired[targetIndex];
-            if (targetIndex < renderedItems.Count &&
-                ReferenceEquals(renderedItems[targetIndex], desiredItem))
-            {
-                continue;
-            }
-
-            int existingIndex = IndexOfReference(
-                renderedItems,
-                desiredItem,
-                targetIndex + 1);
-            if (existingIndex >= 0)
-            {
-                renderedItems.Move(existingIndex, targetIndex);
-            }
-            else
-            {
-                renderedItems.Insert(
-                    Math.Min(targetIndex, renderedItems.Count),
-                    desiredItem);
-            }
-        }
-
-        while (renderedItems.Count > targetCount)
-        {
-            renderedItems.RemoveAt(renderedItems.Count - 1);
-        }
+        int limit = Math.Max(0, Math.Min(renderTarget, visibleItemCount));
+        var desired = visibleItems as IReadOnlyList<WidgetItem> ?? visibleItems.Take(limit).ToList();
+        FileItemReconciler.Apply(renderedItems, desired, limit, publishBatch);
     }
 }

@@ -1277,32 +1277,29 @@ public sealed partial class ContentWidgetWindow
     {
         try
         {
-            EffectivePerformanceSettings initialPerf =
-                PerformanceSettingsPolicy.Resolve(SettingsService.Settings);
-            int delaySeconds = Math.Max(30, initialPerf.HiddenCacheCleanupDelaySeconds);
-            await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
-            if (Visible ||
-                IsClosing ||
-                _isSuspendedForMonitorOcclusion ||
-                generation != _contentVisibilityGeneration)
+            // A single hidden member may need cleanup while other widgets
+            // stay visible. Check the live delay again if settings changed.
+            int attempt = 0;
+            while (!App.IsShuttingDown && !Visible && !IsClosing && !_isSuspendedForMonitorOcclusion &&
+                   generation == _contentVisibilityGeneration)
             {
-                return;
-            }
-
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                if (Visible ||
-                    IsClosing ||
-                    _isSuspendedForMonitorOcclusion ||
-                    generation != _contentVisibilityGeneration)
+                EffectivePerformanceSettings perf = PerformanceSettingsPolicy.Resolve(SettingsService.Settings);
+                long remaining = Math.Max(30, perf.HiddenCacheCleanupDelaySeconds) * 1000L -
+                    (Environment.TickCount64 - _hiddenSinceTickMs);
+                if (remaining > 0)
                 {
-                    return;
+                    await Task.Delay(TimeSpan.FromMilliseconds(remaining));
+                    continue;
                 }
 
-                EffectivePerformanceSettings perf =
-                    PerformanceSettingsPolicy.Resolve(SettingsService.Settings);
-                if (string.Equals(
-                        perf.HiddenCacheCleanupScope,
+                if ((WindowHandle != IntPtr.Zero && Win32Helper.IsWindowVisible(WindowHandle)) ||
+                    !App.Current.CanMaintainHiddenWindow())
+                {
+                    await Task.Delay(MemoryCleanupPolicy.GetCappedBackgroundRetryDelay(++attempt, 5, 30));
+                    continue;
+                }
+
+                if (string.Equals(perf.HiddenCacheCleanupScope,
                         PerformanceSettingsPolicy.HiddenCacheCleanupScopeAllRecreatable,
                         StringComparison.Ordinal))
                 {
@@ -1313,7 +1310,8 @@ public sealed partial class ContentWidgetWindow
                     RunLongHiddenNoRebuildMaintenance();
                     _ = HibernateDetachedInactiveGroupContents(evictIdleAdapters: false);
                 }
-            });
+                return;
+            }
         }
         catch
         {

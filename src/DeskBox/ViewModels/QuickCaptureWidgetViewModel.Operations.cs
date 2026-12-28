@@ -201,17 +201,14 @@ public sealed partial class QuickCaptureWidgetViewModel
 
     internal async Task<QuickCaptureWriteResult> SaveComposerAsync(
         string body, IReadOnlyList<DroppedFilePath> files,
-        QuickCaptureAppearancePreset appearance, TextContentFormat format,
-        bool inheritPin = true, bool inheritTag = true, bool keepView = false)
+        QuickCaptureAppearancePreset appearance, TextContentFormat format, bool keepView = false)
     {
         if (body.Length > QuickCaptureService.MaxItemBodyCharacters)
             return new QuickCaptureWriteResult(false, true, null);
         bool copyLinked = SettingsService.NormalizeAttachmentStorageMode(_settingsService.Settings.QuickCapture.AttachmentStorageMode)
             == SettingsService.AttachmentStorageModeCopy;
-        long beforeWrite = CurrentRefreshSequence;
         var result = await _quickCaptureService.AddComposedItemAsync(
-            null, body, appearance, format, inheritPin && IsPinnedView && !ShowArchived, files, copyLinked,
-            additionalTags: inheritTag && ActiveTagFilter is { } tag && !ShowArchived ? [tag] : null);
+            null, body, appearance, format, IsPinnedView, files, copyLinked);
         if (result is { Saved: true, Item: not null })
         {
             TryCleanupTempPasteFiles(files.Where(f => f.ForceManagedCopy).Select(f => f.Path).ToArray());
@@ -223,10 +220,10 @@ public sealed partial class QuickCaptureWidgetViewModel
                 {
                     if (!keepView)
                     {
-                        if (ShowArchived) ShowArchived = false;
-                        if (HasSearchText && !MatchesSearch(result.Item, SearchText)) CollapseSearch();
+                        if (HasActiveFilter) ClearFilters();
+                        CollapseSearch();
                     }
-                    await EnsureRefreshedSinceAsync(beforeWrite);
+                    await RefreshVisibleItemsAsync();
                 }
             }
             catch (Exception ex)
@@ -634,13 +631,7 @@ public sealed partial class QuickCaptureWidgetViewModel
 
 
 
-    public async Task ClearAsync()
-    {
-        await _quickCaptureService.ClearAsync();
-        await WidgetFirstRunGuideFactory.EnsureQuickCaptureGuideAsync(
-            _quickCaptureService,
-            _localizationService);
-    }
+    public Task ClearAsync() => _quickCaptureService.ClearAsync();
 
     public async Task RenameAsync(string newName)
     {

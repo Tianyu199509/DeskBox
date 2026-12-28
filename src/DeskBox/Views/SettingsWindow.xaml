@@ -1431,6 +1431,47 @@
                                 <StackPanel Style="{StaticResource SettingsSubsectionHeaderStyle}">
                                     <TextBlock
                                         Style="{StaticResource SettingsSubsectionTitleTextStyle}"
+                                        svc:Localized.Key="Settings.ContentEditor.Group.Title" />
+                                </StackPanel>
+
+                                <toolkit:SettingsCard
+                                    HorizontalContentAlignment="Right"
+                                    svc:Localized.DescriptionKey="Settings.QuickCapture.Format.Description"
+                                    svc:Localized.HeaderKey="Settings.QuickCapture.Format.Title">
+                                    <toolkit:SettingsCard.HeaderIcon>
+                                        <FontIcon Glyph="&#xE943;" />
+                                    </toolkit:SettingsCard.HeaderIcon>
+                                    <ComboBox
+                                        MinWidth="{StaticResource SettingsControlMinWidth}"
+                                        MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                        SelectedIndex="{x:Bind EditorFormatIndex, Mode=TwoWay}"
+                                        svc:Localized.AutomationNameKey="Settings.QuickCapture.Format.Title">
+                                        <ComboBoxItem>
+                                            <TextBlock svc:Localized.Key="Settings.QuickCapture.Format.Markdown" />
+                                        </ComboBoxItem>
+                                        <ComboBoxItem>
+                                            <TextBlock svc:Localized.Key="Settings.QuickCapture.Format.PlainText" />
+                                        </ComboBoxItem>
+                                    </ComboBox>
+                                </toolkit:SettingsCard>
+
+                                <toolkit:SettingsCard
+                                    HorizontalContentAlignment="Right"
+                                    svc:Localized.DescriptionKey="Settings.ContentEditor.EnterBehavior.Description"
+                                    svc:Localized.HeaderKey="Settings.ContentEditor.EnterBehavior.Title">
+                                    <toolkit:SettingsCard.HeaderIcon>
+                                        <FontIcon Glyph="&#xE751;" />
+                                    </toolkit:SettingsCard.HeaderIcon>
+                                    <ComboBox svc:Localized.AutomationNameKey="Settings.ContentEditor.EnterBehavior.Title"
+                                        MinWidth="{StaticResource SettingsControlMinWidth}"
+                                        MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                        ItemsSource="{Binding AvailableEnterBehaviorOptions}"
+                                        controls:SettingsComboBox.Value="{Binding EditorEnterBehavior, Mode=TwoWay}" />
+                                </toolkit:SettingsCard>
+
+                                <StackPanel Style="{StaticResource SettingsSubsectionHeaderStyle}">
+                                    <TextBlock
+                                        Style="{StaticResource SettingsSubsectionTitleTextStyle}"
                                         svc:Localized.Key="Settings.QuickCapture.Group.Layout" />
                                 </StackPanel>
 
@@ -1439,7 +1480,7 @@
                                     svc:Localized.DescriptionKey="Settings.QuickCapture.DefaultView.Description"
                                     svc:Localized.HeaderKey="Settings.QuickCapture.DefaultView.Title">
                                     <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xE8FD;" />
+                                        <FontIcon Glyph="&#xE80F;" />
                                     </toolkit:SettingsCard.HeaderIcon>
                                     <ComboBox svc:Localized.AutomationNameKey="Settings.QuickCapture.DefaultView.Title"
                                         MinWidth="{StaticResource SettingsControlMinWidth}"
@@ -1456,14 +1497,19 @@
                                     <toolkit:SettingsExpander.HeaderIcon>
                                         <FontIcon Glyph="&#xE8A9;" />
                                     </toolkit:SettingsExpander.HeaderIcon>
-                                    <ToggleSwitch svc:Localized.AutomationNameKey="Settings.QuickCapture.Tabs.Title"
-                                        MinWidth="0"
-                                        OffContent=""
-                                        OnContent=""
-                                        IsOn="{Binding ShowTabBar, Mode=TwoWay}" />
                                     <toolkit:SettingsExpander.Items>
                                         <toolkit:SettingsCard
-                                            IsEnabled="{Binding ShowTabBar}"
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.HeaderKey="Settings.Tabs.ShowBar"
+                                            svc:Localized.DescriptionKey="Settings.Content.TabsHint">
+                                            <ToggleSwitch svc:Localized.AutomationNameKey="Settings.Tabs.ShowBar"
+                                                MinWidth="0"
+                                                OffContent=""
+                                                OnContent=""
+                                                IsOn="{Binding ShowTabBar, Mode=TwoWay}" />
+                                        </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard
+                                            Visibility="{Binding ShowTabBar, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
                                             ContentAlignment="Vertical"
                                             HorizontalContentAlignment="Stretch"
                                             svc:Localized.DescriptionKey="Settings.QuickCapture.Tabs.Description"
@@ -1488,7 +1534,7 @@
                                             </controls:WrapFlowPanel>
                                         </toolkit:SettingsCard>
                                         <toolkit:SettingsCard
-                                            IsEnabled="{Binding ShowTabBar}"
+                                            Visibility="{Binding ShowTabBar, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
                                             HorizontalContentAlignment="Right"
                                             svc:Localized.DescriptionKey="Settings.QuickCapture.TabStyle.Description"
                                             svc:Localized.HeaderKey="Settings.QuickCapture.TabStyle.Title">
@@ -1504,6 +1550,38 @@
                                                     <TextBlock svc:Localized.Key="Settings.WidgetTabStyle.Button" />
                                                 </ComboBoxItem>
                                             </ComboBox>
+                                        </toolkit:SettingsCard>
+                                    </toolkit:SettingsExpander.Items>
+                                </toolkit:SettingsExpander>
+
+                                <toolkit:SettingsExpander
+                                    IsExpanded="False"
+                                    HorizontalContentAlignment="Stretch"
+                                    Description="{x:Bind ListSummaryText, Mode=OneWay}"
+                                    svc:Localized.HeaderKey="Settings.QuickCapture.Group.Display">
+                                    <toolkit:SettingsExpander.HeaderIcon>
+                                        <FontIcon Glyph="&#xE8FD;" />
+                                    </toolkit:SettingsExpander.HeaderIcon>
+                                    <toolkit:SettingsExpander.Items>
+                                        <toolkit:SettingsCard
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.DescriptionKey="Settings.ContentEditor.PreviewLines.Description"
+                                            svc:Localized.HeaderKey="Settings.ContentEditor.PreviewLines.Title">
+                                            <ComboBox svc:Localized.AutomationNameKey="Settings.ContentEditor.PreviewLines.Title"
+                                                MinWidth="{StaticResource SettingsControlMinWidth}"
+                                                MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                                ItemsSource="{Binding AvailablePreviewLineOptions}"
+                                                controls:SettingsComboBox.Value="{Binding ItemPreviewLineCount, Mode=TwoWay}" />
+                                        </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.DescriptionKey="Settings.QuickCapture.ShowCreatedTime.Description"
+                                            svc:Localized.HeaderKey="Settings.QuickCapture.ShowCreatedTime.Title">
+                                            <ToggleSwitch svc:Localized.AutomationNameKey="Settings.QuickCapture.ShowCreatedTime.Title"
+                                                MinWidth="0"
+                                                OffContent=""
+                                                OnContent=""
+                                                IsOn="{Binding ShowCreatedTime, Mode=TwoWay}" />
                                         </toolkit:SettingsCard>
                                     </toolkit:SettingsExpander.Items>
                                 </toolkit:SettingsExpander>
@@ -1549,54 +1627,14 @@
                                     </toolkit:SettingsExpander.Items>
                                 </toolkit:SettingsExpander>
 
-                                <StackPanel Style="{StaticResource SettingsSubsectionHeaderStyle}">
-                                    <TextBlock
-                                        Style="{StaticResource SettingsSubsectionTitleTextStyle}"
-                                        svc:Localized.Key="Settings.QuickCapture.Group.Display" />
-                                </StackPanel>
-
-                                <toolkit:SettingsCard
-                                    HorizontalContentAlignment="Right"
-                                    svc:Localized.DescriptionKey="Settings.ContentEditor.PreviewLines.Description"
-                                    svc:Localized.HeaderKey="Settings.ContentEditor.PreviewLines.Title">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xE8FD;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <ComboBox svc:Localized.AutomationNameKey="Settings.ContentEditor.PreviewLines.Title"
-                                        MinWidth="{StaticResource SettingsControlMinWidth}"
-                                        MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                                        ItemsSource="{Binding AvailablePreviewLineOptions}"
-                                        controls:SettingsComboBox.Value="{Binding ItemPreviewLineCount, Mode=TwoWay}" />
-                                </toolkit:SettingsCard>
-
-                                <toolkit:SettingsCard
-                                    HorizontalContentAlignment="Right"
-                                    svc:Localized.DescriptionKey="Settings.QuickCapture.ShowCreatedTime.Description"
-                                    svc:Localized.HeaderKey="Settings.QuickCapture.ShowCreatedTime.Title">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xE823;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <ToggleSwitch svc:Localized.AutomationNameKey="Settings.QuickCapture.ShowCreatedTime.Title"
-                                        MinWidth="0"
-                                        OffContent=""
-                                        OnContent=""
-                                        IsOn="{Binding ShowCreatedTime, Mode=TwoWay}" />
-                                </toolkit:SettingsCard>
-
                                 <toolkit:SettingsExpander
                                     IsExpanded="False"
                                     HorizontalContentAlignment="Stretch"
-                                    Description="{Binding TextSizeSummaryText}"
+                                    Description="{x:Bind TextSizeSummaryText, Mode=OneWay}"
                                     svc:Localized.HeaderKey="Settings.Feature.TextSize.GroupTitle">
                                     <toolkit:SettingsExpander.HeaderIcon>
                                         <FontIcon Glyph="&#xE8D2;" />
                                     </toolkit:SettingsExpander.HeaderIcon>
-                                    <Button
-                                        Click="QuickCaptureResetTextSizeButton_Click"
-                                        Style="{StaticResource CompactTextActionButtonStyle}"
-                                        Visibility="{Binding HasCustomTextSizeOverride, Converter={StaticResource SettingsBoolToVisibilityConverter}}">
-                                        <TextBlock svc:Localized.Key="Settings.Feature.TextSize.ResetToGlobal" />
-                                    </Button>
                                     <toolkit:SettingsExpander.Items>
                                         <toolkit:SettingsCard
                                             HorizontalContentAlignment="Right"
@@ -1617,68 +1655,30 @@
                                                 <Slider svc:Localized.AutomationNameKey="Settings.Feature.ContentTextSize.Title" Maximum="16" Minimum="10" StepFrequency="0.5" Style="{StaticResource InlineMetricSliderStyle}" Value="{Binding ContentTextSize, Mode=TwoWay}" ManipulationMode="TranslateX" ManipulationStarted="AppearanceSlider_ManipulationStarted" ManipulationCompleted="AppearanceSlider_ManipulationCompleted" ValueChanged="AppearanceSlider_ValueChanged" PointerPressed="AppearanceSlider_PointerPressed" PointerReleased="AppearanceSlider_PointerReleased" LostFocus="AppearanceSlider_LostFocus" />
                                             </StackPanel>
                                         </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard
+                                            HorizontalContentAlignment="Right"
+                                            Visibility="{Binding HasCustomTextSizeOverride, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                                            svc:Localized.HeaderKey="Settings.Content.UseAppearance">
+                                            <Button
+                                                Click="QuickCaptureResetTextSizeButton_Click"
+                                                Style="{StaticResource CompactTextActionButtonStyle}"
+                                                svc:Localized.AutomationNameKey="Settings.Feature.TextSize.ResetToGlobal">
+                                                <TextBlock svc:Localized.Key="Settings.Feature.TextSize.ResetToGlobal" />
+                                            </Button>
+                                        </toolkit:SettingsCard>
                                     </toolkit:SettingsExpander.Items>
                                 </toolkit:SettingsExpander>
 
                                 <StackPanel Style="{StaticResource SettingsSubsectionHeaderStyle}">
                                     <TextBlock
                                         Style="{StaticResource SettingsSubsectionTitleTextStyle}"
-                                        svc:Localized.Key="Settings.ContentEditor.Group.Title" />
+                                        svc:Localized.Key="Settings.Content.Manage" />
                                 </StackPanel>
 
-                                <toolkit:SettingsCard
-                                    HorizontalContentAlignment="Right"
-                                    svc:Localized.DescriptionKey="Settings.QuickCapture.Format.Description"
-                                    svc:Localized.HeaderKey="Settings.QuickCapture.Format.Title">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xE943;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <ComboBox
-                                        MinWidth="{StaticResource SettingsControlMinWidth}"
-                                        MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                                        SelectedIndex="{x:Bind EditorFormatIndex, Mode=TwoWay}"
-                                        svc:Localized.AutomationNameKey="Settings.QuickCapture.Format.Title">
-                                        <ComboBoxItem>
-                                            <TextBlock svc:Localized.Key="Settings.QuickCapture.Format.Markdown" />
-                                        </ComboBoxItem>
-                                        <ComboBoxItem>
-                                            <TextBlock svc:Localized.Key="Settings.QuickCapture.Format.PlainText" />
-                                        </ComboBoxItem>
-                                    </ComboBox>
-                                </toolkit:SettingsCard>
-
-                                <toolkit:SettingsCard
-                                    IsEnabled="{x:Bind ShowRemoteImages, Mode=OneWay}"
-                                    HorizontalContentAlignment="Right"
-                                    svc:Localized.DescriptionKey="Settings.QuickCapture.RemoteImages.Description"
-                                    svc:Localized.HeaderKey="Settings.QuickCapture.RemoteImages.Title">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xEB9F;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <ToggleSwitch svc:Localized.AutomationNameKey="Settings.QuickCapture.RemoteImages.Title"
-                                        MinWidth="0"
-                                        OffContent=""
-                                        OnContent=""
-                                        IsOn="{Binding AllowRemoteImages, Mode=TwoWay}" />
-                                </toolkit:SettingsCard>
-
-                                <toolkit:SettingsCard
-                                    HorizontalContentAlignment="Right"
-                                    svc:Localized.DescriptionKey="Settings.ContentEditor.EnterBehavior.Description"
-                                    svc:Localized.HeaderKey="Settings.ContentEditor.EnterBehavior.Title">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xE751;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <ComboBox svc:Localized.AutomationNameKey="Settings.ContentEditor.EnterBehavior.Title"
-                                        MinWidth="{StaticResource SettingsControlMinWidth}"
-                                        MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                                        ItemsSource="{Binding AvailableEnterBehaviorOptions}"
-                                        controls:SettingsComboBox.Value="{Binding EditorEnterBehavior, Mode=TwoWay}" />
-                                </toolkit:SettingsCard>
-
                                 <toolkit:SettingsExpander
-                                    Margin="0,12,0,0"
+                                    x:Name="QuickCaptureDataExpander"
                                     IsExpanded="False"
+                                    Expanded="QuickCaptureData_Expanded"
                                     HorizontalContentAlignment="Stretch"
                                     svc:Localized.DescriptionKey="Settings.QuickCapture.Group.Data.Description"
                                     svc:Localized.HeaderKey="Settings.QuickCapture.Group.Data.Title">
@@ -1705,6 +1705,7 @@
                                             svc:Localized.HeaderKey="Settings.QuickCapture.MirrorFolder.Title">
                                             <StackPanel Spacing="8">
                                                 <TextBox
+                                                    Visibility="{x:Bind HasMirrorFolder, Mode=OneWay}"
                                                     svc:Localized.AutomationNameKey="Settings.QuickCapture.MirrorFolder.Title"
                                                     IsReadOnly="True"
                                                     Text="{x:Bind MirrorFolderDisplayText, Mode=OneWay}"
@@ -1735,6 +1736,19 @@
                                         </toolkit:SettingsCard>
 
                                         <toolkit:SettingsCard
+                                            HorizontalContentAlignment="Right"
+                                            Visibility="{x:Bind ShowRemoteImages, Mode=OneWay}"
+                                            svc:Localized.DescriptionKey="Settings.QuickCapture.RemoteImages.Description"
+                                            svc:Localized.HeaderKey="Settings.QuickCapture.RemoteImages.Title">
+                                            <ToggleSwitch svc:Localized.AutomationNameKey="Settings.QuickCapture.RemoteImages.Title"
+                                                MinWidth="0"
+                                                OffContent=""
+                                                OnContent=""
+                                                IsOn="{Binding AllowRemoteImages, Mode=TwoWay}" />
+                                        </toolkit:SettingsCard>
+
+                                        <toolkit:SettingsCard
+                                            Visibility="{Binding CanClearImageCache, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
                                             Description="{Binding ImageCacheText}"
                                             HorizontalContentAlignment="Right"
                                             svc:Localized.HeaderKey="Settings.QuickCapture.ImageCacheTitle">
@@ -1742,7 +1756,7 @@
                                                 Click="CleanupQuickCaptureImageCacheButton_Click"
                                                 IsEnabled="{Binding CanClearImageCache}"
                                                 Style="{StaticResource ActionButtonStyle}"
-                                                svc:Localized.AutomationNameKey="Settings.QuickCapture.ImageCacheTitle"
+                                                svc:Localized.AutomationNameKey="Settings.QuickCapture.ImageCacheCleanupTooltip"
                                                 svc:Localized.ToolTipKey="Settings.QuickCapture.ImageCacheCleanupTooltip">
                                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                                     <FontIcon Glyph="&#xE74D;" FontSize="14" />
@@ -1753,6 +1767,7 @@
 
                                         <toolkit:SettingsCard
                                             HorizontalContentAlignment="Right"
+                                            Visibility="{x:Bind HasNotesToClear, Mode=OneWay}"
                                             svc:Localized.DescriptionKey="Settings.QuickCapture.ClearDescription"
                                             svc:Localized.HeaderKey="Settings.QuickCapture.ClearTitle">
                                             <Button
@@ -1761,7 +1776,7 @@
                                                 svc:Localized.AutomationNameKey="Settings.QuickCapture.ClearTitle">
                                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                                     <FontIcon Glyph="&#xE74D;" FontSize="14" />
-                                                    <TextBlock svc:Localized.Key="Common.Delete" />
+                                                    <TextBlock svc:Localized.Key="QuickCapture.ClearData" />
                                                 </StackPanel>
                                             </Button>
                                         </toolkit:SettingsCard>
@@ -1777,13 +1792,10 @@
                                     </toolkit:SettingsCard.HeaderIcon>
                                     <Button
                                         Click="FeatureWidgetSubPageResetButton_Click"
-                                        Style="{StaticResource DangerActionButtonStyle}"
+                                        Style="{StaticResource ActionButtonStyle}"
                                         Tag="QuickCapture"
                                         svc:Localized.AutomationNameKey="Settings.QuickCapture.ResetWidget.Title">
-                                        <StackPanel Orientation="Horizontal" Spacing="6">
-                                            <FontIcon Glyph="&#xE72C;" FontSize="14" />
-                                            <TextBlock svc:Localized.Key="Common.Reset" />
-                                        </StackPanel>
+                                        <TextBlock svc:Localized.Key="Common.Reset" />
                                     </Button>
                                 </toolkit:SettingsCard>
                             </StackPanel>
@@ -1812,6 +1824,130 @@
                                 <StackPanel Style="{StaticResource SettingsSubsectionHeaderStyle}">
                                     <TextBlock
                                         Style="{StaticResource SettingsSubsectionTitleTextStyle}"
+                                        svc:Localized.Key="Settings.Todo.Group.Reminders" />
+                                </StackPanel>
+
+                                <toolkit:SettingsCard
+                                    HorizontalContentAlignment="Right"
+                                    svc:Localized.DescriptionKey="Settings.ContentEditor.EnterBehavior.Description"
+                                    svc:Localized.HeaderKey="Settings.ContentEditor.EnterBehavior.Title">
+                                    <toolkit:SettingsCard.HeaderIcon>
+                                        <FontIcon Glyph="&#xE751;" />
+                                    </toolkit:SettingsCard.HeaderIcon>
+                                    <ComboBox svc:Localized.AutomationNameKey="Settings.ContentEditor.EnterBehavior.Title"
+                                        MinWidth="{StaticResource SettingsControlMinWidth}"
+                                        MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                        ItemsSource="{Binding AvailableEnterBehaviorOptions}"
+                                        controls:SettingsComboBox.Value="{Binding EditorEnterBehavior, Mode=TwoWay}" />
+                                </toolkit:SettingsCard>
+
+                                <toolkit:SettingsExpander
+                                    IsExpanded="False"
+                                    Description="{x:Bind RecognitionSummaryText, Mode=OneWay}"
+                                    HorizontalContentAlignment="Stretch"
+                                    svc:Localized.HeaderKey="Settings.Todo.Recognition">
+                                    <toolkit:SettingsExpander.HeaderIcon>
+                                        <FontIcon Glyph="&#xE823;" />
+                                    </toolkit:SettingsExpander.HeaderIcon>
+                                    <toolkit:SettingsExpander.Items>
+                                        <toolkit:SettingsCard
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.HeaderKey="Settings.Todo.Recognition.Switch"
+                                            svc:Localized.DescriptionKey="Settings.Todo.Recognition.Hint">
+                                            <ToggleSwitch MinWidth="0" OnContent="" OffContent=""
+                                                svc:Localized.AutomationNameKey="Settings.Todo.Recognition.Switch"
+                                                IsOn="{Binding RecognizeTime, Mode=TwoWay}" />
+                                        </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard Visibility="{Binding RecognizeTime, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.HeaderKey="Settings.Todo.Morning">
+                                            <TimePicker ClockIdentifier="24HourClock" Time="{x:Bind MorningTime, Mode=TwoWay}"
+                                                svc:Localized.AutomationNameKey="Settings.Todo.Morning" />
+                                        </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard Visibility="{Binding RecognizeTime, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.HeaderKey="Settings.Todo.Noon">
+                                            <TimePicker ClockIdentifier="24HourClock" Time="{x:Bind NoonTime, Mode=TwoWay}"
+                                                svc:Localized.AutomationNameKey="Settings.Todo.Noon" />
+                                        </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard Visibility="{Binding RecognizeTime, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.HeaderKey="Settings.Todo.Afternoon">
+                                            <TimePicker ClockIdentifier="24HourClock" Time="{x:Bind AfternoonTime, Mode=TwoWay}"
+                                                svc:Localized.AutomationNameKey="Settings.Todo.Afternoon" />
+                                        </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard Visibility="{Binding RecognizeTime, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.HeaderKey="Settings.Todo.Evening">
+                                            <TimePicker ClockIdentifier="24HourClock" Time="{x:Bind EveningTime, Mode=TwoWay}"
+                                                svc:Localized.AutomationNameKey="Settings.Todo.Evening" />
+                                        </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard Visibility="{Binding RecognizeTime, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.HeaderKey="Settings.Todo.Bedtime">
+                                            <TimePicker ClockIdentifier="24HourClock" Time="{x:Bind BedtimeTime, Mode=TwoWay}"
+                                                svc:Localized.AutomationNameKey="Settings.Todo.Bedtime" />
+                                        </toolkit:SettingsCard>
+                                    </toolkit:SettingsExpander.Items>
+                                </toolkit:SettingsExpander>
+
+                                <toolkit:SettingsExpander
+                                    IsExpanded="False"
+                                    HorizontalContentAlignment="Stretch"
+                                    Description="{Binding ReminderSummaryText}"
+                                    svc:Localized.HeaderKey="Settings.Todo.ReminderEnabled.Title">
+                                    <toolkit:SettingsExpander.HeaderIcon>
+                                        <FontIcon Glyph="&#xE916;" />
+                                    </toolkit:SettingsExpander.HeaderIcon>
+                                    <toolkit:SettingsExpander.Items>
+                                        <toolkit:SettingsCard
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.HeaderKey="Settings.Todo.Reminder.Switch"
+                                            svc:Localized.DescriptionKey="Settings.Todo.ReminderEnabled.Description">
+                                            <ToggleSwitch svc:Localized.AutomationNameKey="Settings.Todo.Reminder.Switch"
+                                                MinWidth="0"
+                                                OffContent=""
+                                                OnContent=""
+                                                IsOn="{Binding RemindersEnabled, Mode=TwoWay}" />
+                                        </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard
+                                            Visibility="{Binding RemindersEnabled, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.DescriptionKey="Settings.Todo.ReminderOffset.Description"
+                                            svc:Localized.HeaderKey="Settings.Todo.ReminderOffset.Title">
+                                            <ComboBox svc:Localized.AutomationNameKey="Settings.Todo.ReminderOffset.Title"
+                                                MinWidth="{StaticResource SettingsControlMinWidth}"
+                                                MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                                ItemsSource="{Binding AvailableReminderOffsetOptions}"
+                                                controls:SettingsComboBox.Value="{Binding DefaultOffsetMinutes, Mode=TwoWay}" />
+                                        </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard
+                                            Visibility="{Binding RemindersEnabled, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.DescriptionKey="Settings.Todo.AllDayReminder.Description"
+                                            svc:Localized.HeaderKey="Settings.Todo.AllDayReminder.Title">
+                                            <ToggleSwitch svc:Localized.AutomationNameKey="Settings.Todo.AllDayReminder.Title"
+                                                MinWidth="0"
+                                                OffContent=""
+                                                OnContent=""
+                                                IsOn="{Binding AllDayRemindersEnabled, Mode=TwoWay}" />
+                                        </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard
+                                            Visibility="{Binding CanEditAllDayReminderTime, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.DescriptionKey="Settings.Todo.AllDayReminder.TimeDescription"
+                                            svc:Localized.HeaderKey="Settings.Todo.AllDayReminder.Time">
+                                            <TimePicker
+                                                ClockIdentifier="24HourClock"
+                                                Time="{x:Bind AllDayReminderTimeOfDay, Mode=TwoWay}"
+                                                svc:Localized.AutomationNameKey="Settings.Todo.AllDayReminder.Time" />
+                                        </toolkit:SettingsCard>
+                                    </toolkit:SettingsExpander.Items>
+                                </toolkit:SettingsExpander>
+
+                                <StackPanel Style="{StaticResource SettingsSubsectionHeaderStyle}">
+                                    <TextBlock
+                                        Style="{StaticResource SettingsSubsectionTitleTextStyle}"
                                         svc:Localized.Key="Settings.QuickCapture.Group.Layout" />
                                 </StackPanel>
 
@@ -1820,7 +1956,7 @@
                                     svc:Localized.DescriptionKey="Settings.Todo.DefaultFilter.Description"
                                     svc:Localized.HeaderKey="Settings.Todo.DefaultFilter.Title">
                                     <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xE8FD;" />
+                                        <FontIcon Glyph="&#xE80F;" />
                                     </toolkit:SettingsCard.HeaderIcon>
                                     <ComboBox svc:Localized.AutomationNameKey="Settings.Todo.DefaultFilter.Title"
                                         MinWidth="{StaticResource SettingsControlMinWidth}"
@@ -1837,14 +1973,19 @@
                                     <toolkit:SettingsExpander.HeaderIcon>
                                         <FontIcon Glyph="&#xE8A9;" />
                                     </toolkit:SettingsExpander.HeaderIcon>
-                                    <ToggleSwitch svc:Localized.AutomationNameKey="Settings.Todo.Tabs.Title"
-                                        MinWidth="0"
-                                        OffContent=""
-                                        OnContent=""
-                                        IsOn="{Binding ShowTabBar, Mode=TwoWay}" />
                                     <toolkit:SettingsExpander.Items>
                                         <toolkit:SettingsCard
-                                            IsEnabled="{Binding ShowTabBar}"
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.HeaderKey="Settings.Tabs.ShowBar"
+                                            svc:Localized.DescriptionKey="Settings.Content.TabsHint">
+                                            <ToggleSwitch svc:Localized.AutomationNameKey="Settings.Tabs.ShowBar"
+                                                MinWidth="0"
+                                                OffContent=""
+                                                OnContent=""
+                                                IsOn="{Binding ShowTabBar, Mode=TwoWay}" />
+                                        </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard
+                                            Visibility="{Binding ShowTabBar, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
                                             ContentAlignment="Vertical"
                                             HorizontalContentAlignment="Stretch"
                                             svc:Localized.DescriptionKey="Settings.Todo.Tabs.Description"
@@ -1909,7 +2050,7 @@
                                             </controls:WrapFlowPanel>
                                         </toolkit:SettingsCard>
                                         <toolkit:SettingsCard
-                                            IsEnabled="{Binding ShowTabBar}"
+                                            Visibility="{Binding ShowTabBar, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
                                             HorizontalContentAlignment="Right"
                                             svc:Localized.DescriptionKey="Settings.Todo.TabStyle.Description"
                                             svc:Localized.HeaderKey="Settings.Todo.TabStyle.Title">
@@ -1925,6 +2066,75 @@
                                                     <TextBlock svc:Localized.Key="Settings.WidgetTabStyle.Button" />
                                                 </ComboBoxItem>
                                             </ComboBox>
+                                        </toolkit:SettingsCard>
+                                    </toolkit:SettingsExpander.Items>
+                                </toolkit:SettingsExpander>
+
+                                <toolkit:SettingsExpander
+                                    IsExpanded="False"
+                                    HorizontalContentAlignment="Stretch"
+                                    Description="{x:Bind ListSummaryText, Mode=OneWay}"
+                                    svc:Localized.HeaderKey="Settings.Todo.Group.Display">
+                                    <toolkit:SettingsExpander.HeaderIcon>
+                                        <FontIcon Glyph="&#xE8FD;" />
+                                    </toolkit:SettingsExpander.HeaderIcon>
+                                    <toolkit:SettingsExpander.Items>
+                                        <toolkit:SettingsCard
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.DescriptionKey="Settings.Todo.NewTaskPosition.Description"
+                                            svc:Localized.HeaderKey="Settings.Todo.NewTaskPosition.Title">
+                                            <ComboBox
+                                                MinWidth="{StaticResource SettingsControlMinWidth}"
+                                                MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                                SelectedIndex="{x:Bind NewTaskPositionIndex, Mode=TwoWay}"
+                                                svc:Localized.AutomationNameKey="Settings.Todo.NewTaskPosition.Title">
+                                                <ComboBoxItem>
+                                                    <TextBlock svc:Localized.Key="Settings.Todo.NewTaskPosition.Top" />
+                                                </ComboBoxItem>
+                                                <ComboBoxItem>
+                                                    <TextBlock svc:Localized.Key="Settings.Todo.NewTaskPosition.Bottom" />
+                                                </ComboBoxItem>
+                                            </ComboBox>
+                                        </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.DescriptionKey="Settings.ContentEditor.PreviewLines.Description"
+                                            svc:Localized.HeaderKey="Settings.ContentEditor.PreviewLines.Title">
+                                            <ComboBox svc:Localized.AutomationNameKey="Settings.ContentEditor.PreviewLines.Title"
+                                                MinWidth="{StaticResource SettingsControlMinWidth}"
+                                                MaxWidth="{StaticResource SettingsControlMaxWidth}"
+                                                ItemsSource="{Binding AvailablePreviewLineOptions}"
+                                                controls:SettingsComboBox.Value="{Binding ItemPreviewLineCount, Mode=TwoWay}" />
+                                        </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard
+                                            HorizontalContentAlignment="Right"
+                                            svc:Localized.DescriptionKey="Settings.Todo.ShowCompleted.Description"
+                                            svc:Localized.HeaderKey="Settings.Todo.ShowCompleted.Title">
+                                            <ToggleSwitch svc:Localized.AutomationNameKey="Settings.Todo.ShowCompleted.Title"
+                                                MinWidth="0"
+                                                OffContent=""
+                                                OnContent=""
+                                                IsOn="{Binding ShowCompletedTasks, Mode=TwoWay}" />
+                                        </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard
+                                            ContentAlignment="Vertical"
+                                            HorizontalContentAlignment="Stretch"
+                                            svc:Localized.DescriptionKey="Settings.Todo.Group.FooterActions.Description"
+                                            svc:Localized.HeaderKey="Settings.Todo.FooterDisplay.Title">
+                                            <controls:WrapFlowPanel Margin="0,4,0,0" HorizontalSpacing="16" VerticalSpacing="6">
+                                                <CheckBox
+                                                    MinWidth="0"
+                                                    IsChecked="{x:Bind ShowFooterStats, Mode=TwoWay}"
+                                                    svc:Localized.AutomationNameKey="Settings.Todo.ShowFooterStats.Title">
+                                                    <TextBlock svc:Localized.Key="Settings.Todo.ShowFooterStats.Title" />
+                                                </CheckBox>
+                                                <CheckBox
+                                                    MinWidth="0"
+                                                    IsChecked="{x:Bind ShowClearCompletedButton, Mode=TwoWay}"
+                                                    svc:Localized.AutomationNameKey="Settings.Todo.ShowClearCompleted.Title">
+                                                    <TextBlock svc:Localized.Key="Settings.Todo.ShowClearCompleted.Title" />
+                                                </CheckBox>
+                                            </controls:WrapFlowPanel>
                                         </toolkit:SettingsCard>
                                     </toolkit:SettingsExpander.Items>
                                 </toolkit:SettingsExpander>
@@ -1963,78 +2173,14 @@
                                     </toolkit:SettingsExpander.Items>
                                 </toolkit:SettingsExpander>
 
-                                <StackPanel Style="{StaticResource SettingsSubsectionHeaderStyle}">
-                                    <TextBlock
-                                        Style="{StaticResource SettingsSubsectionTitleTextStyle}"
-                                        svc:Localized.Key="Settings.Todo.Group.Display" />
-                                </StackPanel>
-
-                                <toolkit:SettingsCard
-                                    HorizontalContentAlignment="Right"
-                                    svc:Localized.DescriptionKey="Settings.ContentEditor.PreviewLines.Description"
-                                    svc:Localized.HeaderKey="Settings.ContentEditor.PreviewLines.Title">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xE8FD;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <ComboBox svc:Localized.AutomationNameKey="Settings.ContentEditor.PreviewLines.Title"
-                                        MinWidth="{StaticResource SettingsControlMinWidth}"
-                                        MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                                        ItemsSource="{Binding AvailablePreviewLineOptions}"
-                                        controls:SettingsComboBox.Value="{Binding ItemPreviewLineCount, Mode=TwoWay}" />
-                                </toolkit:SettingsCard>
-
-                                <toolkit:SettingsCard
-                                    HorizontalContentAlignment="Right"
-                                    svc:Localized.DescriptionKey="Settings.Todo.ShowCompleted.Description"
-                                    svc:Localized.HeaderKey="Settings.Todo.ShowCompleted.Title">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xE73E;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <ToggleSwitch svc:Localized.AutomationNameKey="Settings.Todo.ShowCompleted.Title"
-                                        MinWidth="0"
-                                        OffContent=""
-                                        OnContent=""
-                                        IsOn="{Binding ShowCompletedTasks, Mode=TwoWay}" />
-                                </toolkit:SettingsCard>
-
-                                <toolkit:SettingsCard
-                                    ContentAlignment="Vertical"
-                                    HorizontalContentAlignment="Stretch"
-                                    svc:Localized.DescriptionKey="Settings.Todo.Group.FooterActions.Description"
-                                    svc:Localized.HeaderKey="Settings.Todo.FooterDisplay.Title">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xE8EF;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <controls:WrapFlowPanel Margin="0,4,0,0" HorizontalSpacing="16" VerticalSpacing="6">
-                                        <CheckBox
-                                            MinWidth="0"
-                                            IsChecked="{x:Bind ShowFooterStats, Mode=TwoWay}"
-                                            svc:Localized.AutomationNameKey="Settings.Todo.ShowFooterStats.Title">
-                                            <TextBlock svc:Localized.Key="Settings.Todo.ShowFooterStats.Title" />
-                                        </CheckBox>
-                                        <CheckBox
-                                            MinWidth="0"
-                                            IsChecked="{x:Bind ShowClearCompletedButton, Mode=TwoWay}"
-                                            svc:Localized.AutomationNameKey="Settings.Todo.ShowClearCompleted.Title">
-                                            <TextBlock svc:Localized.Key="Settings.Todo.ShowClearCompleted.Title" />
-                                        </CheckBox>
-                                    </controls:WrapFlowPanel>
-                                </toolkit:SettingsCard>
-
                                 <toolkit:SettingsExpander
                                     IsExpanded="False"
                                     HorizontalContentAlignment="Stretch"
-                                    Description="{Binding TextSizeSummaryText}"
+                                    Description="{x:Bind TextSizeSummaryText, Mode=OneWay}"
                                     svc:Localized.HeaderKey="Settings.Feature.TextSize.GroupTitle">
                                     <toolkit:SettingsExpander.HeaderIcon>
                                         <FontIcon Glyph="&#xE8D2;" />
                                     </toolkit:SettingsExpander.HeaderIcon>
-                                    <Button
-                                        Click="TodoResetTextSizeButton_Click"
-                                        Style="{StaticResource CompactTextActionButtonStyle}"
-                                        Visibility="{Binding HasCustomTextSizeOverride, Converter={StaticResource SettingsBoolToVisibilityConverter}}">
-                                        <TextBlock svc:Localized.Key="Settings.Feature.TextSize.ResetToGlobal" />
-                                    </Button>
                                     <toolkit:SettingsExpander.Items>
                                         <toolkit:SettingsCard
                                             HorizontalContentAlignment="Right"
@@ -2055,154 +2201,27 @@
                                                 <Slider svc:Localized.AutomationNameKey="Settings.Feature.ContentTextSize.Title" Maximum="16" Minimum="10" StepFrequency="0.5" Style="{StaticResource InlineMetricSliderStyle}" Value="{Binding ContentTextSize, Mode=TwoWay}" ManipulationMode="TranslateX" ManipulationStarted="AppearanceSlider_ManipulationStarted" ManipulationCompleted="AppearanceSlider_ManipulationCompleted" ValueChanged="AppearanceSlider_ValueChanged" PointerPressed="AppearanceSlider_PointerPressed" PointerReleased="AppearanceSlider_PointerReleased" LostFocus="AppearanceSlider_LostFocus" />
                                             </StackPanel>
                                         </toolkit:SettingsCard>
+                                        <toolkit:SettingsCard
+                                            HorizontalContentAlignment="Right"
+                                            Visibility="{Binding HasCustomTextSizeOverride, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                                            svc:Localized.HeaderKey="Settings.Content.UseAppearance">
+                                            <Button
+                                                Click="TodoResetTextSizeButton_Click"
+                                                Style="{StaticResource CompactTextActionButtonStyle}"
+                                                svc:Localized.AutomationNameKey="Settings.Feature.TextSize.ResetToGlobal">
+                                                <TextBlock svc:Localized.Key="Settings.Feature.TextSize.ResetToGlobal" />
+                                            </Button>
+                                        </toolkit:SettingsCard>
                                     </toolkit:SettingsExpander.Items>
                                 </toolkit:SettingsExpander>
 
                                 <StackPanel Style="{StaticResource SettingsSubsectionHeaderStyle}">
                                     <TextBlock
                                         Style="{StaticResource SettingsSubsectionTitleTextStyle}"
-                                        svc:Localized.Key="Settings.ContentEditor.Group.Title" />
-                                </StackPanel>
-
-                                <toolkit:SettingsCard
-                                    HorizontalContentAlignment="Right"
-                                    svc:Localized.DescriptionKey="Settings.Todo.NewTaskPosition.Description"
-                                    svc:Localized.HeaderKey="Settings.Todo.NewTaskPosition.Title">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xE8CB;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <ComboBox
-                                        MinWidth="{StaticResource SettingsControlMinWidth}"
-                                        MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                                        SelectedIndex="{x:Bind NewTaskPositionIndex, Mode=TwoWay}"
-                                        svc:Localized.AutomationNameKey="Settings.Todo.NewTaskPosition.Title">
-                                        <ComboBoxItem>
-                                            <TextBlock svc:Localized.Key="Settings.Todo.NewTaskPosition.Top" />
-                                        </ComboBoxItem>
-                                        <ComboBoxItem>
-                                            <TextBlock svc:Localized.Key="Settings.Todo.NewTaskPosition.Bottom" />
-                                        </ComboBoxItem>
-                                    </ComboBox>
-                                </toolkit:SettingsCard>
-
-                                <toolkit:SettingsCard
-                                    HorizontalContentAlignment="Right"
-                                    svc:Localized.DescriptionKey="Settings.ContentEditor.EnterBehavior.Description"
-                                    svc:Localized.HeaderKey="Settings.ContentEditor.EnterBehavior.Title">
-                                    <toolkit:SettingsCard.HeaderIcon>
-                                        <FontIcon Glyph="&#xE751;" />
-                                    </toolkit:SettingsCard.HeaderIcon>
-                                    <ComboBox svc:Localized.AutomationNameKey="Settings.ContentEditor.EnterBehavior.Title"
-                                        MinWidth="{StaticResource SettingsControlMinWidth}"
-                                        MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                                        ItemsSource="{Binding AvailableEnterBehaviorOptions}"
-                                        controls:SettingsComboBox.Value="{Binding EditorEnterBehavior, Mode=TwoWay}" />
-                                </toolkit:SettingsCard>
-
-                                <StackPanel Style="{StaticResource SettingsSubsectionHeaderStyle}">
-                                    <TextBlock
-                                        Style="{StaticResource SettingsSubsectionTitleTextStyle}"
-                                        svc:Localized.Key="Settings.Todo.Group.Reminders" />
+                                        svc:Localized.Key="Settings.Content.Manage" />
                                 </StackPanel>
 
                                 <toolkit:SettingsExpander
-                                    IsExpanded="False"
-                                    HorizontalContentAlignment="Stretch"
-                                    Description="{Binding ReminderSummaryText}"
-                                    svc:Localized.HeaderKey="Settings.Todo.ReminderEnabled.Title">
-                                    <toolkit:SettingsExpander.HeaderIcon>
-                                        <FontIcon Glyph="&#xE916;" />
-                                    </toolkit:SettingsExpander.HeaderIcon>
-                                    <ToggleSwitch svc:Localized.AutomationNameKey="Settings.Todo.ReminderEnabled.Title"
-                                        MinWidth="0"
-                                        OffContent=""
-                                        OnContent=""
-                                        IsOn="{Binding RemindersEnabled, Mode=TwoWay}" />
-                                    <toolkit:SettingsExpander.Items>
-                                        <toolkit:SettingsCard
-                                            IsEnabled="{Binding RemindersEnabled}"
-                                            HorizontalContentAlignment="Right"
-                                            svc:Localized.DescriptionKey="Settings.Todo.ReminderOffset.Description"
-                                            svc:Localized.HeaderKey="Settings.Todo.ReminderOffset.Title"
-                                            svc:InfoTip.TitleKey="Settings.Todo.ReminderOffset.InfoTip.Title"
-                                            svc:InfoTip.BodyKey="Settings.Todo.ReminderOffset.InfoTip.Description">
-                                            <ComboBox svc:Localized.AutomationNameKey="Settings.Todo.ReminderOffset.Title"
-                                                MinWidth="{StaticResource SettingsControlMinWidth}"
-                                                MaxWidth="{StaticResource SettingsControlMaxWidth}"
-                                                ItemsSource="{Binding AvailableReminderOffsetOptions}"
-                                                controls:SettingsComboBox.Value="{Binding DefaultOffsetMinutes, Mode=TwoWay}" />
-                                        </toolkit:SettingsCard>
-                                        <toolkit:SettingsCard
-                                            IsEnabled="{Binding RemindersEnabled}"
-                                            HorizontalContentAlignment="Right"
-                                            svc:Localized.DescriptionKey="Settings.Todo.AllDayReminder.Description"
-                                            svc:Localized.HeaderKey="Settings.Todo.AllDayReminder.Title">
-                                            <ToggleSwitch svc:Localized.AutomationNameKey="Settings.Todo.AllDayReminder.Title"
-                                                MinWidth="0"
-                                                OffContent=""
-                                                OnContent=""
-                                                IsOn="{Binding AllDayRemindersEnabled, Mode=TwoWay}" />
-                                        </toolkit:SettingsCard>
-                                        <toolkit:SettingsCard
-                                            IsEnabled="{Binding CanEditAllDayReminderTime}"
-                                            HorizontalContentAlignment="Right"
-                                            svc:Localized.DescriptionKey="Settings.Todo.AllDayReminder.TimeDescription"
-                                            svc:Localized.HeaderKey="Settings.Todo.AllDayReminder.Time">
-                                            <TimePicker
-                                                ClockIdentifier="24HourClock"
-                                                Time="{x:Bind AllDayReminderTimeOfDay, Mode=TwoWay}"
-                                                svc:Localized.AutomationNameKey="Settings.Todo.AllDayReminder.Time" />
-                                        </toolkit:SettingsCard>
-                                    </toolkit:SettingsExpander.Items>
-                                </toolkit:SettingsExpander>
-
-                                <toolkit:SettingsExpander
-                                    Margin="0,12,0,0"
-                                    IsExpanded="False"
-                                    HorizontalContentAlignment="Stretch"
-                                    svc:Localized.HeaderKey="Settings.Todo.Recognition">
-                                    <toolkit:SettingsExpander.HeaderIcon>
-                                        <FontIcon Glyph="&#xE823;" />
-                                    </toolkit:SettingsExpander.HeaderIcon>
-                                    <ToggleSwitch MinWidth="0" OnContent="" OffContent=""
-                                        svc:Localized.AutomationNameKey="Settings.Todo.Recognition"
-                                        IsOn="{Binding RecognizeTime, Mode=TwoWay}" />
-                                    <toolkit:SettingsExpander.Items>
-                                        <toolkit:SettingsCard IsEnabled="{Binding RecognizeTime}"
-                                            HorizontalContentAlignment="Right"
-                                            svc:Localized.HeaderKey="Settings.Todo.Morning">
-                                            <TimePicker Time="{x:Bind MorningTime, Mode=TwoWay}"
-                                                svc:Localized.AutomationNameKey="Settings.Todo.Morning" />
-                                        </toolkit:SettingsCard>
-                                        <toolkit:SettingsCard IsEnabled="{Binding RecognizeTime}"
-                                            HorizontalContentAlignment="Right"
-                                            svc:Localized.HeaderKey="Settings.Todo.Noon">
-                                            <TimePicker Time="{x:Bind NoonTime, Mode=TwoWay}"
-                                                svc:Localized.AutomationNameKey="Settings.Todo.Noon" />
-                                        </toolkit:SettingsCard>
-                                        <toolkit:SettingsCard IsEnabled="{Binding RecognizeTime}"
-                                            HorizontalContentAlignment="Right"
-                                            svc:Localized.HeaderKey="Settings.Todo.Afternoon">
-                                            <TimePicker Time="{x:Bind AfternoonTime, Mode=TwoWay}"
-                                                svc:Localized.AutomationNameKey="Settings.Todo.Afternoon" />
-                                        </toolkit:SettingsCard>
-                                        <toolkit:SettingsCard IsEnabled="{Binding RecognizeTime}"
-                                            HorizontalContentAlignment="Right"
-                                            svc:Localized.HeaderKey="Settings.Todo.Evening">
-                                            <TimePicker Time="{x:Bind EveningTime, Mode=TwoWay}"
-                                                svc:Localized.AutomationNameKey="Settings.Todo.Evening" />
-                                        </toolkit:SettingsCard>
-                                        <toolkit:SettingsCard IsEnabled="{Binding RecognizeTime}"
-                                            HorizontalContentAlignment="Right"
-                                            svc:Localized.HeaderKey="Settings.Todo.Bedtime">
-                                            <TimePicker Time="{x:Bind BedtimeTime, Mode=TwoWay}"
-                                                svc:Localized.AutomationNameKey="Settings.Todo.Bedtime" />
-                                        </toolkit:SettingsCard>
-                                    </toolkit:SettingsExpander.Items>
-                                </toolkit:SettingsExpander>
-
-                                <toolkit:SettingsExpander
-                                    Margin="0,12,0,0"
                                     IsExpanded="False"
                                     HorizontalContentAlignment="Stretch"
                                     svc:Localized.DescriptionKey="Settings.Todo.Group.Data.Description"
@@ -2249,13 +2268,10 @@
                                     </toolkit:SettingsCard.HeaderIcon>
                                     <Button
                                         Click="FeatureWidgetSubPageResetButton_Click"
-                                        Style="{StaticResource DangerActionButtonStyle}"
+                                        Style="{StaticResource ActionButtonStyle}"
                                         Tag="Todo"
                                         svc:Localized.AutomationNameKey="Settings.Todo.ResetWidget.Title">
-                                        <StackPanel Orientation="Horizontal" Spacing="6">
-                                            <FontIcon Glyph="&#xE72C;" FontSize="14" />
-                                            <TextBlock svc:Localized.Key="Common.Reset" />
-                                        </StackPanel>
+                                        <TextBlock svc:Localized.Key="Common.Reset" />
                                     </Button>
                                 </toolkit:SettingsCard>
                             </StackPanel>

@@ -185,7 +185,7 @@ public partial class SettingsViewModel
     internal event Action? ClipboardSettingsRefreshRequested;
 
     // Use one decision for the confirmation text and the operation. The
-    // full reset IPC also clears stores, removes duplicates and seeds samples.
+    // full reset IPC also clears stores and removes duplicates.
     internal static (string DescriptionKey, bool PreferencesOnly) GetFeatureResetPlan(WidgetKind kind) =>
         kind switch
         {

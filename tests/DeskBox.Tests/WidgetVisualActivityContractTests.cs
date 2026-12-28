@@ -114,9 +114,12 @@ public sealed class WidgetVisualActivityContractTests
             StringComparison.Ordinal);
         Assert.True(
             softCleanupIndex >= 0 &&
-            softCleanupIndex < deepReclaimIndex &&
-            deepReclaimIndex < maintenanceIndex,
-            "Cache cleanup and finalization must run before long-hidden maintenance.");
+            softCleanupIndex < maintenanceIndex &&
+            maintenanceIndex < deepReclaimIndex,
+            "Release inactive resources before a GC cooldown can postpone collection.");
+        Assert.True(maintenanceIndex < coordinator.IndexOf("TimeSpan precheckCooldown", StringComparison.Ordinal));
+        Assert.Contains("state.CompletedStages |=", coordinator[maintenanceIndex..deepReclaimIndex]);
+        Assert.DoesNotContain("ReleaseLongHiddenInactiveContent()", coordinator[deepReclaimIndex..]);
         Assert.Contains(
             "GetCappedBackgroundRetryDelay",
             coordinator,

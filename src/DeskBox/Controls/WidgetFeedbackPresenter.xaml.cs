@@ -275,7 +275,12 @@ public sealed partial class WidgetFeedbackPresenter : UserControl
 
         var storyboard = new Storyboard();
         AddAnimation(storyboard, FeedbackSurface, nameof(Opacity), FeedbackSurface.Opacity, 0, 83);
-        storyboard.Completed += (_, _) => FinishHide();
+        // A new message or undo action may arrive before this fade completes.
+        long generation = _generation;
+        storyboard.Completed += (_, _) =>
+        {
+            if (_generation == generation) FinishHide();
+        };
         storyboard.Begin();
     }
 

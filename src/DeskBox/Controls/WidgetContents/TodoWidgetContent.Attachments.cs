@@ -55,21 +55,9 @@ public sealed partial class TodoWidgetContent
                 return;
             }
 
-            if (ViewModel is not { SelectedDetailItem: { } task } vm) return;
-            var expected = attachment.Attachment.Clone();
-            TaskResult.Show(vm.DetailFileMissingText, TaskLabel("Content.RepairLink"), async () =>
-            {
-                if (_isDisposed || vm != ViewModel || vm.SelectedDetailItem != task) return;
-                try
-                {
-                    var path = await FileOpenPickerService.PickSingleFileAsync(
-                        ResolveExportOwnerWindowHandle(), [], PickerLocationId.Desktop);
-                    if (path is null || _isDisposed || vm.SelectedDetailItem != task) return;
-                    bool saved = await vm.RepairAttachmentAsync(task.Id, expected, path);
-                    if (!_isDisposed) TaskResult.Show(TaskLabel(saved ? "Todo.Status.Saved" : "Content.Conflict"));
-                }
-                catch (Exception ex) { TaskError(ex); }
-            });
+            ShowUndoToast(
+                ViewModel?.DetailFileMissingText ?? string.Empty,
+                clearUndoOnHide: false);
         }
         catch (Exception ex)
         {

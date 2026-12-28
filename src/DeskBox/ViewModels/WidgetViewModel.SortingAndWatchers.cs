@@ -235,11 +235,7 @@ public partial class WidgetViewModel
         var sorted = Items.OrderBy(item => item, Comparer<WidgetItem>.Create(CompareItems)).ToList();
         using (DeferStackDisplayRebuild())
         {
-            Items.Clear();
-            foreach (var item in sorted)
-            {
-                Items.Add(item);
-            }
+            FileItemReconciler.Apply(Items, sorted);
             NormalizeSortOrder();
         }
         _settingsService.UpdateWidget(Config, notifySubscribers: false);
@@ -279,39 +275,20 @@ public partial class WidgetViewModel
         return true;
     }
 
-    // Lands the dragged block at the post-removal insertion index through
-    // one remove+insert rebuild. Sequential Items.Move calls cannot express
-    // a block landing — removing a not-yet-placed dragged item shifts the
-    // members already placed, so downward drops scattered (single items one
-    // slot past the insertion line, multi-selections broke apart; regression
-    // window 1.5.8-1.5.9, 9e414687 removed the single-item compensation).
-    // The flat-path twin of the display-unit rebuild in Stacks.cs.
+    // Compute the entire landing order first. Moving a scattered block
+    // directly in drag enumeration order shifts later landing positions.
     internal static void ApplyItemBlockReorder(
         ObservableCollection<WidgetItem> items,
         IReadOnlyList<WidgetItem> draggedItems,
         int insertionIndex)
     {
-        HashSet<WidgetItem> draggedSet = new(
-            draggedItems,
-            ReferenceEqualityComparer.Instance);
-        List<WidgetItem> block = items
-            .Where(draggedSet.Contains)
-            .ToList();
-        foreach (WidgetItem item in block)
-        {
-            int currentIndex = IndexOfReference(items, item, 0);
-            if (currentIndex >= 0)
-            {
-                items.RemoveAt(currentIndex);
-            }
-        }
-
-        for (int offset = 0; offset < block.Count; offset++)
-        {
-            items.Insert(
-                Math.Clamp(insertionIndex + offset, 0, items.Count),
-                block[offset]);
-        }
+        var draggedSet = new HashSet<WidgetItem>(draggedItems, ReferenceEqualityComparer.Instance);
+        var desired = new List<WidgetItem>(items.Count);
+        var block = new List<WidgetItem>(draggedItems.Count);
+        foreach (var item in items)
+            (draggedSet.Contains(item) ? block : desired).Add(item);
+        desired.InsertRange(Math.Clamp(insertionIndex, 0, desired.Count), block);
+        FileItemReconciler.Apply(items, desired);
     }
 
     // Computes where a contiguous block move lands: the insertion index
@@ -572,21 +549,7 @@ public partial class WidgetViewModel
         sortedItems.Sort((left, right) => CompareItems(left, right, order));
         using (DeferStackDisplayRebuild())
         {
-            for (int targetIndex = 0; targetIndex < sortedItems.Count; targetIndex++)
-            {
-                var item = sortedItems[targetIndex];
-                if (targetIndex < Items.Count && ReferenceEquals(Items[targetIndex], item))
-                {
-                    continue;
-                }
-
-                int currentIndex = Items.IndexOf(item);
-                if (currentIndex >= 0 && currentIndex != targetIndex)
-                {
-                    Items.Move(currentIndex, targetIndex);
-                }
-            }
-
+            FileItemReconciler.Apply(Items, sortedItems);
             NormalizeSortOrder();
         }
     }

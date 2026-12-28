@@ -82,7 +82,7 @@ public sealed partial class QuickCapturePopoutWindow : Window
     private string? _editSourceBody;
     private long _editorGeneration;
     private long _loadGeneration;
-    private ContentReceipt? _conflictReceipt;
+    private NoteSaveFeedback? _conflictReceipt;
     private bool _quickJotCommitted;
     private bool _shutdownFlushed;
     private bool _isSubclassInstalled;
@@ -453,8 +453,10 @@ public sealed partial class QuickCapturePopoutWindow : Window
             PopoutMarkdownEditor.PlaceholderText = _localizationService.T("QuickCapture.Detail.BodyPlaceholder");
         }
 
-        SetButtonAccessibility(EditButton, _localizationService.T("QuickCapture.Edit"));
-        SetButtonAccessibility(DoneButton, _localizationService.T("Common.Save"));
+        EditCaption.Text = _localizationService.T("QuickCapture.Edit");
+        DoneCaption.Text = _localizationService.T("Common.Save");
+        SetButtonAccessibility(EditButton, EditCaption.Text);
+        SetButtonAccessibility(DoneButton, DoneCaption.Text);
         SetButtonAccessibility(AppearanceButton, _localizationService.T("QuickCapture.Detail.Appearance"));
         SetButtonAccessibility(AddAttachmentButton, _localizationService.T("QuickCapture.AddFile"));
         SetButtonAccessibility(CopyButton, _localizationService.T("Common.Copy"));
@@ -1058,7 +1060,7 @@ public sealed partial class QuickCapturePopoutWindow : Window
     private void PresentConflict()
     {
         if (_isClosed) return;
-        _conflictReceipt ??= new ContentReceipt(PopoutReceiptHost, _localizationService.T("Common.Close"));
+        _conflictReceipt ??= new NoteSaveFeedback(PopoutReceiptHost, _localizationService.T("Common.Close"));
         _conflictReceipt.Show(_localizationService.T("Content.NoteConflict"),
             _localizationService.T("Content.SaveCopy"), () => _ = SaveConflictCopyAsync());
     }
@@ -1321,36 +1323,6 @@ public sealed partial class QuickCapturePopoutWindow : Window
         if (File.Exists(e.Attachment.FilePath))
         {
             await LaunchAttachmentFileAsync(e.Attachment.FilePath);
-        }
-        else if (!_isQuickJotMode && _item is { } note && !_isClosed)
-        {
-            var expected = e.Attachment.Attachment.Clone();
-            _conflictReceipt ??= new ContentReceipt(PopoutReceiptHost, _localizationService.T("Common.Close"));
-            _conflictReceipt.Show(_localizationService.T("Todo.Detail.FileMissing"),
-                _localizationService.T("Content.RepairLink"), async () =>
-                {
-                    try
-                    {
-                        var path = await FileOpenPickerService.PickSingleFileAsync(_hWnd, [], PickerLocationId.Desktop);
-                        if (_isClosed || path is null || note.Id != _item?.Id) return;
-                        if (!await _quickCaptureService.RepairAttachmentAsync(note.Id, expected, path))
-                            PopoutWarning("Content.Conflict");
-                        else if (!_isClosed)
-                        {
-                            var current = await _quickCaptureService.GetLinkedNotesAsync([note.Id]);
-                            if (!_isClosed && current.TryGetValue(note.Id, out var updated))
-                            {
-                                _item = updated;
-                                RefreshAttachments();
-                            }
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        App.Log($"[QuickCapturePopout] Attachment recovery failed hr=0x{ex.HResult:X8}");
-                        if (!_isClosed) PopoutWarning("Content.WriteFailed");
-                    }
-                });
         }
     }
 

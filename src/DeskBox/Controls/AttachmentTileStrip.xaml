@@ -42,7 +42,6 @@
                             VerticalContentAlignment="Stretch"
                             AutomationProperties.Name="{x:Bind DisplayName, Mode=OneWay}"
                             Click="OpenAttachmentButton_Click"
-                            ContextRequested="Attachment_ContextRequested"
                             Style="{StaticResource SubtleButtonStyle}"
                             ToolTipService.ToolTip="{x:Bind DisplayName, Mode=OneWay}">
                             <Border

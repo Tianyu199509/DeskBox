@@ -10,6 +10,15 @@ public sealed partial class ContentWidgetWindow
 {
     internal int LiveMemberCount => _contentHost.LiveContentCount;
 
+    internal bool HasProtectedMemoryInteraction =>
+        (Visible && (IsTitleEditorActive || HasBlockingFlyoutOpen())) ||
+        IsBusyContent(CurrentContent) || _cachedGroupContents.Values.Any(IsBusyContent);
+
+    private static bool IsBusyContent(IWidgetContent? content) =>
+        content is IWidgetGroupContentCacheable { HasActiveOutboundDrag: true } ||
+        content is FileWidgetContentAdapter file &&
+        (file.IsImportBusy || file.ViewModel.IsLoading || file.Surface?.NavigationBlocksDrop == true);
+
     internal int CachedGroupContentCount => _cachedGroupContents.Count;
 
     internal IEnumerable<WidgetKind> CachedGroupContentKinds =>
@@ -370,10 +379,8 @@ public sealed partial class ContentWidgetWindow
             return 0;
         }
 
-        PauseBackdropControllersForHiddenWindow();
-        _contentHost.CurrentContent?.OnWindowLongHidden();
-        ContentWidgetShell.ClearCompactBitmaps();
-        ReleaseCustomBackgroundSurface();
+        if (HasProtectedMemoryInteraction) return 0;
+        RunLongHiddenNoRebuildMaintenance();
         int releasedCachedContents = _cachedGroupContents.Count;
         DisposeCachedGroupContents();
         return releasedCachedContents;

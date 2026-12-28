@@ -1102,8 +1102,7 @@ public sealed class DeskBoxAiService
         AiTaskProfile profile = AiTaskProfile.FastMicroTask,
         TimeSpan? timeout = null,
         CancellationToken cancellationToken = default,
-        int? maxOutputTokens = null,
-        string? confirmedEndpoint = null)
+        int? maxOutputTokens = null)
     {
         if (string.IsNullOrWhiteSpace(userPrompt))
         {
@@ -1132,11 +1131,6 @@ public sealed class DeskBoxAiService
             activeProviderId,
             profile,
             out string? originalModelFallback);
-
-        if (confirmedEndpoint is not null &&
-            (!string.Equals(activeProviderId,providerIdOverride,StringComparison.Ordinal) ||
-             !string.Equals(resolved.Endpoint,confirmedEndpoint,StringComparison.Ordinal)))
-            return new AiStructuredCompletionResult(false,"",AiServiceFeedback.Text("Missing"),"","",0);
 
         if (resolved.Preset.RequiresApiKey && string.IsNullOrWhiteSpace(resolved.ApiKey))
         {

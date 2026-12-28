@@ -813,9 +813,7 @@ public sealed partial class FileSurfaceContent
                 }
                 else
                 {
-                    _stackPopoverItems.Clear();
-                    foreach (var member in _stackPopoverMembers)
-                        _stackPopoverItems.Add(member);
+                    ReconcileStackPopoverItems(_stackPopoverMembers);
                 }
                 _boundPopoverMembers = _stackPopoverMembers;
             }
@@ -2479,60 +2477,10 @@ public sealed partial class FileSurfaceContent
         IReadOnlyList<WidgetItem> target)
     {
         if (ReferenceEquals(_boundPopoverMembers, target)) return;
-        // Keep the source object stable and only notify the selector when the
-        // member identity/order actually changed. In particular, reopening the
-        // same large stack emits no collection notification at all.
-        for (int index = 0; index < target.Count; index++)
-        {
-            WidgetItem desired = target[index];
-            if (index < _stackPopoverItems.Count &&
-                IsSameStackPopoverItem(_stackPopoverItems[index], desired))
-            {
-                if (!ReferenceEquals(_stackPopoverItems[index], desired))
-                {
-                    _stackPopoverItems[index] = desired;
-                }
-
-                continue;
-            }
-
-            int existingIndex = FindStackPopoverItemIndex(
-                desired,
-                index + 1);
-            if (existingIndex >= 0)
-            {
-                _stackPopoverItems.Move(existingIndex, index);
-            }
-            else if (index < _stackPopoverItems.Count)
-            {
-                _stackPopoverItems[index] = desired;
-            }
-            else
-            {
-                _stackPopoverItems.Add(desired);
-            }
-        }
-
-        while (_stackPopoverItems.Count > target.Count)
-        {
-            _stackPopoverItems.RemoveAt(_stackPopoverItems.Count - 1);
-        }
+        // The bound stock collection must survive reorders. A recreated
+        // file at the same path still needs the new model and icon.
+        FileItemReconciler.Apply(_stackPopoverItems, target);
         _boundPopoverMembers = target;
-    }
-
-    private int FindStackPopoverItemIndex(
-        WidgetItem desired,
-        int startIndex)
-    {
-        for (int index = startIndex; index < _stackPopoverItems.Count; index++)
-        {
-            if (IsSameStackPopoverItem(_stackPopoverItems[index], desired))
-            {
-                return index;
-            }
-        }
-
-        return -1;
     }
 
     private static bool IsSameStackPopoverItem(

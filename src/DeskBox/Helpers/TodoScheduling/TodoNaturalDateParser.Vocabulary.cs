@@ -17,7 +17,6 @@ internal static partial class TodoNaturalDateParser
 
     private static readonly Regex Arithmetic = Pattern(@"^\s*[\d\s.+()/×÷*%=-]+\s*$");
     private static readonly Regex ProtectedText = Pattern(
-        @"《[^》\r\n]*》|〈[^〉\r\n]*〉|「[^」\r\n]*」|『[^』\r\n]*』|“[^”\r\n]*”|""[^""\r\n]*""|`[^`\r\n]*`|(?<!\w)'[^'\r\n]+'(?!\w)|(?:单号|订单号|编号|order\s*(?:id|no\.?))\s*[:：#]?\s*[\w./-]*\d[\d./:-]*|" +
         @"(?<!\d)\d+/\d+(?=\s*(?:[+*=×÷%]|杯|份|瓶|个|個|页|頁))|(?:\w+://|www\.|[a-z]:\\|\\\\)\S+|[^\s，,]*[.](?:docx?|xlsx?|pptx?|pdf|txt|md|exe|lnk|zip|png|jpg|csv)\b|(?<!\d)v?\d+(?:\.\d+){2,}(?!\d)");
     private static readonly Regex Request = Pattern(
         @"(?:请|請)?(?:帮我|幫我)?(?:提醒我|叫我|通知我|记得提醒我?|記得提醒我?|帮我记一下|幫我記一下|别忘了|別忘了)|リマインド(?:して)?|教えて|알려\s*줘|알림|" +

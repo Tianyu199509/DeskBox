@@ -17,10 +17,7 @@ public enum TodoFilter
     ThisWeek,
     ThisMonth,
     Important,
-    Completed,
-    NextSevenDays,
-    Undated,
-    CalendarDay
+    Completed
 }
 
 public enum TodoColorFilter
@@ -67,16 +64,13 @@ internal sealed record TodoUndoModifiedEntry(
     DateTimeOffset? PreviousCompletedAt = null,
     string? PreviousGeneratedNextItemId = null,
     string? PreviousRecurrenceSeriesId = null,
-    DateTimeOffset? PreviousSnoozeLastNotifiedAt = null,
-    DateTimeOffset? PreviousReminderLastNotifiedAt = null,
-    DateTimeOffset? AppliedAt = null);
+    DateTimeOffset? PreviousSnoozeLastNotifiedAt = null);
 
 internal sealed record TodoUndoSnapshot(
     IReadOnlyList<TodoUndoDeletedEntry> DeletedEntries,
     string Message,
     IReadOnlyList<TodoUndoModifiedEntry>? ModifiedEntries = null,
-    IReadOnlyList<string>? AddedItemIdsToRetract = null,
-    IReadOnlyDictionary<string, TodoItem>? AddedSnapshots = null);
+    IReadOnlyList<string>? AddedItemIdsToRetract = null);
 
 public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
 {
@@ -114,6 +108,7 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
     internal TodoScheduleDraft ScheduleDraft { get; private set; } = new();
     private bool _suppressDraftManualOverrideTracking;
     private string _searchQuery = string.Empty;
+    private string _foldedSearchQuery = string.Empty;
     private bool _isSearchOpen;
     private string? _lastSingleCreatedItemId;
     private TodoItemViewModel? _selectedDetailItem;
@@ -167,12 +162,8 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
 
     private DateTimeOffset CurrentUtcNow => _clock().ToUniversalTime();
 
-    private TodoItemViewModel CreateItemViewModel(TodoItem item)
-    {
-        var row = new TodoItemViewModel(item,_localizationService,PreviewCacheScope,_clock);
-        row.SetPreviewLines(ItemPreviewLineCount);
-        return row;
-    }
+    private TodoItemViewModel CreateItemViewModel(TodoItem item) =>
+        new(item, _localizationService, PreviewCacheScope, _clock);
 
     public string WidgetId => _config.Id;
 
@@ -184,26 +175,6 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
         {
             _lastSingleCreatedItemId = null;
         }
-    }
-
-    internal bool DenseList => _config.Metadata.GetValueOrDefault("Content.Density") == "Tight";
-    public double RowHeight => DenseList ? 34 : Math.Round(42 + LayoutDensityScale * 14);
-    public Thickness RowSpacing => new(8, DenseList ? 3 : Math.Round(4 + LayoutDensityScale * 5),
-        8, DenseList ? 3 : Math.Round(4 + LayoutDensityScale * 5));
-    public Thickness RowBleed => new(-RowSpacing.Left,-RowSpacing.Top,-RowSpacing.Right,-RowSpacing.Bottom);
-
-    internal void ToggleListDensity()
-    {
-        _config.Metadata["Content.Density"] = DenseList ? "Normal" : "Tight";
-        _settingsService?.SaveDebounced();
-        NotifyRowMetrics();
-    }
-
-    private void NotifyRowMetrics()
-    {
-        OnPropertyChanged(nameof(RowHeight));
-        OnPropertyChanged(nameof(RowSpacing));
-        OnPropertyChanged(nameof(RowBleed));
     }
 
     public string DisplayName => _config.IsDefaultTitle
@@ -244,16 +215,16 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
         set
         {
             string normalized = value ?? string.Empty;
+            _foldedSearchQuery = SettingsSearchMatcher.FoldTurkishI(normalized.Trim());
             if (SetProperty(ref _searchQuery, normalized))
             {
                 OnPropertyChanged(nameof(HasSearchQuery));
-                _scopedOverdue = null;
-                NotifyOverdueScope();
                 OnPropertyChanged(nameof(SearchBarVisibility));
                 OnPropertyChanged(nameof(SearchClearButtonVisibility));
                 RefreshVisibleItems();
                 OnPropertyChanged(nameof(IsAllTasksCompletedEmptyState));
                 OnPropertyChanged(nameof(EmptyStateTitle));
+                OnPropertyChanged(nameof(EmptyStateHint));
                 OnPropertyChanged(nameof(EmptyStateVisibility));
             }
         }
@@ -551,6 +522,7 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
                 RefreshVisibleItems();
                 OnPropertyChanged(nameof(IsAllTasksCompletedEmptyState));
                 OnPropertyChanged(nameof(EmptyStateTitle));
+                OnPropertyChanged(nameof(EmptyStateHint));
                 OnPropertyChanged(nameof(IsAllFilterSelected));
                 OnPropertyChanged(nameof(IsActiveFilterSelected));
                 OnPropertyChanged(nameof(IsTodayFilterSelected));
@@ -579,6 +551,7 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
                 RefreshVisibleItems();
                 OnPropertyChanged(nameof(IsAllTasksCompletedEmptyState));
                 OnPropertyChanged(nameof(EmptyStateTitle));
+                OnPropertyChanged(nameof(EmptyStateHint));
                 OnPropertyChanged(nameof(IsRedColorFilterSelected));
                 OnPropertyChanged(nameof(IsOrangeColorFilterSelected));
                 OnPropertyChanged(nameof(IsYellowColorFilterSelected));
@@ -598,19 +571,22 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
         }
     }
 
-    public int TotalCount => Counts.TotalCount;
+    public int TotalCount => Items.Count(item => !IsDeferredFutureOccurrence(item));
 
-    public int ActiveCount => Counts.ActiveCount;
+    public int ActiveCount => Items.Count(item => !item.IsCompleted && !IsDeferredFutureOccurrence(item));
 
-    public int CompletedCount => Counts.CompletedCount;
+    public int CompletedCount => Items.Count(item => item.IsCompleted);
 
-    public int AllFilterCount => Counts.AllFilterCount;
+    public int AllFilterCount => Items.Count(item => !IsDeferredFutureOccurrence(item) && ShouldCountInNonCompletedFilter(item));
 
-    public int TodayDueOnlyCount => Counts.TodayDueOnlyCount;
+    public int TodayDueOnlyCount => Items.Count(item => !IsDeferredFutureOccurrence(item) && IsDueToday(item) && ShouldCountInNonCompletedFilter(item));
 
-    public int TodayFilterCount => Counts.TodayFilterCount;
+    public int TodayFilterCount => Items.Count(item => !IsDeferredFutureOccurrence(item) && (IsInTodayView(item) || IsSameDayCompletedRecurringInTodayView(item)) && ShouldCountInNonCompletedFilter(item));
 
-    public int TodayOverdueCount => _scopedOverdue ??= Items.Count(IsInOverdueScope);
+    public int TodayOverdueCount => Items.Count(IsInOverdueSection);
+
+    private bool IsInOverdueSection(TodoItemViewModel item) =>
+        IsOverdueFromPreviousDays(item) && MatchesActiveColorFilter(item) && MatchesSearchQuery(item);
 
     public bool IsTodayOverdueExpanded => _isTodayOverdueExpanded;
 
@@ -636,7 +612,7 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
             ? Visibility.Visible
             : Visibility.Collapsed;
 
-    public int OverdueFilterCount => Counts.OverdueFilterCount;
+    public int OverdueFilterCount => Items.Count(item => !IsDeferredFutureOccurrence(item) && item.IsOverdue);
 
     public string TodayOverdueHeaderText =>
         _localizationService.Format("Todo.Overdue.SectionCount", TodayOverdueCount);
@@ -650,13 +626,13 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
 
     public string RescheduleOverdueText => _localizationService.T("Todo.Overdue.RescheduleToday");
 
-    public int ThisWeekFilterCount => Counts.ThisWeekFilterCount;
+    public int ThisWeekFilterCount => Items.Count(item => IsDueThisWeek(item) && ShouldCountInNonCompletedFilter(item));
 
-    public int ThisMonthFilterCount => Counts.ThisMonthFilterCount;
+    public int ThisMonthFilterCount => Items.Count(item => IsDueThisMonth(item) && ShouldCountInNonCompletedFilter(item));
 
-    public int ImportantFilterCount => Counts.ImportantFilterCount;
+    public int ImportantFilterCount => Items.Count(item => !IsDeferredFutureOccurrence(item) && item.IsImportant && ShouldCountInNonCompletedFilter(item));
 
-    public int RedColorFilterCount => Counts.RedColorFilterCount;
+    public int RedColorFilterCount => Items.Count(item => !IsDeferredFutureOccurrence(item) && item.HasRedMarker && ShouldCountInNonCompletedFilter(item));
 
     public int OrangeColorFilterCount => GetColorFilterCount(TodoItem.OrangeColorMarker);
 
@@ -672,9 +648,9 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
 
     public int PinkColorFilterCount => GetColorFilterCount(TodoItem.PinkColorMarker);
 
-    public int AnyColorFilterCount => Counts.AnyColorFilterCount;
+    public int AnyColorFilterCount => Items.Count(item => !IsDeferredFutureOccurrence(item) && item.HasColorMarker && ShouldCountInNonCompletedFilter(item));
 
-    public bool HasCompletedItems => CompletedCount > 0;
+    public bool HasCompletedItems => Items.Any(item => item.IsCompleted);
 
     public bool HasItems => TotalCount > 0;
 
@@ -689,7 +665,12 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
 
     public Visibility FooterStatsVisibility => ShowFooterStats ? Visibility.Visible : Visibility.Collapsed;
 
-    public Visibility ClearCompletedButtonVisibility => ShowClearCompletedButton ? Visibility.Visible : Visibility.Collapsed;
+    // ClearCompletedAsync is a global operation. Do not offer it as if it
+    // would only remove the entries matching a text or color filter.
+    public Visibility ClearCompletedButtonVisibility =>
+        ShowClearCompletedButton && !HasSearchQuery && SelectedColorFilter == TodoColorFilter.All && HasCompletedItems
+            ? Visibility.Visible
+            : Visibility.Collapsed;
 
     public Visibility FooterVisibility => ShowFooterStats || ShowClearCompletedButton ? Visibility.Visible : Visibility.Collapsed;
 
@@ -724,8 +705,8 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
 
     public string QuickComposerHintText =>
         EditorEnterBehavior == SettingsService.EditorEnterBehaviorEnterSaves
-            ? _localizationService.T("Content.EnterSaves")
-            : _localizationService.T("Content.CtrlEnterSaves");
+            ? _localizationService.T("Settings.ContentEditor.EnterBehavior.EnterSaves")
+            : _localizationService.T("Settings.ContentEditor.EnterBehavior.CtrlEnterSaves");
 
     public string AllFilterText => FormatFilterText("Todo.Filter.All", AllFilterCount);
 
@@ -912,11 +893,24 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
         TodoFilter.ThisMonth => "Todo.Empty.ThisMonth",
         TodoFilter.Important => "Todo.Empty.Important",
         TodoFilter.Completed => "Todo.Empty.Completed",
-        TodoFilter.NextSevenDays => "Todo.Empty.NextSevenDays",
-        TodoFilter.Undated => "Todo.Empty.Undated",
-        TodoFilter.CalendarDay => "Glance.DayDetail.Nothing",
         _ => "Todo.Empty.Title"
     });
+
+    // Hints belong to the empty view, never to the task store, search or reminders.
+    public string EmptyStateHint => SelectedFilter switch
+    {
+        _ when HasSearchQuery => _localizationService.T("QuickCapture.Empty.SearchText"),
+        _ when SelectedColorFilter != TodoColorFilter.All => _localizationService.T("Content.Empty.Filter"),
+        TodoFilter.Completed => _localizationService.T("Todo.Empty.CompleteHint"),
+        TodoFilter.Important => _localizationService.T("Todo.Empty.ImportantHint"),
+        _ when IsAllTasksCompletedEmptyState => string.Empty,
+        TodoFilter.Today => _localizationService.T("Todo.Empty.All"),
+        TodoFilter.All or TodoFilter.Active =>
+            _localizationService.T(_settingsService?.Settings.Todo.TodoRecognizeTime == true
+                ? "Todo.Empty.Example"
+                : "Todo.Empty.All"),
+        _ => string.Empty
+    };
 
     public string ClearCompletedText => _localizationService.T("Todo.ClearCompleted");
 
@@ -1084,7 +1078,6 @@ public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(DetailPageMargin));
                 OnPropertyChanged(nameof(RootRowSpacing));
                 OnPropertyChanged(nameof(ItemMinHeight));
-                NotifyRowMetrics();
                 OnPropertyChanged(nameof(ItemPadding));
                 OnPropertyChanged(nameof(ItemMargin));
                 OnPropertyChanged(nameof(ItemChromeMargin));

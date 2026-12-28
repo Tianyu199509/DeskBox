@@ -1,6 +1,5 @@
 using System.Collections;
 using DeskBox.ViewModels;
-using DeskBox.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -216,44 +215,6 @@ public sealed partial class AttachmentTileStrip : UserControl
 
             HideAllRemoveButtons(child);
         }
-    }
-
-    private void Attachment_ContextRequested(UIElement sender, ContextRequestedEventArgs args)
-    {
-        if (sender is not FrameworkElement { DataContext: TodoAttachmentViewModel file } anchor) return;
-        args.Handled = true;
-        var actions = new StackPanel { Width = 192, Spacing = 5 };
-        var flyout = new Flyout { Content = actions, ShouldConstrainToRootBounds = false };
-        var kind = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
-        Localized.SetKey(kind, file.IsManagedCopy ? "Content.ManagedFile" : "Content.LinkedFile");
-        actions.Children.Add(kind);
-        actions.Children.Add(new TextBlock
-        {
-            Text = file.FilePath, FontSize = 12, IsTextSelectionEnabled = true,
-            TextWrapping = TextWrapping.Wrap, MaxLines = 5, TextTrimming = TextTrimming.CharacterEllipsis
-        });
-        var open = new Button { HorizontalAlignment = HorizontalAlignment.Stretch };
-        bool exists = file.Exists;
-        Localized.SetKey(open, exists ? "Common.Open" : "Todo.Detail.FileMissing");
-        open.Click += (_, _) =>
-        {
-            flyout.Hide();
-            OpenRequested?.Invoke(this, new AttachmentTileEventArgs(file));
-        };
-        actions.Children.Add(open);
-        if (exists)
-        {
-            var location = new Button { HorizontalAlignment = HorizontalAlignment.Stretch };
-            Localized.SetKey(location, "Search.Menu.OpenLocation");
-            location.Click += async (_, _) =>
-            {
-                flyout.Hide();
-                try { await ShellLaunchService.RevealInExplorerAsync(file.FilePath); }
-                catch (Exception e) { App.Log($"[Attachments] Reveal failed hr=0x{e.HResult:X8}"); }
-            };
-            actions.Children.Add(location);
-        }
-        flyout.ShowAt(anchor);
     }
 
     private void OpenAttachmentButton_Click(object sender, RoutedEventArgs e)
