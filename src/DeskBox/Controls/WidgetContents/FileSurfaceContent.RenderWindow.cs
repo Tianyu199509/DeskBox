@@ -357,7 +357,7 @@ public sealed partial class FileSurfaceContent
             // A scroll animation can move all the hit regions every frame.
             // Keep them out of the way until the stable viewport is known.
             _scrollingGestureView = e.IsIntermediate;
-            if (!e.IsIntermediate || _currentCells.Count != 0) CheckTrialLayout(null, null);
+            if (!e.IsIntermediate || _currentCells.Count != 0) CheckNativeMouseLayout(null, null);
         }
 
         // Grow while unrendered content remains and the user is within two

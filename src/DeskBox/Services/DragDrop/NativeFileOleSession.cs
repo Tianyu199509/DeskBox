@@ -9,121 +9,6 @@ using Windows.ApplicationModel.DataTransfer;
 
 namespace DeskBox.Services.DragDrop;
 
-// The experiment is inert without an isolated profile and a deliberately selected QA mode.
-// The ordinary Win10 control, Win11 and all installed DeskBox profiles keep their own path.
-internal static class FileDragTrial
-{
-    public static readonly string Mode =
-        Environment.GetEnvironmentVariable("DESKBOX_QA_NATIVE_FILE_DRAG") ?? "";
-    internal static bool UseNative(bool win11, bool isolated, string mode, int digitizer) =>
-        !win11 && isolated && mode == "Mouse" && (digitizer & 15) == 0;
-
-    internal static bool Enabled => Mode == "Mouse" && UseNative(WindowsCompatibilityService.IsWindows11OrLater,
-        DeskBoxDataPathService.Current.IsDevelopmentRoot, Mode, Win32Helper.GetSystemMetrics(94));
-
-    internal static bool IsTrialDirectory(string profile, string? directory)
-    {
-        if (string.IsNullOrWhiteSpace(directory) || string.IsNullOrWhiteSpace(profile) ||
-            !Path.IsPathFullyQualified(profile) || profile.StartsWith(@"\\", StringComparison.Ordinal) ||
-            !string.Equals(Path.GetFileName(profile), "Profile", StringComparison.OrdinalIgnoreCase)) return false;
-        string? run = Path.GetDirectoryName(profile);
-        if (run == null || !Path.GetFileName(run).StartsWith("CTrial-", StringComparison.Ordinal) ||
-            !string.Equals(Path.GetFileName(Path.GetDirectoryName(run)), "DeskBoxDragQA", StringComparison.OrdinalIgnoreCase)) return false;
-        string batch = Path.GetFileName(run).Split('-')[^1];
-        if (batch.Length != 6 || !batch.All(char.IsAsciiHexDigit)) return false;
-        directory = Path.TrimEndingDirectorySeparator(directory);
-        return string.Equals(directory, Path.Combine(run, "Source"), StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(directory, Path.Combine(run, "Dest"), StringComparison.OrdinalIgnoreCase);
-    }
-
-    // A Ctrl override requested before the drag begins cannot become an
-    // implicit move if the button or modifier goes up during preparation.
-    internal static uint AllowedEffects(bool control) => control ? 1u : 3u;
-
-    internal static bool StayedOnRow(Windows.Foundation.Point point, double width, double height) =>
-        point.X >= 0 && point.X < width && point.Y >= 0 && point.Y < height;
-
-    // An HWND clip is half open. The first excluded pixel is ceil(end),
-    // not floor(end), at fractional DPI. Use the same rule for the viewport.
-    internal static int PixelBoundary(double dip, double scale) => checked((int)Math.Ceiling(dip * scale));
-
-    // A destructive effect requires a known file manager. This check can veto
-    // a transfer but it can neither invent a Drop nor delete a source.
-    internal static bool CanDeliver(uint allowed, uint feedback, uint keys, OutboundMoveTargetTrust trust)
-    {
-        uint operation = feedback & 7;
-        if (allowed is not (1 or 3) || operation == 0 || (operation & ~allowed) != 0) return false;
-        if ((keys & 8) != 0 && operation != 1) return false;
-        return operation == 1 || (allowed == 3 && operation is 2 or 3 &&
-            trust is OutboundMoveTargetTrust.DesktopOrDeskBox or OutboundMoveTargetTrust.ExplorerFolderWindow);
-    }
-
-    internal static bool AllowedPaths(string profile, IReadOnlyList<string> paths)
-    {
-        if (paths.Count is < 1 or > 256 || !Path.IsPathFullyQualified(profile) || profile.StartsWith(@"\\", StringComparison.Ordinal))
-            return false;
-        try
-        {
-            var trial = Directory.GetParent(profile);
-            if (trial is null || !trial.Name.StartsWith("CTrial-", StringComparison.Ordinal) ||
-                !string.Equals(trial.Parent?.Name, "DeskBoxDragQA", StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(Path.GetFileName(profile), "Profile", StringComparison.OrdinalIgnoreCase)) return false;
-            string batch = trial.Name.Split('-')[^1];
-            if (batch.Length != 6 || !batch.All(char.IsAsciiHexDigit)) return false;
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            string? firstParent = null;
-            foreach (var p in paths)
-            {
-                if (string.IsNullOrWhiteSpace(p) || !Path.IsPathFullyQualified(p) ||
-                    p.StartsWith(@"\\", StringComparison.Ordinal)) return false;
-                string full = Path.GetFullPath(p);
-                string parent = Path.GetDirectoryName(full) ?? "";
-                firstParent ??= parent;
-                if (!string.Equals(full, p, StringComparison.OrdinalIgnoreCase) ||
-                    full.AsSpan(2).Contains(':') ||
-                    !string.Equals(parent, firstParent, StringComparison.OrdinalIgnoreCase)) return false;
-                if (!seen.Add(full) ||
-                    !(string.Equals(parent, Path.Combine(trial.FullName, "Source"), StringComparison.OrdinalIgnoreCase) ||
-                      string.Equals(parent, Path.Combine(trial.FullName, "Dest"), StringComparison.OrdinalIgnoreCase)) ||
-                    !Path.GetFileNameWithoutExtension(full).EndsWith("-" + batch, StringComparison.OrdinalIgnoreCase)) return false;
-            }
-            return true;
-        }
-        catch { return false; }
-    }
-
-    internal static bool Eligible(string action, bool elevated, bool mouse, bool popover, bool busy,
-        bool stack, bool blockedOrigin, bool knownPaths) =>
-        !elevated && mouse && !popover && !busy && !stack && !blockedOrigin && knownPaths &&
-        string.Equals(action, SettingsService.ManagedDragOutActionMove, StringComparison.Ordinal);
-
-    internal static bool IsTrialItem(string? path, string directory, string suffix)
-    {
-        if (string.IsNullOrWhiteSpace(path) || suffix.Length != 7 || suffix[0] != '-') return false;
-        return Path.GetFileNameWithoutExtension(path.AsSpan()).EndsWith(suffix, StringComparison.OrdinalIgnoreCase) &&
-            Path.GetDirectoryName(path.AsSpan()).Equals(Path.TrimEndingDirectorySeparator(directory.AsSpan()),
-                StringComparison.OrdinalIgnoreCase);
-    }
-
-    internal static bool CanResume(int armed, int current, nint initialOwner, nint owner,
-        string? initialFolder, string? folder, bool disposed, bool down, bool escaped) =>
-        armed == current && initialOwner != 0 && initialOwner == owner &&
-        string.Equals(initialFolder, folder, StringComparison.OrdinalIgnoreCase) &&
-        !disposed && down && !escaped;
-
-    internal static bool NormalSelection(IReadOnlyList<string> paths)
-    {
-        if (!AllowedPaths(DeskBoxDataPathService.Current.RootPath, paths)) return false;
-        foreach (var path in paths)
-        {
-            if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Offline)) != 0) return false;
-        }
-        return !FileItemDragPackage.ContainsAppExecutionAliasSource(paths) &&
-            !FileItemDragPackage.IsProtectedCopyOnlySource(paths) &&
-            !FileItemDragPackage.IsDefaultCopySpecialMediaSource(paths);
-    }
-}
-
 [GeneratedComInterface]
 [Guid("00000121-0000-0000-C000-000000000046")]
 internal partial interface IFileOleSource
@@ -262,6 +147,7 @@ internal sealed partial class FileOleSource : IFileOleSource, IFileOleSourceNoti
 
 internal readonly record struct FileOleOutcome(int HResult, uint Effect, uint LastKeys, bool Escaped)
 {
+    internal bool EnteredLoop { get; init; }
     public bool DropRequested => HResult == FileOleSource.Drop && !Escaped;
     // A status returned by OLE is a hint for observation only. The source never moves or deletes paths.
     public DataPackageOperation ReportedOperation =>
@@ -282,6 +168,8 @@ internal sealed class NativeFileOleSession
     internal string Id { get; }
     internal string WidgetId { get; }
     internal string[] Paths { get; }
+    internal string? OriginFolder { get; init; }
+    internal DragIconFrame[]? Preview { get; init; }
     internal bool ObservedOwnTarget { get; private set; }
     internal string? ClaimedBy { get; private set; }
     internal string? Stamp { get; }
@@ -305,7 +193,7 @@ internal sealed class NativeFileOleSession
         var trust = (feedback & 7) == 1
             ? OutboundMoveTargetTrust.Untrusted
             : DesktopToastHudInterop.ClassifyHitMoveTargetTrust(hit, target.ProcessId);
-        return FileDragTrial.CanDeliver(Allowed, feedback, keys, trust) &&
+        return Win10FileDragPolicy.CanDeliver(Allowed, feedback, keys, trust) &&
             target.StillContains(hit);
     }
     internal void SetReleaseTarget(FileDragTarget target) => _releasedTarget = target;
@@ -399,8 +287,8 @@ internal sealed class NativeFileOleSession
 
     internal FileOleOutcome RunFromOriginalWindow(nint owner, CancellationToken lifetime)
     {
-        if (!FileDragTrial.Enabled || owner == 0 || lifetime.IsCancellationRequested || !IsOurForeground(owner) ||
-            !FileDragTrial.AllowedPaths(DeskBoxDataPathService.Current.RootPath, Paths) ||
+        if (!Win10FileDragPolicy.Enabled || owner == 0 || lifetime.IsCancellationRequested || !IsOurForeground(owner) ||
+            !Win10FileDragPolicy.SameFolder(OriginFolder, Paths) ||
             Interlocked.CompareExchange(ref s_current, this, null) is not null)
             return new(FileOleSource.Cancel, 0, 0, false);
         try { return Run(owner, lifetime); }
@@ -411,7 +299,7 @@ internal sealed class NativeFileOleSession
     private static bool s_ready;
     internal static unsafe void PrepareOnOwnerThread()
     {
-        if (s_ready || !FileDragTrial.Enabled) return;
+        if (s_ready || !Win10FileDragPolicy.Enabled) return;
         var source = new FileOleSource(CancellationToken.None);
         var pointer = ComInterfaceMarshaller<IFileOleSource>.ConvertToUnmanaged(source);
         if (pointer != null) ComInterfaceMarshaller<IFileOleSource>.Free(pointer);
@@ -452,12 +340,12 @@ internal sealed class NativeFileOleSession
             Marshal.ThrowExceptionForHR(Put(guard, "Preferred DropEffect", BitConverter.GetBytes(Allowed == 1 ? 1u : 2u)));
             int marker = Put(guard, Marker, Guid.Parse(Id).ToByteArray());
             Marshal.ThrowExceptionForHR(marker);
-            bool preview = ShellFileDragImage.TryAttach(guard, Paths, Win32Helper.GetDpiScaleForWindow(owner, null));
+            bool preview = ShellFileDragImage.TryAttach(guard, Preview, Win32Helper.GetDpiScaleForWindow(owner, null));
             if (preview)
             {
                 // Shell drag image state belongs to this data object only.
                 // No operation is inferred from the image or its description.
-                _ = Put(guard, "IsShowingText", BitConverter.GetBytes(1));
+                _ = Put(guard, "IsShowingText", BitConverter.GetBytes(0));
                 _ = Put(guard, "UsingDefaultDragImage", BitConverter.GetBytes(0));
             }
             using var watch = new FileDragWatch(lifetime);
@@ -479,8 +367,8 @@ internal sealed class NativeFileOleSession
             long invocation = Stopwatch.GetTimestamp();
             int hr = SHDoDragDrop(owner, guard, dropSource, Allowed, out uint effect);
             watch.Dispose();
-            App.Log($"[DragC] stage=Returned session={Id} mode={FileDragTrial.Mode} preview={preview} prepareUs={Stopwatch.GetElapsedTime(begin, invocation).Ticks / 10} loopMs={Stopwatch.GetElapsedTime(invocation).Ticks / 10000} marker=0x{marker:X8} hr=0x{hr:X8} effect={effect} first={source.FirstKeys} last={source.LastKeys} esc={source.Escaped} queries={source.Queries} firstUs={source.FirstQueryUs} feedback={source.Effects} claim={ClaimedBy ?? "-"}");
-            return new(hr, effect, source.LastKeys, source.Escaped);
+            App.Log($"[DragC] stage=Returned session={Id} mode=Mouse preview={preview} prepareUs={Stopwatch.GetElapsedTime(begin, invocation).Ticks / 10} loopMs={Stopwatch.GetElapsedTime(invocation).Ticks / 10000} marker=0x{marker:X8} hr=0x{hr:X8} effect={effect} first={source.FirstKeys} last={source.LastKeys} esc={source.Escaped} queries={source.Queries} firstUs={source.FirstQueryUs} feedback={source.Effects} claim={ClaimedBy ?? "-"}");
+            return new(hr, effect, source.LastKeys, source.Escaped) { EnteredLoop = true };
         }
         finally
         {

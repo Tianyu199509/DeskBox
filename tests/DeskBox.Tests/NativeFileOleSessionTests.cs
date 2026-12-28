@@ -10,9 +10,9 @@ namespace DeskBox.Tests;
 
 public sealed class NativeFileOleSessionTests
 {
-    private const string Lab = @"C:\qa\DeskBoxDragQA\CTrial-20261226-Shell-5DA19B";
-    private const string Profile = Lab + @"\Profile";
-    private const string Item = Lab + @"\Source\01-Desk-5DA19B.txt";
+    private const string Lab = @"C:\qa\工作区";
+    private const string Folder = Lab + @"\Source";
+    private const string Item = Lab + @"\Source\01-Desk.txt";
     [Theory]
     [InlineData("Move", true)]
     [InlineData("Copy", false)]
@@ -21,7 +21,7 @@ public sealed class NativeFileOleSessionTests
     [InlineData("move", false)]
     public void OptInOnlyForMove(string action, bool result)
     {
-        Assert.Equal(result, FileDragTrial.Eligible(action, false, true, false, false, false, false, true));
+        Assert.Equal(result, Win10FileDragPolicy.Eligible(action, false, true, false, false, false, false, true));
     }
 
     [Theory]
@@ -32,7 +32,7 @@ public sealed class NativeFileOleSessionTests
     [InlineData(288, 1, false)]
     [InlineData(4, 32, false)]
     public void ABackgroundClickMustEndOnTheSameRow(double x, double y, bool remains) =>
-        Assert.Equal(remains, FileDragTrial.StayedOnRow(new Point(x, y), 288, 32));
+        Assert.Equal(remains, Win10FileDragPolicy.StayedOnRow(new Point(x, y), 288, 32));
 
     [Theory]
     [InlineData(1.0)]
@@ -44,9 +44,9 @@ public sealed class NativeFileOleSessionTests
     public void AdjacentNativeHitAreasNeitherOverlapNorDropAnEdgePixel(double scale)
     {
         const double start = -2.25, seam = 31.25, end = 62.5;
-        int first = FileDragTrial.PixelBoundary(start, scale);
-        int split = FileDragTrial.PixelBoundary(seam, scale);
-        int last = FileDragTrial.PixelBoundary(end, scale);
+        int first = Win10FileDragPolicy.PixelBoundary(start, scale);
+        int split = Win10FileDragPolicy.PixelBoundary(seam, scale);
+        int last = Win10FileDragPolicy.PixelBoundary(end, scale);
         for (int x = first - 2; x <= last + 2; x++)
         {
             Assert.Equal(x / scale >= start && x / scale < seam, x >= first && x < split);
@@ -60,31 +60,31 @@ public sealed class NativeFileOleSessionTests
         for (int i = 0; i < 128; i++)
         {
             bool Has(int bit) => (i & (1 << bit)) != 0;
-            Assert.Equal(i == 0, FileDragTrial.Eligible("Move", Has(0), !Has(1), Has(2), Has(3), Has(4), Has(5), !Has(6)));
+            Assert.Equal(i == 0, Win10FileDragPolicy.Eligible("Move", Has(0), !Has(1), Has(2), Has(3), Has(4), Has(5), !Has(6)));
         }
     }
 
     [Theory]
-    [InlineData(@"C:\Users\test\Desktop\01-Desk-5DA19B.txt")]
-    [InlineData(Lab + @"\Source\01-Desk-AAAAAA.txt")]
-    [InlineData(Lab + @"\Source\..\Other\01-Desk-5DA19B.txt")]
-    [InlineData(Lab + @"\Source\Folder\01-Desk-5DA19B.txt")]
-    [InlineData("01-Desk-5DA19B.txt")]
-    [InlineData(@"\\server\share\01-Desk-5DA19B.txt")]
-    [InlineData(@"\\?\C:\qa\DeskBoxDragQA\CTrial-20261226-Shell-5DA19B\Source\01-Desk-5DA19B.txt")]
+    [InlineData(@"C:\Users\test\Desktop\01-Desk.txt")]
+    [InlineData(Lab + @"\Source\01-Desk.txt:metadata")]
+    [InlineData(Lab + @"\Source\..\Other\01-Desk.txt")]
+    [InlineData(Lab + @"\Source\Folder\01-Desk.txt")]
+    [InlineData("01-Desk.txt")]
+    [InlineData(@"\\server\share\01-Desk.txt")]
+    [InlineData(@"\\?\C:\qa\DeskBoxDragQA\CTrial-20261226-Shell\Source\01-Desk.txt")]
     [InlineData("")]
     [InlineData(Item)]
-    public void ForeignOrDuplicateMemberBlocksEntireTrial(string p) =>
-        Assert.False(FileDragTrial.AllowedPaths(Profile, [Item, p]));
+    public void ForeignOrDuplicateMemberBlocksEntireGesture(string p) =>
+        Assert.False(Win10FileDragPolicy.SameFolder(Folder, [Item, p]));
 
     [Fact]
-    public void TrialAndSelectionAreScoped()
+    public void SelectionIsBoundToTheDisplayedDirectory()
     {
-        Assert.True(FileDragTrial.AllowedPaths(Profile, [Item, Lab + @"\Source\02-中文 空格-5DA19B.txt"]));
-        Assert.True(FileDragTrial.AllowedPaths(Profile, [Lab + @"\Dest\Z-Folder-5DA19B"]));
-        Assert.False(FileDragTrial.AllowedPaths(Profile, []));
-        Assert.False(FileDragTrial.AllowedPaths(@"C:\Users\Test\AppData\Local\DeskBox", [Item]));
-        Assert.False(FileDragTrial.AllowedPaths(Profile, [Item, Item.ToLowerInvariant()]));
+        Assert.True(Win10FileDragPolicy.SameFolder(Folder, [Item, Lab + @"\Source\02-中文 空格.txt"]));
+        Assert.True(Win10FileDragPolicy.SameFolder(Lab + @"\Dest", [Lab + @"\Dest\Z-Folder"]));
+        Assert.False(Win10FileDragPolicy.SameFolder(Folder, []));
+        Assert.False(Win10FileDragPolicy.SameFolder(@"C:\Users\Test\AppData\Local\DeskBox", [Item]));
+        Assert.False(Win10FileDragPolicy.SameFolder(Folder, [Item, Item.ToLowerInvariant()]));
     }
 
     [Fact]
@@ -147,7 +147,7 @@ public sealed class NativeFileOleSessionTests
     [InlineData(2, 1, 2, true)]
     [InlineData(1, 1, 2, false)]
     public void DragThresholdUsesPhysicalPixels(double x, double y, double scale, bool expected) =>
-        Assert.Equal(expected, FileSurfaceContent.ReachedTrialThreshold(new Point(), new Point(x, y), scale, 4, 4));
+        Assert.Equal(expected, FileSurfaceContent.ReachedMouseDragThreshold(new Point(), new Point(x, y), scale, 4, 4));
 
     [Fact]
     public void SnapshotNotSharedAcrossGestures()
@@ -162,12 +162,11 @@ public sealed class NativeFileOleSessionTests
     }
 
     [Fact]
-    public void PreviewNamesOnlyTheFrozenSelectionAndNeverIncludesTheParent()
+    public void PreviewRequiresAnImageAndTransferObject()
     {
-        Assert.Equal("01-Desk-5DA19B.txt", ShellFileDragImage.Caption([Item]));
-        Assert.Equal("2  ·  09-中文 & 空格.txt", ShellFileDragImage.Caption([Lab + @"\Source\09-中文 & 空格.txt", Item]));
-        Assert.Equal("", ShellFileDragImage.Caption([]));
-        Assert.False(ShellFileDragImage.TryAttach(0, [Item], 1));
+        Assert.False(ShellFileDragImage.TryAttach(0, [new DragIconFrame([255, 0, 0, 255], 1, 1)], 1));
+        Assert.False(ShellFileDragImage.TryAttach(1, [], 1));
+        Assert.False(ShellFileDragImage.TryAttach(1, null, 1));
     }
 
     [Fact]
@@ -184,27 +183,28 @@ public sealed class NativeFileOleSessionTests
                     var root = Directory.CreateTempSubdirectory("DeskBox-DragImage-");
                     try
                     {
-                        ShellDragImage a = GetImage(root.FullName, "01-A.txt", 1);
-                        ShellDragImage b = GetImage(root.FullName, "10-B.txt", 1);
-                        ShellDragImage scaled = GetImage(root.FullName, "09-中文 & 空格.txt", 1.5);
+                        DragIconFrame red = new([15, 25, 245, 255], 1, 1);
+                        DragIconFrame blue = new([240, 25, 30, 255], 1, 1);
+                        ShellDragImage a = GetImage(root.FullName, "1.jpg", 1, [red]);
+                        ShellDragImage b = GetImage(root.FullName, "10-B.txt", 1, [blue]);
+                        ShellDragImage renamed = GetImage(root.FullName, "中文 & 空格.jpg", 1, [red]);
+                        ShellDragImage scaled = GetImage(root.FullName, "09-中文 & 空格.txt", 1.5, [red]);
+                        ShellDragImage stack = GetImage(root.FullName, "03.txt", 1, [red, blue]);
                         Assert.False(a.Pixels.AsSpan().SequenceEqual(b.Pixels));
-                        Assert.Equal(32, a.Height);
-                        Assert.Equal(48, scaled.Height);
+                        Assert.True(a.Pixels.AsSpan().SequenceEqual(renamed.Pixels));
+                        Assert.Equal(62, a.Height);
+                        Assert.Equal(92, scaled.Height);
+                        Assert.Equal(72, stack.Height);
                         Assert.InRange(scaled.OffsetX, 1, scaled.Width - 1);
-                        // The Shell applies system drag translucency when serializing the image.
-                        var pixels = MemoryMarshal.Cast<byte, uint>(scaled.Pixels);
-                        var center = pixels[scaled.Width * scaled.Height / 2 + scaled.Width / 2];
-                        Assert.Equal(0u, pixels[0] >> 24);
-                        Assert.InRange(center >> 24, 128u, 255u);
-                        int visible = 0, ink = 0;
-                        for (int i = 0; i < pixels.Length; i++)
-                        {
-                            if (pixels[i] >> 24 < 128) continue;
-                            visible++;
-                            if (i % scaled.Width > 18 && (pixels[i] & 255) < 96) ink++;
-                        }
-                        Assert.True(visible * 10 > pixels.Length * 9);
-                        Assert.True(ink > 20);
+                        Assert.InRange(scaled.OffsetY, 1, scaled.Height - 1);
+                        // Inspect the actual DragImageBits that the Shell received.
+                        Assert.Equal(0, a.Pixels[3]);
+                        int center = 4 * (31 * a.Width + 31);
+                        Assert.True(a.Pixels[center + 2] > a.Pixels[center]);
+                        int back = 4 * (7 * stack.Width + 58);
+                        int front = 4 * (33 * stack.Width + 33);
+                        Assert.True(stack.Pixels[back] > stack.Pixels[back + 2]);
+                        Assert.True(stack.Pixels[front + 2] > stack.Pixels[front]);
                     }
                     finally { root.Delete(); }
                 }
@@ -217,7 +217,7 @@ public sealed class NativeFileOleSessionTests
         t.Start();
         await task.Task.WaitAsync(TimeSpan.FromSeconds(20));
 
-        static ShellDragImage GetImage(string root, string name, double scale)
+        static ShellDragImage GetImage(string root, string name, double scale, DragIconFrame[] frames)
         {
             var file = Path.Combine(root, name);
             nint shell = 0, guard = 0;
@@ -227,7 +227,7 @@ public sealed class NativeFileOleSessionTests
                 shell = NativeShellFileDragProvider.CreateShellDataObject([file]);
                 Assert.NotEqual(0, shell);
                 guard = FileDragSourceGuardDataObject.CreateInterfacePointer(shell, effect => effect);
-                Assert.True(ShellFileDragImage.TryAttach(guard, [file], scale));
+                Assert.True(ShellFileDragImage.TryAttach(guard, frames, scale));
                 Assert.True(NativeShellFileDragProvider.HasFileDropFormat(guard));
                 var format = new NativeFormatEtc
                 {
@@ -359,54 +359,47 @@ public sealed class NativeFileOleSessionTests
         for (int state = 0; state < 128; state++)
         {
             bool Bit(int n) => (state & (1 << n)) != 0;
-            Assert.Equal(state == 0, FileDragTrial.CanResume(
+            Assert.Equal(state == 0, Win10FileDragPolicy.CanResume(
                 41, Bit(0) ? 42 : 41, Bit(1) ? 0 : 120, Bit(2) ? 220 : 120,
                 Lab, Bit(3) ? Lab + @"\Other" : Lab.ToUpperInvariant(),
                 Bit(4), !Bit(5), Bit(6)));
         }
-        Assert.False(FileDragTrial.CanResume(1, 1, 0, 0, Lab, Lab, false, true, false));
+        Assert.False(Win10FileDragPolicy.CanResume(1, 1, 0, 0, Lab, Lab, false, true, false));
     }
 
     [Theory]
-    [InlineData(false, true, "Mouse", 0, true)]
-    [InlineData(false, true, "Ole", 0, false)]
-    [InlineData(false, false, "Mouse", 0, false)]
-    [InlineData(true, true, "Mouse", 0, false)]
-    [InlineData(true, false, "Ole", 0, false)]
-    [InlineData(false, true, "Mouse", 129, false)]
-    [InlineData(false, true, "Mouse", 130, false)]
-    [InlineData(false, true, "Mouse", 132, false)]
-    [InlineData(false, true, "Mouse", 136, false)]
-    [InlineData(false, true, "", 0, false)]
-    [InlineData(false, true, "Legacy", 0, false)]
-    [InlineData(false, true, "Proxy", 0, false)]
-    [InlineData(false, true, "Copy", 0, false)]
-    [InlineData(false, true, "Windows", 0, false)]
-    public void PreviewOnlyRunsInAMouseOnlyIsolatedWin10Trial(bool win11, bool isolated, string mode, int digitizer, bool expected)
-        => Assert.Equal(expected, FileDragTrial.UseNative(win11, isolated, mode, digitizer));
+    [InlineData(0, false)]
+    [InlineData(18363, false)]
+    [InlineData(19041, true)]
+    [InlineData(19045, true)]
+    [InlineData(21999, true)]
+    [InlineData(22000, false)]
+    [InlineData(26100, false)]
+    public void NativeSourceOnlyOnSupportedWin10(int build, bool expected) =>
+        Assert.Equal(expected, Win10FileDragPolicy.Supported(build));
 
     [Fact]
-    public void OnlySpecificMappedQaRootsAreActive()
+    public void EligibilityIsIndependentOfTheOldSampleProfile()
     {
-        Assert.True(FileDragTrial.IsTrialDirectory(Profile, Lab + @"\Source"));
-        Assert.True(FileDragTrial.IsTrialDirectory(Profile, Lab + @"\Dest\"));
-        Assert.False(FileDragTrial.IsTrialDirectory(Profile, Lab + @"\Source\Child"));
-        Assert.False(FileDragTrial.IsTrialDirectory(Profile, Lab + @"\Desktop"));
-        Assert.False(FileDragTrial.IsTrialDirectory(Profile, null));
-        Assert.False(FileDragTrial.IsTrialDirectory(@"C:\Real\Profile", @"C:\Real\Source"));
-        Assert.False(FileDragTrial.IsTrialDirectory(@"C:\DeskBoxDragQA\CTrial-Test-ZZZZ\Profile", @"C:\DeskBoxDragQA\CTrial-Test-ZZZZ\Source"));
+        Assert.True(Win10FileDragPolicy.LocalForm(@"C:\Users\test\Desktop"));
+        Assert.True(Win10FileDragPolicy.LocalForm(@"D:\工作 资料"));
+        Assert.False(Win10FileDragPolicy.LocalForm(null));
+        Assert.False(Win10FileDragPolicy.LocalForm(@"C:relative"));
+        Assert.False(Win10FileDragPolicy.LocalForm(@"\\server\folder"));
+        Assert.False(Win10FileDragPolicy.LocalForm(@"\\?\D:\test"));
+        Assert.False(Win10FileDragPolicy.LocalForm(@"C:\test\file:extra"));
     }
 
     [Theory]
     [InlineData(Item, true)]
-    [InlineData(Lab + @"\Source\Z-Folder-5DA19B", true)]
-    [InlineData(Lab + @"\Source\other-ABCDEF.txt", false)]
-    [InlineData(Lab + @"\Dest\01-Desk-5DA19B.txt", false)]
-    [InlineData(Lab + @"\Source\sub\01-Desk-5DA19B.txt", false)]
-    [InlineData(Lab + @"\Source\01-Desk-5DA19B.extra.txt", false)]
+    [InlineData(Lab + @"\Source\Z-Folder", true)]
+    [InlineData(Lab + @"\Source\other-ABCDEF.txt", true)]
+    [InlineData(Lab + @"\Dest\01-Desk.txt", false)]
+    [InlineData(Lab + @"\Source\sub\01-Desk.txt", false)]
+    [InlineData(Lab + @"\Source\01-Desk.extra.txt", true)]
     [InlineData("", false)]
-    public void NativeRegionOnlyAdmitsThisBatchAndThisExactFolder(string path, bool match) =>
-        Assert.Equal(match, FileDragTrial.IsTrialItem(path, Lab + @"\Source\", "-5DA19B"));
+    public void NativeRegionOnlyAdmitsDirectChildrenOfTheDisplayedFolder(string path, bool match) =>
+        Assert.Equal(match, Win10FileDragPolicy.Matches(path, Lab + @"\Source\"));
 
     [Fact]
     public void ReleaseThatNeverReachesOleCannotBeReplayedByTheNextClick()
@@ -495,14 +488,14 @@ public sealed class NativeFileOleSessionTests
     [InlineData(0u, 1u, 0u, 1, false)]
     [InlineData(7u, 1u, 0u, 2, false)]
     public void ReleaseRespectsActualFeedbackAndOnlyAllowsTrustedMoves(uint allowed, uint effect, uint keys, int trust, bool expected)
-        => Assert.Equal(expected, FileDragTrial.CanDeliver(allowed, effect, keys, (OutboundMoveTargetTrust)trust));
+        => Assert.Equal(expected, Win10FileDragPolicy.CanDeliver(allowed, effect, keys, (OutboundMoveTargetTrust)trust));
 
     [Theory]
-    [InlineData(Lab + @"\Source\Folder\..\02-Edge-5DA19B.txt")]
-    [InlineData(Lab + @"\Source\02-Edge-5DA19B.txt:side")]
-    [InlineData(Lab + @"\Dest\02-Edge-5DA19B.txt")]
+    [InlineData(Lab + @"\Source\Folder\..\02-Edge.txt")]
+    [InlineData(Lab + @"\Source\02-Edge.txt:side")]
+    [InlineData(Lab + @"\Dest\02-Edge.txt")]
     public void RejectMixedOrAmbiguousSelectionsBeforeHandoff(string ambiguous)
-        => Assert.False(FileDragTrial.AllowedPaths(Profile, [Item, ambiguous]));
+        => Assert.False(Win10FileDragPolicy.SameFolder(Folder, [Item, ambiguous]));
 
     [Fact]
     public void MissingOrReplacedMemberCancelsTheWholeOriginalBatch()
@@ -584,9 +577,9 @@ public sealed class NativeFileOleSessionTests
     [Fact]
     public void ExplicitCopyNeverExpandsBackToMove()
     {
-        Assert.Equal(1u, FileDragTrial.AllowedEffects(true));
-        Assert.Equal(3u, FileDragTrial.AllowedEffects(false));
-        var copy = new NativeFileOleSession("a", "b", [Item], null, FileDragTrial.AllowedEffects(true));
+        Assert.Equal(1u, Win10FileDragPolicy.AllowedEffects(true));
+        Assert.Equal(3u, Win10FileDragPolicy.AllowedEffects(false));
+        var copy = new NativeFileOleSession("a", "b", [Item], null, Win10FileDragPolicy.AllowedEffects(true));
         Assert.Equal(1u, copy.Allowed);
         Assert.Throws<ArgumentOutOfRangeException>(() => new NativeFileOleSession("a", "b", [Item], null, 7));
     }

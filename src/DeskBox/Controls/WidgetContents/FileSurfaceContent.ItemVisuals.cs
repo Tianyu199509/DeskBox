@@ -610,6 +610,8 @@ public sealed partial class FileSurfaceContent
         WidgetItem[] candidates = item is WidgetStackItem stack ? ExpandStackDragMembers(stack)
             : _pendingPointerDragItems.Length == 0 ? [item] : _pendingPointerDragItems;
         StartPressedDragAvailabilityCheck(candidates);
+        if (DeskBox.Services.DragDrop.Win10FileDragPolicy.Enabled && !IsCurrentProcessElevatedCached())
+            _platformCapture = candidates.Length == 1 && item.Icon != null ? null : BeginIconCapture(item, candidates);
         TryArmElevatedItemPointerDrag(sender, item, e);
         // Keep pointer-down selection read-only. The native selector commits
         // its final state after ItemClick; changing SelectedItems here makes

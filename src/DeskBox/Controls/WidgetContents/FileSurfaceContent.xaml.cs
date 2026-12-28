@@ -301,7 +301,7 @@ public sealed partial class FileSurfaceContent :
             TransferSessions_StateChanged;
         InitializeStackPopoverLifecycle();
         InitializeElevatedPointerDrag();
-        InitializeTrialDrag();
+        InitializeNativeMouseDrag();
         ActualThemeChanged += FileSurfaceContent_ActualThemeChanged;
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
@@ -333,11 +333,11 @@ public sealed partial class FileSurfaceContent :
         // parent to.
         if (_hostWindowHandle != windowHandle && _useMouseDrag)
         {
-            ++_trialGeneration;
-            ClearTrialWindows();
+            ++_nativeMouseGeneration;
+            ClearNativeMouseWindows();
         }
         _hostWindowHandle = windowHandle;
-        ObserveTrialWindows();
+        ObserveNativeMouseWindows();
     }
 
     internal void SuspendItemContainerTransitionsForHostSwitch()
@@ -1065,9 +1065,11 @@ public sealed partial class FileSurfaceContent :
             return;
         }
 
-        DisarmTrial();
+        DisarmNativeMouse();
+        _platformCapture = null;
+        ResetMouseCandidates();
         HideGestureCells();
-        ++_trialGeneration;
+        ++_nativeMouseGeneration;
         SaveFolderViewport();
         DetachFolderPath();
         ObserveIconRoot(null);
@@ -1308,7 +1310,7 @@ public sealed partial class FileSurfaceContent :
 
         if (_gripPress is { } press && ReferenceEquals(press.Container, args.ItemContainer) &&
             (args.InRecycleQueue || !ReferenceEquals(args.Item, press.Anchor)))
-            DisarmTrial();
+            DisarmNativeMouse();
 
         // A virtualized source can leave the list before the OLE loop
         // returns. Detach its completion only after the gesture has ended.
@@ -1815,24 +1817,11 @@ public sealed partial class FileSurfaceContent :
             $"original={e.OriginalSource?.GetType().Name} " +
             $"allowed={e.AllowedOperations}");
 
-        if (_gripPress is not null || _trialStarting)
+        if (_gripPress is not null || _nativeMouseStarting)
         {
             e.Cancel = true;
-            DisarmTrial();
+            DisarmNativeMouse();
             App.Log($"[DragC] stage=UnexpectedPlatformStart widget={WidgetId}");
-            return;
-        }
-
-        // Once the native source owns a QA item, a WinUI container must
-        // never start a second transfer from a gutter or during re-layout.
-        if (_useMouseDrag && sender is SelectorItem nativeSource &&
-            (nativeSource.DataContext as WidgetItem ?? nativeSource.Content as WidgetItem) is { } nativeItem &&
-            IsTrialFileContainer(nativeSource, nativeItem))
-        {
-            e.Cancel = true;
-            _pendingPointerDragItems = [];
-            _pressedDragAvailability = null;
-            App.Log($"[DragC] stage=ContainerStopped row={_rowPress != null} scrolling={_scrollingGestureView}");
             return;
         }
 
@@ -2027,7 +2016,8 @@ public sealed partial class FileSurfaceContent :
         // Slow path (network share still probing, or press probe missing):
         // DragUI is frozen after the first await, so pick the visual now from
         // the icon the tile already shows, then build the payload deferred.
-        if (draggedItem.Icon is { PixelWidth: > 0, PixelHeight: > 0 } icon)
+        if (!TryUseWin10Preview(e, selectedItems) &&
+            draggedItem.Icon is { PixelWidth: > 0, PixelHeight: > 0 } icon)
         {
             TrySetFileDragPreview(() => e.DragUI.SetContentFromBitmapImage(icon));
         }
@@ -2154,9 +2144,11 @@ public sealed partial class FileSurfaceContent :
 
         if (setPreviewFromPackage)
         {
-            // Only after the payload is complete: WinUI renders the Shell
-            // item visual from the package contents at this call.
-            TrySetFileDragPreview(() => e.DragUI.SetContentFromDataPackage());
+            if (!TryUseWin10Preview(e, selectedItems))
+            {
+                // Win11 and drags without a safe image use the platform visual.
+                TrySetFileDragPreview(() => e.DragUI.SetContentFromDataPackage());
+            }
         }
 
         FileDragSourceGuardDataObject.ConfigureActiveWin10MoveTargetGate(
@@ -2177,6 +2169,7 @@ public sealed partial class FileSurfaceContent :
             element.DropCompleted -= Items_DropCompleted;
         _dragSourceDetached = false;
         ActiveDeskBoxDragRegistry.End(sessionId, out string? claimedBy);
+        Interlocked.Exchange(ref _platformDragBitmap, null)?.Dispose();
         Interlocked.Exchange(ref _dragInteraction, null)?.Dispose();
         FileDragSourceGuardDataObject.ClearActiveManagedRoot();
         StopOutboundModifierTipWatch();
@@ -2190,7 +2183,7 @@ public sealed partial class FileSurfaceContent :
         UIElement sender,
         DropCompletedEventArgs e)
     {
-        if (_trialStarting) return;
+        if (_nativeMouseStarting) return;
         if (ReferenceEquals(sender, _dragCompletionSource))
             CompleteDragItemsSession(e.DropResult, IsFromStackPopover(sender));
     }
@@ -2232,7 +2225,8 @@ public sealed partial class FileSurfaceContent :
             $"dropResult={dropResult} internalHandled=" +
             $"{handledAsStackMembership} storage={hasStorageItems} " +
             $"releaseRecoveryPending={releaseRecoveryPending} " +
-            $"win10MoveGateBlocked={win10MoveGateBlocked}");
+            $"win10MoveGateBlocked={win10MoveGateBlocked} " +
+            $"route={(native is null ? "Standard" : native.Value.EnteredLoop ? "Native" : "NotStarted")}");
 
         if (hasStorageItems && movedPaths.Length > 0)
         {
@@ -8120,7 +8114,7 @@ public sealed partial class FileSurfaceContent :
         ResetStackInteractionVisuals();
         DisposeStackSurfacePropertyChanges();
         DisposeStackPopoverLifecycle();
-        DisposeTrialDrag();
+        DisposeNativeMouseDrag();
         DisposeElevatedPointerDrag();
         EndFileDrag(_activeDragSessionId);
 

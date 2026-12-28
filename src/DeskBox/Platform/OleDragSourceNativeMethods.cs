@@ -5,6 +5,21 @@ namespace DeskBox.Platform;
 internal static partial class OleDragSourceNativeMethods
 {
     internal const int WM_POINTERDOWN = 0x0246;
+    internal const int WM_POINTERUP = 0x0247;
+    internal const int WM_POINTERCAPTURECHANGED = 0x024C;
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct InputSource
+    {
+        internal uint DeviceType;
+        internal uint OriginId;
+    }
+
+    [LibraryImport("user32.dll")]
+    internal static partial int GetCurrentInputMessageSource(out InputSource source);
+
+    [LibraryImport("user32.dll")]
+    internal static partial nuint GetMessageExtraInfo();
     internal const int WM_LBUTTONUP = 0x0202;
     internal const int WM_LBUTTONDBLCLK = 0x0203;
     internal const int WM_RBUTTONUP = 0x0205;

@@ -15,7 +15,6 @@ public sealed partial class FileSurfaceContent
 {
     private bool _observeLayout, _checkingRegion;
     private bool _mapFailed;
-    private string _trialSuffix = string.Empty;
     private bool _scrollingGestureView;
     private (int x, int y, int w, int h) _gripBounds;
     private readonly record struct NativeCell(int X1, int Y1, int X2, int Y2, FileItemSurface Surface, WidgetItem Item)
@@ -33,10 +32,11 @@ public sealed partial class FileSurfaceContent
 
     private bool AcceptsNativeItems => !_isDisposed && !_isImportBusy && !_isBoxSelecting && _rowPress == null &&
         !_isFolderNavigationOperationActive && !IsStackPopoverInteractionActive &&
-        _itemRenameTarget == null && !_trialStarting && _activeDragSessionId == null &&
+        _itemRenameTarget == null && !_nativeMouseStarting && _activeDragSessionId == null &&
         NativeFileOleSession.Current == null && _hostWindowHandle != 0 && _isWindowVisible &&
         XamlRoot != null && _settingsService.Settings.FileWidget.ManagedDragOutAction == SettingsService.ManagedDragOutActionMove &&
-        FileDragTrial.IsTrialDirectory(DeskBoxDataPathService.Current.RootPath, SurfaceDestination);
+        Environment.TickCount64 >= _nativeRetryAfter &&
+        Win10FileDragPolicy.LocalForm(SurfaceDestination);
 
     private bool CanBeginAt(Win32Helper.POINT point)
     {
@@ -56,7 +56,7 @@ public sealed partial class FileSurfaceContent
                 (surface.IsListMode && !surface.IsPointWithinListPrimaryContent(local)) ||
                 view.ContainerFromItem(item) is not SelectorItem { CanDrag: true } container ||
                 !ReferenceEquals(view.ItemFromContainer(container), item) ||
-                !FileDragTrial.AllowedPaths(DeskBoxDataPathService.Current.RootPath, [item.Path]) ||
+                !ReadyForMouse(item) || !Win10FileDragPolicy.Matches(item.Path, SurfaceDestination) ||
                 !TryGetScreenPointInElement(view, point.X, point.Y, out _)) return false;
             _gripSurface = surface; _gripItem = item;
             return true;
@@ -64,22 +64,25 @@ public sealed partial class FileSurfaceContent
         return false;
     }
 
-    private void ObserveTrialWindows()
+    private void ObserveNativeMouseWindows()
     {
         if (_hostWindowHandle == 0 || !_useMouseDrag ||
             _isDisposed || _observeLayout) return;
-        var root = Path.GetDirectoryName(DeskBoxDataPathService.Current.RootPath);
-        if (root == null || root.Length < 7) return;
-        _trialSuffix = root[^7..];
         _mapFailed = false;
         _observeLayout = true;
-        Root.LayoutUpdated += CheckTrialLayout;
+        Root.LayoutUpdated += CheckNativeMouseLayout;
         DispatcherQueue.TryEnqueue(() =>
         {
             if (!_observeLayout) return;
             try { NativeFileOleSession.PrepareOnOwnerThread(); }
-            catch (Exception ex) { App.Log($"[DragC] stage=PrepareError hr={ex.HResult:X8}"); }
-            CheckTrialLayout(null, null);
+            catch (Exception ex)
+            {
+                _mapFailed = true;
+                HideGestureCells();
+                App.Log($"[DragC] stage=PrepareError hr={ex.HResult:X8}");
+                return;
+            }
+            CheckNativeMouseLayout(null, null);
         });
     }
 
@@ -95,7 +98,7 @@ public sealed partial class FileSurfaceContent
         }
     }
 
-    private void CheckTrialLayout(object? sender, object? args)
+    private void CheckNativeMouseLayout(object? sender, object? args)
     {
         if (!_observeLayout || _checkingRegion || _mapFailed || _gripPress != null || _rightItem != null) return;
         _checkingRegion = true;
@@ -103,7 +106,7 @@ public sealed partial class FileSurfaceContent
         {
             if (!IsLoaded || _scrollingGestureView || !AcceptsNativeItems)
             {
-                if (!_trialStarting && NativeFileOleSession.Current == null) HideGestureCells();
+                if (!_nativeMouseStarting && NativeFileOleSession.Current == null) HideGestureCells();
                 return;
             }
             var view = GetMainItemsView();
@@ -114,10 +117,10 @@ public sealed partial class FileSurfaceContent
             }
             double s = view.XamlRoot.RasterizationScale;
             var vr = HostRect(view);
-            var x = FileDragTrial.PixelBoundary(vr.Left, s);
-            var y = FileDragTrial.PixelBoundary(vr.Top, s);
-            var w = FileDragTrial.PixelBoundary(vr.Right, s) - x;
-            var h = FileDragTrial.PixelBoundary(vr.Bottom, s) - y;
+            var x = Win10FileDragPolicy.PixelBoundary(vr.Left, s);
+            var y = Win10FileDragPolicy.PixelBoundary(vr.Top, s);
+            var w = Win10FileDragPolicy.PixelBoundary(vr.Right, s) - x;
+            var h = Win10FileDragPolicy.PixelBoundary(vr.Bottom, s) - y;
             _nextCells.Clear();
             string mappedFolder = SurfaceDestination;
             // Rebuild only from realized, visible elements. No shell or disk
@@ -128,7 +131,7 @@ public sealed partial class FileSurfaceContent
                 {
                     if (!border.IsLoaded || !border.IsHitTestVisible || border.Visibility != Visibility.Visible ||
                         border.DataContext is not WidgetItem item || item is WidgetStackItem ||
-                        !FileDragTrial.IsTrialItem(item.Path, mappedFolder, _trialSuffix) ||
+                        !Win10FileDragPolicy.Matches(item.Path, mappedFolder) ||
                         border.ActualWidth <= 0 || border.ActualHeight <= 0 ||
                         !ReferenceEquals(border.XamlRoot, view.XamlRoot) ||
                         FileItemSurface.FindOwner(border) is not { } surface ||
@@ -144,14 +147,15 @@ public sealed partial class FileSurfaceContent
                             r.Intersect(surface.TransformToVisual(null).TransformBounds(zone));
                     }
                     if (r.IsEmpty) continue;
-                    int left = Math.Max(0, FileDragTrial.PixelBoundary(r.Left, s) - x);
-                    int top = Math.Max(0, FileDragTrial.PixelBoundary(r.Top, s) - y);
-                    int right = Math.Min(w - (int)Math.Ceiling(5 * s), FileDragTrial.PixelBoundary(r.Right, s) - x);
-                    int bottom = Math.Min(h, FileDragTrial.PixelBoundary(r.Bottom, s) - y);
+                    int left = Math.Max(0, Win10FileDragPolicy.PixelBoundary(r.Left, s) - x);
+                    int top = Math.Max(0, Win10FileDragPolicy.PixelBoundary(r.Top, s) - y);
+                    int right = Math.Min(w - (int)Math.Ceiling(5 * s), Win10FileDragPolicy.PixelBoundary(r.Right, s) - x);
+                    int bottom = Math.Min(h, Win10FileDragPolicy.PixelBoundary(r.Bottom, s) - y);
                     if (right > left && bottom > top)
                         _nextCells.Add(new(left, top, right, bottom, surface, item));
                 }
             }
+            if (_nextCells.Count > 0) FilterNativeCells(view, mappedFolder);
             if (_nextCells.Count == 0) { HideGestureCells(); return; }
             var bounds = (x, y, w, h);
             if (_grip != 0 && bounds == _gripBounds && _currentCells.SequenceEqual(_nextCells)) return;
@@ -164,7 +168,7 @@ public sealed partial class FileSurfaceContent
                     !Win32Helper.SetLayeredWindowAttributes(_grip, 0, 1, Win32Helper.LWA_ALPHA))
                 {
                     _mapFailed = true;
-                    CloseTrialGrip();
+                    CloseNativeMouseGrip();
                     App.Log("[DragC] stage=GripFailed reason=create");
                     return;
                 }
@@ -176,12 +180,12 @@ public sealed partial class FileSurfaceContent
             bool moved = Win32Helper.SetWindowPos(_grip, Win32Helper.HWND_TOP, x, y, w, h,
                 Win32Helper.SWP_NOACTIVATE | Win32Helper.SWP_SHOWWINDOW);
             if (!moved) throw new InvalidOperationException("SetWindowPos");
-            if (sender == null) App.Log($"[DragC] stage=GripMap mode={FileDragTrial.Mode} hwnd={_grip:X} items={_currentCells.Count} rect={x},{y},{w},{h}");
+            if (sender == null) App.Log($"[DragC] stage=GripMap mode=Mouse hwnd={_grip:X} items={_currentCells.Count} rect={x},{y},{w},{h}");
         }
         catch (Exception ex)
         {
             _mapFailed = true;
-            CloseTrialGrip();
+            CloseNativeMouseGrip();
             App.Log($"[DragC] stage=GripFailed reason=layout hr={ex.HResult:X8} message={ex.Message}");
         }
         finally { _checkingRegion = false; _nextCells.Clear(); }
@@ -223,11 +227,12 @@ public sealed partial class FileSurfaceContent
         }
     }
 
-    private void ClearTrialWindows()
+    private void ClearNativeMouseWindows()
     {
-        if (_observeLayout) { Root.LayoutUpdated -= CheckTrialLayout; _observeLayout = false; }
+        if (_observeLayout) { Root.LayoutUpdated -= CheckNativeMouseLayout; _observeLayout = false; }
         CancelRowGesture();
         _scrollingGestureView = false;
-        CloseTrialGrip();
+        ResetMouseCandidates();
+        CloseNativeMouseGrip();
     }
 }

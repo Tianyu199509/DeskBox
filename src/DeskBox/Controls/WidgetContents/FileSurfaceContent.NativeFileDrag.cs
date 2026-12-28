@@ -16,38 +16,40 @@ namespace DeskBox.Controls.WidgetContents;
 
 public sealed partial class FileSurfaceContent
 {
-    private sealed record TrialPress(Point Down, WidgetItem Anchor,
+    private sealed record MouseDragPress(Point Down, WidgetItem Anchor,
         WidgetItem[] Selection, string[] Paths, ListViewBase View, SelectorItem Container,
         string? Folder, nint Owner, long Tick, string? Stamp, bool Control, bool Shift)
     {
+        internal IconCapture? Artwork { get; init; }
         internal bool Awaiting { get; set; }
         internal uint Allowed { get; set; } = NativeFileOleSession.Both;
     }
 
-    private int _trialGeneration;
-    private bool _trialStarting;
+    private int _nativeMouseGeneration;
+    private bool _nativeMouseStarting;
     private bool _useMouseDrag;
-    private KeyEventHandler? _trialKeyDown;
+    private KeyEventHandler? _nativeMouseKeyDown;
 
-    private void InitializeTrialDrag()
+    private void InitializeNativeMouseDrag()
     {
-        if (!FileDragTrial.Enabled || IsCurrentProcessElevatedCached()) return;
+        if (!Win10FileDragPolicy.Enabled || IsCurrentProcessElevatedCached()) return;
         _useMouseDrag = true;
         ItemsList.PointerCanceled += RowPointerCanceled;
-        _trialKeyDown = TrialKeyDown;
-        Root.AddHandler(UIElement.PreviewKeyDownEvent, _trialKeyDown, true);
-        App.Log($"[DragC] stage=Enabled widget={WidgetId} mode={FileDragTrial.Mode}");
+        _nativeMouseKeyDown = NativeMouseKeyDown;
+        Root.AddHandler(UIElement.PreviewKeyDownEvent, _nativeMouseKeyDown, true);
+        App.Log($"[DragC] stage=Enabled widget={WidgetId} mode=Mouse digitizer=0x{Win32Helper.GetSystemMetrics(94):X}");
     }
 
-    private void DisposeTrialDrag()
+    private void DisposeNativeMouseDrag()
     {
+        _platformCapture = null;
         if (!_useMouseDrag) return;
-        ++_trialGeneration;
+        ++_nativeMouseGeneration;
         ItemsList.PointerCanceled -= RowPointerCanceled;
         _useMouseDrag = false;
-        ClearTrialWindows();
-        if (_trialKeyDown != null) Root.RemoveHandler(UIElement.PreviewKeyDownEvent, _trialKeyDown);
-        _trialKeyDown = null;
+        ClearNativeMouseWindows();
+        if (_nativeMouseKeyDown != null) Root.RemoveHandler(UIElement.PreviewKeyDownEvent, _nativeMouseKeyDown);
+        _nativeMouseKeyDown = null;
     }
 
     // A plain list is stretched to the full width. WinUI's SelectorItem
@@ -59,15 +61,14 @@ public sealed partial class FileSurfaceContent
         bool Right, bool Control, bool Shift);
     private RowPress? _rowPress;
 
-    private bool IsTrialFileContainer(SelectorItem container, WidgetItem item)
+    private bool IsNativeMouseFileContainer(SelectorItem container, WidgetItem item)
     {
-        if (!_useMouseDrag || _mapFailed || !_observeLayout || _isDisposed ||
+        if (!_useMouseDrag || _mapFailed || !_observeLayout || _isDisposed || _currentCells.Count == 0 ||
             item is WidgetStackItem || IsStackPopoverInteractionActive ||
             _settingsService.Settings.FileWidget.ManagedDragOutAction != SettingsService.ManagedDragOutActionMove)
             return false;
         string directory = SurfaceDestination;
-        return FileDragTrial.IsTrialDirectory(DeskBoxDataPathService.Current.RootPath, directory) &&
-            FileDragTrial.IsTrialItem(item.Path, directory, _trialSuffix) &&
+        return ReadyForMouse(item) && Win10FileDragPolicy.Matches(item.Path, directory) &&
             ReferenceEquals(GetMainItemsView().ContainerFromItem(item), container) &&
             ReferenceEquals(GetMainItemsView().ItemFromContainer(container), item);
     }
@@ -79,7 +80,7 @@ public sealed partial class FileSurfaceContent
             !ReferenceEquals(GetMainItemsView(), ItemsList) ||
             !ReferenceEquals(surface.DataContext, item) ||
             ItemsList.ContainerFromItem(item) is not SelectorItem container ||
-            !IsTrialFileContainer(container, item)) return false;
+            !IsNativeMouseFileContainer(container, item)) return false;
 
         var point = e.GetCurrentPoint(surface);
         if (point.PointerDeviceType is not (Microsoft.UI.Input.PointerDeviceType.Mouse or Microsoft.UI.Input.PointerDeviceType.Touchpad) ||
@@ -112,8 +113,8 @@ public sealed partial class FileSurfaceContent
         e.Handled = true;
         ItemsList.ReleasePointerCapture(e.Pointer);
         if (!AcceptsNativeItems ||
-            !IsTrialFileContainer(row.Container, row.Item) ||
-            !FileDragTrial.StayedOnRow(e.GetCurrentPoint(row.Container).Position,
+            !IsNativeMouseFileContainer(row.Container, row.Item) ||
+            !Win10FileDragPolicy.StayedOnRow(e.GetCurrentPoint(row.Container).Position,
                 row.Container.ActualWidth, row.Container.ActualHeight)) return;
         if (row.Right)
         {
@@ -140,7 +141,7 @@ public sealed partial class FileSurfaceContent
         if (ItemsList.IsLoaded) ItemsList.ReleasePointerCapture(row.Pointer);
     }
 
-    private void DisarmTrial()
+    private void DisarmNativeMouse()
     {
         CancelRowGesture();
         ReleaseRight();
@@ -148,20 +149,20 @@ public sealed partial class FileSurfaceContent
         _lastNativeClick = null;
     }
 
-    private void TrialKeyDown(object sender, KeyRoutedEventArgs e)
+    private void NativeMouseKeyDown(object sender, KeyRoutedEventArgs e)
     {
         if ((_rowPress != null || _gripPress != null || _rightItem != null) && e.Key == VirtualKey.Escape)
         {
             e.Handled = true;
-            ++_trialGeneration;
-            DisarmTrial();
+            ++_nativeMouseGeneration;
+            DisarmNativeMouse();
         }
     }
 
-    internal static bool ReachedTrialThreshold(Point from, Point to, double scale, int cx, int cy) =>
+    internal static bool ReachedMouseDragThreshold(Point from, Point to, double scale, int cx, int cy) =>
         Math.Abs(to.X - from.X) * scale >= Math.Max(1, cx) || Math.Abs(to.Y - from.Y) * scale >= Math.Max(1, cy);
 
-    private async Task RunTrialDragAsync(TrialPress press, int generation)
+    private async Task RunNativeMouseDragAsync(MouseDragPress press, int generation)
     {
         string id = Guid.NewGuid().ToString("N");
         FileOleOutcome outcome = new(FileOleSource.Cancel, 0, 0, false);
@@ -171,7 +172,7 @@ public sealed partial class FileSurfaceContent
         {
             var items = press.Selection;
             var paths = press.Paths;
-            if (_isDisposed || !_isWindowVisible || generation != _trialGeneration || _hostWindowHandle == 0 ||
+            if (_isDisposed || !_isWindowVisible || generation != _nativeMouseGeneration || _hostWindowHandle == 0 ||
                 _isImportBusy || _isFolderNavigationOperationActive || _isBoxSelecting ||
                 _itemRenameTarget is not null || press.Owner != _hostWindowHandle ||
                 !string.Equals(press.Folder, ViewModel.CurrentFolderPath, StringComparison.OrdinalIgnoreCase) ||
@@ -181,7 +182,7 @@ public sealed partial class FileSurfaceContent
                 !ReferenceEquals(press.View.ItemFromContainer(press.Container), press.Anchor) ||
                 !items.Select(i => i.Path).SequenceEqual(paths, StringComparer.OrdinalIgnoreCase) ||
                 items.Any(i => !press.View.Items.Contains(i)) ||
-                !FileDragTrial.NormalSelection(paths) ||
+                !Win10FileDragPolicy.NormalSelection(paths, SurfaceDestination) ||
                 !FileDragSelectionStamp.IsSame(paths, press.Stamp) || TryBlockTransferMutation(items) ||
                 HasActiveTransferSource(paths) || !Win32Helper.IsPrimaryMouseButtonDown() ||
                 Win32Helper.IsAsyncKeyPressed(VirtualKey.Escape))
@@ -209,13 +210,19 @@ public sealed partial class FileSurfaceContent
             ActiveDeskBoxDragRegistry.Begin(id, WidgetId, paths, false);
             _dragInteraction = InteractionManager?.BeginWidgetInteraction(
                 "file-drag", WidgetInteractionKind.FileDrag, _hostWindowHandle, id);
-            App.Log($"[DragC] stage=Start session={id} widget={WidgetId} count={paths.Length} allowed={press.Allowed} pressToStartUs={Stopwatch.GetElapsedTime(press.Tick).Ticks / 10} names={string.Join("|", paths.Select(Path.GetFileName))}");
-            native = new NativeFileOleSession(id, WidgetId, paths, press.Stamp, press.Allowed);
+            App.Log($"[DragC] stage=Start session={id} widget={WidgetId} count={paths.Length} allowed={press.Allowed} pressToStartUs={Stopwatch.GetElapsedTime(press.Tick).Ticks / 10}");
+            native = new NativeFileOleSession(id, WidgetId, paths, press.Stamp, press.Allowed)
+            {
+                OriginFolder = SurfaceDestination,
+                Preview = ResolveDragIcons(press.Artwork, items, press.Anchor)
+            };
             outcome = native.RunFromOriginalWindow(_grip, lifetime);
+            if (outcome.HResult < 0 || !outcome.EnteredLoop && !lifetime.IsCancellationRequested) RetryViaPlatform();
         }
         catch (Exception ex)
         {
-            App.Log($"[DragC] stage=Failed session={id} hr=0x{ex.HResult:X8} message={ex}");
+            RetryViaPlatform();
+            App.Log($"[DragC] stage=Failed session={id} hr=0x{ex.HResult:X8}");
         }
         finally
         {
@@ -231,7 +238,7 @@ public sealed partial class FileSurfaceContent
             }
             finally
             {
-                App.Log($"[DragC] stage=Ended session={id} live={_activeDragSessionId is not null} registry={ActiveDeskBoxDragRegistry.HasActiveDrag}");
+                App.Log($"[DragC] stage=Ended session={id} native={outcome.EnteredLoop} live={_activeDragSessionId is not null} registry={ActiveDeskBoxDragRegistry.HasActiveDrag}");
             }
         }
         if (native != null) await native.CompleteTargetAsync(outcome, lifetime);

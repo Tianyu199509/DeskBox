@@ -151,6 +151,9 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
 
     internal bool IsListMode => Mode == FileItemSurfaceMode.List;
 
+    internal Image? DragArtwork => _presentation?.Icon is Grid { Children.Count: > 0 } host
+        ? host.Children[0] as Image : null;
+
     /// <summary>Edge slack so the zone stays clickable on thin rows.</summary>
     private const double PrimaryContentZoneInflation = 4;
 

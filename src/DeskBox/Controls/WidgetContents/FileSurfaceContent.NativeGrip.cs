@@ -16,13 +16,13 @@ namespace DeskBox.Controls.WidgetContents;
 
 public sealed partial class FileSurfaceContent
 {
-    // A native child owns the complete mouse sequence on visible QA files.
+    // A native child owns the complete mouse sequence on eligible visible file cells.
     // WinUI retains the visual, keyboard, blank area, and drop targets.
     private nint _grip;
     private Win32Helper.SubclassProc? _gripProc;
     private WidgetItem? _gripItem;
     private FileItemSurface? _gripSurface;
-    private TrialPress? _gripPress;
+    private MouseDragPress? _gripPress;
     private WidgetItem? _lastNativeClick;
     private Point _lastNativePoint;
     private long _lastNativeTime;
@@ -45,8 +45,9 @@ public sealed partial class FileSurfaceContent
         if (pressed != null) _pressedDragAvailability = null;
     }
 
-    private void CloseTrialGrip()
+    private void CloseNativeMouseGrip()
     {
+        ResetContact();
         ReleaseGripPress();
         _gripItem = null;
         _gripSurface = null;
@@ -66,6 +67,36 @@ public sealed partial class FileSurfaceContent
     private Win32Helper.POINT _rightOrigin;
     private WidgetItem? _selectionStart;
     private bool _ignoreNativeContact;
+    private bool _mousePointer;
+    private uint _contactId;
+
+    private bool AllowGripPress()
+    {
+        // Read at the start of this window message, before any nested
+        // dispatch can change GetCurrentInputMessageSource.
+        uint device = GetCurrentInputMessageSource(out var input) != 0 ? input.DeviceType : 0;
+        nuint extra = GetMessageExtraInfo();
+        int digitizer = Win32Helper.GetSystemMetrics(94);
+        bool allowed = Win10FileDragPolicy.IsMousePress(device, extra, digitizer, _mousePointer);
+        _mousePointer = false;
+        _ignoreNativeContact = !allowed;
+        if (!allowed) App.LogVerbose($"[DragC] stage=ContactIgnored device={device} digitizer=0x{digitizer:X}");
+        if (!allowed)
+        {
+            DisarmNativeMouse();
+            ReleaseRight();
+            if (device == 0) RetryViaPlatform();
+        }
+        return allowed;
+    }
+
+    private void ResetContact()
+    {
+        _ignoreNativeContact = false;
+        _mousePointer = false;
+        _contactId = 0;
+    }
+
     private void ReleaseRight()
     {
         var alive = _rightItem != null;
@@ -82,13 +113,30 @@ public sealed partial class FileSurfaceContent
                 switch (message)
                 {
                     case Win32Helper.WM_NCHITTEST:
-                        return (_trialStarting || NativeFileOleSession.Current != null || _isDisposed) ? HTTRANSPARENT : Win32Helper.HTCLIENT;
+                        if (_nativeMouseStarting || NativeFileOleSession.Current != null || _isDisposed ||
+                            (!_checkingRegion && _gripPress == null && _rightItem == null &&
+                                (_scrollingGestureView || !AcceptsNativeItems || Win32Helper.IsAsyncKeyPressed(VirtualKey.Menu))) ||
+                            Win10FileDragPolicy.IsPromotedContact(GetMessageExtraInfo()) ||
+                            (GetCurrentInputMessageSource(out var source) != 0 && source.DeviceType is 4 or 8))
+                            return HTTRANSPARENT;
+                        return Win32Helper.HTCLIENT;
                     case WM_POINTERDOWN:
-                        _ignoreNativeContact = GetPointerType((uint)(keys & 0xffff), out uint kind) != 0 && kind is not (4 or 5);
-                        if (_ignoreNativeContact) DisarmTrial();
+                        _contactId = (uint)(keys & 0xffff);
+                        _mousePointer = GetPointerType(_contactId, out uint kind) != 0 && kind is 4 or 5;
+                        _ignoreNativeContact = !_mousePointer;
+                        if (_ignoreNativeContact)
+                        {
+                            DisarmNativeMouse();
+                            ReleaseRight();
+                        }
+                        break;
+                    case WM_POINTERUP:
+                    case WM_POINTERCAPTURECHANGED:
+                        if (_contactId == (uint)(keys & 0xffff)) ResetContact();
                         break;
                     case Win32Helper.WM_RBUTTONDOWN:
                     case WM_RBUTTONDBLCLK:
+                        if (!AllowGripPress()) return 0;
                         var right = ScreenFromParam(lparam);
                         if (!_ignoreNativeContact && (keys & 17) == 0 && Win32Helper.ClientToScreen(hwnd, ref right) && CanBeginAt(right))
                         {
@@ -107,7 +155,7 @@ public sealed partial class FileSurfaceContent
                         ReleaseRight();
                         if (item != null && ReferenceEquals(_gripItem, item) && AcceptsNativeItems &&
                             Win32Helper.ClientToScreen(hwnd, ref current) && IsCurrentSurface(current) &&
-                            !ReachedTrialThreshold(new Point(_rightOrigin.X, _rightOrigin.Y), new Point(current.X, current.Y),
+                            !ReachedMouseDragThreshold(new Point(_rightOrigin.X, _rightOrigin.Y), new Point(current.X, current.Y),
                                 1, Win32Helper.GetSystemMetrics(Win32Helper.SM_CXDRAG), Win32Helper.GetSystemMetrics(Win32Helper.SM_CYDRAG)))
                         {
                             EnsureSurfaceKeyboardFocusIfUnfocused(GetMainItemsView());
@@ -118,7 +166,8 @@ public sealed partial class FileSurfaceContent
                         return 0;
                     case Win32Helper.WM_LBUTTONDOWN:
                     case WM_LBUTTONDBLCLK:
-                        if (_gripPress != null) DisarmTrial();
+                        if (!AllowGripPress()) return 0;
+                        if (_gripPress != null) DisarmNativeMouse();
                         var start = ScreenFromParam(lparam);
                         if (!_ignoreNativeContact && (keys & 18) == 0 && Win32Helper.ClientToScreen(hwnd, ref start) && CanBeginAt(start))
                         {
@@ -126,8 +175,14 @@ public sealed partial class FileSurfaceContent
                         }
                         return 0;
                     case Win32Helper.WM_MOUSEMOVE:
-                        if (_gripPress is { } press && !press.Awaiting) GripMove(press, keys);
-                        else if (_gripPress == null && _rightItem == null && !_trialStarting)
+                        if (_gripPress is { } press && !press.Awaiting)
+                        {
+                            if (Win10FileDragPolicy.IsPromotedContact(GetMessageExtraInfo()) ||
+                                (GetCurrentInputMessageSource(out var motion) != 0 && motion.DeviceType is 4 or 8))
+                                DisarmNativeMouse();
+                            else GripMove(press, keys);
+                        }
+                        else if (_gripPress == null && _rightItem == null && !_nativeMouseStarting)
                         {
                             var cursor = ScreenFromParam(lparam);
                             FileItemSurface? hovered = null;
@@ -146,6 +201,7 @@ public sealed partial class FileSurfaceContent
                         return 0;
                     case WM_CAPTURECHANGED:
                     case WM_CANCELMODE:
+                        ResetContact();
                         ReleaseRight();
                         ReleaseGripPress();
                         break;
@@ -159,7 +215,8 @@ public sealed partial class FileSurfaceContent
         {
             ReleaseRight(); ReleaseGripPress();
             if (hwnd == _grip && GetCapture() == hwnd) ReleaseCapture();
-            App.Log($"[DragC] stage=GripError hr={ex.HResult:X8} message={ex.Message}");
+            RetryViaPlatform();
+            App.Log($"[DragC] stage=GripError hr={ex.HResult:X8}");
         }
         return Win32Helper.DefSubclassProc(hwnd, message, keys, lparam);
     }
@@ -199,7 +256,7 @@ public sealed partial class FileSurfaceContent
 
     private void GripDown(nint hwnd, bool dbl, Win32Helper.POINT pt, bool control, bool shift)
     {
-        if (_gripItem is not { } item || _trialStarting || _gripPress != null || _isDisposed ||
+        if (_gripItem is not { } item || _nativeMouseStarting || _gripPress != null || _isDisposed ||
            NativeFileOleSession.Current is not null || _isImportBusy || _itemRenameTarget != null ||
            !IsCurrentSurface(pt)) return;
         var view = GetMainItemsView();
@@ -210,12 +267,12 @@ public sealed partial class FileSurfaceContent
         WidgetItem[] items = ResolvePendingPointerDragItemsOnPress(item, snapshot, shift, control);
         if (items.Length == 0) items = [item];
         string[] paths = items.Select(v => v.Path).ToArray();
-        if (!FileDragTrial.Eligible(_settingsService.Settings.FileWidget.ManagedDragOutAction, IsCurrentProcessElevatedCached(),
+        if (!Win10FileDragPolicy.Eligible(_settingsService.Settings.FileWidget.ManagedDragOutAction, IsCurrentProcessElevatedCached(),
             !_ignoreNativeContact, IsStackPopoverInteractionActive, !AcceptsNativeItems,
             items.Any(x => x is WidgetStackItem), _itemRenameTarget != null,
-            FileDragTrial.AllowedPaths(DeskBoxDataPathService.Current.RootPath, paths))) return;
+            Win10FileDragPolicy.SameFolder(SurfaceDestination, paths))) return;
         DeskBox.Views.WidgetWindowBase.TryActivateOwnerForKeyboardInput(this, "file-item-select", expectTextInput: false);
-        ++_trialGeneration;
+        ++_nativeMouseGeneration;
         _lastItemPointerPressTick64 = Environment.TickCount64;
         CancelPendingSlowClickRename();
         CancelPendingNameExpansion();
@@ -226,13 +283,17 @@ public sealed partial class FileSurfaceContent
                 Math.Abs(pt.Y - _lastNativePoint.Y) <= Win32Helper.GetSystemMetrics(37) / 2);
         _lastNativeClick = null;
         SetCapture(hwnd);
-        if (GetCapture() != hwnd) return;
+        if (GetCapture() != hwnd)
+        {
+            RetryViaPlatform();
+            return;
+        }
         string? stamp = null;
         try
         {
             // A failed preflight must not turn a click into a broken drag or
             // let a replacement at the same path take over an old gesture.
-            if (FileDragTrial.NormalSelection(paths))
+            if (items.All(ReadyForMouse) && Win10FileDragPolicy.SameFolder(SurfaceDestination, paths))
             {
                 StartPressedDragAvailabilityCheck(items);
                 stamp = FileDragSelectionStamp.Capture(paths);
@@ -244,9 +305,12 @@ public sealed partial class FileSurfaceContent
             _pressedDragAvailability = null;
             return;
         }
-        _gripPress = new TrialPress(new Point(pt.X, pt.Y), item, items, paths, view, container,
-            ViewModel.CurrentFolderPath, _hostWindowHandle, tick, stamp, control, shift);
-        App.Log($"[DragC] stage=Pressed widget={WidgetId} point=mouse grip=1 selected={items.Length} name={Path.GetFileName(item.Path)} ctrl={control} shift={shift} prepUs={Stopwatch.GetElapsedTime(tick).Ticks / 10} down={Win32Helper.IsPrimaryMouseButtonDown()}");
+        _gripPress = new MouseDragPress(new Point(pt.X, pt.Y), item, items, paths, view, container,
+            ViewModel.CurrentFolderPath, _hostWindowHandle, tick, stamp, control, shift)
+        {
+            Artwork = stamp != null && !_nativeDouble ? BeginIconCapture(item, items) : null
+        };
+        App.Log($"[DragC] stage=Pressed widget={WidgetId} point=mouse grip=1 selected={items.Length} ctrl={control} shift={shift} prepUs={Stopwatch.GetElapsedTime(tick).Ticks / 10} down={Win32Helper.IsPrimaryMouseButtonDown()}");
     }
 
     private async void GripUp(Win32Helper.POINT pt)
@@ -259,7 +323,7 @@ public sealed partial class FileSurfaceContent
                 press.Owner != _hostWindowHandle || !ReferenceEquals(press.View, GetMainItemsView()) ||
                 !press.Paths.Contains(press.Anchor.Path, StringComparer.OrdinalIgnoreCase) ||
                 !IsCurrentSurface(pt) || !ReferenceEquals(press.View.ItemFromContainer(press.Container), press.Anchor) ||
-                ReachedTrialThreshold(press.Down, new Point(pt.X, pt.Y), 1, Win32Helper.GetSystemMetrics(Win32Helper.SM_CXDRAG), Win32Helper.GetSystemMetrics(Win32Helper.SM_CYDRAG))) return;
+                ReachedMouseDragThreshold(press.Down, new Point(pt.X, pt.Y), 1, Win32Helper.GetSystemMetrics(Win32Helper.SM_CXDRAG), Win32Helper.GetSystemMetrics(Win32Helper.SM_CYDRAG))) return;
             var item = press.Anchor;
             _lastItemPressOnLabel = _gripLabel;
             bool open = _settingsService.Settings.FileWidget.DoubleClickToOpen ? _nativeDouble : !_nativeDouble;
@@ -284,38 +348,41 @@ public sealed partial class FileSurfaceContent
         catch (Exception ex) { App.Log($"[DragC] stage=GripError message={ex.Message}"); }
     }
 
-    private async void GripMove(TrialPress press, nuint keys)
+    private async void GripMove(MouseDragPress press, nuint keys)
     {
         if ((keys & 1) == 0 || (keys & 18) != 0 || Win32Helper.IsAsyncKeyPressed(VirtualKey.Escape))
         {
-            DisarmTrial();
+            DisarmNativeMouse();
             return;
         }
         if (!Win32Helper.GetCursorPos(out var pt) ||
-            !ReachedTrialThreshold(press.Down, new Point(pt.X, pt.Y), 1, Win32Helper.GetSystemMetrics(Win32Helper.SM_CXDRAG), Win32Helper.GetSystemMetrics(Win32Helper.SM_CYDRAG))) return;
-        int gen = _trialGeneration;
+            !ReachedMouseDragThreshold(press.Down, new Point(pt.X, pt.Y), 1, Win32Helper.GetSystemMetrics(Win32Helper.SM_CXDRAG), Win32Helper.GetSystemMetrics(Win32Helper.SM_CYDRAG))) return;
+        int gen = _nativeMouseGeneration;
         press.Awaiting = true;
-        press.Allowed = FileDragTrial.AllowedEffects(press.Control || (keys & 8) != 0 || Win32Helper.IsKeyPressed(VirtualKey.Control));
+        press.Allowed = Win10FileDragPolicy.AllowedEffects(press.Control || (keys & 8) != 0 || Win32Helper.IsKeyPressed(VirtualKey.Control));
         try
         {
             var owner = _grip;
             var ok = press.Stamp != null && await TakeDragAvailability(press.Paths).WaitAsync(_lifetimeCancellation.Token);
+            if (!ok && ReferenceEquals(_gripPress, press)) RetryViaPlatform();
+            if (ok && press.Artwork != null)
+                await press.Artwork.GiveFirstFrameAsync(_lifetimeCancellation.Token);
             if (!ok || !ReferenceEquals(_gripPress, press) || GetCapture() != owner ||
-                !FileDragTrial.CanResume(gen, _trialGeneration, press.Owner, _hostWindowHandle, press.Folder,
+                !Win10FileDragPolicy.CanResume(gen, _nativeMouseGeneration, press.Owner, _hostWindowHandle, press.Folder,
                 ViewModel.CurrentFolderPath, _isDisposed, Win32Helper.IsPrimaryMouseButtonDown(), Win32Helper.IsAsyncKeyPressed(VirtualKey.Escape)))
             {
                 App.Log($"[DragC] stage=PreflightStopped available={ok} down={Win32Helper.IsPrimaryMouseButtonDown()} live={ReferenceEquals(_gripPress, press)}");
                 return;
             }
-            _trialStarting = true;
+            _nativeMouseStarting = true;
             try
             {
                 ReleaseGripPress();
                 UpdateNativeHover(null);
                 _pendingPointerDragItems = [];
-                await RunTrialDragAsync(press, gen);
+                await RunNativeMouseDragAsync(press, gen);
             }
-            finally { _trialStarting = false; CheckTrialLayout(null, null); }
+            finally { _nativeMouseStarting = false; CheckNativeMouseLayout(null, null); }
         }
         catch (OperationCanceledException) when (_lifetimeCancellation.IsCancellationRequested) { }
         catch (Exception ex) { App.Log($"[DragC] stage=GripError message={ex.Message}"); }
