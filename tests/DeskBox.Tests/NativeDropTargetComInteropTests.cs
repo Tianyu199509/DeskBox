@@ -23,8 +23,14 @@ public sealed class NativeDropTargetComInteropTests
                 try
                 {
                     using var first = new NativeDropTarget(hwnd);
+                    // This HWND has no dispatcher. A different STA may neither claim
+                    // the target nor revoke the window thread's successful registration.
+                    FromAnotherSta(first.Register);
+                    Assert.False(first.IsRegistrationResolved);
                     first.Register();
                     first.Register();
+                    Assert.True(first.IsRegistered);
+                    FromAnotherSta(first.Unregister);
                     Assert.True(first.IsRegistered);
                     using (var collision = new NativeDropTarget(hwnd))
                     {
@@ -61,6 +67,16 @@ public sealed class NativeDropTargetComInteropTests
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
         await completed.Task.WaitAsync(TimeSpan.FromSeconds(15));
+
+        static void FromAnotherSta(Action operation)
+        {
+            Exception? error = null;
+            var worker = new Thread(() => error = Record.Exception(operation)) { IsBackground = true };
+            worker.SetApartmentState(ApartmentState.STA);
+            worker.Start();
+            Assert.True(worker.Join(TimeSpan.FromSeconds(5)), "Foreign STA did not finish.");
+            Assert.Null(error);
+        }
     }
 
     [Fact]

@@ -235,6 +235,7 @@ public sealed class NativeFileOleSessionTests
                     Aspect = 1, Index = -1, MediumType = 1
                 };
                 var data = new NativeOleDataObject(guard);
+                Assert.Equal(file, Assert.Single(ShellDropTestData.ReadHDropPaths(data)), StringComparer.OrdinalIgnoreCase);
                 Assert.Equal(0, data.GetData(ref format, out var medium));
                 try
                 {
@@ -329,6 +330,7 @@ public sealed class NativeFileOleSessionTests
                 if (expected > 0)
                     Assert.Equal(expected, BitConverter.ToUInt32(Read(data, pref, 4)));
                 Assert.True(NativeShellFileDragProvider.HasFileDropFormat(guard));
+                Assert.Equal(paths, ShellDropTestData.ReadHDropPaths(data), StringComparer.OrdinalIgnoreCase);
             }
             foreach (string key in new[] { "Performed DropEffect", "Logical Performed DropEffect", "Paste Succeeded", "TargetCLSID" })
             {
