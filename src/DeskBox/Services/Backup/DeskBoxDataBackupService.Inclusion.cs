@@ -29,7 +29,9 @@ public sealed partial class DeskBoxDataBackupService
         bool includeClipboard = true,
         string backupKind = "automatic")
     {
-        if (relativePath.StartsWith("local-cache/inactive-receipts/", StringComparison.OrdinalIgnoreCase) ||
+        if (relativePath.Equals(SettingsFileCompatibility.Companion, StringComparison.OrdinalIgnoreCase) ||
+            relativePath.StartsWith("local-cache/inactive-receipts/", StringComparison.OrdinalIgnoreCase) ||
+            relativePath.StartsWith("local-cache/merged-todo/", StringComparison.OrdinalIgnoreCase) ||
             relativePath.Equals("desktop-public-review.json", StringComparison.OrdinalIgnoreCase) ||
             relativePath.Equals("desktop-organization-suppressions.json", StringComparison.OrdinalIgnoreCase))
             return false;

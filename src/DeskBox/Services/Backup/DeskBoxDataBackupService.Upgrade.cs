@@ -81,9 +81,6 @@ public sealed partial class DeskBoxDataBackupService
             inputs.Bytes > MaxRestoreTotalSizeBytes || inputs.Files.Any(x => x.Length > MaxRestoreFileSizeBytes))
             return PreserveRaw("sidecar or restore limit");
 
-        if (await ExceedsManifestLimitAsync(inputs.Files, cancellation).ConfigureAwait(false))
-            return PreserveRaw("manifest exceeds the restore limit");
-
         try
         {
             ValidateRestoreData(data, requireSettings: false);
@@ -97,6 +94,12 @@ public sealed partial class DeskBoxDataBackupService
             return PreserveRaw("unreadable source document");
         }
 
+        inputs.CompleteSettings(cancellation);
+        if (inputs.Bytes > MaxRestoreTotalSizeBytes || inputs.Files.Any(x => x.ArchiveLength > MaxRestoreFileSizeBytes))
+            return PreserveRaw("completed settings exceed restore limit");
+        if (await ExceedsManifestLimitAsync(inputs.Files, cancellation).ConfigureAwait(false))
+            return PreserveRaw("manifest exceeds the restore limit");
+
         string directory = StoreMigrationPaths.Physical(PreRestoreBackupDirectory);
         ManagedPath.CheckTree(directory);
         Directory.CreateDirectory(directory);
@@ -109,7 +112,7 @@ public sealed partial class DeskBoxDataBackupService
         Task WriteManifest(Stream destination)
         {
             var files = inputs.Files.Select(item => new DeskBoxBackupFileManifest(
-                item.Name, item.Length, Convert.ToHexString(item.Digest))).ToArray();
+                item.Name, item.ArchiveLength, Convert.ToHexString(item.ArchiveDigest))).ToArray();
             return WriteBackupManifestAsync(destination, "pre-restore", files, cancellation);
         }
 
@@ -144,7 +147,7 @@ public sealed partial class DeskBoxDataBackupService
         if (items.Sum(x => x.Name.Length + (long)hexLength) > MaxManifestBytes) return true;
         if (items.Sum(x => x.Name.Length * 6L + 192) < MaxManifestBytes - 32 * 1024) return false;
         string placeholder = new('0', hexLength);
-        var files = items.Select(x => new DeskBoxBackupFileManifest(x.Name, x.Length, placeholder)).ToArray();
+        var files = items.Select(x => new DeskBoxBackupFileManifest(x.Name, x.ArchiveLength, placeholder)).ToArray();
         var estimate = new DeskBoxBackupManifest(BackupSchemaVersion, "pre-restore", default, "", "", files);
         using var output = new MemoryStream();
         await SerializeBackupManifestAsync(output, estimate, cancellation).ConfigureAwait(false);

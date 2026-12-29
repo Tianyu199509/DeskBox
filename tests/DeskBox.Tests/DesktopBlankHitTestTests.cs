@@ -152,6 +152,34 @@ public sealed class DesktopBlankHitTestTests
         }
     }
 
+    [Theory]
+    [InlineData("CabinetWClass", false)]
+    [InlineData("ExploreWClass", false)]
+    [InlineData("#32770", false)]
+    [InlineData("Progman", true)]
+    [InlineData("WorkerW", true)]
+    public void NestedWorker_RequiresDesktopRootEvenWhenExplorerOwnsBothWindows(string rootClass, bool expected)
+    {
+        var shell = CreateTopLevelWindow("Progman");
+        var root = CreateTopLevelWindow(rootClass);
+        var worker = CreateTopLevelWindow("WorkerW", root);
+        try
+        {
+            Assert.NotEqual(IntPtr.Zero, shell);
+            Assert.NotEqual(IntPtr.Zero, root);
+            Assert.NotEqual(IntPtr.Zero, worker);
+            Assert.Equal(root, Win32Helper.GetAncestor(worker, Win32Helper.GA_ROOT));
+            Assert.Equal(expected, DesktopBlankHitTest.IsDesktopHostWindow(worker, shell));
+            Assert.Equal(expected, DesktopBlankHitTest.IsDesktopHostWindow(worker, IntPtr.Zero));
+        }
+        finally
+        {
+            DestroyWindow(worker);
+            DestroyWindow(root);
+            DestroyWindow(shell);
+        }
+    }
+
     [Fact]
     public void Seams_RejectMissingWindows()
     {
@@ -297,7 +325,7 @@ public sealed class DesktopBlankHitTestTests
         Assert.Null(DesktopIconPositionInterop.ReadListViewCount(list));
     }
 
-    private static IntPtr CreateTopLevelWindow(string className)
+    private static IntPtr CreateTopLevelWindow(string className, IntPtr parent = default)
     {
         var windowClass = new WindowClass
         {
@@ -313,12 +341,12 @@ public sealed class DesktopBlankHitTestTests
             0,
             className,
             null,
-            WsOverlappedWindow,
+            parent == IntPtr.Zero ? WsOverlappedWindow : Win32Helper.WS_CHILD,
             0,
             0,
             160,
             120,
-            IntPtr.Zero,
+            parent,
             IntPtr.Zero,
             windowClass.Instance,
             IntPtr.Zero);

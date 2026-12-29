@@ -92,9 +92,13 @@ internal static class IsolatedShellLaunch
                 info.Parameters, info.Directory, out error, useHost))
             return error == 0;
 
+        long started = Stopwatch.GetTimestamp();
         bool result = ElevatedLaunchNativeMethods.ShellExecuteEx(ref info);
         error = result ? 0 : Marshal.GetLastWin32Error();
         if (!result && error == 0) error = UnknownResult;
+        long elapsedMs = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        if (elapsedMs >= 2000)
+            App.Log($"[ShellLaunch] slow local pid={Environment.ProcessId} executeMs={elapsedMs} outcome={Classify(error)}");
         return result;
     }
 
@@ -155,8 +159,10 @@ internal static class IsolatedShellLaunch
             RedirectStandardOutput = true,
             StandardInputEncoding = new UnicodeEncoding(false, false)
         };
+        long started = Stopwatch.GetTimestamp();
         ProcessEnvironmentSyncService.Apply(start);
         using var process = new Process { StartInfo = start };
+        long prepared = Stopwatch.GetTimestamp();
         try
         {
             if (!process.Start()) return false;
@@ -169,6 +175,7 @@ internal static class IsolatedShellLaunch
 
         // A missing or older binary, failed image load or COM initialization
         // cannot have launched anything: the helper has not received a path.
+        long launched = Stopwatch.GetTimestamp();
         using Stream input = process.StandardInput.BaseStream;
         using Stream output = process.StandardOutput.BaseStream;
         try
@@ -183,8 +190,19 @@ internal static class IsolatedShellLaunch
             return false;
         }
 
+        long readyAt = Stopwatch.GetTimestamp();
         _ = Win32Helper.AllowSetForegroundWindow((uint)process.Id);
         int result = Exchange(input, output, (byte)operation, owner, file, verb, parameters, directory);
+        // Feedback 2065: the previous pending warning covered the entire
+        // request, including process creation. Distinguish Shell dispatch
+        // from a slow helper startup without recording files or arguments.
+        long completed = Stopwatch.GetTimestamp();
+        if (operation == Operation.Execute && Stopwatch.GetElapsedTime(started, completed).TotalMilliseconds >= 2000)
+            App.Log($"[ShellLaunch] slow host pid={Environment.ProcessId} helperPid={process.Id} " +
+                $"prepareMs={Stopwatch.GetElapsedTime(started, prepared).TotalMilliseconds:F0} " +
+                $"startMs={Stopwatch.GetElapsedTime(prepared, launched).TotalMilliseconds:F0} " +
+                $"readyMs={Stopwatch.GetElapsedTime(launched, readyAt).TotalMilliseconds:F0} " +
+                $"receiptMs={Stopwatch.GetElapsedTime(readyAt, completed).TotalMilliseconds:F0} hr=0x{result:X8}");
         // Only the handler lookup has a documented pre-invocation rejection.
         if (operation == Operation.InvokeHandler && result == 1) return false;
         error = Win32Error(result);

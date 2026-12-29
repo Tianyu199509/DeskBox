@@ -76,6 +76,14 @@ internal static class ProfileCompatibility
                 if (json.RootElement.ValueKind != JsonValueKind.Object) continue;
                 foreach (var p in json.RootElement.EnumerateObject())
                 {
+                    if (label == "settings" && p.NameEquals(SettingsFileCompatibility.WriterKey))
+                    {
+                        if (p.Value.ValueKind != JsonValueKind.Number ||
+                            !p.Value.TryGetInt32(out int writer) || writer < SettingsFileCompatibility.WriterSchema)
+                            throw new InvalidDataException("Invalid settings writer version.");
+                        if (writer > limit) throw new ProfileVersionException(label, writer, limit);
+                        continue;
+                    }
                     if (!p.Name.Equals("schemaVersion", StringComparison.OrdinalIgnoreCase) &&
                         !p.Name.Equals("version", StringComparison.OrdinalIgnoreCase)) continue;
                     if (p.Value.ValueKind == JsonValueKind.Number && p.Value.TryGetInt32(out int version) && version > limit)

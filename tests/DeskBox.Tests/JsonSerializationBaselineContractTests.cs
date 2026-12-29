@@ -79,6 +79,8 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             ["src/DeskBox/Services/StartupSessionLedger.cs"] = 2,
             // Bootstrap pointer store for custom AppData data-root relocation.
             ["src/DeskBox/Services/Storage/AppDataRootBootstrapStore.cs"] = 3,
+            ["src/DeskBox/Services/Storage/SettingsFileCompatibility.cs"] = 2,
+            ["src/DeskBox/Services/Storage/TodoWidgetStore.NoteOrigins.cs"] = 2,
             // Crash event report serialization for the support package.
             ["src/DeskBox/Services/WindowsCrashEventCollector.cs"] = 1,
             ["src/DeskBox/Services/SyncOutboxStore.cs"] = 2,
@@ -110,8 +112,12 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             Assert.Equal(expectedCount, actual[path]);
         }
 
-        Assert.Equal(53, actual.Count);
-        Assert.Equal(160, actual.Values.Sum());
+        Assert.Equal(55, actual.Count);
+        Assert.Equal(164, actual.Values.Sum());
+        Assert.Equal(3, Regex.Matches(ReadSource("src/DeskBox/Services/Storage/SettingsFileCompatibility.cs"),
+            @"SettingsJsonContext\.Default\.SettingsCompatibilityFields\b").Count);
+        Assert.Equal(2, Regex.Matches(ReadSource("src/DeskBox/Services/Storage/TodoWidgetStore.NoteOrigins.cs"),
+            @"TodoJsonContext\.Default\.NoteOrigins\b").Count);
         string companion = ReadSource("src/DeskBox/Services/Display/WidgetLayoutStore.LayeredPlacements.cs");
         Assert.Equal(2, Regex.Matches(companion, @"WidgetLayoutJsonContext\.Default\.LayeredPlacements\b").Count);
 

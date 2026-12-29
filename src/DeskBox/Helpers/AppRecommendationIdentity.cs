@@ -90,7 +90,7 @@ internal static class AppRecommendationIdentity
 
         if (ShortcutHelper.IsShortcutPath(rawDetailPath))
         {
-            ShortcutInfo? metadata = ShortcutHelper.ReadStoredMetadata(rawDetailPath);
+            ShortcutInfo? metadata = ShortcutHelper.ReadStoredMetadataForPreview(rawDetailPath, out _);
             if (metadata is null || string.IsNullOrWhiteSpace(metadata.TargetPath))
             {
                 return null;

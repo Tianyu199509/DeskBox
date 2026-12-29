@@ -250,12 +250,7 @@ public sealed partial class QuickCaptureWidgetViewModel
     }
 
     internal static string GetQuickCapturePasteTempDirectory() =>
-        Path.Combine(Path.GetTempPath(), "DeskBox", "QuickCapturePaste");
-
-    internal static void TryCleanupTempPasteFiles(IEnumerable<string> paths) =>
-        DeskBox.Platform.QuickCaptureStorageFileOps.TryCleanupTempPasteFiles(
-            GetQuickCapturePasteTempDirectory(),
-            paths);
+        DeskBox.Platform.QuickCapturePasteFile.DirectoryPath;
 
     public static async Task<DroppedFilePath?> SaveClipboardImageBytesToTempFileAsync(byte[] pngBytes)
     {
@@ -264,13 +259,7 @@ public sealed partial class QuickCaptureWidgetViewModel
             return null;
         }
 
-        string tempDir = GetQuickCapturePasteTempDirectory();
-        Directory.CreateDirectory(tempDir);
-        DeskBox.Platform.QuickCaptureStorageFileOps.TryPruneStaleTempPasteFiles(tempDir, DateTime.UtcNow.AddHours(-24));
-        string fileName = FormattableString.Invariant($"Screenshot_{DateTimeOffset.Now:yyyyMMdd_HHmmss_fff}.png");
-        string tempPath = Path.Combine(tempDir, fileName);
-        await File.WriteAllBytesAsync(tempPath, pngBytes);
-        return new DroppedFilePath(tempPath, fileName, ForceManagedCopy: true);
+        return await QuickCapturePaste.StageImageAsync(pngBytes);
     }
 
     public bool CanReorderVisibleItems =>

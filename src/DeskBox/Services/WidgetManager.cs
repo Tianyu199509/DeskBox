@@ -330,6 +330,7 @@ public sealed partial class WidgetManager
 
         App.Current.ObserveWidgetVisibilityForMemoryMaintenance(visibility);
         _setMonitorOcclusionPausedAction?.Invoke(!hasNativeVisibleWidgets);
+        if (observedNativeVisibility == true) QueueOcclusionCheckAfterNativeShow();
         RefreshCompositorPressureSnapshot();
 
         if (!stateChanged &&
@@ -457,11 +458,13 @@ public sealed partial class WidgetManager
         bool foregroundLocal = IsDeskBoxForegroundWindow(foregroundWindow) ||
                                IsDesktopShellWindow(foregroundWindow) ||
                                IsTaskbarWindow(foregroundWindow);
+        bool presented = GetLoadedDesktopWindows().Any(w => w.Visible &&
+            ObserveTrayWindow(w) == TrayWindowState.Presented);
         var context = new TrayToggleDecisionContext(
             WidgetLayerService.UsesDesktopPinnedMode(),
             WidgetLayerService.UsesQuickRevealMode(),
-            _widgetsRaisedFromTray,
-            HasVisibleWidgets,
+            _widgetsRaisedFromTray && presented,
+            presented,
             foregroundLocal);
         bool shouldHide = TrayToggleDecisionPolicy.ShouldHide(context);
         string reason = context.IsQuickRevealMode
@@ -656,6 +659,8 @@ public sealed partial class WidgetManager
         CustomWidgetHostSnapshotService.RegisterTodoWidgetRefresher(RefreshTodoWidgetAsync);
         CustomWidgetHostSnapshotService.RegisterTodoLiveMutationBridge(CreateTodoLiveMutationBridge());
         _settingsService.SettingsChanged += OnSettingsChanged;
+        _lastSyncMappedWidgetShortcuts = settingsService.CommittedMappedShortcutSync;
+        _settingsService.PersistenceSucceeded += ApplyMappedShortcutSyncSettingIfChanged;
         _settingsService.AppearancePreviewChanged += ApplyAppearancePreview;
         _themeService.AppearanceChanged += ApplyAppearancePreview;
         App.Log(
@@ -782,25 +787,19 @@ public sealed partial class WidgetManager
 
         RefreshWidgetGroupPresentationDefaultsIfChanged();
         ApplyPerformanceSettingsIfChanged();
-        ApplyMappedShortcutSyncSettingIfChanged();
     }
 
-    private bool? _lastSyncMappedWidgetShortcuts;
+    private bool _lastSyncMappedWidgetShortcuts;
 
     private void ApplyMappedShortcutSyncSettingIfChanged()
     {
-        bool current = _settingsService.Settings.FileWidget.SyncMappedWidgetShortcuts;
-        if (_lastSyncMappedWidgetShortcuts == current)
-        {
-            return;
-        }
-
-        bool isInitialObservation = _lastSyncMappedWidgetShortcuts is null;
-        _lastSyncMappedWidgetShortcuts = current;
-        if (!isInitialObservation)
-        {
-            _ = Task.Run(() => SyncStorageFolderEntries());
-        }
+        // A settings-change notification can precede storage, including
+        // failures. Only an acknowledged preference may remove shortcuts.
+        bool committed = _settingsService.CommittedMappedShortcutSync;
+        if (_lastSyncMappedWidgetShortcuts == committed || !_settingsService.CanMutateProfile ||
+            _settingsService.LoadCommitFailed) return;
+        _lastSyncMappedWidgetShortcuts = committed;
+        _ = RefreshMappedShortcutsAsync(committed);
     }
 
     private void ApplyPerformanceSettingsIfChanged()
@@ -1687,59 +1686,8 @@ public sealed partial class WidgetManager
             // startup session so later automatic passes can re-show freely.
             ClearStartupHiddenSession("set-all-visible");
             App.CancelBackgroundMemoryCleanup();
-            var candidates = _settingsService.Settings.Widgets
-                .Where(IsSessionCandidate)
-                .ToList();
-            App.LogVerbose($"[TrayBatch] SetAllVisible candidates={candidates.Count} widgets={FormatWidgetList(candidates)}");
-
-            var windowsToShow = new List<IDesktopWidgetWindow>();
-            foreach (var widget in candidates)
-            {
-                try
-                {
-                    var window = await PrepareWidgetForBatchShowAsync(widget, showRaisedWhileInitializing: true);
-                    if (window is null)
-                    {
-                        continue;
-                    }
-
-                    windowsToShow.Add(window);
-                }
-                catch (Exception ex)
-                {
-                    App.Log($"[WidgetManager] Failed to prepare widget for visible state '{widget.Name}' ({widget.Id}): {ex}");
-                }
-            }
-
-            App.LogVerbose($"[TrayBatch] SetAllVisible preparedShow={windowsToShow.Count}/{candidates.Count}");
-            var windowsToAnimate = windowsToShow
-                .Where(window => !window.Visible)
-                .ToList();
-            PrepareTrayShowAnimations(windowsToAnimate);
-
-            var shownWindows = new List<IDesktopWidgetWindow>();
-            foreach (var window in windowsToShow)
-            {
-                try
-                {
-                    if (window.Visible)
-                    {
-                        shownWindows.Add(window);
-                        continue;
-                    }
-
-                    window.ShowPreparedAtDesktopLayer(
-                        persistVisibility: false,
-                        deferRevealUntilAnimationReady: true);
-                    shownWindows.Add(window);
-                }
-                catch (Exception ex)
-                {
-                    try { window.RevealPreparedTrayShow(); }
-                    catch { }
-                    App.Log($"[WidgetManager] Failed to show prepared widget at desktop layer {FormatHostWindow(window)}: {ex}");
-                }
-            }
+            var (windowsToShow, windowsToAnimate) = await PrepareTrayBatchAsync(creation: null);
+            var shownWindows = ShowPreparedBatch(windowsToShow, windowsToAnimate, raise: false, creation: null);
 
             await CommitAndRevealPreparedTrayShowWindowsAsync(shownWindows);
             PlayPreparedTrayShowAnimations(windowsToAnimate);
@@ -2831,6 +2779,7 @@ public sealed partial class WidgetManager
         _fileService.BeginShellInteraction = null;
         DisposeWidgetDetachPlacementPreview();
         _settingsService.SettingsChanged -= OnSettingsChanged;
+        _settingsService.PersistenceSucceeded -= ApplyMappedShortcutSyncSettingIfChanged;
         _settingsService.AppearancePreviewChanged -= ApplyAppearancePreview;
         _themeService.AppearanceChanged -= ApplyAppearancePreview;
 
@@ -2962,12 +2911,13 @@ public sealed partial class WidgetManager
         return _settingsService.Settings.Widgets.FirstOrDefault(widget => widget.Id == widgetId);
     }
 
-    private async Task SyncMappedWidgetShortcutAsync(WidgetConfig config)
+    private async Task SyncMappedWidgetShortcutAsync(
+        WidgetConfig config, MappedFolderRename? previousMapping = null)
     {
         StaOperationResult<bool> result = await s_mappedShortcutRunner.RunAsync(
             () =>
             {
-                SyncMappedWidgetShortcut(config);
+                SyncMappedWidgetShortcut(config, previousMapping: previousMapping);
                 return true;
             },
             CancellationToken.None).ConfigureAwait(false);
@@ -2978,39 +2928,59 @@ public sealed partial class WidgetManager
         }
     }
 
-    private void SyncMappedWidgetShortcut(WidgetConfig config, string? displayNameOverride = null)
+    private void SyncMappedWidgetShortcut(
+        WidgetConfig config, string? displayNameOverride = null, MappedFolderRename? previousMapping = null)
     {
-        if (!_settingsService.Settings.FileWidget.SyncMappedWidgetShortcuts ||
-            config.FollowsDefaultStoragePath ||
-            string.IsNullOrWhiteSpace(config.MappedFolderPath))
-        {
-            RemoveMappedWidgetShortcut(config);
-            return;
-        }
+        if (!_settingsService.CanMutateProfile || _settingsService.LoadCommitFailed ||
+            config.FollowsDefaultStoragePath || string.IsNullOrWhiteSpace(config.MappedFolderPath)) return;
 
         try
         {
             string rootPath = GetManagedStorageRootPath();
-            Directory.CreateDirectory(rootPath);
+            bool enabled = _settingsService.CommittedMappedShortcutSync;
+            using var root = ManagedOutputDirectory.Pin(rootPath, create: enabled);
 
             string targetPath = Path.GetFullPath(config.MappedFolderPath);
             string shortcutPath = GetExistingMappedWidgetShortcutPath(config.Id, rootPath);
+            string previousPath = previousMapping is null ? string.Empty :
+                GetExistingMappedWidgetShortcutPath(config.Id, rootPath, previousMapping);
+            if (!enabled)
+            {
+                DeleteMappedWidgetShortcut(shortcutPath, config.Id);
+                DeleteMappedWidgetShortcut(previousPath, config.Id, previousMapping);
+                return;
+            }
             string desiredShortcutPath = BuildAvailableMappedShortcutPath(
                 displayNameOverride ?? config.Name,
                 config.Id,
                 rootPath,
-                shortcutPath);
+                shortcutPath,
+                previousPath);
 
-            if (!string.Equals(shortcutPath, desiredShortcutPath, StringComparison.OrdinalIgnoreCase))
+            if (ManagedPath.Same(shortcutPath, desiredShortcutPath))
             {
-                DeleteMappedWidgetShortcut(shortcutPath, config.Id);
-                shortcutPath = desiredShortcutPath;
+                DeleteMappedWidgetShortcut(previousPath, config.Id, previousMapping);
+                return;
             }
 
-            ShortcutHelper.CreateOrUpdateFolderShortcut(
-                shortcutPath,
-                targetPath,
-                BuildMappedWidgetShortcutDescription(config.Id));
+            // Renaming an aliased folder can keep the same .lnk name.
+            // Stage its replacement before retiring the verified old link.
+            // Never overwrite a competing file, even on that same-name path.
+            bool reusePreviousName = ManagedPath.Same(previousPath, desiredShortcutPath);
+            string staged = Path.Combine(rootPath, $".deskbox-{Guid.NewGuid():N}.tmp.lnk");
+            try
+            {
+                ShortcutHelper.CreateOrUpdateFolderShortcut(staged, targetPath, BuildMappedWidgetShortcutDescription(config.Id));
+                if (!_settingsService.CommittedMappedShortcutSync || IsDeleted(config.Id) ||
+                    !ManagedPath.Same(rootPath, GetManagedStorageRootPath()) ||
+                    !ManagedPath.Same(targetPath, config.MappedFolderPath)) return;
+                if (reusePreviousName) DeleteMappedWidgetShortcut(previousPath, config.Id, previousMapping);
+                StorageMigrationNativeMethods.PublishCopy(staged, desiredShortcutPath);
+                ShortcutHelper.InvalidateStoredMetadataCache(desiredShortcutPath);
+            }
+            finally { DeleteMappedWidgetShortcut(staged, config.Id); }
+            DeleteMappedWidgetShortcut(shortcutPath, config.Id);
+            if (!reusePreviousName) DeleteMappedWidgetShortcut(previousPath, config.Id, previousMapping);
         }
         catch (Exception ex)
         {

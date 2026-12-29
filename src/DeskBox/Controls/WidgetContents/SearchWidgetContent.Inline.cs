@@ -119,7 +119,7 @@ public sealed partial class SearchWidgetContent
                 Text = subtitle,
                 MaxWidth = 110,
                 FontSize = 12,
-                Foreground = ResolveThemeBrush("TextFillColorSecondaryBrush"),
+                Style = (Style)Resources["InlineResultDetailStyle"],
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis
             };

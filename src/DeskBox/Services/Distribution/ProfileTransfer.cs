@@ -104,6 +104,7 @@ internal static class ProfileTransfer
         try
         {
             StoreProfileUpgrade.CopyTree(live, stage, keepBoth: false);
+            SettingsFileCompatibility.CompleteStagedCopy(live, stage);
             if (state.OwnerSid != ChannelRegistry.UserSid)
                 ProfileConsent.PrepareRestore(stage, portable: true, DateTimeOffset.UtcNow);
             rebase(stage, live);

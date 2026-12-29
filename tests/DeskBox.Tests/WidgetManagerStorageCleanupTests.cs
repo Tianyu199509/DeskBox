@@ -383,6 +383,40 @@ public sealed class WidgetManagerStorageCleanupTests : IDisposable
     }
 
     [Fact]
+    public async Task EmptyManagedClose_BlockedDeleteOffersOnlyKeepOrCancel_AndPreservesLateFiles()
+    {
+        var widget = AddEmptyManagedWidget();
+        var target = await _widgetManager.InspectManagedFolderForCloseAsync(widget.Id);
+        Assert.NotNull(target);
+        using var pin = DeskBox.Platform.ManagedPath.OpenDirectory(target.FolderPath, follow: false, pinName: true);
+        var decision = await Assert.ThrowsAsync<ManagedFolderNeedsConfirmationException>(() =>
+            _widgetManager.RemoveWidgetCoreAsync(widget.Id, WidgetRemovalAction.DeleteEmptyManagedFolder,
+                IntPtr.Zero, target));
+        Assert.True(decision.KeepOnly);
+        Assert.Contains(widget, _settingsService.Settings.Widgets);
+        Assert.DoesNotContain(widget.Id, _settingsService.Settings.DeletedWidgetIds);
+        string late = Path.Combine(target.FolderPath, "after.txt");
+        await File.WriteAllTextAsync(late, "keep");
+        await _widgetManager.RemoveWidgetAsync(widget.Id, WidgetRemovalAction.RemoveWidgetOnly);
+        Assert.DoesNotContain(widget, _settingsService.Settings.Widgets);
+        Assert.Equal("keep", await File.ReadAllTextAsync(late));
+    }
+
+    [Theory]
+    [InlineData(5, true)]
+    [InlineData(19, true)]
+    [InlineData(32, true)]
+    [InlineData(33, true)]
+    [InlineData(2, false)]
+    [InlineData(145, false)]
+    public void EmptyManagedClose_OnlyOffersKeepOnlyForKnownRemovalRestrictions(int win32, bool expected)
+    {
+        var failure = new IOException("localized OS error", unchecked((int)0x80070000) | win32);
+        Assert.Equal(expected, ManagedFolderNeedsConfirmationException.IsRemovalBlocked(failure));
+        Assert.False(new ManagedFolderNeedsConfirmationException().KeepOnly);
+    }
+
+    [Fact]
     public async Task EmptyManagedClose_RemovesOnlyTheInspectedEmptyDirectory()
     {
         var widget = AddEmptyManagedWidget();

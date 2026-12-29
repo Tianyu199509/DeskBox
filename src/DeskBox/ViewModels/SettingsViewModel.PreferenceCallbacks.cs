@@ -122,7 +122,9 @@ public partial class SettingsViewModel
                 $"[Settings] Startup state={result.State}: {result.ErrorMessage}");
         }
 
-        _startupDetails = refreshedStatus ?? result;
+        // Read back the actual registration without losing why the requested
+        // switch failed. This detail belongs to one operation, not the profile.
+        _startupDetails = refreshedStatus is null ? result : refreshedStatus with { TaskDenial = result.TaskDenial };
         _autoStartUsedFallback = _startupDetails.UsedFallback;
         _autoStartOperationFailed = IsAutoStartOperationFailure(result);
         ApplyAutoStartState(_startupDetails.State);

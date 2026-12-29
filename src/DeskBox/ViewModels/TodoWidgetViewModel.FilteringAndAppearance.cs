@@ -122,11 +122,72 @@ public sealed partial class TodoWidgetViewModel
     }
 
     private readonly SemaphoreSlim _saveGate = new(1, 1);
+    private readonly record struct SnapshotWrite(Task Receipt, IReadOnlyList<TodoItem> Pending, bool Append);
+    private SnapshotWrite? _writing;
+    private int _queuedEditorSaves;
+    private Action? _collectFinalEdit;
     internal bool NeedsPresentationRefresh { get; private set; }
+
+    // Capture the visible title, steps and notes on the UI thread as one
+    // snapshot. Only the owned snapshot's writer can be joined by a window
+    // message. Its normal continuation needs the dispatcher. Never replace a
+    // pending add/import with an older projection that does not contain it.
+    internal Task FlushForEndSession(Action readEditors, (string ItemId, string Source)? notes = null)
+    {
+        void Capture()
+        {
+            readEditors();
+            if (notes is { } edit) _ = UpdateNotesAsync(edit.ItemId, edit.Source);
+        }
+
+        bool ownsGate = _saveGate.Wait(0);
+        var previous = _writing;
+        if (!ownsGate && previous is null && _beforeNoteImportCommit is null)
+        {
+            // Loading or adoption still owns the model.
+            // It is unsafe to replace a document from a partial projection.
+            Capture();
+            return Task.CompletedTask;
+        }
+        // Editors update Items before entering the write gate. Reading the
+        // same value again at shutdown will not request another save.
+        bool changed = Volatile.Read(ref _queuedEditorSaves) > 0;
+        try
+        {
+            _collectFinalEdit = () => changed = true;
+            Capture();
+            if (!changed) return previous?.Receipt ?? Task.CompletedTask;
+            NormalizeSortOrders();
+            // An add/import publishes its rows to Items after its store write.
+            // Carry those rows across the UI handoff, in the same order.
+            var snapshot = CreateOwnedSnapshot(previous?.Pending ?? [], previous?.Append ?? false);
+            var write = SaveFinalAsync(previous?.Receipt ?? Task.CompletedTask, snapshot);
+            if (_beforeNoteImportCommit is not null) _beforeNoteImportCommit = write;
+            return write;
+        }
+        finally
+        {
+            _collectFinalEdit = null;
+            if (ownsGate) _saveGate.Release();
+        }
+
+        async Task SaveFinalAsync(Task earlier, TodoWidgetData snapshot)
+        {
+            await earlier.ConfigureAwait(false);
+            await _store.SaveOwnedSnapshotAsync(snapshot).ConfigureAwait(false);
+        }
+    }
 
     internal async Task SaveAsync()
     {
-        await _saveGate.WaitAsync();
+        if (_collectFinalEdit is { } collect)
+        {
+            collect();
+            return;
+        }
+        Interlocked.Increment(ref _queuedEditorSaves);
+        try { await _saveGate.WaitAsync(); }
+        finally { Interlocked.Decrement(ref _queuedEditorSaves); }
         try
         {
             NormalizeSortOrders();
@@ -135,13 +196,24 @@ public sealed partial class TodoWidgetViewModel
         finally { _saveGate.Release(); }
     }
 
-    private Task PersistAsync(TodoItem? pending = null, bool append = false)
+    private Task PersistAsync(TodoItem? pending = null, bool append = false) =>
+        PersistBatchAsync(pending is null ? [] : [pending], append);
+
+    private async Task PersistBatchAsync(IReadOnlyList<TodoItem> pending, bool append)
+    {
+        var write = _store.SaveOwnedSnapshotAsync(CreateOwnedSnapshot(pending, append));
+        _writing = new(write, pending, append);
+        try { await write; }
+        finally { _writing = null; }
+    }
+
+    private TodoWidgetData CreateOwnedSnapshot(IReadOnlyList<TodoItem> pending, bool append)
     {
         if (_store.IsReadOnly) throw new InvalidOperationException("todo.read_only");
-        var snapshot = new List<TodoItem>(Items.Count + _tombstones.Count + 1);
-        if (pending is not null && !append) snapshot.Add(TodoWidgetStore.CloneItem(pending));
+        var snapshot = new List<TodoItem>(Items.Count + _tombstones.Count + pending.Count);
+        if (!append) foreach (var item in pending) snapshot.Add(TodoWidgetStore.CloneItem(item));
         foreach (var row in Items) snapshot.Add(TodoWidgetStore.CloneItem(row.Item));
-        if (pending is not null && append) snapshot.Add(TodoWidgetStore.CloneItem(pending));
+        if (append) foreach (var item in pending) snapshot.Add(TodoWidgetStore.CloneItem(item));
         if (_tombstones.Count > 0)
         {
             var live = snapshot.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
@@ -152,7 +224,7 @@ public sealed partial class TodoWidgetViewModel
             snapshot.AddRange(kept.Select(TodoWidgetStore.CloneItem));
         }
         for (int i = 0; i < snapshot.Count; i++) snapshot[i].SortOrder = i;
-        return _store.SaveOwnedSnapshotAsync(new TodoWidgetData { Items = snapshot });
+        return new TodoWidgetData { Items = snapshot };
     }
 
     internal void RefreshAfterWrite()

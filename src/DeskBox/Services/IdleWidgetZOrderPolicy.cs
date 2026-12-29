@@ -10,33 +10,26 @@ internal readonly record struct IdleWidgetZOrderCandidate(
     bool IsExpandedCapsule = false);
 
 /// <summary>
-/// Defines the deterministic peer order used for batch widget group
-/// transactions and expanded-capsule cohesion restoration.
+/// Visual order within an already authorized set. A focus change can promote
+/// a peer within its tier, but cannot replace an expansion or add a window.
 /// </summary>
 internal static class IdleWidgetZOrderPolicy
 {
     public static IReadOnlyList<IdleWidgetZOrderCandidate> OrderHighestToLowest(
-        IEnumerable<IdleWidgetZOrderCandidate> candidates)
+        IEnumerable<IdleWidgetZOrderCandidate> candidates,
+        IntPtr preferred = default)
     {
         return candidates
             .Where(candidate => candidate.WindowHandle != IntPtr.Zero)
-            .GroupBy(candidate => candidate.WindowHandle)
-            .Select(group => group.First())
-            .OrderBy(candidate => candidate.DisplayKey, StringComparer.Ordinal)
-            .ThenByDescending(candidate => candidate.HasExpandedLease)
+            .DistinctBy(candidate => candidate.WindowHandle)
+            .OrderByDescending(candidate => candidate.HasExpandedLease)
             .ThenByDescending(candidate => candidate.IsExpandedCapsule)
+            .ThenByDescending(candidate => candidate.WindowHandle == preferred)
+            .ThenBy(candidate => candidate.DisplayKey, StringComparer.Ordinal)
             .ThenByDescending(candidate => candidate.Top)
             .ThenByDescending(candidate => candidate.Left)
             .ThenBy(candidate => candidate.StableKey, StringComparer.Ordinal)
             .ToList();
-    }
-
-    // Stable promotion applies only to the caller's verified peer set.
-    internal static void PreferPeer(List<IntPtr> handles, IntPtr preferred)
-    {
-        if (preferred == IntPtr.Zero || handles.IndexOf(preferred) <= 0) return;
-        handles.Remove(preferred);
-        handles.Insert(0, preferred);
     }
 
     /// <summary>

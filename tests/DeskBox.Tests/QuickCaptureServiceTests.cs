@@ -989,6 +989,166 @@ public sealed class QuickCaptureServiceTests : IDisposable
         Assert.Single(Directory.EnumerateFiles(_storeRoot, "quick-capture.json.corrupt-*"));
     }
 
+    [Theory]
+    [InlineData("primary")]
+    [InlineData("primary-with-older-backup")]
+    [InlineData("only-backup")]
+    public async Task LockedStore_RetriesWithoutLosingNotesOrAttachmentsAfterTwoSaves(string scenario)
+    {
+        var store = new QuickCaptureStore(_storeRoot);
+        var seed = new QuickCaptureService(store);
+        if (scenario == "primary-with-older-backup") await seed.AddItemAsync("older note");
+        string source = Path.Combine(_tempRoot, "evidence.txt");
+        await File.WriteAllTextAsync(source, "only managed copy");
+        var note = await seed.AddItemWithAttachmentsAsync([source], copyToManagedStorage: true);
+        Assert.NotNull(note);
+        var attachment = Assert.Single(note.Attachments);
+        Assert.True(attachment.IsManagedCopy);
+        File.Delete(source);
+        string backup = ResilientJsonStore.GetBackupPath(store.StorePath);
+        if (scenario == "only-backup") File.Move(store.StorePath, backup);
+
+        var recycled = new List<string>();
+        var service = new QuickCaptureService(new QuickCaptureStore(_storeRoot), path =>
+        {
+            recycled.Add(path);
+            return Task.FromResult(true);
+        });
+        string locked = scenario == "only-backup" ? backup : store.StorePath;
+        Exception? readFailure;
+        using (File.Open(locked, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            // The mirror query also runs the startup managed attachment sweep.
+            readFailure = await Record.ExceptionAsync(() => service.GetMirrorFolderPathAsync());
+        }
+
+        // Reuse this instance and rotate the backup twice. A stale cached
+        // fallback would now have replaced both copies of the latest note.
+        var first = await service.AddItemAsync("first new note");
+        var second = await service.AddItemAsync("second new note");
+        var rows = (await CreateService().GetDataAsync()).Items;
+        Assert.Equal(scenario == "primary-with-older-backup" ? 4 : 3, rows.Count);
+        Assert.Equal(second.Id, rows[0].Id);
+        Assert.Equal(first.Id, rows[1].Id);
+        Assert.Equal(note.Id, rows[2].Id);
+        Assert.Equal(attachment.FilePath, Assert.Single(rows[2].Attachments).FilePath);
+        Assert.Equal("only managed copy", await File.ReadAllTextAsync(attachment.FilePath));
+        Assert.Contains(note.Id, await File.ReadAllTextAsync(backup), StringComparison.Ordinal);
+        Assert.Empty(recycled);
+        Assert.IsAssignableFrom<IOException>(readFailure);
+    }
+
+    [Fact]
+    public async Task LockedStore_BlocksBlindSaveThenReloadsLegacyBackupBeforeImport()
+    {
+        var store = new QuickCaptureStore(_storeRoot);
+        string backup = ResilientJsonStore.GetBackupPath(store.StorePath);
+        const string legacy = """{"version":2,"items":[{"id":"old","body":"legacy note"}]}""";
+        await File.WriteAllTextAsync(backup, legacy);
+        using (File.Open(backup, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            await Assert.ThrowsAsync<IOException>(() => store.LoadAsync());
+        Assert.True(store.IsReadOnly);
+        await Assert.ThrowsAsync<IOException>(() => store.SaveAsync(new QuickCaptureStoreData()));
+        Assert.False(File.Exists(store.StorePath));
+        Assert.Equal(legacy, await File.ReadAllTextAsync(backup));
+
+        var service = new QuickCaptureService(store);
+        Assert.Equal("old", Assert.Single((await service.GetDataAsync()).Items).Id);
+        Assert.False(store.IsReadOnly);
+        Assert.Equal(1, await service.ImportTodoItemsAsync([new TodoItem { Text = "from task" }]));
+        var restored = await CreateService().GetDataAsync();
+        Assert.Equal(2, restored.Items.Count);
+        Assert.Contains(restored.Items, row => row.Id == "old" && row.Body == "legacy note");
+    }
+
+    [Theory]
+    [InlineData("corrupt")]
+    [InlineData("corrupt-with-backup")]
+    [InlineData("corrupt-backup")]
+    [InlineData("backup-only")]
+    [InlineData("no-list")]
+    [InlineData("future")]
+    [InlineData("future-additive")]
+    public async Task RecoveredStore_ProtectsUnknownAttachmentsAndCachedOriginalsAcrossRestart(string scenario)
+    {
+        var store = new QuickCaptureStore(_storeRoot);
+        string backup = ResilientJsonStore.GetBackupPath(store.StorePath);
+        string bucket = Directory.CreateDirectory(Path.Combine(store.AttachmentDirectory, "old")).FullName;
+        string unknown = Path.Combine(bucket, "recoverable.txt");
+        string original = Path.Combine(Directory.CreateDirectory(store.ImageDirectory).FullName, "original.png");
+        await File.WriteAllTextAsync(unknown, "recoverable");
+        File.SetLastWriteTimeUtc(unknown, DateTime.UtcNow.AddDays(-1));
+        await File.WriteAllBytesAsync(original, [1, 2, 3]);
+        if (scenario is "corrupt-with-backup" or "backup-only")
+            await File.WriteAllTextAsync(backup, """{"version":4,"items":[{"id":"old","isDeleted":true}]}""");
+        if (scenario == "corrupt-backup") await File.WriteAllTextAsync(backup, "{");
+        if (scenario is not ("backup-only" or "no-list"))
+            await File.WriteAllTextAsync(store.StorePath, scenario switch
+            {
+                "future" => """{"version":99,"items":"unknown format"}""",
+                "future-additive" => """{"version":99,"items":[],"originals":["original.png"]}""",
+                _ => "{"
+            });
+        var recycled = new List<string>();
+        for (int pass = 0; pass < 2; pass++)
+        {
+            var service = new QuickCaptureService(new QuickCaptureStore(_storeRoot), path =>
+            {
+                recycled.Add(path);
+                return Task.FromResult(true);
+            });
+            await service.GetMirrorFolderPathAsync();
+            Assert.Equal(0, (await service.CleanupUnusedImageCacheAsync()).DeletedFileCount);
+            Assert.Equal(0, (await service.GetImageCacheInfoAsync()).UnusedFileCount);
+            if (scenario != "future") await service.AddItemAsync("new note");
+            Assert.Empty(recycled);
+            Assert.Equal("recoverable", await File.ReadAllTextAsync(unknown));
+            Assert.Equal([1, 2, 3], await File.ReadAllBytesAsync(original));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RecoveredStore_OnlyReleasesExplicitManagedCopiesAfterUndoOrClear(bool clear)
+    {
+        var store = new QuickCaptureStore(_storeRoot);
+        await File.WriteAllTextAsync(store.StorePath, "{");
+        var recycled = new List<string>();
+        var service = new QuickCaptureService(store, path =>
+        {
+            recycled.Add(path);
+            return Task.FromResult(true);
+        });
+        string source = Path.Combine(_tempRoot, "original.txt");
+        await File.WriteAllTextAsync(source, "original");
+        var row = await service.AddItemWithAttachmentsAsync([source], copyToManagedStorage: true);
+        Assert.NotNull(row);
+        string copy = Assert.Single(row.Attachments).FilePath;
+        string sibling = Path.Combine(Path.GetDirectoryName(copy)!, "unconfirmed.txt");
+        await File.WriteAllTextAsync(sibling, "unconfirmed");
+        File.SetLastWriteTimeUtc(sibling, DateTime.UtcNow.AddDays(-1));
+
+        var first = await service.DeleteItemAsync(row.Id);
+        Assert.NotNull(first);
+        await service.CleanupUnusedImageCacheAsync();
+        Assert.Empty(recycled);
+        Assert.True(await service.RestoreDeletedItemAsync(first));
+        await service.ReleaseDeletedItemSnapshotsAsync([first]);
+        Assert.Empty(recycled);
+        if (clear) await service.ClearAsync();
+        else
+        {
+            var deleted = await service.DeleteItemAsync(row.Id);
+            Assert.NotNull(deleted);
+            await service.ReleaseDeletedItemSnapshotsAsync([deleted]);
+        }
+        await service.CleanupUnusedImageCacheAsync();
+        Assert.Equal(copy, Assert.Single(recycled));
+        Assert.True(File.Exists(source));
+        Assert.True(File.Exists(sibling));
+    }
+
     [Fact]
     public async Task DeleteAttachmentAsync_FallsBackToNextImage()
     {

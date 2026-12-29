@@ -53,6 +53,9 @@ public sealed class WidgetLayoutLoadResult
     /// <inheritdoc cref="WidgetLayoutStore.IsAuthoritative"/>
     public required bool Authoritative { get; init; }
 
+    /// <summary>A temporary fallback is available for display only. Reload before editing.</summary>
+    internal bool ReadIncomplete { get; init; }
+
     /// <summary>
     /// File data needed structural fix-ups (null-filled collections, a stale
     /// schema stamp) — the caller should persist once it finishes adopting.
@@ -76,6 +79,7 @@ public sealed partial class WidgetLayoutStore
 
     private readonly string _layoutPath;
     private int _loadedSchemaVersion = CurrentSchemaVersion;
+    private bool _readIncomplete;
 
     public WidgetLayoutStore(string? layoutPath = null)
     {
@@ -93,13 +97,10 @@ public sealed partial class WidgetLayoutStore
     public bool IsAuthoritative { get; private set; }
 
     /// <summary>
-    /// False when the loaded file was stamped by a schema NEWER than this
-    /// build understands. The typed slice round-trips only the fields it
-    /// knows, so writing it back would silently discard the newer fields —
-    /// the store refuses to overwrite and the pristine file remains the
-    /// authority for a future build that can read it.
+    /// Writing a partial read could overwrite a newer primary with its backup.
+    /// A future schema also stays read-only to preserve its unknown fields.
     /// </summary>
-    internal bool CanWrite => _loadedSchemaVersion <= CurrentSchemaVersion;
+    internal bool CanWrite => !_readIncomplete && _loadedSchemaVersion <= CurrentSchemaVersion;
 
     /// <summary>The schema version stamped on the loaded file, for diagnostics.</summary>
     internal int LoadedSchemaVersion => _loadedSchemaVersion;
@@ -192,6 +193,22 @@ public sealed partial class WidgetLayoutStore
                 static json => ParseLayoutDocument(json),
                 static () => new WidgetLayoutDocument { Layout = new WidgetLayoutSettingsSlice() },
                 "WidgetLayout");
+
+        _readIncomplete = result.ReadIncomplete;
+        if (_readIncomplete)
+        {
+            // Never run adoption or rollback recovery on a backup seen while
+            // the current file is inaccessible, even if it looks like v1.
+            IsAuthoritative = false;
+            var fallback = result.Source == ResilientJsonLoadSource.Backup ? result.Value.Layout : legacySeed;
+            if (result.Source == ResilientJsonLoadSource.Backup) NormalizeStructure(fallback);
+            return new WidgetLayoutLoadResult
+            {
+                Data = fallback,
+                Authoritative = false,
+                ReadIncomplete = true
+            };
+        }
 
         if (result.Source is ResilientJsonLoadSource.Primary or ResilientJsonLoadSource.Backup)
         {
@@ -369,7 +386,9 @@ public sealed partial class WidgetLayoutStore
     /// files.
     /// </summary>
     public Task SaveAsync(Func<string, Task> writeTempFileAsync) =>
-        ResilientJsonStore.SaveAsync(_layoutPath, writeTempFileAsync);
+        CanWrite
+            ? ResilientJsonStore.SaveAsync(_layoutPath, writeTempFileAsync)
+            : Task.FromException(new InvalidOperationException("The widget layout is read-only."));
 
     /// <summary>
     /// Same load-bearing semantics as <c>SettingsService.SaveCheckedAsync</c>:
@@ -380,8 +399,9 @@ public sealed partial class WidgetLayoutStore
     {
         if (!CanWrite)
         {
-            App.Log(
-                $"[WidgetLayout] Refusing to overwrite a schema " +
+            App.Log(_readIncomplete
+                ? "[WidgetLayout] Reload the complete layout before saving."
+                : $"[WidgetLayout] Refusing to overwrite a schema " +
                 $"{_loadedSchemaVersion} file (this build understands " +
                 $"{CurrentSchemaVersion}); leaving it pristine.");
             // Honest answer: nothing was committed, so the caller must not

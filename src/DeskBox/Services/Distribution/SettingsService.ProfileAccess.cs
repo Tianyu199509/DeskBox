@@ -3,7 +3,8 @@ namespace DeskBox.Services;
 public sealed partial class SettingsService
 {
     internal bool LoadCommitFailed { get; private set; }
-    internal bool CanMutateProfile => !_settingsSchemaNewerThanBuild && Layout.CanWrite &&
+    private bool _settingsReadIncomplete;
+    internal bool CanMutateProfile => !_settingsSchemaNewerThanBuild && !_settingsReadIncomplete && Layout.CanWrite &&
         Settings.SchemaVersion <= SettingsMigrationPipeline.CurrentSchemaVersion;
 
     internal void RequireWritableProfile()

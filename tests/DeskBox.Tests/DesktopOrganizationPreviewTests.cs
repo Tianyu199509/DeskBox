@@ -112,6 +112,31 @@ public sealed class DesktopOrganizationPreviewTests
     }
 
     [Fact]
+    public void HiddenNames_RespectHorizontalSpacingWithoutForgettingLabelWidth()
+    {
+        var settings = new AppSettings
+        {
+            FileNameLineCount = SettingsService.HiddenFileNameLineCount,
+            HorizontalSpacingScale = SettingsService.MinSpacingScale,
+            FileNameWidthScale = SettingsService.MaxSpacingScale,
+            TextSize = 15
+        };
+        var hidden = FileWidgetIconLayout.Calculate(settings, 32);
+        settings.FileNameWidthScale = SettingsService.MinSpacingScale;
+        Assert.Equal(hidden.CellWidth, FileWidgetIconLayout.Calculate(settings, 32).CellWidth);
+        settings.FileNameWidthScale = SettingsService.MaxSpacingScale;
+        settings.HorizontalSpacingScale = SettingsService.MaxSpacingScale;
+        var spaced = FileWidgetIconLayout.Calculate(settings, 32);
+        Assert.True(spaced.CellWidth > hidden.CellWidth);
+        Assert.Equal(hidden.CellHeight, spaced.CellHeight);
+        settings.FileNameLineCount = 2;
+        var visible = FileWidgetIconLayout.Calculate(settings, 32);
+        Assert.Equal(hidden.LabelMaxWidth, visible.LabelMaxWidth);
+        Assert.True(visible.CellWidth > spaced.CellWidth);
+        Assert.Equal(visible.DecodePixelWidth, hidden.DecodePixelWidth);
+    }
+
+    [Fact]
     public void PreviewGeometryUsesConfiguredIconTextSpacingAndDestinationOverride()
     {
         var settings = new AppSettings { IconSize = 30, TextSize = 13, FileNameLineCount = 2 };

@@ -32,6 +32,7 @@ internal static partial class AiChatTransportClient
         CancellationToken requestToken,
         CancellationToken callerToken = default)
     {
+        var limits = new AiTokenLimitNegotiation(aiService);
         (bool ok, int statusCode, string content, string? err) = await SendSingleNonStreamingCompletionAsync(
             aiService,
             resolved,
@@ -40,9 +41,9 @@ internal static partial class AiChatTransportClient
             includeThinkingParams: includeThinkingParams,
             isProbe: true,
             requestToken: requestToken,
-            callerToken: callerToken);
+            callerToken: callerToken, limits: limits);
 
-        if (!ok && statusCode is 400 or 422)
+        if (!ok && !limits.Exhausted && statusCode is 400 or 422)
         {
             (ok, _, content, err) = await SendSingleNonStreamingCompletionAsync(
                 aiService,
@@ -53,7 +54,7 @@ internal static partial class AiChatTransportClient
                 isProbe: true,
                 requestToken: requestToken,
                 callerToken: callerToken,
-                omitTemperature: true);
+                omitTemperature: true, limits: limits);
         }
 
         return (ok, content, err);
@@ -76,7 +77,7 @@ internal static partial class AiChatTransportClient
         int? maxOutputTokens = null,
         bool omitTemperature = false,
         IReadOnlyList<AiChatImagePart>? userImages = null,
-        Action<string>? onParameterError = null)
+        Action<string>? onParameterError = null, AiTokenLimitNegotiation? limits = null)
     {
         if (string.IsNullOrWhiteSpace(resolved.Endpoint))
         {
@@ -85,7 +86,7 @@ internal static partial class AiChatTransportClient
 
         try
         {
-            byte[] payload = BuildChatRequestPayload(
+            byte[] BuildPayload(bool useCompletion) => BuildChatRequestPayload(
                 resolved,
                 systemPrompt: systemPrompt,
                 userPrompt: userPrompt,
@@ -95,16 +96,13 @@ internal static partial class AiChatTransportClient
                 capMicroTaskTokens: !isProbe,
                 microTaskMaxTokensOverride: maxOutputTokens,
                 omitTemperature: omitTemperature,
-                userImages: userImages);
-
-            using var req = new HttpRequestMessage(HttpMethod.Post, resolved.Endpoint)
-            {
-                Content = CreateJsonContent(payload)
-            };
-            ApplyAuthHeaders(req, resolved.Endpoint, resolved.ApiKey);
+                userImages: userImages,
+                useCompletionTokenLimit: useCompletion);
 
             var callSw = Stopwatch.StartNew();
-            using HttpResponseMessage resp = await aiService.HttpClient.SendAsync(req, requestToken);
+            limits ??= new(aiService);
+            using HttpResponseMessage resp = await SendWithTokenLimitFallbackAsync(
+                aiService, resolved, BuildPayload, stream: false, requestToken, limits);
             string respBody = await resp.Content.ReadAsStringAsync(requestToken);
             callSw.Stop();
 
@@ -128,11 +126,11 @@ internal static partial class AiChatTransportClient
                         aiService.RecordCallTelemetry(pt, ctCached, comp, Math.Max(1, callSw.ElapsedMilliseconds));
                     }
 
-                    return (true, (int)resp.StatusCode, visibleContent, null);
+                    return (true, (int)resp.StatusCode, limits.AcceptReply(resolved, visibleContent), null);
                 }
 
                 if (isProbe && !string.IsNullOrWhiteSpace(reasoning))
-                    return (true, (int)resp.StatusCode, "OK", null);
+                    return (true, (int)resp.StatusCode, limits.AcceptReply(resolved, "OK"), null);
 
                 return (false, (int)resp.StatusCode, string.Empty, Localized.T("CustomWidget.AiApi.Error.EmptyContent"));
             }
@@ -145,11 +143,11 @@ internal static partial class AiChatTransportClient
                 SplitInlineThinkBlock(sseContent, out _, out string visibleSse, out _);
                 if (!string.IsNullOrWhiteSpace(visibleSse))
                 {
-                    return (true, (int)resp.StatusCode, visibleSse, null);
+                    return (true, (int)resp.StatusCode, limits.AcceptReply(resolved, visibleSse), null);
                 }
 
                 if (isProbe && !string.IsNullOrWhiteSpace(sseReasoning))
-                    return (true, (int)resp.StatusCode, "OK", null);
+                    return (true, (int)resp.StatusCode, limits.AcceptReply(resolved, "OK"), null);
 
                 return (false, (int)resp.StatusCode, string.Empty, Localized.T("CustomWidget.AiApi.Error.EmptyContent"));
             }
@@ -189,7 +187,8 @@ internal static partial class AiChatTransportClient
         bool omitTemperature = false,
         IReadOnlyList<AiChatTurnMessage>? prefixMessages = null,
         IReadOnlyList<AiChatImagePart>? userImages = null,
-        bool readOnlyStudioTools = false, StudioToolScope toolScope = StudioToolScope.Full)
+        bool readOnlyStudioTools = false, StudioToolScope toolScope = StudioToolScope.Full,
+        bool? useCompletionTokenLimit = null)
     {
         bool reasoningOnly = AiProviderCatalog.IsReasoningOnlyModel(resolved.Model);
         int? effectiveMaxTokens = ResolveEffectiveMaxOutputTokens(
@@ -246,14 +245,8 @@ internal static partial class AiChatTransportClient
 
             if (effectiveMaxTokens.HasValue)
             {
-                if (reasoningOnly)
-                {
-                    writer.WriteNumber("max_completion_tokens", effectiveMaxTokens.Value);
-                }
-                else
-                {
-                    writer.WriteNumber("max_tokens", effectiveMaxTokens.Value);
-                }
+                writer.WriteNumber((useCompletionTokenLimit ?? reasoningOnly)
+                    ? "max_completion_tokens" : "max_tokens", effectiveMaxTokens.Value);
             }
 
             if (emitThinkingParams)
@@ -608,6 +601,7 @@ internal static partial class AiChatTransportClient
         bool currentRetriedContextOverflow = retriedContextOverflow;
         bool currentForceReasoningHistory = forceReasoningHistory || aiService.IsReasoningHistoryRequiredRoute(resolved);
         bool currentOmitTemperature = false;
+        var limits = new AiTokenLimitNegotiation(aiService);
         ResolvedAiInvocation activeAttemptResolved = currentResolved;
 
         using var overallCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -648,15 +642,10 @@ internal static partial class AiChatTransportClient
                     omitTemperature: currentOmitTemperature,
                     prefixMessages: prefixMessages,
                     userImages: userImages,
-                    readOnlyStudioTools: readOnlyStudioTools, toolScope: toolScope);
+                    readOnlyStudioTools: readOnlyStudioTools, toolScope: toolScope,
+                    useCompletionTokenLimit: limits.SelectField(activeAttemptResolved));
 
-                using var req = new HttpRequestMessage(HttpMethod.Post, activeAttemptResolved.Endpoint)
-                {
-                    Content = CreateJsonContent(payload)
-                };
-                req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
-                req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-                ApplyAuthHeaders(req, activeAttemptResolved.Endpoint, activeAttemptResolved.ApiKey);
+                using var req = CreateChatRequest(activeAttemptResolved, payload, stream: true);
 
                 if (requestBudget is not null && !requestBudget.TrySpend())
                     return new StudioStreamRoundOutcome(false, string.Empty, string.Empty, [], null,
@@ -674,7 +663,8 @@ internal static partial class AiChatTransportClient
                     string errExcerpt = SanitizeErrorBodyExcerpt(errBody);
                     bool hadPriorNativeToolCall = currentTurns.Any(static t => t.ToolCalls is { Count: > 0 });
 
-                    if (hasMoreAttempts)
+                    if (hasMoreAttempts && limits.TrySwitch(resp.StatusCode, errBody, payload)) continue;
+                    if (hasMoreAttempts && !limits.Exhausted)
                     {
                         if (!currentForceReasoningHistory &&
                             statusCode is 400 or 422 &&
@@ -803,6 +793,7 @@ internal static partial class AiChatTransportClient
                                 out StudioStreamRoundOutcome nonStreamOutcome,
                                 out ResolvedAiInvocation nonStreamRetryResolved))
                         {
+                            if (nonStreamOutcome.Success) limits.Accept(activeAttemptResolved);
                             return nonStreamOutcome;
                         }
 
@@ -994,6 +985,7 @@ internal static partial class AiChatTransportClient
                                 out StudioStreamRoundOutcome fbOutcome,
                                 out ResolvedAiInvocation fbRetryResolved))
                         {
+                            if (fbOutcome.Success) limits.Accept(activeAttemptResolved);
                             return fbOutcome;
                         }
 
@@ -1062,7 +1054,7 @@ internal static partial class AiChatTransportClient
 
                 return new StudioStreamRoundOutcome(
                     true,
-                    finalVisible,
+                    limits.AcceptReply(activeAttemptResolved, finalVisible),
                     finalThinking,
                     finalTools,
                     lastFinishReason,
@@ -1240,7 +1232,7 @@ internal static partial class AiChatTransportClient
             Action<string>? onVisibleSnapshot = null,
             CancellationToken cancellationToken = default,
             bool omitTemperature = false,
-            bool includeStreamUsageOptions = true)
+            bool includeStreamUsageOptions = true, AiTokenLimitNegotiation? limits = null)
     {
         if (string.IsNullOrWhiteSpace(resolved.Endpoint))
         {
@@ -1252,7 +1244,7 @@ internal static partial class AiChatTransportClient
 
         try
         {
-            byte[] payload = BuildChatRequestPayload(
+            byte[] BuildPayload(bool useCompletion) => BuildChatRequestPayload(
                 resolved,
                 systemPrompt: systemPrompt,
                 userPrompt: userPrompt,
@@ -1262,23 +1254,15 @@ internal static partial class AiChatTransportClient
                 capMicroTaskTokens: true,
                 microTaskMaxTokensOverride: maxOutputTokens,
                 includeStreamUsageOptions: effectiveIncludeUsage,
-                omitTemperature: omitTemperature);
-
-            using var req = new HttpRequestMessage(HttpMethod.Post, resolved.Endpoint)
-            {
-                Content = CreateJsonContent(payload)
-            };
-            req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
-            req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-            ApplyAuthHeaders(req, resolved.Endpoint, resolved.ApiKey);
+                omitTemperature: omitTemperature,
+                useCompletionTokenLimit: useCompletion);
 
             using var overallCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             overallCts.CancelAfter(StreamingOverallTimeout);
 
-            using HttpResponseMessage resp = await aiService.HttpClient.SendAsync(
-                req,
-                HttpCompletionOption.ResponseHeadersRead,
-                overallCts.Token);
+            limits ??= new(aiService);
+            using HttpResponseMessage resp = await SendWithTokenLimitFallbackAsync(
+                aiService, resolved, BuildPayload, stream: true, overallCts.Token, limits);
 
             TimeSpan? retryAfter = resp.Headers.RetryAfter?.Delta;
             if (retryAfter is null && resp.Headers.RetryAfter?.Date is { } retryDate)
@@ -1321,7 +1305,7 @@ internal static partial class AiChatTransportClient
                     TryExtractUsageFromJson(jsonBody, out int pt, out int cachedPt, out int comp);
                     aiService.RecordCallTelemetry(pt, cachedPt, comp, Math.Max(1, attemptLatencySw.ElapsedMilliseconds));
                     onVisibleSnapshot?.Invoke(cleanJsonBody);
-                    return (true, (int)resp.StatusCode, null, cleanJsonBody, null);
+                    return (true, (int)resp.StatusCode, null, limits.AcceptReply(resolved, cleanJsonBody), null);
                 }
 
                 return (false, (int)resp.StatusCode, null, string.Empty,
@@ -1418,7 +1402,7 @@ internal static partial class AiChatTransportClient
                     TryExtractUsageFromJson(rawBody, out int fbPt, out int fbCached, out int fbComp);
                     aiService.RecordCallTelemetry(fbPt, fbCached, fbComp, Math.Max(1, attemptLatencySw.ElapsedMilliseconds));
                     onVisibleSnapshot?.Invoke(cleanFbContent);
-                    return (true, 200, null, cleanFbContent, null);
+                    return (true, 200, null, limits.AcceptReply(resolved, cleanFbContent), null);
                 }
 
                 if (TryExtractStructuredJsonErrorMessage(rawBody) is { Length: > 0 } nonSseErr)
@@ -1435,7 +1419,7 @@ internal static partial class AiChatTransportClient
             }
 
             aiService.RecordCallTelemetry(ssePromptTokens, sseCachedTokens, sseCompletionTokens, Math.Max(1, attemptLatencySw.ElapsedMilliseconds));
-            return (true, 200, null, visibleFinalContent, null);
+            return (true, 200, null, limits.AcceptReply(resolved, visibleFinalContent), null);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

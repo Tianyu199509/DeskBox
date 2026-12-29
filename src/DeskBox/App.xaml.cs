@@ -1815,6 +1815,12 @@ public partial class App : Application
             RunOptionalStartupStep("restore-result-notification", () =>
                 ShowDataRestoreResultNotification(restoreResult, postRestoreRecovery));
             RunOptionalStartupStep("settings-recovery-notification", ShowSettingsLoadRecoveryNotification);
+            if (widgetManager.StorageMoveNeedsAttention)
+            {
+                RunOptionalStartupStep("storage-move-recovery-notification", () => ShowSettingsNotification(
+                    "Settings.Dialog.SafeMigrationTitle", "Settings.Dialog.SafeMigrationError.Unknown",
+                    TrayBalloonIconKind.Warning, "ManagedStorage"));
+            }
             if (managedStorageRootUnavailable)
             {
                 RunOptionalStartupStep("storage-unavailable-notification", ShowManagedStorageUnavailableNotification);
@@ -2656,6 +2662,11 @@ public partial class App : Application
             ScheduleExternalStateRecovery(RecoveryScope.Calendar | RecoveryScope.Widgets);
             return;
         }
+        if (reason == ShellChangeNotificationService.AssociationsChangedReason)
+        {
+            ScheduleExternalStateRecovery(RecoveryScope.Files | RecoveryScope.ShellArtwork);
+            return;
+        }
         // S6 instrumentation (silent freeze after explorer restart): the
         // topology-recovery storm re-parents and re-positions every widget.
         // Verbose carries the timing breakdown; the default-level line fires
@@ -2677,10 +2688,11 @@ public partial class App : Application
                 $"{reason}; if the app felt frozen here, capture a dump (S6).");
         }
 
+        bool shellChanged = DisplayRecoveryState.RequiresShellArtworkRefresh(reason);
         bool requiresExternalRecovery =
             reason.Contains("resume", StringComparison.OrdinalIgnoreCase) ||
             reason.Contains("session-", StringComparison.OrdinalIgnoreCase) ||
-            reason.Contains("explorer-restart", StringComparison.OrdinalIgnoreCase) ||
+            shellChanged ||
             reason.Contains("display-power-on", StringComparison.OrdinalIgnoreCase);
         if (requiresExternalRecovery)
         {
@@ -2697,7 +2709,7 @@ public partial class App : Application
                 Log($"[Lifecycle] Global hotkey recovery failed for {reason}: {ex.Message}");
             }
 
-            ScheduleExternalStateRecovery();
+            ScheduleExternalStateRecovery(shellChanged ? RecoveryScope.All | RecoveryScope.ShellArtwork : RecoveryScope.All);
             if (_everythingSearchService is not null &&
                 SettingsService.Settings.SearchEverythingEnabled)
             {
@@ -2708,54 +2720,38 @@ public partial class App : Application
 
     private void FlushSettingsForEndSession(string reason)
     {
-        // The OS ends the process after this flush without the shutdown
-        // sequence, so the launch breadcrumb is closed here.
+        // Only WM_ENDSESSION(TRUE) reaches here. Acknowledge the query
+        // immediately, leaving all controls and unsaved work intact on cancel.
         _startupSessionLedger?.MarkCleanExit();
+        long started = Stopwatch.GetTimestamp();
+        var writes = new List<Task>();
+        Capture(() => WidgetManager?.FlushDirtyFeatureWidgetsForEndSession());
+        Capture(() => _quickCaptureWindowCoordinator?.FlushAllForShutdown(endingSession: true));
+        Capture(() => SettingsService.HasPendingSave ? Task.Run(async () =>
+        {
+            if (!await SettingsService.FlushPendingSaveAsync(notifySubscribers: false).ConfigureAwait(false))
+                throw new IOException("Final settings flush failed.");
+        }) : null);
+
         try
         {
-            WidgetManager?.FlushDirtyFeatureWidgetsForEndSession();
-            _quickCaptureWindowCoordinator?.FlushAllForShutdown();
+            // The OS may end the process when the callback returns. All
+            // receipts here represent worker I/O, never dispatcher continuations.
+            var remaining = TimeSpan.FromSeconds(3) - Stopwatch.GetElapsedTime(started);
+            if (!Task.WhenAll(writes).Wait(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero))
+                Log($"[Lifecycle] Pending writes timed out for {reason}.");
         }
         catch (Exception ex)
         {
-            Log($"[Lifecycle] Feature widget end-session flush failed for {reason}: {ex.Message}");
+            Log($"[Lifecycle] Final write failed for {reason} hr=0x{ex.GetBaseException().HResult:X8}.");
         }
-        // Deep review R15 (F1 audit): QUERYENDSESSION and ENDSESSION both
-        // route here, and each pass used to perform an unconditional full
-        // settings rewrite (up to 2x3s of UI-thread blocking inside
-        // wndproc). With nothing pending the write is pure cost — skip it.
-        // (The flush itself still clears the pending flag on failure, so
-        // the second phase keeps its own safety net.)
-        if (!SettingsService.HasPendingSave)
-        {
-            Log($"[Lifecycle] No pending settings to flush for {reason}.");
-            DrainLogQueue();
-            return;
-        }
-
-        Log($"[Lifecycle] Flushing settings for {reason}.");
-        try
-        {
-            Task<bool> flushTask = Task.Run(
-                () => SettingsService.FlushPendingSaveAsync(notifySubscribers: false));
-            if (!flushTask.Wait(TimeSpan.FromSeconds(3)))
-            {
-                Log($"[Lifecycle] Settings flush timed out for {reason}.");
-            }
-            else if (!flushTask.Result)
-            {
-                Log($"[Lifecycle] Settings flush failed for {reason}.");
-            }
-        }
-        catch (Exception ex)
-        {
-            Log($"[Lifecycle] Settings flush threw for {reason}: {ex}");
-        }
-
-        // The log queue is asynchronous; the OS terminates the process the
-        // moment this returns, so the tail lines (including the flush
-        // result itself) must be pushed out here or they are lost.
         DrainLogQueue();
+
+        void Capture(Func<Task?> start)
+        {
+            try { if (start() is { } write) writes.Add(write); }
+            catch (Exception ex) { Log($"[Lifecycle] Capture failed for {reason} hr=0x{ex.HResult:X8}."); }
+        }
     }
 
     private void ScheduleBackgroundUpdateCheck()
@@ -4874,6 +4870,13 @@ public partial class App : Application
         if (IsShuttingDown) return;
         try
         {
+            if ((scope & RecoveryScope.ShellArtwork) != 0)
+            {
+                await IconHelper.InvalidateShellArtworkAsync();
+                if (IsShuttingDown) return;
+                if (_searchPopupWindow is { IsPopupVisible: true } popup)
+                    SafeFireAndForget(popup.RefreshShellArtworkAsync);
+            }
             if ((scope & RecoveryScope.Widgets) != 0) _quickCaptureSettings?.RefreshFromSettings();
             if (WidgetManager is { } manager)
             {
@@ -4909,7 +4912,7 @@ public partial class App : Application
     /// </summary>
     public async Task ForceExternalStateRecoveryAsync()
     {
-        await ExternalRecovery.Request(RecoveryScope.All, immediate: true);
+        await ExternalRecovery.Request(RecoveryScope.All | RecoveryScope.ShellArtwork, immediate: true);
         _displayAreaWatcher?.RefreshNow();
         if (_everythingSearchService is not null &&
             SettingsService.Settings.SearchEverythingEnabled)
@@ -7293,9 +7296,9 @@ public partial class App : Application
             ShutdownStep.Sync("diagnostics", () => { _diagnosticsService?.Dispose(); _diagnosticsService = null; }),
             ShutdownStep.Bounded("quick-capture", () =>
             {
-                    _quickCaptureWindowCoordinator?.CloseAll();
+                    var closing = _quickCaptureWindowCoordinator?.CloseAll() ?? Task.CompletedTask;
                     _quickCaptureMirrorService?.Dispose();
-                    return _quickCaptureSettings?.StopAsync() ?? Task.CompletedTask;
+                    return Task.WhenAll(closing, _quickCaptureSettings?.StopAsync() ?? Task.CompletedTask);
                 },
                 shutdownGrace),
             ShutdownStep.Sync("desktop-organization-watcher", () =>

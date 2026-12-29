@@ -1,9 +1,76 @@
 using DeskBox.Helpers;
+using DeskBox.Platform;
 
 namespace DeskBox.Tests;
 
 public sealed class ShellThumbnailProxyBatchTests
 {
+    [Fact]
+    public async Task OnlineOnlyPreviewNeverEntersTheProviderOrPersistsAMissingThumbnail()
+    {
+        var dir = Directory.CreateTempSubdirectory("DeskBox-offline-preview-");
+        string path = Path.Combine(dir.FullName, "drawing.clip");
+        try
+        {
+            await File.WriteAllTextAsync(path, "placeholder");
+            var attributes = File.GetAttributes(path);
+            File.SetAttributes(path, attributes | FileAttributes.Offline);
+            var offline = FileArtworkVersion.TryRead(path)!.Value;
+            Assert.True(offline.IsCloudUnhydrated);
+            var result = await ShellThumbnailProxy.LoadThumbnailForDisplayAsync(path, 96);
+            Assert.True(result.Restricted && result.Deferred);
+            Assert.False(result.ConfirmedNoThumbnail);
+            Assert.Null(result.Bytes);
+            Assert.Equal(0, ShellThumbnailProxy.ThumbnailRetryAt(path, 96));
+            File.SetAttributes(path, attributes);
+            var resident = FileArtworkVersion.TryRead(path)!.Value;
+            Assert.False(resident.IsCloudUnhydrated);
+            Assert.NotEqual(offline, resident);
+            Assert.False(ShellNoThumbnailLedger.Current.HasKnownNoThumbnail(path));
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task SameNameSizeAndTimeReplacementCannotJoinAnEarlierThumbnailRequest()
+    {
+        var dir = Directory.CreateTempSubdirectory("DeskBox-thumbnail-receipt-");
+        var path = Path.Combine(dir.FullName, "drawing.clip");
+        try
+        {
+            await File.WriteAllTextAsync(path, "one");
+            var first = FileArtworkVersion.TryRead(path)!.Value;
+            string cache = Path.Combine(dir.FullName, "negative.bin");
+            var ledger = new ShellNoThumbnailLedger(cache);
+            Assert.True(ledger.RecordNoThumbnail(path, FileThumbnailStamp.ForHandler(first)));
+            ledger.FlushIfDirty();
+            Assert.True(new ShellNoThumbnailLedger(cache).HasKnownNoThumbnail(path));
+            var queue = new ShellThumbnailProxy.BatchQueue(2);
+            var mode = ShellThumbnailProxy.ShellImageMode.Thumbnail;
+            var old = queue.Admit(mode, 96, path, 1, source: first)!;
+            var batch = new List<ShellThumbnailProxy.ProxyBatchRequest>();
+            queue.TakeBatch(batch, 2);
+            File.Move(path, path + ".old");
+            await File.WriteAllTextAsync(path, "two");
+            File.SetLastWriteTimeUtc(path, new DateTime(first.WriteTicks, DateTimeKind.Utc));
+            var next = FileArtworkVersion.TryRead(path)!.Value;
+            Assert.Equal(first.Length, next.Length);
+            Assert.Equal(first.WriteTicks, next.WriteTicks);
+            Assert.NotEqual(first, next);
+            var reopened = new ShellNoThumbnailLedger(cache);
+            Assert.False(reopened.HasKnownNoThumbnail(path, FileThumbnailStamp.ForHandler(next)));
+            reopened.FlushIfDirty();
+            var fresh = queue.Admit(mode, 96, path, 3, source: next)!;
+            Assert.NotSame(old, fresh);
+            Assert.False(old.Completion.TrySetResult(new(null, ConfirmedNoThumbnail: true)));
+            Assert.True((await old.Completion.Task).Deferred);
+            queue.Finish(old);
+            Assert.Same(fresh, queue.Admit(mode, 96, path, 4, source: next));
+            Assert.False(fresh.Completion.Task.IsCompleted);
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
     [Fact]
     public async Task VisibleDemandPromotesSharedWorkAndDisplacesSpeculativeWork()
     {
@@ -104,8 +171,26 @@ public sealed class ShellThumbnailProxyBatchTests
         int failed = await ShellThumbnailProxy.ReadBatchFramesAsync(stream, [request], new bool[1],
             CancellationToken.None, failedItems: details);
         Assert.Equal(confirmed ? 0 : 1, failed);
-        Assert.Equal(confirmed ? Array.Empty<string>() : new[] { "#0 Thumbnail 48px report.docx" }, details);
+        Assert.Equal(confirmed ? Array.Empty<string>() : new[] { "#0 Thumbnail 48px" }, details);
+        Assert.DoesNotContain(details, line => line.Contains("report.docx", StringComparison.Ordinal));
         Assert.Equal(confirmed, (await request.Completion.Task).ConfirmedNoThumbnail);
+    }
+
+    [Fact]
+    public async Task QueuedFileThatBecomesOnlineOnlyIsDeferredWithoutAHandlerFailure()
+    {
+        foreach (var mode in new[] { ShellThumbnailProxy.ShellImageMode.Thumbnail,
+                     ShellThumbnailProxy.ShellImageMode.Icon, ShellThumbnailProxy.ShellImageMode.IconWithOverlays })
+        {
+            var request = NewRequest(mode, "placeholder.lnk", 48);
+            using var stream = new MemoryStream(BuildFrame(0, 3, []));
+            var details = new List<string>();
+            int failed = await ShellThumbnailProxy.ReadBatchFramesAsync(stream, [request], new bool[1],
+                CancellationToken.None, failedItems: details);
+            Assert.Equal(0, failed);
+            Assert.Empty(details);
+            Assert.Equal(ShellThumbnailProxy.ExtractionResult.OnlineOnly, await request.Completion.Task);
+        }
     }
 
     [Fact]

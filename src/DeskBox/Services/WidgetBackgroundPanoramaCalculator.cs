@@ -10,6 +10,17 @@ namespace DeskBox.Services;
 /// </summary>
 public static class WidgetBackgroundPanoramaCalculator
 {
+    internal static (double Width, double Height, double Left, double Top) PositionOnMonitor(
+        int imageWidth, int imageHeight, int monitorLeft, int monitorTop, int monitorWidth, int monitorHeight,
+        int windowLeft, int windowTop, double scale, Windows.Foundation.Rect? resting)
+    {
+        if (!double.IsFinite(scale) || scale <= 0) scale = 1;
+        var fit = ComputeMonitorFit(imageWidth, imageHeight, monitorWidth, monitorHeight);
+        return (fit.Width / scale, fit.Height / scale,
+            (monitorLeft + fit.OffsetX - (resting?.X ?? windowLeft)) / scale,
+            (monitorTop + fit.OffsetY - (resting?.Y ?? windowTop)) / scale);
+    }
+
     /// <summary>
     /// Computes the ImageBrush Viewbox (absolute image pixels) for a window
     /// rectangle, or null when the window lies completely outside the fitted

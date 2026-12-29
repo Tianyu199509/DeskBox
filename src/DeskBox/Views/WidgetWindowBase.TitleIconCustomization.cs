@@ -173,11 +173,26 @@ public abstract partial class WidgetWindowBase
     protected void UpdateCustomPanoramaViewport()
     {
         BitmapSource? bitmap = _micaTexture ?? _customPanoramaSource as BitmapSource;
-        if ((bitmap is null && _micaMonitor is null && _foregroundMonitor is null) || HWnd == IntPtr.Zero ||
-            !Win32Helper.TryGetWindowMonitorRect(HWnd, out Win32Helper.RECT monitorRect))
+        if ((bitmap is null && _micaMonitor is null && _foregroundMonitor is null) ||
+            HWnd == IntPtr.Zero || IsClosing)
         {
             return;
         }
+
+        // Decode completion and theme updates can run between preparation
+        // and the first visible frame. The HWND is already offset, sometimes
+        // beyond the monitor edge. Its content must sample the resting slice.
+        Windows.Foundation.Rect? resting = TrayAnimation is { IsPositionTransitionActive: true }
+            ? TrayAnimation.GetRestingAnimationBounds() : null;
+        Win32Helper.RECT monitorRect;
+        int centerX = 0, centerY = 0;
+        if (resting is { } target)
+        {
+            centerX = (int)Math.Round(target.X + target.Width / 2);
+            centerY = (int)Math.Round(target.Y + target.Height / 2);
+            if (!Win32Helper.TryGetMonitorWorkArea(centerX, centerY, out monitorRect, out _)) return;
+        }
+        else if (!Win32Helper.TryGetWindowMonitorRect(HWnd, out monitorRect)) return;
 
         if (_foregroundMonitor is { } foreground && !foreground.Equals(monitorRect))
         {
@@ -198,27 +213,12 @@ public abstract partial class WidgetWindowBase
         if (bitmap is null || bitmap.PixelWidth <= 0 || bitmap.PixelHeight <= 0 ||
             !Win32Helper.GetWindowRect(HWnd, out Win32Helper.RECT windowRect)) return;
 
-        double monitorWidth = monitorRect.Right - monitorRect.Left;
-        double monitorHeight = monitorRect.Bottom - monitorRect.Top;
-        (double offsetX, double offsetY, double fittedWidth, double fittedHeight) =
-            WidgetBackgroundPanoramaCalculator.ComputeMonitorFit(
-                bitmap.PixelWidth,
-                bitmap.PixelHeight,
-                monitorWidth,
-                monitorHeight);
-        double fittedX = monitorRect.Left + offsetX;
-        double fittedY = monitorRect.Top + offsetY;
-        double dipScale = Win32Helper.GetDpiScaleForWindow(HWnd, xamlRoot: null);
-        if (!double.IsFinite(dipScale) || dipScale <= 0)
-        {
-            dipScale = 1;
-        }
-
-        WidgetShellControl.SetCustomPanoramaPlacement(
-            fittedWidth / dipScale,
-            fittedHeight / dipScale,
-            (fittedX - windowRect.Left) / dipScale,
-            (fittedY - windowRect.Top) / dipScale);
+        double scale = resting.HasValue ? Win32Helper.GetDpiScaleForPoint(centerX, centerY) :
+            Win32Helper.GetDpiScaleForWindow(HWnd, xamlRoot: null);
+        var slice = WidgetBackgroundPanoramaCalculator.PositionOnMonitor(bitmap.PixelWidth, bitmap.PixelHeight,
+            monitorRect.Left, monitorRect.Top, monitorRect.Right - monitorRect.Left, monitorRect.Bottom - monitorRect.Top,
+            windowRect.Left, windowRect.Top, scale, resting);
+        WidgetShellControl.SetCustomPanoramaPlacement(slice.Width, slice.Height, slice.Left, slice.Top);
     }
 
     private ImageSource? ResolveCustomTitleIconSource(string? path)

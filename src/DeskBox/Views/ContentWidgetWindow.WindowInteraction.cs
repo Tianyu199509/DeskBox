@@ -305,10 +305,7 @@ public sealed partial class ContentWidgetWindow
         {
             WidgetKind.File => DeskBoxDragData.HasDroppedFiles(dataView),
             WidgetKind.QuickCapture => QuickCaptureSurfaceContent.CanImportExternalDrop(dataView),
-            WidgetKind.Todo => DeskBoxDragData.HasDroppedFiles(dataView) ||
-                DeskBoxDragData.TryGetQuickCaptureDragItems(dataView) is { Count: > 0 } ||
-                dataView.Contains(StandardDataFormats.WebLink) ||
-                dataView.Contains(StandardDataFormats.Text),
+            WidgetKind.Todo => TodoWidgetContent.CanImportExternalDropData(dataView),
             WidgetKind.Clipboard => DeskBoxDragData.HasDroppedFiles(dataView) ||
                 dataView.Contains(StandardDataFormats.WebLink) ||
                 dataView.Contains(StandardDataFormats.Text),
@@ -1138,6 +1135,7 @@ public sealed partial class ContentWidgetWindow
         UpdatePersistedVisibility(isVisible: true, persistVisibility);
 
         ApplyBackdropPreference();
+        if (SupportsBackdropRefresh) QueueBackdropRefresh();
         NotifyCompactHostVisibilityChanged(true);
         QueueVisibleContentResume();
     }

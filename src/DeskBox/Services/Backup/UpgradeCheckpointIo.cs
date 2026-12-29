@@ -95,10 +95,10 @@ internal static class UpgradeCheckpointIo
             App.MarkStartupProgress();
             var entry = zip.Entries[i];
             var item = source.Files[i];
-            if (entry.FullName != "data/" + item.Name || entry.Length != item.Length)
+            if (entry.FullName != "data/" + item.Name || entry.Length != item.ArchiveLength)
                 throw new InvalidDataException("Checkpoint entry does not match its source.");
             using var data = entry.Open();
-            if (!item.Digest.AsSpan().SequenceEqual(Hash(data, item.Length, buffer, cancellation)))
+            if (!item.ArchiveDigest.AsSpan().SequenceEqual(Hash(data, item.ArchiveLength, buffer, cancellation)))
                 throw new InvalidDataException("Checkpoint payload verification failed.");
         }
     }

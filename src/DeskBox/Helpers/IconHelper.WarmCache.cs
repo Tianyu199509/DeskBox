@@ -6,14 +6,15 @@ namespace DeskBox.Helpers;
 
 public static partial class IconHelper
 {
-    internal enum IconLoadStatus { Ready, NoImage, RetryLater, ProxyUnavailable }
+    internal enum IconLoadStatus { Ready, NoImage, RetryLater, ProxyUnavailable, OnlineOnly }
 
     internal readonly record struct ResolvedWidgetIconResult(
         BitmapImage? Icon,
         bool IsSharedTypeIcon,
         string ResolvedPath = "",
         IconLoadStatus Status = IconLoadStatus.Ready,
-        long RetryAt = 0)
+        long RetryAt = 0,
+        string? ResourcePath = null)
     {
         internal bool Retryable => Status is IconLoadStatus.RetryLater or IconLoadStatus.ProxyUnavailable;
     }
@@ -77,15 +78,15 @@ public static partial class IconHelper
             ? SharedCacheScope
             : cacheScope.Trim();
 
-        if (!isFolder && !showImageFilesAsIcons)
+        if (!isFolder && !showImageFilesAsIcons && knownStamp is not { IsCloudUnhydrated: true })
         {
             bool isMedia = IsMediaFile(path);
             if (knownStamp is { IsValid: true } stamp)
             {
                 int thumbDecodeWidth = ThumbnailWidth(decodePixelWidth);
-                string prefix = isMedia ? "thumb" : "shell-thumb";
+                string prefix = ThumbnailPathPrefix(normalizedCacheScope, path, isMedia, ShellArtworkRevision);
                 string thumbKey =
-                    $"{prefix}:{normalizedCacheScope}|{path}:{stamp.FileSize:x}:{stamp.LastWriteTimeUtcTicks:x}:decode={thumbDecodeWidth}";
+                    $"{prefix}{stamp.FileSize:x}:{stamp.LastWriteTimeUtcTicks:x}:decode={thumbDecodeWidth}";
                 lock (s_thumbLock)
                 {
                     if (s_thumbCache.TryGetValue(thumbKey, out var thumbTask) &&
@@ -117,8 +118,8 @@ public static partial class IconHelper
 
         int normalizedDecodePixelWidth = Math.Clamp(decodePixelWidth, 0, 256);
         string extension = Path.GetExtension(path);
-        string bitmapCacheKey =
-            $"{normalizedCacheScope}|ext:{extension}:decode={normalizedDecodePixelWidth}";
+        string bitmapCacheKey = ShellCacheKey(
+            $"{normalizedCacheScope}|ext:{extension}:decode={normalizedDecodePixelWidth}", ShellArtworkRevision);
         if (!s_bitmapImageCache.TryGetValue(bitmapCacheKey, out var bitmapTask) ||
             !bitmapTask.IsCompletedSuccessfully ||
             bitmapTask.Result is not { Retryable: false, Icon: { } sharedBitmap })
@@ -166,7 +167,8 @@ public static partial class IconHelper
                    ledger.HasKnownNoThumbnail(path, knownStamp, allowDiskProbe: false);
         }
 
-        return ledger.HasKnownNoThumbnail(path, knownStamp, allowDiskProbe: false);
+        // The disk snapshot alone cannot establish which provider is active.
+        return false;
     }
 
     public static bool IsImageFile(string path)

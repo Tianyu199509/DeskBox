@@ -96,6 +96,21 @@ public sealed class ContentWidgetFirstUseTests : IDisposable
     }
 
     [Fact]
+    public void TodoAndQuickCapture_ReserveSpaceForTheVerticalScrollbarInsideTheList()
+    {
+        foreach (var (name, list) in new[] { ("TodoWidgetContent", "TodoListView"), ("QuickCaptureSurfaceContent", "ItemsList") })
+        {
+            var document = System.Xml.Linq.XDocument.Load(TestPaths.FromRepository(
+                $"src/DeskBox/Controls/WidgetContents/{name}.xaml"));
+            var element = document.Descendants().Single(e => e.Name.LocalName == "ListView" &&
+                e.Attributes().Any(a => a.Name.LocalName == "Name" && a.Value == list));
+            var right = int.Parse(element.Attribute("Padding")!.Value.Split(',')[2],
+                System.Globalization.CultureInfo.InvariantCulture);
+            Assert.True(right >= 14);
+        }
+    }
+
+    [Fact]
     public void FirstUseAndClearPathsDoNotPersistTutorialItems()
     {
         foreach (string relative in new[] { "Services/WidgetManager.FeatureWidgets.cs",

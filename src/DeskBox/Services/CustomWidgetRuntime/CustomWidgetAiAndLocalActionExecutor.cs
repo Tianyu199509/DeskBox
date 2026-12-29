@@ -780,7 +780,7 @@ internal sealed class CustomWidgetAiAndLocalActionExecutor : IDisposable
             {
                 try
                 {
-                    Directory.CreateDirectory(widgetPath);
+                    CustomWidgetLocalFileEngine.CreateWidgetExportDirectory(widgetPath);
                     resolvedPath = widgetPath;
                     isManagedExportPath = true;
                     return true;
@@ -1730,6 +1730,8 @@ internal sealed class CustomWidgetAiAndLocalActionExecutor : IDisposable
             return (false, true, InvokeWriteCallback(false, string.Empty, 0, err, 0));
         }
 
+        string? expectedExportRoot = isManagedExport
+            ? CustomWidgetLocalFileEngine.ResolveWidgetManagedDocumentsRoot(GetWidgetFolderSlug()) : null;
         if (!IsManagedDocumentsExportAllowedDirectly(isManagedExport))
         {
             bool granted = await EnsureWidgetPermissionGrantedAsync(
@@ -1759,7 +1761,7 @@ internal sealed class CustomWidgetAiAndLocalActionExecutor : IDisposable
         CustomWidgetFileWriteOutcome outcome = await CustomWidgetLocalFileEngine.WriteTextFileAsync(
             fullPath,
             content,
-            append);
+            append, CancellationToken.None, expectedExportRoot);
 
         if (_vm.IsDisposedInternal)
         {
@@ -2222,6 +2224,7 @@ internal sealed class CustomWidgetAiAndLocalActionExecutor : IDisposable
             rawDest = resolvedDest;
         }
 
+        string managedRoot = CustomWidgetLocalFileEngine.ResolveWidgetManagedDocumentsRoot(slug);
         if (!(srcManaged && dstManaged && IsManagedDocumentsExportAllowedDirectly(true)))
         {
             bool granted = await EnsureWidgetPermissionGrantedAsync(
@@ -2251,7 +2254,7 @@ internal sealed class CustomWidgetAiAndLocalActionExecutor : IDisposable
                 op,
                 rawSource,
                 rawDest,
-                fmJob.Token);
+                fmJob.Token, srcManaged ? managedRoot : null, dstManaged ? managedRoot : null);
         }
         catch (OperationCanceledException) when (fmJob.IsCancellationRequested)
         {

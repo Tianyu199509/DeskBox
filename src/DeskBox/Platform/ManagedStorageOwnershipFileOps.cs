@@ -410,7 +410,7 @@ internal static class ManagedStorageOwnershipFileOps
         }
     }
 
-    private static ManagedStorageOwnershipSnapshot ReadSnapshotUnsafe(string rootPath)
+    private static ManagedStorageOwnershipSnapshot ReadSnapshotUnsafe(string rootPath, bool requireComplete = false)
     {
         var managed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var foreign = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -431,29 +431,29 @@ internal static class ManagedStorageOwnershipFileOps
 
         try
         {
-            foreach (string rawLine in File.ReadAllLines(manifestPath, Encoding.UTF8))
+            ManagedPath.RejectLink(manifestPath);
+            using var reader = new StreamReader(manifestPath, Encoding.UTF8);
+            if (requireComplete && (reader.ReadLine() != HeaderLine || HasNamedStreams(manifestPath)))
+            {
+                return new(false, managed, foreign);
+            }
+            while (reader.ReadLine() is { } rawLine)
             {
                 string line = rawLine.Trim();
-                if (line.Length <= 2 || line.Equals(HeaderLine, StringComparison.Ordinal))
+                if (!requireComplete && line.Equals(HeaderLine, StringComparison.Ordinal))
                 {
                     continue;
                 }
 
-                if (line.StartsWith(ManagedPrefix, StringComparison.Ordinal))
+                var set = line.StartsWith(ManagedPrefix, StringComparison.Ordinal) ? managed
+                    : line.StartsWith(ForeignPrefix, StringComparison.Ordinal) ? foreign : null;
+                if (set is not null && IsValidFolderName(line[ManagedPrefix.Length..]))
                 {
-                    string name = line[ManagedPrefix.Length..];
-                    if (IsValidFolderName(name))
-                    {
-                        managed.Add(name);
-                    }
+                    set.Add(line[ManagedPrefix.Length..]);
                 }
-                else if (line.StartsWith(ForeignPrefix, StringComparison.Ordinal))
+                else if (requireComplete)
                 {
-                    string name = line[ForeignPrefix.Length..];
-                    if (IsValidFolderName(name))
-                    {
-                        foreign.Add(name);
-                    }
+                    return new(false, managed, foreign);
                 }
             }
 
@@ -479,6 +479,8 @@ internal static class ManagedStorageOwnershipFileOps
             }
 
             string manifestPath = Path.Combine(fullRoot, ManifestFileName);
+            ManagedPath.RejectLink(manifestPath);
+            if (File.Exists(manifestPath) && !ReadSnapshotUnsafe(fullRoot, requireComplete: true).HasManifest) return;
             string tempPath = Path.Combine(
                 fullRoot,
                 $"{ManifestFileName}.{Guid.NewGuid():N}.tmp");
@@ -521,103 +523,20 @@ internal static class ManagedStorageOwnershipFileOps
         }
     }
 
-    internal static void TryClearEmptyOwnedDestinationFolder(
-        string rootPath,
-        string managedFolderName,
-        string destinationFolderPath)
+    // Only a complete, locally readable manifest can authorize reusing a
+    // directory or removing the old marker. Older tolerant reads elsewhere
+    // still recognize settings produced before this check was introduced.
+    internal static ManagedStorageOwnershipSnapshot ReadMigrationSnapshot(string rootPath)
     {
-        if (string.IsNullOrWhiteSpace(rootPath) ||
-            string.IsNullOrWhiteSpace(managedFolderName) ||
-            string.IsNullOrWhiteSpace(destinationFolderPath))
+        lock (Gate)
         {
-            return;
-        }
-
-        ManagedStorageOwnershipSnapshot ownership = ReadSnapshot(rootPath);
-        if (ownership.ForeignFolders.Contains(managedFolderName) ||
-            !Directory.Exists(destinationFolderPath))
-        {
-            return;
-        }
-
-        try
-        {
-            if ((File.GetAttributes(destinationFolderPath) & FileAttributes.ReparsePoint) == 0 &&
-                !Directory.EnumerateFileSystemEntries(destinationFolderPath).Any())
-            {
-                Directory.Delete(destinationFolderPath, recursive: false);
-            }
-        }
-        catch
-        {
+            return ReadSnapshotUnsafe(rootPath, requireComplete: true);
         }
     }
 
-    internal static void TryPruneEmptyAbandonedOriginRoot(
-        string oldRoot,
-        IReadOnlyList<string> migratedFolderNames,
-        string temporaryMigrationFolderName)
-    {
-        try
-        {
-            if (string.IsNullOrWhiteSpace(oldRoot) ||
-                !Directory.Exists(oldRoot) ||
-                (File.GetAttributes(oldRoot) & FileAttributes.ReparsePoint) != 0)
-            {
-                return;
-            }
-
-            ManagedStorageOwnershipSnapshot originOwnership = ReadSnapshot(oldRoot);
-            foreach (string folderName in migratedFolderNames)
-            {
-                if (originOwnership.ForeignFolders.Contains(folderName))
-                {
-                    continue;
-                }
-
-                string oldFolder = Path.Combine(oldRoot, folderName);
-                if (!Directory.Exists(oldFolder) ||
-                    (File.GetAttributes(oldFolder) & FileAttributes.ReparsePoint) != 0 ||
-                    Directory.EnumerateFileSystemEntries(oldFolder).Any())
-                {
-                    continue;
-                }
-
-                if (StorageMigrationNativeMethods.TryDeleteEmptyDirectory(oldFolder))
-                {
-                    UnregisterRemovedOrphanFolder(oldRoot, folderName);
-                }
-            }
-
-            if (HasExistingUserEntries(oldRoot, temporaryMigrationFolderName))
-            {
-                return;
-            }
-
-            string manifestPath = Path.Combine(oldRoot, ManifestFileName);
-            if (File.Exists(manifestPath))
-            {
-                File.SetAttributes(manifestPath, FileAttributes.Normal);
-                File.Delete(manifestPath);
-            }
-
-            string tempRoot = Path.Combine(oldRoot, temporaryMigrationFolderName);
-            if (Directory.Exists(tempRoot) &&
-                (File.GetAttributes(tempRoot) & FileAttributes.ReparsePoint) == 0 &&
-                !Directory.EnumerateFileSystemEntries(tempRoot).Any())
-            {
-                StorageMigrationNativeMethods.TryDeleteEmptyDirectory(tempRoot);
-            }
-
-            if (!Directory.EnumerateFileSystemEntries(oldRoot).Any())
-            {
-                StorageMigrationNativeMethods.TryDeleteEmptyDirectory(oldRoot);
-            }
-        }
-        catch
-        {
-        }
-    }
+    private static bool HasNamedStreams(string path) =>
+        StorageMigrationNativeMethods.ReadStreams(path).Any(stream =>
+            !string.Equals(stream.Name, "::$DATA", StringComparison.OrdinalIgnoreCase));
 
     private static bool IsValidFolderName(string? name)
     {

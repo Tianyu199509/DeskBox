@@ -32,7 +32,7 @@ internal static class ProfileConsent
 
     private static readonly string[] LocalWork =
     [
-        "desktop-public-review.json", "desktop-organization-suppressions.json",
+        SettingsFileCompatibility.Companion, "desktop-public-review.json", "desktop-organization-suppressions.json",
         "desktop-organization-recovery.json", "desktop-icon-positions.json"
     ];
 

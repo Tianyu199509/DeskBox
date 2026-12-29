@@ -440,11 +440,18 @@ public sealed partial class QuickCaptureSurfaceContent
         try
         {
             QuickCaptureItem[] models = targetItems.Select(entry => entry.ToModel()).ToArray();
-            int count = await wm.ConvertQuickCaptureItemsToTodoAsync(models);
-            if (count > 0)
+            var result = await wm.ConvertNotesToTodoAsync(models);
+            if (_isDisposed) return;
+            if (result.Skipped.Count > 0)
+            {
+                TodoNoteImportFeedback.OfferCopy(result, _localizationService,
+                    () => wm.ConvertNotesToTodoAsync(result.Skipped, result.WidgetId),
+                    args => FeedbackRequested?.Invoke(this, args));
+            }
+            else if (result.Created > 0)
             {
                 RaiseFeedback(
-                    _localizationService.Format("QuickCapture.ConvertedToTodoCount", count),
+                    _localizationService.Format("QuickCapture.ConvertedToTodoCount", result.Created),
                     WidgetFeedbackSeverity.Success,
                     "quick-converted-todo");
             }

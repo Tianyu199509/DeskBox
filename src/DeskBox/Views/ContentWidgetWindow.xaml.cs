@@ -400,7 +400,8 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
         GlanceWidgetContentAdapter glance)
     {
         GlanceWidgetViewModel viewModel = glance.ViewModel;
-        string title = viewModel.ShowTime && !string.IsNullOrWhiteSpace(viewModel.TimeText)
+        bool isClockCaption = viewModel.ShowTime && !string.IsNullOrWhiteSpace(viewModel.TimeText);
+        string title = isClockCaption
             ? viewModel.TimeText
             : viewModel.ShowDate && !string.IsNullOrWhiteSpace(viewModel.DateText)
                 ? viewModel.DateText
@@ -462,7 +463,7 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
             UseFullBleedBackground: backgroundImage is not null,
             LiveStateKey: string.Join(
                 "|",
-                viewModel.TimeText,
+                viewModel.Config.Id,
                 viewModel.DateText,
                 viewModel.WeekdayText,
                 viewModel.TraditionalCalendarTitle,
@@ -475,7 +476,8 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
             UseLightForeground: useLightForeground,
             FullBleedOverlayOpacity: hasText ? viewModel.ReadabilityStrengthOpacity : 0,
             UseUniformFullBleedOverlay: true,
-            FullBleedBackgroundOpacity: viewModel.BackgroundImageOpacity);
+            FullBleedBackgroundOpacity: viewModel.BackgroundImageOpacity,
+            IsClockCaption: isClockCaption);
     }
 
     /// <summary>

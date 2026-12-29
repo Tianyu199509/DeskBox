@@ -25,6 +25,14 @@ public sealed partial class ContentWidgetWindow
 {
     bool IDesktopWidgetWindow.IsHideAnimationRunning => IsHideAnimationRunning;
 
+    internal void CancelPreparedCreationShow(bool configuredVisible)
+    {
+        HideWindowCore(keepIntent: true);
+        if (!Visible && !IsClosing)
+            UpdatePersistedVisibility(configuredVisible, persistVisibility: false);
+        RestoreBackdropAfterInteraction();
+    }
+
     public WidgetTrayAnimationProfile GetPlannedTrayAnimationProfile(bool isShowing) =>
         GetTrayAnimationProfile(isShowing);
 

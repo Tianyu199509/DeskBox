@@ -13,6 +13,9 @@
     SizeChanged="UserControl_SizeChanged">
 
     <UserControl.Resources>
+        <Style x:Key="InlineResultDetailStyle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+        </Style>
         <Style x:Key="DraftKeyStyle" TargetType="Border">
             <Setter Property="Height" Value="20" />
             <Setter Property="MinWidth" Value="20" />

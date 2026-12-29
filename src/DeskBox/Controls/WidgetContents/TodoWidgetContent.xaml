@@ -18,6 +18,9 @@
 
     <UserControl.Resources>
         <x:Double x:Key="TodoDetailActionIconSize">13</x:Double>
+        <!-- An instance-local brush for existing and newly virtualized rows,
+             the quick-add card, search, and detail surfaces. -->
+        <SolidColorBrush x:Key="CardBackgroundFillColorDefaultBrush" Color="Transparent" />
 
         <!-- Keep WinUI's native CheckBox fallback resources subdued and provide
              a custom 16x16 squircle CheckBox template with toned-accent fill
@@ -655,6 +658,7 @@
                                         <TextBlock
                                             x:Name="TodoItemTitleTextBlock"
                                             FontWeight="Medium"
+                                            Foreground="{ThemeResource TextFillColorPrimaryBrush}"
                                             Grid.Column="0"
                                             VerticalAlignment="Center"
                                             DoubleTapped="TodoItemTitle_DoubleTapped"

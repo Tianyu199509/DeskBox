@@ -5,6 +5,18 @@ namespace DeskBox.Views;
 
 public abstract partial class WidgetWindowBase
 {
+    private void QueueCommittedExpansionOrder(long animation)
+    {
+        long lease = _expandedWidgetLayerLeaseGeneration;
+        if (lease == 0 || IsClosing || !Visible) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (animation == _collapseAnimationGeneration && !_targetCollapsed &&
+                lease == _expandedWidgetLayerLeaseGeneration && !IsClosing && Visible)
+                LayerManager?.OnExpansionCommitted(HWnd, lease);
+        });
+    }
+
     private void ScheduleExpandedLayerRestoreAfterFrameCommit(long generation)
     {
         CancelDeferredExpandedLayerRestore();

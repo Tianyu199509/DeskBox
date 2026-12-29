@@ -1,3 +1,4 @@
+using DeskBox.Controls.WidgetContents;
 using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.Services;
@@ -134,6 +135,215 @@ public sealed class TodoQuickCaptureUxUpgradeTests : IDisposable
         Assert.Contains("\u2610 Buy milk", plain, StringComparison.Ordinal);
         Assert.Contains("\u2611 Ship patch", plain, StringComparison.Ordinal);
         Assert.Contains("Plain item", plain, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task NoteConversion_IsPerListAndSource_AcrossRestartUndoAndDelete()
+    {
+        var note = new QuickCaptureItem { Body = "Existing title" };
+        using (var live = CreateTodoViewModel("first"))
+        {
+            await live.InitializeAsync();
+            await live.AddItemAsync(note.Body); // old row without provenance
+            var results = await Task.WhenAll(
+                live.ImportQuickCaptureItemsAsync([note, note]),
+                live.ImportQuickCaptureItemsAsync([note]));
+            Assert.Equal(1, results.Sum());
+            Assert.Equal(2, live.Items.Count);
+        }
+        var saved = await File.ReadAllTextAsync(new TodoWidgetStore(_widgetsDataRoot, "first").StorePath);
+        Assert.Contains("\"convertedFromNoteId\": \"" + note.Id + "\"", saved);
+        using var reopened = CreateTodoViewModel("first");
+        await reopened.InitializeAsync();
+        var row = Assert.Single(reopened.Items, i => i.Item.ConvertedFromNoteId == note.Id);
+        await reopened.UpdateItemTextAsync(row.Id, "Keep the edited task");
+        Assert.Equal(0, await reopened.ImportQuickCaptureItemsAsync([note]));
+        Assert.Equal("Keep the edited task", row.Text);
+        Assert.True(await reopened.DeleteItemAsync(row.Id));
+        Assert.True(await reopened.UndoLastActionAsync());
+        Assert.Equal(0, await reopened.ImportQuickCaptureItemsAsync([note]));
+        Assert.True(await reopened.DeleteItemAsync(row.Id));
+        Assert.Equal(1, await reopened.ImportQuickCaptureItemsAsync([note]));
+        Assert.True(await reopened.UndoLastActionAsync());
+        Assert.Equal(1, await reopened.ImportQuickCaptureItemsAsync([note]));
+        using var other = CreateTodoViewModel("second");
+        Assert.Equal(1, await other.ImportQuickCaptureItemsAsync([note], applyActiveFilterContext: false));
+    }
+
+    [Fact]
+    public async Task NoteConversion_RefreshAtCommitDoesNotInsertTheSavedRowTwice()
+    {
+        const string widgetId = "refresh-at-commit";
+        using var vm = CreateTodoViewModel(widgetId);
+        await vm.InitializeAsync();
+        var store = new TodoWidgetStore(_widgetsDataRoot, widgetId);
+        var note = new QuickCaptureItem { Body = "One saved task" };
+        Task? refresh = null;
+        void OnSaved(string path, string id)
+        {
+            // StoreChanged runs after the snapshot becomes readable but before
+            // the importing view model has published its pending rows.
+            if (id == widgetId && path == store.StorePath) refresh = vm.InitializeAsync();
+        }
+        TodoWidgetStore.StoreChanged += OnSaved;
+        try
+        {
+            Assert.Equal(1, await vm.ImportQuickCaptureItemsAsync([note]));
+            Assert.NotNull(refresh);
+            await refresh.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally { TodoWidgetStore.StoreChanged -= OnSaved; }
+
+        Assert.Equal(note.Id, Assert.Single(vm.Items).Item.ConvertedFromNoteId);
+        Assert.Equal(0, await vm.ImportQuickCaptureItemsAsync([note]));
+        Assert.Single((await store.LoadAsync()).Items);
+    }
+
+    [Fact]
+    public async Task MixedConversion_ExplicitRepeatIsOneShotAndOnlyCopiesSkippedNotes()
+    {
+        using var list = CreateTodoViewModel("checklists");
+        var note = new QuickCaptureItem { Body = "- [ ] First\n- [x] Second", ContentFormat = TextContentFormat.Markdown };
+        var fresh = new QuickCaptureItem { Body = "First" };
+        Assert.Equal(2, await list.ImportQuickCaptureItemsAsync([note]));
+        var mixed = await list.ImportNotesAsync([note, note, fresh]);
+        Assert.Equal(1, mixed.Created);
+        Assert.Equal(note.Id, Assert.Single(mixed.Skipped).Id);
+        WidgetFeedbackRequest? feedback = null;
+        TodoNoteImportFeedback.OfferCopy(mixed, list.Localization,
+            () => list.ImportNotesAsync(mixed.Skipped, allowCopies: true),
+            args => feedback = args.Request);
+        Assert.True(feedback!.HasAction);
+        var repeat = feedback.Action!;
+        await Task.WhenAll(repeat(), repeat());
+        Assert.Equal(5, list.Items.Count);
+        Assert.Equal(2, list.Items.Count(i => i.IsCompleted));
+        Assert.Single(list.Items, row => row.Item.ConvertedFromNoteId == fresh.Id);
+        Assert.True(await list.UndoLastActionAsync());
+        Assert.Equal(3, list.Items.Count);
+        Assert.Equal(0, await list.ImportQuickCaptureItemsAsync([note, fresh]));
+    }
+
+    [Fact]
+    public async Task LegacyImageAndLinkNotes_WithOrWithoutAttachmentLists_KeepOneCopyPerImage()
+    {
+        using var vm = CreateTodoViewModel("legacy-images");
+        string path = Path.Combine(_quickCaptureRoot, "image.png");
+        await File.WriteAllTextAsync(path, "managed");
+        var legacy = new QuickCaptureItem { Title = "Original", ImagePath = path, Attachments = null! };
+        var image = new QuickCaptureItem
+        {
+            Title = "Recent", ImagePath = path,
+            Attachments = [new() { FilePath = path, StorageMode = TodoAttachment.ManagedStorageMode }]
+        };
+        var link = new QuickCaptureItem { Title = "Details", Url = "https://example.invalid/", Attachments = null! };
+        Assert.Equal(3, await vm.ImportQuickCaptureItemsAsync([legacy, image, link]));
+        var copies = vm.Items.Where(i => i.Item.ConvertedFromNoteId != link.Id).ToArray();
+        Assert.Equal(2, copies.Length);
+        Assert.Equal(2, copies.Select(i => Assert.Single(i.Item.Attachments).FilePath).Distinct().Count());
+        Assert.All(copies, copy => Assert.NotEqual(path, copy.Item.Attachments[0].FilePath));
+        Assert.Equal("Original", copies.Single(i => i.Item.ConvertedFromNoteId == legacy.Id).Text);
+        Assert.Equal(link.Url, vm.Items.Single(i => i.Item.ConvertedFromNoteId == link.Id).Item.Notes);
+        Assert.Null(legacy.Attachments);
+        Assert.Empty(link.Body);
+    }
+
+    [Fact]
+    public async Task LongNoteHeadingAndUrl_KeepTheirFullTextAfterConversionAndReload()
+    {
+        using var vm = CreateTodoViewModel("long-notes");
+        string prefix = new('A', 119);
+        var prose = new QuickCaptureItem { Body = prefix + "📎 more text\nNext line" };
+        var link = new QuickCaptureItem { Url = "https://example.invalid/" + prefix + "?id=42" };
+        Assert.Equal(2, await vm.ImportQuickCaptureItemsAsync([prose, link]));
+        var saved = (await new TodoWidgetStore(_widgetsDataRoot, "long-notes").LoadAsync()).Items;
+        var task = Assert.Single(saved, item => item.ConvertedFromNoteId == prose.Id);
+        Assert.Equal(prefix, task.Text);
+        Assert.Equal(prose.Body.ReplaceLineEndings(), task.Notes);
+        Assert.Equal(link.Url, Assert.Single(saved, item => item.ConvertedFromNoteId == link.Id).Notes);
+    }
+
+    [Fact]
+    public async Task OfflineNoteImage_OnlyAnExplicitLinkMayKeepTheSourcePath()
+    {
+        using var vm = CreateTodoViewModel("offline");
+        string path = Path.Combine(_quickCaptureRoot, "offline.png");
+        await File.WriteAllTextAsync(path, "source");
+        var linked = new QuickCaptureItem
+        {
+            ImagePath = path,
+            Attachments = [new() { FilePath = path, StorageMode = TodoAttachment.LinkedStorageMode }]
+        };
+        var managed = new QuickCaptureItem
+        {
+            ImagePath = path,
+            Attachments = [new() { FilePath = path, StorageMode = TodoAttachment.ManagedStorageMode }]
+        };
+        var legacy = new QuickCaptureItem { ImagePath = path, Attachments = null! };
+        var store = new TodoWidgetStore(_widgetsDataRoot, "offline");
+        var original = File.GetAttributes(path);
+        try
+        {
+            File.SetAttributes(path, original | FileAttributes.Offline);
+            Assert.Equal(1, await vm.ImportQuickCaptureItemsAsync([linked]));
+            var link = Assert.Single(Assert.Single(vm.Items).Item.Attachments);
+            Assert.False(link.IsManagedCopy);
+            Assert.Equal(path, link.FilePath);
+
+            foreach (var note in new[] { managed, legacy })
+            {
+                await Assert.ThrowsAsync<IOException>(() =>
+                    vm.ImportQuickCaptureItemsAsync([new QuickCaptureItem { Body = "Pending" }, note]));
+                Assert.Single(vm.Items);
+                Assert.Equal(linked.Id, Assert.Single((await store.LoadAsync()).Items).ConvertedFromNoteId);
+            }
+        }
+        finally { File.SetAttributes(path, original); }
+
+        Assert.Equal(2, await vm.ImportQuickCaptureItemsAsync([managed, legacy]));
+        Assert.Equal(0, await vm.ImportQuickCaptureItemsAsync([managed, legacy]));
+        Assert.All(vm.Items.Where(row => row.Item.ConvertedFromNoteId != linked.Id), row =>
+        {
+            var attachment = Assert.Single(row.Item.Attachments);
+            Assert.True(attachment.IsManagedCopy);
+            Assert.NotEqual(path, attachment.FilePath);
+            Assert.Equal("source", File.ReadAllText(attachment.FilePath));
+        });
+    }
+
+    [Fact]
+    public async Task RepeatedNoteWithAttachments_PreservesSourceAndDoesNotRestageOrAliasCopies()
+    {
+        using var vm = CreateTodoViewModel("attachments");
+        var path = Path.Combine(_quickCaptureRoot, "note.txt");
+        await File.WriteAllTextAsync(path, "original");
+        var note = new QuickCaptureItem
+        {
+            Body = "Read me",
+            Attachments =
+            [
+                new() { FilePath = path, StorageMode = TodoAttachment.ManagedStorageMode },
+                new() { FilePath = path, StorageMode = TodoAttachment.LinkedStorageMode }
+            ]
+        };
+        Assert.Equal(1, await vm.ImportQuickCaptureItemsAsync([note]));
+        var row = Assert.Single(vm.Items);
+        var copy = Assert.Single(row.Item.Attachments, a => a.IsManagedCopy);
+        Assert.NotEqual(path, copy.FilePath);
+        Assert.Equal("original", await File.ReadAllTextAsync(copy.FilePath));
+        Assert.Equal(path, Assert.Single(row.Item.Attachments, a => !a.IsManagedCopy).FilePath);
+        Assert.Equal(0, await vm.ImportQuickCaptureItemsAsync([note]));
+        Assert.Single(Directory.EnumerateFiles(new TodoWidgetStore(_widgetsDataRoot, "attachments").AttachmentDirectory,
+            "*", SearchOption.AllDirectories));
+        Assert.True(await vm.UndoLastActionAsync());
+        Assert.Empty(vm.Items);
+        Assert.Equal("original", await File.ReadAllTextAsync(path));
+        note.Attachments[0].FilePath = path + ".missing";
+        await Assert.ThrowsAsync<IOException>(() =>
+            vm.ImportQuickCaptureItemsAsync([new QuickCaptureItem { Body = "Must not be committed" }, note]));
+        Assert.Empty(vm.Items);
+        Assert.DoesNotContain((await new TodoWidgetStore(_widgetsDataRoot, "attachments").LoadAsync()).Items,
+            item => !item.IsDeleted || item.ConvertedFromNoteId is not null);
     }
 
     [Fact]

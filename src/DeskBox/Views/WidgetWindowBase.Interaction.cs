@@ -34,7 +34,7 @@ public abstract partial class WidgetWindowBase
         // bottom in pinned mode until collapse). The TOPMOST interaction
         // pulse would make it jump above application windows — and in
         // pinned mode would bury it — for the pulse duration.
-        if (_expandedWidgetLayerLeaseGeneration != 0)
+        if (HasExpandedWidgetLayerLease || IsExpandedCapsule)
         {
             LastElevateForInteractionUtc = DateTime.UtcNow;
             OnElevated();
@@ -211,6 +211,9 @@ public abstract partial class WidgetWindowBase
         HWnd != IntPtr.Zero &&
         WidgetEditorPopoverWindow.IsPopoverOwnedBy(foregroundWindow, HWnd);
 
+    internal bool OwnsVisibleTransient(IntPtr foregroundWindow) =>
+        Visible && !IsClosing && !IsHideAnimationRunning && OwnsTransientForegroundWindow(foregroundWindow);
+
     protected bool ShouldDeferDesktopLayerRestore()
     {
         if (IsDragging ||
@@ -282,12 +285,10 @@ public abstract partial class WidgetWindowBase
     {
         IsRaisedFromManager = false;
         IntPtr foreground = WidgetLayerService.ClearTopMostPreservingForeground(
-            HWnd, out RelativeLayerRestoreDisposition disposition);
+            HWnd, out RelativeLayerRestoreDisposition disposition, out var placement);
         IsAtDesktopLayer = disposition == RelativeLayerRestoreDisposition.DesktopBottom;
-        if (disposition == RelativeLayerRestoreDisposition.Deferred)
-            LayerManager?.RecordDesktopPlacement(HWnd, DesktopPlacement.Deferred, "deactivation");
-        else if (IsAtDesktopLayer)
-            LayerManager?.ForgetDesktopReturn(HWnd);
+        if (IsAtDesktopLayer || disposition == RelativeLayerRestoreDisposition.Deferred)
+            LayerManager?.RecordDesktopPlacement(HWnd, placement, "deactivation");
         else
             LayerManager?.QueueIdleWidgetZOrderNormalization($"{LogPrefix}-desktop-layer-restored");
         App.LogVerbose($"[ZOrder] {LogPrefix} ClearTopMostOnly hwnd=0x{HWnd:X} fg=0x{foreground:X} disposition={disposition}");
@@ -577,6 +578,10 @@ public abstract partial class WidgetWindowBase
         App? app = App.Current;
         app?.ResizeGuideOverlay.EndDrag();
         WidgetManager? manager = app?.WidgetManager;
+        // During capture this window cannot be reordered. A press with no
+        // movement can still activate it. Reconcile the live peers after
+        // either release or capture loss, once the bounds transaction ends.
+        if (manager is not null) UiDispatch.PostAfterCallback(manager.RestorePreferredPeerOrder);
 
         if (_isCoordinatedMoveDrag &&
             manager?.CompleteCoordinatedMove(HWnd, hasMoved) == true)

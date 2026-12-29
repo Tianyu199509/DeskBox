@@ -305,7 +305,7 @@ public partial class App
                         // An isolated build must not claim the production session.
                         var own = new ProfileSession(new ChannelRegistry(Path.Combine(dataPaths.RootPath, ".instance")),
                             dataPaths.RootPath, DistributionService.CurrentChannel,
-                            DistributionService.Installation.Build + "/" + SettingsMigrationPipeline.CurrentSchemaVersion);
+                            SettingsFileCompatibility.CheckpointBuild(DistributionService.Installation.Build));
                         _profileSession = own;
                         own.Prepare(dataPaths.RecoveryDirectory);
                     }
@@ -322,7 +322,7 @@ public partial class App
                 }
                 EnsureCustomDataRootAccessibleBeforeSettingsLoad(ref dataPaths, isInteractiveLaunch);
                 var session = new ProfileSession(registry, dataPaths.RootPath, channel,
-                    DistributionService.Installation.Build + "/" + SettingsMigrationPipeline.CurrentSchemaVersion);
+                    SettingsFileCompatibility.CheckpointBuild(DistributionService.Installation.Build));
                 _profileSession = session;
                 session.Prepare(dataPaths.RecoveryDirectory);
                 _startupChannelMigrationOutcome = ChannelMigrationService.RunStartupChannelMigration(

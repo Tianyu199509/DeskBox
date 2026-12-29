@@ -472,13 +472,22 @@ internal static partial class ChannelMigrationService
                 return null;
             }
 
-            if ((root.TryGetProperty("schemaVersion", out JsonElement el) ||
-                 root.TryGetProperty("SchemaVersion", out el)) &&
-                el.ValueKind == JsonValueKind.Number &&
-                el.TryGetInt32(out int version))
+            // Backup consent is a property of the writer, not the reader
+            // floor. A missing/tampered stamp must not confer legacy trust.
+            int? version = null;
+            foreach (var p in root.EnumerateObject())
             {
-                return version;
+                if (p.Name.Equals("desktopAutoOrganizePublicShortcuts", StringComparison.OrdinalIgnoreCase) ||
+                    p.Name.Equals("desktopAutoOrganizationMasterEnabled", StringComparison.OrdinalIgnoreCase))
+                    version = Math.Max(version ?? 0, 23);
+                if (p.Name.Equals(SettingsFileCompatibility.WriterKey, StringComparison.OrdinalIgnoreCase))
+                    version = Math.Max(version ?? 0, SettingsFileCompatibility.WriterSchema);
+                if ((p.Name.Equals("schemaVersion", StringComparison.OrdinalIgnoreCase) ||
+                     p.Name.Equals(SettingsFileCompatibility.WriterKey, StringComparison.OrdinalIgnoreCase)) &&
+                    p.Value.ValueKind == JsonValueKind.Number && p.Value.TryGetInt32(out int value))
+                    version = Math.Max(version ?? 0, value);
             }
+            return version;
         }
         catch
         {

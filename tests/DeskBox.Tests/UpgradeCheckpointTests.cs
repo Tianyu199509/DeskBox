@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using DeskBox.Platform;
 using DeskBox.Services;
 using DeskBox.Services.Backup;
@@ -33,6 +34,95 @@ public sealed class UpgradeCheckpointTests : IDisposable
         Put("widget-layout.json", Layout);
         Put("widgets/a/todo.json", """{"version":4,"items":[]}""");
         return Put(Payload, "first");
+    }
+
+    private async Task<string> SeedLegacyRewriteAsync()
+    {
+        var current = new SettingsService(Data);
+        await current.LoadAsync();
+        current.Settings.SearchPopupAutoHide = false;
+        current.Settings.MusicSpectrumIntensity = "Soft";
+        current.Settings.DesktopAutoOrganizationEnabled = true;
+        current.Settings.DesktopAutoOrganizePersonal = false;
+        current.Settings.DesktopAutoOrganizePublicShortcuts = true;
+        Assert.True(await current.SaveCheckedAsync());
+        string path = Path.Combine(Data, "settings.json");
+        foreach (int limit in new[] { 100, 200 })
+        {
+            var doc = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+            doc.Remove(SettingsFileCompatibility.WriterKey);
+            foreach (string key in doc.Select(p => p.Key).Where(SettingsFileCompatibility.IsExtensionKey).ToArray())
+                doc.Remove(key);
+            doc["searchMaxResults"] = limit;
+            doc["unknownField"] = "settingsWriterSchema";
+            File.WriteAllText(path + ".next", doc.ToJsonString());
+            File.Replace(path + ".next", path, path + ".bak", true);
+        }
+        return path;
+    }
+
+    [Fact]
+    public async Task UpgradeAfterLegacyRewrite_ArchivesCompleteSettingsAndVerifiesTheOriginalInputs()
+    {
+        string path = await SeedLegacyRewriteAsync();
+        string extension = Path.Combine(Data, SettingsFileCompatibility.Companion);
+        byte[] before = File.ReadAllBytes(path);
+        byte[] proof = File.ReadAllBytes(extension);
+        var service = Service;
+        string checkpoint = Assert.IsType<string>(await service.CreateUpgradeCheckpointAsync());
+        Assert.Equal(before, File.ReadAllBytes(path));
+        Assert.Equal(proof, File.ReadAllBytes(extension));
+        using (var zip = ZipFile.OpenRead(checkpoint))
+        {
+            Assert.Null(zip.GetEntry("data/" + SettingsFileCompatibility.Companion));
+            using var header = zip.GetEntry("manifest.json")!.Open();
+            using var manifest = JsonDocument.Parse(header);
+            var entry = zip.GetEntry("data/settings.json")!;
+            using var payload = entry.Open();
+            using var buffer = new MemoryStream();
+            await payload.CopyToAsync(buffer);
+            byte[] saved = buffer.ToArray();
+            var row = Assert.Single(manifest.RootElement.GetProperty("files").EnumerateArray(),
+                item => item.GetProperty("path").GetString() == "settings.json");
+            Assert.Equal(saved.LongLength, row.GetProperty("length").GetInt64());
+            Assert.Equal(Convert.ToHexString(SHA256.HashData(saved)), row.GetProperty("sha256").GetString());
+            using var settings = JsonDocument.Parse(saved);
+            Assert.Equal(24, settings.RootElement.GetProperty("settingsWriterSchema").GetInt32());
+            Assert.Equal("settingsWriterSchema", settings.RootElement.GetProperty("unknownField").GetString());
+            Assert.False(settings.RootElement.GetProperty("desktopAutoOrganizationEnabled").GetBoolean());
+            Assert.True(settings.RootElement.GetProperty("desktopAutoOrganizePublicShortcuts").GetBoolean());
+        }
+        await service.PrepareRestoreAsync(checkpoint);
+        Assert.True(await service.ConfirmPendingFullRestoreAsync());
+        Assert.True((await service.ApplyPendingRestoreAsync()).Succeeded);
+        var restored = new SettingsService(Data);
+        await restored.LoadAsync();
+        Assert.Equal(200, restored.Settings.SearchMaxResults);
+        Assert.False(restored.Settings.SearchPopupAutoHide);
+        Assert.Equal("Soft", restored.Settings.MusicSpectrumIntensity);
+        Assert.True(restored.Settings.DesktopAutoOrganizePublicShortcuts);
+        Assert.False(restored.Settings.DesktopAutoOrganizePersonal);
+    }
+
+    [Theory]
+    [InlineData("settings.json", "planned")]
+    [InlineData(SettingsFileCompatibility.Companion, "verified")]
+    public async Task UpgradeWithProjectedSettings_RejectsChangesToEitherSource(string name, string point)
+    {
+        await SeedLegacyRewriteAsync();
+        string path = Path.Combine(Data, name);
+        var service = Service;
+        await Assert.ThrowsAnyAsync<IOException>(() => service.CreateUpgradeCheckpointAsync(progress: phase =>
+        {
+            if (phase != point) return;
+            var stamp = File.GetLastWriteTimeUtc(path);
+            byte[] bytes = File.ReadAllBytes(path);
+            bytes[^1] ^= 1;
+            File.WriteAllBytes(path, bytes);
+            File.SetLastWriteTimeUtc(path, stamp);
+        }));
+        Assert.Empty(Directory.GetFiles(service.PreRestoreBackupDirectory));
+        Assert.False(Directory.Exists(Recovery));
     }
 
     [Fact]

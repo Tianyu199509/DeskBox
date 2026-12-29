@@ -63,6 +63,11 @@ public sealed class TodoItem
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? LinkedNoteIds { get; set; }
 
+    // Conversion provenance belongs to the destination row. Older tasks without it
+    // are deliberately never matched by title, attachment path or an external key.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ConvertedFromNoteId { get; set; }
+
     // Optional, local-only evidence for an explicit checklist write-back.
     // Older v4 rows and copies without a source cannot write to a note.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

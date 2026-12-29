@@ -43,6 +43,7 @@ internal static partial class PackagedShortcutIdentity
 
     private static unsafe Lookup ReadOnSta(string shortcutPath)
     {
+        if (DriveMediaInterop.HasUnhydratedCloudAttributesOnDisk(shortcutPath)) return default;
         if (!ShellLinkVtableInterop.TryReadRawPidlBytes(shortcutPath, out byte[] pidl))
             return default;
         if (!IsDirectAppsFolderChild(pidl)) return new(true, null);

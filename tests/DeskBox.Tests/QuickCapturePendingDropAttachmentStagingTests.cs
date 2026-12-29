@@ -37,8 +37,7 @@ public sealed class QuickCapturePendingDropAttachmentStagingTests
                 ForceManagedCopy: true,
                 originKind);
 
-            DroppedFilePath staged = await QuickCaptureSurfaceContent
-                .StageDropFileForPendingAttachmentAsync(providerTemporary);
+            DroppedFilePath staged = await QuickCapturePaste.StageFileAsync(providerTemporary);
             stagedPath = staged.Path;
 
             string pasteTempRoot = Path.GetFullPath(
@@ -81,8 +80,7 @@ public sealed class QuickCapturePendingDropAttachmentStagingTests
             await File.WriteAllTextAsync(realPath, "linked-file");
             var realFile = new DroppedFilePath(realPath, fileName, ForceManagedCopy: false);
 
-            DroppedFilePath result = await QuickCaptureSurfaceContent
-                .StageDropFileForPendingAttachmentAsync(realFile);
+            DroppedFilePath result = await QuickCapturePaste.StageFileAsync(realFile);
 
             Assert.Same(realFile, result);
             Assert.Equal(realPath, result.Path);
@@ -97,13 +95,11 @@ public sealed class QuickCapturePendingDropAttachmentStagingTests
     }
 
     [Fact]
-    public async Task StageDropFileForPendingAttachmentAsync_FallsBackToTheOriginalEntryWhenStagingFails()
+    public async Task StageDropFileForPendingAttachmentAsync_NeverAdoptsTheEphemeralSourceWhenStagingFails()
     {
         // Blank path: nothing to re-stage.
         var blank = new DroppedFilePath(string.Empty, "blank.bin", ForceManagedCopy: true);
-        Assert.Same(
-            blank,
-            await QuickCaptureSurfaceContent.StageDropFileForPendingAttachmentAsync(blank));
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => QuickCapturePaste.StageFileAsync(blank));
 
         // The provider-temporary file vanished before it could be re-staged.
         string missingPath = Path.Combine(
@@ -114,9 +110,7 @@ public sealed class QuickCapturePendingDropAttachmentStagingTests
             "missing.bin",
             ForceManagedCopy: true,
             DroppedItemOriginKind.MaterializedVirtualStream);
-        Assert.Same(
-            missing,
-            await QuickCaptureSurfaceContent.StageDropFileForPendingAttachmentAsync(missing));
+        await Assert.ThrowsAnyAsync<IOException>(() => QuickCapturePaste.StageFileAsync(missing));
         Assert.False(File.Exists(missingPath));
     }
 
@@ -129,11 +123,11 @@ public sealed class QuickCapturePendingDropAttachmentStagingTests
             "src/DeskBox/Controls/WidgetContents/QuickCaptureSurfaceContent.ReorderAndDrop.cs"));
 
         Assert.Contains(
-            "await TryAddPendingDropAttachmentAsync(_pendingInlineAttachments, file)",
+            "await QuickCapturePaste.AppendToDraftAsync(_pendingInlineAttachments, files, null, target.Current)",
             source,
             StringComparison.Ordinal);
         Assert.Contains(
-            "await TryAddPendingDropAttachmentAsync(_pendingDetailAttachments, file)",
+            "await QuickCapturePaste.AppendToDraftAsync(_pendingDetailAttachments, files, null, target.Current)",
             source,
             StringComparison.Ordinal);
         Assert.DoesNotContain("_pendingInlineAttachments.Add(file)", source, StringComparison.Ordinal);

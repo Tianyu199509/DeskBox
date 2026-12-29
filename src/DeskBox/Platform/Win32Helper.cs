@@ -217,6 +217,9 @@ public static partial class Win32Helper
     public const uint SWP_NOCOPYBITS = 0x0100;
     public const uint SWP_FRAMECHANGED = 0x0020;
     public const uint SWP_NOOWNERZORDER = 0x0200;
+    // Moving one window must not transfer its topmost state to an owned
+    // dialog or remove it from the owner (which may be Explorer itself).
+    internal const uint NonActivatingZOrderFlags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
     public const uint SWP_DEFERERASE = 0x2000;
     public const int SW_HIDE = 0;
     public const int SW_SHOWNORMAL = 1;
@@ -2157,10 +2160,8 @@ public static partial class Win32Helper
     /// </summary>
     public static void SetWindowToBottom(IntPtr hWnd)
     {
-        bool r1 = SetWindowPos(hWnd, HWND_NOTOPMOST, 0, 0, 0, 0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        bool r2 = SetWindowPos(hWnd, HWND_BOTTOM, 0, 0, 0, 0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        bool r1 = SetWindowPos(hWnd, HWND_NOTOPMOST, 0, 0, 0, 0, NonActivatingZOrderFlags);
+        bool r2 = SetWindowPos(hWnd, HWND_BOTTOM, 0, 0, 0, 0, NonActivatingZOrderFlags);
         App.LogVerbose($"[ZOrder] SetWindowToBottom hwnd=0x{hWnd.ToInt64():X} r1={r1} r2={r2}");
     }
 
@@ -2170,8 +2171,7 @@ public static partial class Win32Helper
     /// </summary>
     public static void SetWindowToDesktopLevel(IntPtr hWnd)
     {
-        bool r = SetWindowPos(hWnd, HWND_NOTOPMOST, 0, 0, 0, 0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        bool r = SetWindowPos(hWnd, HWND_NOTOPMOST, 0, 0, 0, 0, NonActivatingZOrderFlags);
         App.Log($"[ZOrder] SetWindowToDesktopLevel hwnd=0x{hWnd.ToInt64():X} r={r}");
     }
 
@@ -2180,8 +2180,7 @@ public static partial class Win32Helper
     /// </summary>
     public static void BringWindowToFront(IntPtr hWnd)
     {
-        SetWindowPos(hWnd, HWND_TOP, 0, 0, 0, 0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SetWindowPos(hWnd, HWND_TOP, 0, 0, 0, 0, NonActivatingZOrderFlags | SWP_SHOWWINDOW);
     }
 
     /// <summary>
@@ -2202,7 +2201,7 @@ public static partial class Win32Helper
         IntPtr hWnd,
         bool showWindow)
     {
-        uint flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        uint flags = NonActivatingZOrderFlags;
         if (showWindow)
         {
             flags |= SWP_SHOWWINDOW;
@@ -2227,7 +2226,7 @@ public static partial class Win32Helper
     /// </summary>
     public static void SetWindowTopMost(IntPtr hWnd, bool showWindow)
     {
-        uint flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        uint flags = NonActivatingZOrderFlags;
         if (showWindow)
         {
             flags |= SWP_SHOWWINDOW;
@@ -2242,8 +2241,7 @@ public static partial class Win32Helper
     /// </summary>
     public static void ClearWindowTopMost(IntPtr hWnd)
     {
-        SetWindowPos(hWnd, HWND_NOTOPMOST, 0, 0, 0, 0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(hWnd, HWND_NOTOPMOST, 0, 0, 0, 0, NonActivatingZOrderFlags);
     }
 
     /// <summary>
@@ -2562,7 +2560,9 @@ public static partial class Win32Helper
     private const uint DwmBbBlurRegion = 0x00000002;
     private static readonly UIntPtr TransparentWindowHostSubclassId = new(0xDDB6);
     private static readonly object s_transparentHostGate = new();
-    private static readonly HashSet<IntPtr> s_transparentHostWindows = [];
+    // Keep only an opaque lease, never the XAML window or its Compositor.
+    // WM_NCDESTROY removes the entry even if a disconnect callback is lost.
+    private static readonly Dictionary<IntPtr, object?> s_transparentHostWindows = [];
     private static readonly HashSet<IntPtr> s_failedTransparentHostAlpha = [];
     private static readonly SubclassProc s_transparentWindowHostSubclassProc =
         CallbackDepth.WrapSubclassProc(TransparentWindowHostSubclassProc);
@@ -2593,7 +2593,9 @@ public static partial class Win32Helper
     /// on <c>WM_ERASEBKGND</c>, suppresses rectangular OS frame shadows, and
     /// enables empty-region <c>DwmEnableBlurBehindWindow</c> alpha blending.
     /// </summary>
-    public static void EnableTransparentWindowHost(IntPtr hWnd)
+    public static void EnableTransparentWindowHost(IntPtr hWnd) => EnableTransparentWindowHost(hWnd, null);
+
+    internal static void EnableTransparentWindowHost(IntPtr hWnd, object? owner)
     {
         if (hWnd == IntPtr.Zero || !IsWindow(hWnd))
         {
@@ -2603,7 +2605,7 @@ public static partial class Win32Helper
         bool newlyInstalled = false;
         lock (s_transparentHostGate)
         {
-            if (!s_transparentHostWindows.Contains(hWnd))
+            if (!s_transparentHostWindows.ContainsKey(hWnd))
             {
                 if (SetWindowSubclass(
                         hWnd,
@@ -2611,9 +2613,13 @@ public static partial class Win32Helper
                         TransparentWindowHostSubclassId,
                         UIntPtr.Zero))
                 {
-                    s_transparentHostWindows.Add(hWnd);
+                    s_transparentHostWindows.Add(hWnd, owner);
                     newlyInstalled = true;
                 }
+            }
+            else if (owner is not null)
+            {
+                s_transparentHostWindows[hWnd] = owner;
             }
         }
 
@@ -2625,7 +2631,9 @@ public static partial class Win32Helper
         }
     }
 
-    public static void DisableTransparentWindowHost(IntPtr hWnd)
+    public static void DisableTransparentWindowHost(IntPtr hWnd) => DisableTransparentWindowHost(hWnd, null);
+
+    internal static void DisableTransparentWindowHost(IntPtr hWnd, object? owner)
     {
         if (hWnd == IntPtr.Zero)
         {
@@ -2635,6 +2643,8 @@ public static partial class Win32Helper
         bool wasInstalled;
         lock (s_transparentHostGate)
         {
+            if (owner is not null && !ReferenceEquals(s_transparentHostWindows.GetValueOrDefault(hWnd), owner))
+                return;
             wasInstalled = s_transparentHostWindows.Remove(hWnd);
             s_failedTransparentHostAlpha.Remove(hWnd);
         }
@@ -2655,7 +2665,7 @@ public static partial class Win32Helper
         ApplyEmptyRegionBlurBehind(hWnd, enable: false);
     }
 
-    internal static bool IsTransparentWindowHostActive(IntPtr hWnd)
+    internal static bool IsTransparentWindowHostActive(IntPtr hWnd, object? owner = null)
     {
         if (hWnd == IntPtr.Zero)
         {
@@ -2664,7 +2674,8 @@ public static partial class Win32Helper
 
         lock (s_transparentHostGate)
         {
-            return s_transparentHostWindows.Contains(hWnd);
+            return s_transparentHostWindows.TryGetValue(hWnd, out var current) &&
+                (owner is null || ReferenceEquals(owner, current));
         }
     }
 
@@ -2672,7 +2683,7 @@ public static partial class Win32Helper
     {
         lock (s_transparentHostGate)
         {
-            return s_transparentHostWindows.Contains(hWnd) && !s_failedTransparentHostAlpha.Contains(hWnd);
+            return s_transparentHostWindows.ContainsKey(hWnd) && !s_failedTransparentHostAlpha.Contains(hWnd);
         }
     }
 
@@ -2716,7 +2727,7 @@ public static partial class Win32Helper
                 bool firstFailure = false;
                 lock (s_transparentHostGate)
                 {
-                    if (hr < 0 && s_transparentHostWindows.Contains(hWnd))
+                    if (hr < 0 && s_transparentHostWindows.ContainsKey(hWnd))
                     {
                         firstFailure = s_failedTransparentHostAlpha.Add(hWnd);
                     }

@@ -232,6 +232,7 @@ public sealed partial class QuickCaptureService
             // A path can appear in several clipboard formats. A reference
             // must never outlive a temporary source that will be cleaned up.
             bool temporary = group.Any(f => f.ForceManagedCopy);
+            using var pasteLease = group.Select(file => file.OwnedPasteFile).FirstOrDefault(file => file is not null)?.Pin(group.Key);
             var attachment = await AttachmentStorageService.ImportPathAsync(
                 group.Key, Path.Combine(_store.AttachmentDirectory, itemId), copyLinked || temporary);
             if (attachment is null || (temporary && attachment.StorageMode != TodoAttachment.ManagedStorageMode))
@@ -724,7 +725,9 @@ public sealed partial class QuickCaptureService
 
             item.UpdatedAt = DateTimeOffset.UtcNow;
             await SaveCoreAsync();
-            removalPersisted = true;
+            removalPersisted = !_store.RequiresExplicitAttachmentRelease ||
+                (IsOwnedItemCopy(item, removedAttachment) &&
+                 !ReferencedAttachmentPathsCore().Contains(NormalizePath(removedAttachment.FilePath)));
             CleanupUnusedImageCacheCore();
             return Clone(item);
         }
@@ -739,10 +742,7 @@ public sealed partial class QuickCaptureService
                 // GC above; anything else is deleted only when provably
                 // inside the managed attachment tree, through the recycle
                 // kernel (containment gate inside TryDeleteManagedCopyAsync).
-                await AttachmentStorageService.TryDeleteManagedCopyAsync(
-                    removedAttachment.FilePath,
-                    _store.AttachmentDirectory,
-                    _recycleAttachmentFileAsync);
+                await RecycleExactCopyAsync(removedAttachment.FilePath);
             }
         }
     }
@@ -939,8 +939,7 @@ public sealed partial class QuickCaptureService
             return false;
         }
 
-        HashSet<string>? referencedPaths = null;
-        HashSet<string>? tombstoneIds = null;
+        AttachmentSweep? sweep = null;
         bool restoredAny = false;
 
         await _gate.WaitAsync();
@@ -1001,22 +1000,14 @@ public sealed partial class QuickCaptureService
             NormalizeSortOrders(_data.Items);
             NormalizePinnedSortOrders(_data.Items);
             await SaveCoreAsync();
-            (referencedPaths, tombstoneIds) = SnapshotAttachmentSweepInputsCore();
+            sweep = SnapshotAttachmentSweepInputsCore();
         }
         finally
         {
             _gate.Release();
         }
 
-        if (referencedPaths is not null && tombstoneIds is not null)
-        {
-            await AttachmentStorageService.RecycleUnreferencedManagedCopiesAsync(
-                _store.AttachmentDirectory,
-                referencedPaths,
-                _recycleAttachmentFileAsync,
-                tombstoneIds,
-                TimeSpan.FromMinutes(2));
-        }
+        await RecycleAttachmentSweepAsync(sweep, TimeSpan.FromMinutes(2));
 
         return true;
     }
@@ -1190,8 +1181,7 @@ public sealed partial class QuickCaptureService
             return;
         }
 
-        HashSet<string>? referencedPaths = null;
-        HashSet<string>? tombstoneIds = null;
+        AttachmentSweep? sweep = null;
         await _gate.WaitAsync();
         try
         {
@@ -1204,28 +1194,19 @@ public sealed partial class QuickCaptureService
                 }
             }
 
-            (referencedPaths, tombstoneIds) = SnapshotAttachmentSweepInputsCore();
+            sweep = SnapshotAttachmentSweepInputsCore();
         }
         finally
         {
             _gate.Release();
         }
 
-        if (referencedPaths is not null && tombstoneIds is not null)
-        {
-            await AttachmentStorageService.RecycleUnreferencedManagedCopiesAsync(
-                _store.AttachmentDirectory,
-                referencedPaths,
-                _recycleAttachmentFileAsync,
-                tombstoneIds,
-                TimeSpan.FromMinutes(2));
-        }
+        await RecycleAttachmentSweepAsync(sweep, TimeSpan.FromMinutes(2));
     }
 
     public async Task ClearAsync()
     {
-        HashSet<string>? referencedPaths = null;
-        HashSet<string>? tombstoneIds = null;
+        AttachmentSweep? sweep = null;
         await _gate.WaitAsync();
         try
         {
@@ -1242,22 +1223,14 @@ public sealed partial class QuickCaptureService
                 .ToList();
             await SaveCoreAsync();
             CleanupUnusedImageCacheCore();
-            (referencedPaths, tombstoneIds) = SnapshotAttachmentSweepInputsCore();
+            sweep = SnapshotAttachmentSweepInputsCore();
         }
         finally
         {
             _gate.Release();
         }
 
-        if (referencedPaths is not null && tombstoneIds is not null)
-        {
-            await AttachmentStorageService.RecycleUnreferencedManagedCopiesAsync(
-                _store.AttachmentDirectory,
-                referencedPaths,
-                _recycleAttachmentFileAsync,
-                tombstoneIds,
-                TimeSpan.Zero);
-        }
+        await RecycleAttachmentSweepAsync(sweep, TimeSpan.Zero);
     }
 
     public async Task ClearRecentAsync()
@@ -1572,29 +1545,20 @@ public sealed partial class QuickCaptureService
     public async Task<QuickCaptureImageCacheCleanupResult> CleanupUnusedImageCacheAsync()
     {
         QuickCaptureImageCacheCleanupResult result;
-        HashSet<string>? referencedPaths = null;
-        HashSet<string>? tombstoneIds = null;
+        AttachmentSweep? sweep = null;
         await _gate.WaitAsync();
         try
         {
             await EnsureLoadedCoreAsync();
             result = CleanupUnusedImageCacheCore();
-            (referencedPaths, tombstoneIds) = SnapshotAttachmentSweepInputsCore();
+            sweep = SnapshotAttachmentSweepInputsCore();
         }
         finally
         {
             _gate.Release();
         }
 
-        if (referencedPaths is not null && tombstoneIds is not null)
-        {
-            await AttachmentStorageService.RecycleUnreferencedManagedCopiesAsync(
-                _store.AttachmentDirectory,
-                referencedPaths,
-                _recycleAttachmentFileAsync,
-                tombstoneIds,
-                TimeSpan.FromMinutes(2));
-        }
+        await RecycleAttachmentSweepAsync(sweep, TimeSpan.FromMinutes(2));
 
         return result;
     }
@@ -1851,8 +1815,7 @@ public sealed partial class QuickCaptureService
 
     private async Task EnsureLoadedAsync()
     {
-        HashSet<string>? startupReferencedPaths = null;
-        HashSet<string>? startupTombstoneIds = null;
+        AttachmentSweep? sweep = null;
         await _gate.WaitAsync();
         try
         {
@@ -1860,7 +1823,7 @@ public sealed partial class QuickCaptureService
             if (_pendingStartupAttachmentSweep)
             {
                 _pendingStartupAttachmentSweep = false;
-                (startupReferencedPaths, startupTombstoneIds) = SnapshotAttachmentSweepInputsCore();
+                sweep = SnapshotAttachmentSweepInputsCore();
             }
         }
         finally
@@ -1868,15 +1831,7 @@ public sealed partial class QuickCaptureService
             _gate.Release();
         }
 
-        if (startupReferencedPaths is not null && startupTombstoneIds is not null)
-        {
-            await AttachmentStorageService.RecycleUnreferencedManagedCopiesAsync(
-                _store.AttachmentDirectory,
-                startupReferencedPaths,
-                _recycleAttachmentFileAsync,
-                startupTombstoneIds,
-                TimeSpan.Zero);
-        }
+        await RecycleAttachmentSweepAsync(sweep, TimeSpan.Zero);
     }
 
     private async Task EnsureLoadedCoreAsync()
@@ -2048,6 +2003,9 @@ public sealed partial class QuickCaptureService
 
     private QuickCaptureImageCacheCleanupResult CleanupUnusedImageCacheCore()
     {
+        // Cached originals can be the only copy and can be shared by notes
+        // absent from a recovered list. Do not infer their release from it.
+        if (_store.IsReadOnly || _store.RequiresExplicitAttachmentRelease) return new(0, 0);
         return CleanupUnusedImageCacheCore(GetReferencedImagePathsCore());
     }
 
@@ -2164,7 +2122,8 @@ public sealed partial class QuickCaptureService
             totalFileCount++;
             totalBytes += fileInfo.Length;
             string normalizedFilePath = NormalizePath(filePath);
-            bool isReferenced = referencedImagePaths.Contains(normalizedFilePath) ||
+            bool isReferenced = _store.IsReadOnly || _store.RequiresExplicitAttachmentRelease ||
+                referencedImagePaths.Contains(normalizedFilePath) ||
                 referencedThumbnailPaths.Contains(normalizedFilePath);
             if (!isReferenced)
             {
@@ -2257,11 +2216,12 @@ public sealed partial class QuickCaptureService
     /// payload actually leaves the store file (and any cloud backup of it).
     /// Undo restores from the in-memory delete snapshot, not from this stub.
     /// </summary>
-    private static QuickCaptureItem CreateTombstoneStub(
+    private QuickCaptureItem CreateTombstoneStub(
         QuickCaptureItem item,
         DateTimeOffset deletedAt,
-        bool isRecent) =>
-        new()
+        bool isRecent)
+    {
+        var stub = new QuickCaptureItem
         {
             Id = item.Id,
             ExternalSource = item.ExternalSource,
@@ -2272,8 +2232,14 @@ public sealed partial class QuickCaptureService
             CreatedAt = item.CreatedAt,
             UpdatedAt = deletedAt
         };
-
-
+        if (_store.RequiresExplicitAttachmentRelease && !item.IsDeleted && item.Attachments is { Count: > 0 })
+        {
+            var paths = item.Attachments.Where(a => IsOwnedItemCopy(item, a))
+                .Select(a => NormalizePath(a.FilePath)).ToArray();
+            if (paths.Length > 0) _releasedCopies.Add(stub, paths);
+        }
+        return stub;
+    }
 
     private static TodoAttachment CreateImageAttachment(string imagePath, DateTimeOffset addedAt)
     {
@@ -2352,7 +2318,7 @@ public sealed partial class QuickCaptureService
         }
     }
 
-    private (HashSet<string> ReferencedPaths, HashSet<string> TombstoneIds) SnapshotAttachmentSweepInputsCore()
+    private HashSet<string> ReferencedAttachmentPathsCore()
     {
         PruneExpiredUndoAttachmentProtectionCore();
         var referencedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -2380,14 +2346,26 @@ public sealed partial class QuickCaptureService
             }
         }
 
-        var tombstoneIds = (_data?.Items ?? [])
-            .Concat(_data?.RecentItems ?? [])
-            .Where(item => item is not null &&
-                           item.IsDeleted &&
-                           !string.IsNullOrWhiteSpace(item.Id) &&
-                           !_undoProtectedAttachmentsByItemId.ContainsKey(item.Id))
-            .Select(item => item.Id)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return referencedPaths;
+    }
+
+    private AttachmentSweep? SnapshotAttachmentSweepInputsCore()
+    {
+        if (_recycleAttachmentFileAsync is null || _store.IsReadOnly || _data is null) return null;
+        var referencedPaths = ReferencedAttachmentPathsCore();
+        var tombstoneIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string>? released = _store.RequiresExplicitAttachmentRelease ? new(StringComparer.OrdinalIgnoreCase) : null;
+        foreach (var item in _data.Items.Concat(_data.RecentItems))
+        {
+            if (item is not { IsDeleted: true } || string.IsNullOrWhiteSpace(item.Id) ||
+                _undoProtectedAttachmentsByItemId.ContainsKey(item.Id)) continue;
+            tombstoneIds.Add(item.Id);
+            if (released is not null && _releasedCopies.TryGetValue(item, out var paths))
+            {
+                released.UnionWith(paths);
+                _releasedCopies.Remove(item);
+            }
+        }
         if (_pendingPrunedTombstoneIds.Count > 0)
         {
             foreach (string prunedId in _pendingPrunedTombstoneIds)
@@ -2401,7 +2379,7 @@ public sealed partial class QuickCaptureService
             _pendingPrunedTombstoneIds.Clear();
         }
 
-        return (referencedPaths, tombstoneIds);
+        return released is { Count: 0 } ? null : new(referencedPaths, tombstoneIds, released);
     }
 
     private async Task<string> SaveImageFileAsync(string sourceImagePath)

@@ -29,7 +29,7 @@ internal static class NamespaceShortcutHelper
     /// </summary>
     internal static NamespaceShortcutKind ResolveKind(WidgetItem? item)
     {
-        if (item is null)
+        if (item is null || item.IsCloudUnhydrated)
         {
             return NamespaceShortcutKind.None;
         }
@@ -40,7 +40,8 @@ internal static class NamespaceShortcutHelper
         }
 
         (NamespaceShortcutKind kind, string parsingName) =
-            Resolve(item.Path);
+            Resolve(item.Path, out bool onlineOnly);
+        if (onlineOnly) return NamespaceShortcutKind.None;
         item.NamespaceShortcutKind = kind;
         item.NamespaceShortcutParsingName = parsingName;
         item.IsNamespaceShortcutKindResolved = true;
@@ -53,8 +54,12 @@ internal static class NamespaceShortcutHelper
     /// verbs like Create Shortcut can re-materialize the same target.
     /// </summary>
     internal static (NamespaceShortcutKind Kind, string ParsingName) Resolve(
-        string? shortcutPath)
+        string? shortcutPath) => Resolve(shortcutPath, out _);
+
+    private static (NamespaceShortcutKind Kind, string ParsingName) Resolve(
+        string? shortcutPath, out bool onlineOnly)
     {
+        onlineOnly = false;
         if (string.IsNullOrWhiteSpace(shortcutPath) ||
             !ShortcutHelper.IsShellLinkPath(shortcutPath))
         {
@@ -66,7 +71,8 @@ internal static class NamespaceShortcutHelper
             // Fast path: a link written by path form already stores the
             // "::{…}" parsing name as its target string. The metadata reader
             // is cached and never resolves the target.
-            ShortcutInfo? stored = ShortcutHelper.ReadStoredMetadata(shortcutPath);
+            ShortcutInfo? stored = ShortcutHelper.ReadStoredMetadataForPreview(shortcutPath, out onlineOnly);
+            if (onlineOnly) return (NamespaceShortcutKind.None, string.Empty);
             if (stored is not null &&
                 !string.IsNullOrWhiteSpace(stored.TargetPath))
             {

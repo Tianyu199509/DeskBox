@@ -7,6 +7,7 @@ namespace DeskBox.Platform;
 /// <summary>Windows copy and stream enumeration for verified, non-destructive storage copies.</summary>
 internal static partial class StorageMigrationNativeMethods
 {
+    internal const string MigrationWorkspaceName = ".deskbox-migration";
     private const uint OpenExisting = 3;
     private const uint FileShareAll = 0x00000001 | 0x00000002 | 0x00000004;
     private const uint FileFlagOpenReparsePoint = 0x00200000;
@@ -419,7 +420,10 @@ internal static partial class StorageMigrationNativeMethods
 
     internal static void TryCleanTaskTemporaryFiles(string? temporaryDirectory)
     {
-        if (string.IsNullOrWhiteSpace(temporaryDirectory))
+        if (string.IsNullOrWhiteSpace(temporaryDirectory) ||
+            !Guid.TryParseExact(Path.GetFileName(temporaryDirectory), "N", out _) ||
+            !string.Equals(Path.GetFileName(Path.GetDirectoryName(temporaryDirectory)),
+                MigrationWorkspaceName, StringComparison.OrdinalIgnoreCase))
         {
             return;
         }
@@ -428,12 +432,14 @@ internal static partial class StorageMigrationNativeMethods
         {
             string fullTaskTemp = Path.GetFullPath(temporaryDirectory);
             string extendedTaskTemp = Extended(fullTaskTemp);
-            if (Directory.Exists(extendedTaskTemp) &&
+            using var task = ManagedOutputDirectory.TryPin(fullTaskTemp, create: false);
+            if (task is not null &&
                 (File.GetAttributes(extendedTaskTemp) & FileAttributes.ReparsePoint) == 0)
             {
                 foreach (string partial in Directory.EnumerateFiles(extendedTaskTemp, "*.partial"))
                 {
-                    TryDeleteTemporaryPartialFile(partial);
+                    if (Guid.TryParseExact(Path.GetFileNameWithoutExtension(partial), "N", out _))
+                        TryDeleteTemporaryPartialFile(partial);
                 }
             }
         }
@@ -463,7 +469,8 @@ internal static partial class StorageMigrationNativeMethods
         {
             originalAttributes = File.GetAttributes(extended);
             if ((originalAttributes & FileAttributes.ReparsePoint) != 0 ||
-                Directory.EnumerateFileSystemEntries(extended).Any())
+                Directory.EnumerateFileSystemEntries(extended).Any() ||
+                ReadStreams(path).Count != 0)
             {
                 return false;
             }
@@ -728,19 +735,16 @@ internal static partial class StorageMigrationNativeMethods
         try
         {
             string fullTaskTemp = Path.GetFullPath(temporaryDirectory);
-            if (Directory.Exists(fullTaskTemp) &&
-                !Directory.EnumerateFileSystemEntries(fullTaskTemp).Any())
-            {
-                Directory.Delete(fullTaskTemp, recursive: false);
-            }
-
             string? migrationWorkspace = Path.GetDirectoryName(fullTaskTemp);
-            if (!string.IsNullOrWhiteSpace(migrationWorkspace) &&
-                Directory.Exists(migrationWorkspace) &&
-                !Directory.EnumerateFileSystemEntries(migrationWorkspace).Any())
+            if (migrationWorkspace is null || Path.GetDirectoryName(migrationWorkspace) is not { } root) return;
+            using var directory = ManagedOutputDirectory.TryPin(root, create: false);
+            if (directory is null) return;
+            using (var workspace = ManagedOutputDirectory.TryPin(migrationWorkspace, create: false))
             {
-                Directory.Delete(migrationWorkspace, recursive: false);
+                if (workspace is null) return;
+                TryDeleteEmptyDirectory(fullTaskTemp);
             }
+            TryDeleteEmptyDirectory(migrationWorkspace);
         }
         catch
         {

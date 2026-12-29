@@ -5,6 +5,7 @@ using DeskBox.Helpers;
 using DeskBox.Controls.WidgetContents;
 using DeskBox.Platform;
 using DeskBox.Services.Distribution;
+using DeskBox.Services.Storage;
 using DeskBox.ViewModels;
 using DeskBox.Views;
 using Microsoft.UI.Dispatching;
@@ -38,31 +39,22 @@ public sealed partial class WidgetManager
     /// </summary>
     public bool SyncStorageFolderEntries()
     {
+        if (!_settingsService.CanMutateProfile || _settingsService.LoadCommitFailed) return false;
         string rootPath = GetManagedStorageRootPath();
-        try
-        {
-            Directory.CreateDirectory(rootPath);
-        }
-        catch (Exception ex)
+        using var root = ManagedOutputDirectory.TryPin(rootPath, create: true);
+        if (root is null)
         {
             // A detached drive must not abort the rest of startup: widgets
             // restore with unavailable folders and reconnect when the drive
             // returns.
-            App.Log($"[WidgetManager] Managed storage root is unavailable ('{rootPath}'): {ex.Message}");
+            App.Log("[WidgetManager] Managed storage root is unavailable or redirected.");
             return false;
         }
 
-        var activeWidgetIds = _settingsService.Settings.Widgets
-            .Where(widget => widget.WidgetKind == WidgetKind.File && !IsDeleted(widget.Id))
-            .Select(widget => widget.Id)
-            .ToHashSet(StringComparer.Ordinal);
-
-        bool syncMappedShortcuts = _settingsService.Settings.FileWidget.SyncMappedWidgetShortcuts;
-        if (syncMappedShortcuts)
-        {
-            RemoveStaleMappedWidgetShortcuts(rootPath, activeWidgetIds);
-        }
-        else
+        // Unregistered links may have been retargeted by the user. Only
+        // clean up links while we can still verify their widget and target.
+        bool syncMappedShortcuts = _settingsService.CommittedMappedShortcutSync;
+        if (!syncMappedShortcuts)
         {
             RemoveAllMappedWidgetShortcuts(rootPath);
         }
@@ -109,6 +101,37 @@ public sealed partial class WidgetManager
         EnsureManagedStorageRootWatcherStarted();
 
         return true;
+    }
+
+    private async Task RefreshMappedShortcutsAsync(bool enabled)
+    {
+        // Serialize against per-widget creation and cleanup. Re-read when
+        // admitted so a delayed request never undoes a later preference.
+        try
+        {
+            var result = await s_mappedShortcutRunner.RunAsync(() =>
+            {
+                if (!_settingsService.CanMutateProfile || _settingsService.LoadCommitFailed ||
+                    _settingsService.CommittedMappedShortcutSync != enabled) return false;
+                if (!enabled)
+                {
+                    RemoveAllMappedWidgetShortcuts(GetManagedStorageRootPath());
+                    return true;
+                }
+                foreach (var config in _settingsService.Settings.WidgetLayout.Widgets.ToArray())
+                {
+                    if (config.WidgetKind != WidgetKind.File || config.FollowsDefaultStoragePath ||
+                        IsDeleted(config.Id)) continue;
+                    SyncMappedWidgetShortcut(config);
+                }
+                return true;
+            }, CancellationToken.None).ConfigureAwait(false);
+            if (!result.Started) App.Log("[MappedShortcut] Synchronization deferred: worker busy.");
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[MappedShortcut] Synchronization deferred hr=0x{ex.HResult:X8}");
+        }
     }
 
     public bool CanCleanupManagedStorageForWidget(string widgetId)
@@ -701,15 +724,9 @@ public sealed partial class WidgetManager
         }
     }
 
-    private void RemoveMappedWidgetShortcut(WidgetConfig config)
-    {
-        DeleteMappedWidgetShortcut(GetExistingMappedWidgetShortcutPath(config.Id, GetManagedStorageRootPath()), config.Id);
-    }
-
     private async Task RemoveWidgetArtifactsAsync(string widgetId)
     {
-        // Even a managed widget may have a stale mapping shortcut. Scan the
-        // root and read .lnk metadata on the same STA as shortcut sync.
+        // Verify the link while we still know the widget's mapping.
         string root = GetManagedStorageRootPath();
         InteractionBreadcrumbRecorder.Record("widget-remove", "cleanup-shortcuts");
         try
@@ -721,58 +738,37 @@ public sealed partial class WidgetManager
             }, CancellationToken.None);
             if (!cleanup.Started)
             {
-                App.Log("[MappedShortcut] Cleanup deferred to storage sync: worker busy.");
+                App.Log("[MappedShortcut] Kept shortcut: worker busy.");
             }
         }
         catch (Exception ex)
         {
-            App.Log($"[MappedShortcut] Cleanup deferred to storage sync: {ex.Message}");
+            App.Log($"[MappedShortcut] Kept shortcut: {ex.Message}");
         }
 
         await Task.Run(() => WidgetTitleIconAssetStore.Current.DeleteWidgetAssets(widgetId));
     }
 
-    private void DeleteMappedWidgetShortcut(string shortcutPath, string widgetId)
+    private readonly record struct MappedFolderRename(string OldPath, WidgetFolderObjectIdentity Identity);
+
+    private void DeleteMappedWidgetShortcut(
+        string shortcutPath, string widgetId, MappedFolderRename? previousMapping = null)
     {
         if (string.IsNullOrWhiteSpace(shortcutPath) ||
-            !File.Exists(shortcutPath) ||
-            !IsDeskBoxMappedWidgetShortcut(shortcutPath, widgetId))
-        {
-            return;
-        }
-
-        try
-        {
-            File.Delete(shortcutPath);
-        }
-        catch (Exception ex)
-        {
-            App.Log($"[MappedShortcut] Failed to delete shortcut '{shortcutPath}': {ex}");
-        }
-    }
-
-    private void RemoveStaleMappedWidgetShortcuts(string rootPath, ISet<string> activeWidgetIds)
-    {
-        if (!Directory.Exists(rootPath))
-        {
-            return;
-        }
-
-        foreach (string shortcutPath in Directory.EnumerateFiles(rootPath, "*.lnk", SearchOption.TopDirectoryOnly))
-        {
-            string? widgetId = GetDeskBoxMappedWidgetShortcutId(shortcutPath);
-            if (string.IsNullOrWhiteSpace(widgetId) || activeWidgetIds.Contains(widgetId))
-            {
-                continue;
-            }
-
-            DeleteMappedWidgetShortcut(shortcutPath, widgetId);
-        }
+            Path.GetDirectoryName(shortcutPath) is not { } parent) return;
+        using var root = ManagedOutputDirectory.TryPin(parent, create: false);
+        if (root is null || FileService.TryCaptureSourceInfo(shortcutPath, out var attr) is not { } identity ||
+            (attr & (FileAttributes.Directory | FileAttributes.Offline | FileAttributes.ReadOnly)) != 0) return;
+        ShortcutHelper.InvalidateStoredMetadataCache(shortcutPath);
+        if (!IsDeskBoxMappedWidgetShortcut(shortcutPath, widgetId, previousMapping)) return;
+        if (FileService.TryDeleteFileByIdentity(shortcutPath, identity))
+            ShortcutHelper.InvalidateStoredMetadataCache(shortcutPath);
     }
 
     private void RemoveAllMappedWidgetShortcuts(string rootPath)
     {
-        if (!Directory.Exists(rootPath))
+        using var root = ManagedOutputDirectory.TryPin(rootPath, create: false);
+        if (root is null)
         {
             return;
         }
@@ -789,22 +785,25 @@ public sealed partial class WidgetManager
         }
     }
 
-    private string GetExistingMappedWidgetShortcutPath(string widgetId, string rootPath)
+    private string GetExistingMappedWidgetShortcutPath(
+        string widgetId, string rootPath, MappedFolderRename? previousMapping = null)
     {
-        if (!Directory.Exists(rootPath))
+        using var root = ManagedOutputDirectory.TryPin(rootPath, create: false);
+        if (root is null)
         {
             return string.Empty;
         }
 
         return Directory.EnumerateFiles(rootPath, "*.lnk", SearchOption.TopDirectoryOnly)
-            .FirstOrDefault(path => IsDeskBoxMappedWidgetShortcut(path, widgetId)) ?? string.Empty;
+            .FirstOrDefault(path => IsDeskBoxMappedWidgetShortcut(path, widgetId, previousMapping)) ?? string.Empty;
     }
 
     private string BuildAvailableMappedShortcutPath(
         string displayName,
         string widgetId,
         string rootPath,
-        string currentShortcutPath)
+        string currentShortcutPath,
+        string previousShortcutPath)
     {
         string shortcutName = FileService.SanitizeFileSystemName(displayName);
         if (string.IsNullOrWhiteSpace(shortcutName))
@@ -819,7 +818,7 @@ public sealed partial class WidgetManager
             return currentShortcutPath;
         }
 
-        if (CanUseMappedShortcutPath(desiredPath, widgetId))
+        if (ManagedPath.Same(desiredPath, previousShortcutPath) || CanUseMappedShortcutPath(desiredPath, widgetId))
         {
             return desiredPath;
         }
@@ -828,7 +827,7 @@ public sealed partial class WidgetManager
         while (true)
         {
             string candidatePath = Path.Combine(rootPath, $"{shortcutName} ({suffix++}).lnk");
-            if (CanUseMappedShortcutPath(candidatePath, widgetId))
+            if (ManagedPath.Same(candidatePath, previousShortcutPath) || CanUseMappedShortcutPath(candidatePath, widgetId))
             {
                 return candidatePath;
             }
@@ -837,26 +836,54 @@ public sealed partial class WidgetManager
 
     private bool CanUseMappedShortcutPath(string shortcutPath, string widgetId)
     {
-        if (!File.Exists(shortcutPath) && !Directory.Exists(shortcutPath))
-        {
-            return true;
-        }
+        if (ManagedPath.Attributes(shortcutPath) is not { } attributes) return true;
+        // A cloud-only entry could be our previous link. Never create a new
+        // numbered copy on every launch merely because the old one is offline.
+        if ((attributes & FileAttributes.Offline) != 0 ||
+            ((attributes & FileAttributes.ReparsePoint) != 0 &&
+             !StorageMigrationNativeMethods.IsHydratedCloudReparsePoint(shortcutPath, out bool onlineOnly) && onlineOnly))
+            throw new IOException("The shortcut has not been hydrated.");
 
         return File.Exists(shortcutPath) && IsDeskBoxMappedWidgetShortcut(shortcutPath, widgetId);
     }
 
-    private static bool IsDeskBoxMappedWidgetShortcut(string shortcutPath, string widgetId)
+    private bool IsDeskBoxMappedWidgetShortcut(
+        string shortcutPath, string widgetId, MappedFolderRename? previousMapping = null)
     {
-        return string.Equals(
-            GetDeskBoxMappedWidgetShortcutId(shortcutPath),
-            widgetId,
-            StringComparison.Ordinal);
+        if (!string.Equals(GetDeskBoxMappedWidgetShortcutId(shortcutPath), widgetId, StringComparison.Ordinal))
+            return false;
+        // The comment survives a manual retarget. It is never sufficient
+        // evidence once the widget or its mapping is gone.
+        var config = FindConfig(widgetId);
+        if (config is not { WidgetKind: WidgetKind.File, FollowsDefaultStoragePath: false } ||
+            string.IsNullOrWhiteSpace(config.MappedFolderPath) ||
+            ShortcutHelper.ReadStoredMetadata(shortcutPath) is not { } shortcut) return false;
+        if (previousMapping is not { } previous)
+            return ManagedPath.Same(shortcut.TargetPath, Path.GetFullPath(config.MappedFolderPath));
+
+        // Only the original directory at its verified new location can
+        // retire a link to a vacated spelling. Never follow a replacement.
+        return ManagedPath.Same(shortcut.TargetPath, previous.OldPath) &&
+               WidgetFolderIdentityService.TryCaptureDirectoryIdentity(config.MappedFolderPath, out var current) &&
+               current == previous.Identity &&
+               WidgetFolderIdentityService.ProbeLogicalDirectoryEntry(previous.OldPath) == LogicalDirectoryEntryState.Missing &&
+               ManagedPath.Attributes(previous.OldPath) is null;
     }
 
     private static string? GetDeskBoxMappedWidgetShortcutId(string shortcutPath)
     {
+        // Do not resolve a redirected link or hydrate a cloud-only shortcut
+        // to decide whether DeskBox owns it.
+        if (FileService.TryCaptureSourceInfo(shortcutPath, out var attr) is null ||
+            (attr & (FileAttributes.Directory | FileAttributes.Offline)) != 0 ||
+            ((attr & FileAttributes.ReparsePoint) != 0 &&
+             !StorageMigrationNativeMethods.IsHydratedCloudReparsePoint(shortcutPath, out _)))
+            return null;
         var shortcut = ShortcutHelper.ReadStoredMetadata(shortcutPath);
-        if (shortcut?.Description.StartsWith(ManagedShortcutDescriptionPrefix, StringComparison.Ordinal) != true)
+        if (shortcut?.Description.StartsWith(ManagedShortcutDescriptionPrefix, StringComparison.Ordinal) != true ||
+            !string.IsNullOrEmpty(shortcut.Arguments) || !string.IsNullOrEmpty(shortcut.IconLocation) ||
+            string.IsNullOrWhiteSpace(shortcut.TargetPath) || string.IsNullOrWhiteSpace(shortcut.WorkingDirectory) ||
+            !ManagedPath.Same(shortcut.TargetPath, shortcut.WorkingDirectory))
         {
             return null;
         }

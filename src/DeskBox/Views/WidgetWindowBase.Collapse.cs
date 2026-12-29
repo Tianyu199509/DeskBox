@@ -127,7 +127,9 @@ public abstract partial class WidgetWindowBase
     /// True while an expanded capsule lease owns this window's layer; derived
     /// hosts must not force-demote the window until the collapse re-beds it.
     /// </summary>
-    protected internal bool HasExpandedWidgetLayerLease => _expandedWidgetLayerLeaseGeneration != 0;
+    protected internal bool HasExpandedWidgetLayerLease =>
+        _expandedWidgetLayerLeaseGeneration != 0 &&
+        LayerManager?.OwnsExpandedWidgetLayer(HWnd, _expandedWidgetLayerLeaseGeneration) == true;
 
     /// <summary>
     /// Ends the expanded capsule lease without touching the layer. Manager
@@ -1740,6 +1742,7 @@ public abstract partial class WidgetWindowBase
         // so merely warming the new tree can leave Smart expansion permanently
         // unarmed until the user clicks.
         _hostedContentSwapTimestamp = Stopwatch.GetTimestamp();
+        if (SupportsBackdropRefresh && IsWindowVisibleForBackdrop) QueueBackdropRefresh();
         CancelTimer(ref _collapseHoverTimer);
         CancelPendingCompactExpansion();
         InvalidateCompactExpansionReadiness();
@@ -4480,6 +4483,7 @@ public abstract partial class WidgetWindowBase
         }
         else
         {
+            QueueCommittedExpansionOrder(generation);
             WidgetShellControl.ClearCompactBitmaps();
             StopCompactHoverRecoveryProbe();
             ApplyBackdropPreference();
@@ -5499,7 +5503,9 @@ public abstract partial class WidgetWindowBase
         GuardHiddenExpandedLayerRestore(out bool abortRestore);
         if (abortRestore) return;
 
-        if (!restoreDesktopLayer)
+        // A tray reveal or dynamic click may have taken over since expansion.
+        // Its entire group must return together, even if this lease is stale.
+        if (!restoreDesktopLayer || LayerManager?.OwnsRaisedPosition(HWnd) == true)
         {
             ReleaseExpandedWidgetLayerLease("expanded-peer-layer-released");
             return;

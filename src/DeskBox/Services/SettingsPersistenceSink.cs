@@ -12,7 +12,11 @@ public sealed record SettingsPersistenceCommit(
     long CommitId,
     AppSettings Snapshot,
     bool WidgetLayoutMerged,
-    bool AllowUnchangedSettingsSkip = false);
+    bool AllowUnchangedSettingsSkip = false)
+{
+    // The external proposal has not been published to the live graph yet.
+    internal bool IsExternal { get; init; }
+}
 
 /// <summary>
 /// Seam for settings.json persistence (settings-process split, batch 3a).
@@ -32,7 +36,8 @@ public interface ISettingsPersistenceSink
 {
     /// <summary>
     /// True when the snapshot is durably committed (or accepted by the main
-    /// process); false must mean nothing persisted.
+    /// process). False includes a missing acknowledgement. A remote sink
+    /// must resolve uncertain writes before submitting a later edit.
     /// </summary>
     Task<bool> SaveAsync(SettingsService owner, SettingsPersistenceCommit commit);
 }

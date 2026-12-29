@@ -261,6 +261,7 @@ internal static partial class StoreProfileUpgrade
             ValidateDocuments(from, stage, recovery, independent, approve);
             bool hadSettings = IsSettings(Path.Combine(stage, "settings.json"));
             bool hadLayout = IsLayout(Path.Combine(stage, "widget-layout.json"));
+            if (hadSettings) SettingsFileCompatibility.CompleteStagedCopy(from, stage);
             StoreUserAssetMigrationFileOps.RebaseMigratedJsonStorePaths(from, stage, to, logicalData,
                 sourceAlias == null ? null : Path.Combine(sourceAlias, "data"));
             if ((hadSettings && !IsSettings(Path.Combine(stage, "settings.json"))) ||

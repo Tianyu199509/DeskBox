@@ -21,6 +21,31 @@ public sealed partial class WidgetManager
 
     private const double OffscreenAnimationPadding = 16.0;
     private long _trayRaiseBatchGeneration;
+    private TrayForegroundHandoff? _taskbarHandoff;
+
+    private static bool IsSwitchingApplications() =>
+        Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Menu) &&
+        Win32Helper.IsAsyncKeyPressed(Windows.System.VirtualKey.Tab);
+
+    private static TrayForegroundHandoff CaptureTrayForeground()
+    {
+        var source = Win32Helper.GetForegroundWindow();
+        bool taskbar = IsTaskbarWindow(source) || (Win32Helper.IsWindowInCurrentProcess(source) &&
+            WindowHasClass(source, static name => name == "DeskBoxTrayMessageWindow"));
+        return new(source, taskbar, taskbar && Win32Helper.IsAnyMouseButtonDown(),
+            taskbar && IsSwitchingApplications());
+    }
+
+    private static bool ForegroundHandedOff(TrayForegroundHandoff request)
+    {
+        var current = Win32Helper.GetForegroundWindow();
+        bool external = current != request.Source && IsExternalApplicationForeground(current);
+        if (!request.FromTaskbar) return request.Observe(current, external);
+        bool down = Win32Helper.IsAnyMouseButtonDown();
+        bool clicked = external && down && Win32Helper.GetCursorPos(out var point) &&
+            Win32Helper.GetAncestor(Win32Helper.WindowFromPoint(point), Win32Helper.GA_ROOT) == current;
+        return request.Observe(current, external, down, clicked, IsSwitchingApplications());
+    }
 
     // Single shared driver for batch tray animations: one clock and one
     // atomic DeferWindowPos commit per frame, so all windows slide in
@@ -59,9 +84,13 @@ public sealed partial class WidgetManager
     }
 
     private async Task<bool?> RaiseWidgetsFromTrayCoreAsync(
-        string source = "raise-from-tray", CreationReveal? creation = null)
+        string source = "raise-from-tray", CreationReveal? creation = null,
+        TrayForegroundHandoff? request = null)
     {
         using var perfScope = PerformanceLogger.Measure("WidgetManager.RaiseWidgetsFromTray");
+        // A shell choice owns the foreground until it completes. Dragging
+        // without a prompt must still allow revealing a drop destination.
+        if (DialogOwnsForeground || (request is not null && ForegroundHandedOff(request))) return null;
         // A user reveal ends any open removal grace (spec 5.6): the parked
         // topology restore applies before the widgets are shown.
         if (creation is null) EndRemovalGraceByUserAction?.Invoke();
@@ -77,7 +106,8 @@ public sealed partial class WidgetManager
         bool preserveSourceForeground =
             WidgetLayerService.UsesQuickRevealMode() &&
             string.Equals(source, "desktop-double-click", StringComparison.Ordinal);
-        IntPtr sourceForeground = Win32Helper.GetForegroundWindow();
+        request ??= CaptureTrayForeground();
+        IntPtr sourceForeground = request.Source;
         double sinceLastToggleMs = (now - _lastTrayLayerToggleUtc).TotalMilliseconds;
         App.LogVerbose(
             $"[TrayBatch] Raise requested source={source} preserveSourceForeground={preserveSourceForeground} " +
@@ -96,76 +126,41 @@ public sealed partial class WidgetManager
             string.Equals(source, "tray-icon", StringComparison.Ordinal);
         // A tray raise (tray icon, hotkey, desktop double-click, Quick Reveal)
         // is the first explicit user reveal of a hidden startup session.
-        if (creation is null || creation.CoversAllDisplays)
-            ClearStartupHiddenSession(source);
+        if (creation is null) ClearStartupHiddenSession(source);
         try
         {
+            if (request.FromTaskbar) _taskbarHandoff = request;
             CancelActiveTrayAnimationsAndRestorePositions();
-            var candidates = _settingsService.Settings.Widgets
-                .Where(IsSessionCandidate)
-                .Where(widget => creation is null || creation.Participants.Contains(widget.Id))
-                .ToList();
-            App.LogVerbose($"[TrayBatch] Raise candidates={candidates.Count} widgets={FormatWidgetList(candidates)}");
+            var (windowsToRaise, windowsToAnimate) = await PrepareTrayBatchAsync(creation);
+            if (DialogOwnsForeground || ForegroundHandedOff(request)) return null;
+            bool wasRaised = _widgetsRaisedFromTray;
+            var hidden = creation is null ? null : windowsToAnimate.Where(w => !w.Visible).Distinct()
+                .ToDictionary(w => w, w => CaptureCreationVisibility(w.Config));
+            var shownWindows = ShowPreparedBatch(windowsToRaise, windowsToAnimate, raise: true, creation);
 
-            var windowsToRaise = new List<IDesktopWidgetWindow>();
-            foreach (var widget in candidates)
+            if (creation is null)
+                await CommitAndRevealPreparedTrayShowWindowsAsync(shownWindows);
+            else
             {
-                try
+                // A dialog can open while the newly created surface paints.
+                // Withdraw the optional peers before their cloaks come off.
+                bool interrupted = false;
+                await CommitAndRevealPreparedTrayShowWindowsAsync(shownWindows, () =>
                 {
-                    var window = await PrepareWidgetForBatchShowAsync(widget, showRaisedWhileInitializing: true);
-                    if (window is null)
-                    {
-                        continue;
-                    }
-
-                    windowsToRaise.Add(window);
-                }
-                catch (Exception ex)
-                {
-                    App.Log($"[WidgetManager] Failed to prepare widget for tray raise '{widget.Name}' ({widget.Id}): {ex}");
-                }
+                    if (!DialogOwnsForeground && !ForegroundHandedOff(request)) return;
+                    interrupted = true;
+                    _widgetsRaisedFromTray = wasRaised;
+                    FinishInterruptedCreation(creation, shownWindows, windowsToAnimate, hidden!);
+                });
+                if (interrupted) return false;
+                // A cancelled creation leaves the startup-hidden peers at
+                // rest. Deferred group restoration must still respect that.
+                if (creation.CoversAllDisplays) ClearStartupHiddenSession(source);
             }
-
-            App.LogVerbose($"[TrayBatch] Raise prepared={windowsToRaise.Count}/{candidates.Count}");
-            var windowsToAnimate = windowsToRaise
-                .Where(window => !window.Visible)
-                .ToList();
-            PrepareTrayShowAnimations(windowsToAnimate);
-
-            _widgetsRaisedFromTray = windowsToRaise.Count > 0;
-            var shownWindows = new List<IDesktopWidgetWindow>();
-            foreach (var window in windowsToRaise)
-            {
-                try
-                {
-                    if (creation is not null && !creation.Raise(window.Config.Id))
-                    {
-                        if (!window.Visible)
-                            window.ShowPreparedAtDesktopLayer(
-                                persistVisibility: false, deferRevealUntilAnimationReady: true);
-                    }
-                    else if (window.Visible)
-                    {
-                        window.EnsureRaisedFromTrayTopMost();
-                    }
-                    else
-                    {
-                        window.ShowPreparedRaisedFromTray(
-                            persistVisibility: false,
-                            deferRevealUntilAnimationReady: true);
-                    }
-
-                    shownWindows.Add(window);
-                }
-                catch (Exception ex)
-                {
-                    try { window.RevealPreparedTrayShow(); }
-                    catch { }
-                    App.Log($"[WidgetManager] Failed to show prepared widget from tray {FormatHostWindow(window)}: {ex}");
-                }
-            }
-
-            await CommitAndRevealPreparedTrayShowWindowsAsync(shownWindows);
+            _taskbarHandoff = null;
+            // Group selection and the active virtual desktop can change
+            // during the first-frame await. Never activate a stale host.
+            shownWindows.RemoveAll(w => ObserveTrayWindow(w) == TrayWindowState.Unavailable);
             // Single scope still restores the other windows on this display,
             // but they must not join the foreground band or its delayed check.
             if (creation is { RaiseOnlyRequested: true })
@@ -185,8 +180,24 @@ public sealed partial class WidgetManager
             _presentation.Begin(participants, global: creation is null);
             _foregroundAtRaiseTime = sourceForeground;
             _suppressTrayLayerRestoreUntilUtc = DateTime.UtcNow.AddMilliseconds(160);
-            SetWidgetsRaisedFromTray(shownWindows.Count > 0);
-            if (WidgetLayerService.UsesQuickRevealMode())
+            SetWidgetsRaisedFromTray(_presentation.HasMembers);
+            if (!DialogOwnsForeground && ForegroundHandedOff(request))
+            {
+                // A slow first frame must not steal focus back from a new
+                // app. Finish all prepared visuals before returning the band.
+                foreach (var window in windowsToAnimate) CompleteInterruptedTrayShow(window);
+                RestoreRaisedWidgetsToDesktopLayer(force: true);
+                if (WidgetLayerService.UsesQuickRevealMode()) _hideAfterOperation = true;
+                else SaveBatchVisibilityState();
+                return false;
+            }
+            if (DialogOwnsForeground)
+            {
+                // The dialog may have arrived while waiting for the cold
+                // frame. Do not activate a widget behind its owner's back.
+                YieldQuickReveal();
+            }
+            else if (WidgetLayerService.UsesQuickRevealMode())
             {
                 // Activation pulses TOPMOST back into the normal band for the
                 // ordinary dynamic layer. In quick-reveal mode, activate first
@@ -236,9 +247,7 @@ public sealed partial class WidgetManager
                 // raise that queued it. After the idle await the toggle
                 // window has closed; a new raise or hide still aborts the
                 // callback through the generation and session guards.
-                QueueTrayRaiseBandRecheck(
-                    shownWindows,
-                    _trayRaiseBatchGeneration);
+                QueueTrayRaiseBandRecheck(_trayRaiseBatchGeneration);
             }
 
             App.LogVerbose($"[TrayBatch] Raise completed raised={_widgetsRaisedFromTray} prepared={windowsToRaise.Count} shown={shownWindows.Count} animated={windowsToAnimate.Count}");
@@ -246,8 +255,81 @@ public sealed partial class WidgetManager
         }
         finally
         {
+            _taskbarHandoff = null;
             _isTogglingWidgetsDesktopLayer = false;
+            if (_widgetsRaisedFromTray && WidgetLayerService.UsesQuickRevealMode())
+                RestorePreferredPeerOrder();
         }
+    }
+
+    private async Task<(List<IDesktopWidgetWindow> Participants, List<IDesktopWidgetWindow> Pending)>
+        PrepareTrayBatchAsync(CreationReveal? creation)
+    {
+        var candidates = _settingsService.Settings.Widgets.Where(IsSessionCandidate)
+            .Where(widget => creation is null || creation.Participants.Contains(widget.Id)).ToList();
+        var windows = new List<IDesktopWidgetWindow>(candidates.Count);
+        foreach (var widget in candidates)
+        {
+            try
+            {
+                if (await PrepareWidgetForBatchShowAsync(widget, showRaisedWhileInitializing: true) is { } window)
+                    windows.Add(window);
+            }
+            catch (Exception ex)
+            {
+                App.Log($"[TrayBatch] Failed to prepare widget id={widget.Id}: {ex.Message}");
+            }
+        }
+        var pending = TrayToggleDecisionPolicy.PlanShow(windows, ObserveTrayWindow);
+        App.LogVerbose($"[TrayBatch] prepared={windows.Count}/{candidates.Count} needsShow={pending.Count}");
+        return (windows, pending);
+    }
+
+    // Visibility and foreground membership are independent. A creation
+    // can reveal peers on the desktop while raising only the requested one.
+    private List<IDesktopWidgetWindow> ShowPreparedBatch(IReadOnlyList<IDesktopWidgetWindow> participants,
+        List<IDesktopWidgetWindow> pending, bool raise, CreationReveal? creation)
+    {
+        PrepareTrayShowAnimations(pending);
+        if (raise) _widgetsRaisedFromTray = participants.Count > 0;
+        var needsShow = new HashSet<IDesktopWidgetWindow>(pending, ReferenceEqualityComparer.Instance);
+        var shown = new List<IDesktopWidgetWindow>(participants.Count);
+        foreach (var window in participants)
+        {
+            try
+            {
+                bool foreground = raise && (creation is null || creation.Raise(window.Config.Id));
+                if (needsShow.Contains(window))
+                {
+                    if (foreground)
+                        window.ShowPreparedRaisedFromTray(persistVisibility: false, deferRevealUntilAnimationReady: true);
+                    else
+                        window.ShowPreparedAtDesktopLayer(persistVisibility: false, deferRevealUntilAnimationReady: true);
+                }
+                else if (foreground) window.EnsureRaisedFromTrayTopMost();
+                shown.Add(window);
+            }
+            catch (Exception ex)
+            {
+                if (pending.Remove(window)) CompleteInterruptedTrayShow(window);
+                App.Log($"[TrayBatch] Failed to show {FormatHostWindow(window)}: {ex.Message}");
+            }
+        }
+        return shown;
+    }
+
+    private TrayWindowState ObserveTrayWindow(IDesktopWidgetWindow window) =>
+        !IsSessionCandidate(window.Config) || window.IsTitleBarDragTransitionActive ||
+        window is WidgetWindowBase { IsClosing: true }
+            ? TrayWindowState.Unavailable
+            : TrayToggleDecisionPolicy.Observe(window.WindowHandle, window.Visible, window.IsTrayShowWindowCloaked);
+
+    private static void CompleteInterruptedTrayShow(IDesktopWidgetWindow window)
+    {
+        try { window.CompleteTrayShowWithoutAnimation(); }
+        catch (Exception ex) { App.Log($"[TrayBatch] Show recovery failed: {ex.Message}"); }
+        try { window.RestoreBackdropAfterInteraction(); }
+        catch (Exception ex) { App.LogVerbose($"[TrayBatch] Backdrop recovery failed: {ex.Message}"); }
     }
 
     private async Task<IDesktopWidgetWindow?> PrepareWidgetForBatchShowAsync(
@@ -360,8 +442,7 @@ public sealed partial class WidgetManager
                 }
                 catch (Exception ex)
                 {
-                    try { window.RevealPreparedTrayShow(); }
-                    catch { }
+                    CompleteInterruptedTrayShow(window);
                     App.Log($"[WidgetManager] Failed to play widget show animation {window}: {ex}");
                 }
             }
@@ -376,13 +457,13 @@ public sealed partial class WidgetManager
         }
         catch (Exception ex)
         {
-            RevealPreparedTrayShowWindows(windows);
+            foreach (var window in windows) CompleteInterruptedTrayShow(window);
             App.Log($"[TrayBatch] Error during batch animation: {ex}");
         }
     }
 
     private async Task CommitAndRevealPreparedTrayShowWindowsAsync(
-        IReadOnlyList<IDesktopWidgetWindow> shownWindows)
+        IReadOnlyList<IDesktopWidgetWindow> shownWindows, Action? beforeReveal = null)
     {
         try
         {
@@ -413,7 +494,8 @@ public sealed partial class WidgetManager
         }
         finally
         {
-            RevealPreparedTrayShowWindows(shownWindows);
+            try { beforeReveal?.Invoke(); }
+            finally { RevealPreparedTrayShowWindows(shownWindows); }
         }
     }
 
@@ -654,7 +736,7 @@ public sealed partial class WidgetManager
 
     private static void ActivateIdleHighestWindow(IReadOnlyList<IDesktopWidgetWindow> windows)
     {
-        if (GetWindowsInIdleHighestFirstOrder(windows).FirstOrDefault() is not { } window)
+        if (GetWindowsInIdleHighestFirstOrder(windows.Where(IsLivePeer)).FirstOrDefault() is not { } window)
         {
             return;
         }
@@ -687,26 +769,20 @@ public sealed partial class WidgetManager
             return;
         }
 
-        IReadOnlyList<IDesktopWidgetWindow> visibleWindows =
-            GetWindowsInIdleHighestFirstOrder(
-                windows.Where(window => window.Visible));
-        IReadOnlyList<IntPtr> visibleHandles = visibleWindows
-            .Select(window => window.WindowHandle)
-            .ToList();
         if (WidgetLayerService.UsesQuickRevealMode())
         {
-            // Quick reveal behaves like a system flyout: it stays above the
-            // newly activated application without taking focus, then releases
-            // TOPMOST only from each window's hide-animation completion path.
-            if (!_sessionManager.HasPendingDialog) HoldQuickReveal(visibleHandles);
+            // A creation can join an existing Quick Reveal. Include the
+            // previous members in the same non-activating placement.
+            var visibleHandles = GetRaisedPeerOrder();
+            if (!DialogOwnsForeground) HoldQuickReveal(visibleHandles);
             return;
         }
 
-        IntPtr activeHandle = visibleWindows.FirstOrDefault()?.WindowHandle ?? IntPtr.Zero;
-        WidgetLayerService.BringGroupTemporarilyToFront(
-            visibleHandles,
-            activeHandle);
-        WidgetLayerService.ApplyPeerOrderHighestToLowest(visibleHandles);
+        var ordered = GetWindowsInIdleHighestFirstOrder(windows.Where(IsLivePeer))
+            .Select(w => w.WindowHandle).ToList();
+        if (ordered.Count == 0 || DialogOwnsForeground) return;
+        WidgetLayerService.BringGroupTemporarilyToFront(ordered, ordered[0]);
+        WidgetLayerService.ApplyPeerOrderHighestToLowest(ordered);
     }
 
     private const int TrayRaiseBandRecheckDelayMs = 80;
@@ -723,15 +799,8 @@ public sealed partial class WidgetManager
     /// foreground, never re-lifts when a foreign window legitimately covers
     /// the whole band, and skips windows mid title-bar drag.
     /// </summary>
-    private void QueueTrayRaiseBandRecheck(
-        IReadOnlyList<IDesktopWidgetWindow> windows,
-        long generation)
+    private void QueueTrayRaiseBandRecheck(long generation)
     {
-        if (windows.Count == 0)
-        {
-            return;
-        }
-
         UiDispatch.RunOrDefer(async () =>
         {
             try
@@ -746,30 +815,32 @@ public sealed partial class WidgetManager
                     return;
                 }
 
-                if (windows.Any(window => window.IsTitleBarDragTransitionActive))
+                IntPtr foreground = Win32Helper.GetForegroundWindow();
+                if (!_presentation.Contains(foreground) || BlocksOutsideDismiss ||
+                    ShellContextMenuProxy.IsMenuRoundInFlight ||
+                    GetLoadedDesktopWindows().Any(window => window.IsTitleBarDragTransitionActive))
                 {
                     return;
                 }
 
-                List<IntPtr> handles = windows
-                    .Where(window => window.Visible && _presentation.Contains(window.WindowHandle) &&
-                        Win32Helper.IsWindow(window.WindowHandle))
-                    .Select(window => window.WindowHandle)
-                    .ToList();
-                if (handles.Count < 2 ||
-                    !WidgetLayerService.IsForeignWindowAboveRaisedPeers(
-                        handles,
-                        exemptShellDesktopWindows: true))
+                var handles = GetRaisedPeerOrder(foreground);
+                if (handles.Count < 2 || !handles.Contains(foreground)) return;
+                if (!WidgetLayerService.IsForeignWindowAboveRaisedPeers(
+                        handles, exemptShellDesktopWindows: true))
                 {
+                    // Activation may have changed only the peer order, with
+                    // no other app splitting the group.
+                    if (handles[0] != foreground)
+                        WidgetLayerService.ApplyPeerOrderHighestToLowest(handles);
                     return;
                 }
 
-                WidgetLayerService.BringGroupTemporarilyToFront(handles, handles[0]);
-                WidgetLayerService.ApplyPeerOrderHighestToLowest(handles);
+                if (Win32Helper.GetForegroundWindow() != foreground) return;
+                WidgetLayerService.BringGroupTemporarilyToFront(handles, foreground);
                 App.Log(
                     "[ZOrder] Raised band split repaired by delayed recheck " +
                     $"generation={generation} count={handles.Count} " +
-                    $"active=0x{handles[0].ToInt64():X}");
+                    $"active=0x{foreground.ToInt64():X}");
             }
             catch (Exception ex)
             {

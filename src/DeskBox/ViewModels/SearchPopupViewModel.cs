@@ -23,7 +23,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
     private CancellationTokenSource? _recommendationCts;
     private long _recommendationGeneration;
     private readonly object _metadataTaskGate = new();
-    private readonly Dictionary<(SearchResultItem Item, bool Stats, CancellationToken Token), Task> _metadataTasks = [];
+    private readonly Dictionary<(SearchResultItem Item, bool Stats, CancellationToken Token, int ArtworkRevision), Task> _metadataTasks = [];
     private long _searchGeneration;
     private bool _isDisposed;
     private int _nextFileResultOffset;
@@ -365,8 +365,24 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         _recommendationCts = new CancellationTokenSource();
         CancellationToken token = _recommendationCts.Token;
         long generation = Interlocked.Increment(ref _recommendationGeneration);
+        // The superseded warmup's finally cannot clear a newer generation.
+        _isRecommendationEnrichmentInFlight = false;
         long startedAt = Environment.TickCount64;
         bool hadRecommendationCache = HasRecommendationCache;
+        int artworkRevision = _fileMetaService.ArtworkRevision;
+        bool CanReplaceRecommendations()
+        {
+            if (token.IsCancellationRequested || generation != Volatile.Read(ref _recommendationGeneration))
+                return false;
+            if (artworkRevision == _fileMetaService.ArtworkRevision) return true;
+
+            // A Shell change refreshes the live list in place. A private
+            // replacement can contain both old logos and rejected replies.
+            // Keep the live list and rebuild once on the next open.
+            _lastRecommendationLoadUtc = DateTime.MinValue;
+            return false;
+        }
+
         var loadedItems = new List<SearchResultItem>();
         bool recommendationsEnabled =
             _settingsService.Settings.SearchShowRecommendations;
@@ -376,7 +392,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             try
             {
                 var previousByKey = _recentContentItems
-                    .Where(existing => !existing.IconResolved && !existing.NeedsIcon)
+                    .Where(existing => !existing.IconResolved && !existing.NeedsIconFor(artworkRevision))
                     .GroupBy(Services.SearchResultRanker.GetIdentityKey, StringComparer.OrdinalIgnoreCase)
                     .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
 
@@ -388,7 +404,11 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
                 // The old list remains visible until this refresh finishes. Path and
                 // AUMID identify a row, not a version of its artwork. Revalidate via
                 // the versioned icon cache, preserving only active retry cooldowns.
-                if (hadRecommendationCache) _fileMetaService.InvalidatePackageLogos();
+                if (hadRecommendationCache)
+                {
+                    if (!CanReplaceRecommendations()) return;
+                    _fileMetaService.InvalidatePackageLogos();
+                }
                 foreach (var item in loadedItems)
                 {
                     if (previousByKey.TryGetValue(Services.SearchResultRanker.GetIdentityKey(item), out SearchResultItem? cached))
@@ -396,6 +416,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
                         item.Icon = cached.Icon;
                         item.IconResolved = cached.IconResolved;
                         item.IconRetryAt = cached.IconRetryAt;
+                        item.IconArtworkRevision = cached.IconArtworkRevision;
                     }
                 }
             }
@@ -455,12 +476,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             token: token,
             hideShortcutArrowOverlay: true);
 
-        if (token.IsCancellationRequested ||
-            generation != Volatile.Read(ref _recommendationGeneration))
-        {
-            return;
-        }
-
+        if (!CanReplaceRecommendations()) return;
         ReplaceRecommendationItems(loadedItems);
 
         // Mark the cache timestamp so subsequent popup opens can skip the load
@@ -487,6 +503,22 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             result.Add(item);
         }
         return result;
+    }
+
+    internal async Task RefreshRecommendationArtworkAsync()
+    {
+        if (_isDisposed || !HasRecommendationCache) return;
+        long generation = Volatile.Read(ref _recommendationGeneration);
+        int revision = _fileMetaService.ArtworkRevision;
+        var items = BuildPrioritizedRecommendationEnrichmentList(_recentContentItems)
+            .Where(item => item.NeedsIconFor(revision)).ToArray();
+        if (items.Length == 0) return;
+        var token = _recommendationCts is { IsCancellationRequested: false } active
+            ? active.Token : CancellationToken.None;
+        await _fileMetaService.EnrichRecommendationIconsAsync(items, null, token);
+        if (!_isDisposed && !token.IsCancellationRequested &&
+            generation == Volatile.Read(ref _recommendationGeneration))
+            RecommendationIconsResolved?.Invoke(items);
     }
 
     private async Task CompletePublishedRecommendationEnrichmentAsync(
@@ -1572,7 +1604,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             !Services.FileMetaService.CanEnrich(item)) return Task.CompletedTask;
 
         CancellationToken token = _searchCts?.Token ?? CancellationToken.None;
-        var key = (item, stats, token);
+        var key = (item, stats, token, stats ? 0 : Helpers.IconHelper.ShellArtworkRevision);
         lock (_metadataTaskGate)
         {
             if (_metadataTasks.TryGetValue(key, out var existing)) return existing;
@@ -2498,6 +2530,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             item.Icon = null;
             item.IconResolved = false;
             item.IconRetryAt = 0;
+            item.IconArtworkRevision = null;
         }
     }
 

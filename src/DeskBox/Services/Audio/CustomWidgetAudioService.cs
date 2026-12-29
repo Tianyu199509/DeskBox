@@ -1084,8 +1084,12 @@ public sealed class CustomWidgetAudioService : IDisposable, IPomodoroSoundscapeP
                 double val = rawSamples[i];
                 if (i < crossfadeSamples)
                 {
-                    double t = (double)i / crossfadeSamples;
-                    val = (val * t) + (rawSamples[samples + i] * (1.0 - t));
+                    // The head and tail are uncorrelated noise. Linear gains halve
+                    // the power mid-fade, producing a recurring dip every four seconds.
+                    double t = (double)i / (crossfadeSamples - 1);
+                    double tail = 1.0 - t;
+                    val = (val * t + rawSamples[samples + i] * tail) /
+                          Math.Sqrt(t * t + tail * tail);
                 }
 
                 short sample = (short)Math.Clamp(val * 28000.0, short.MinValue, short.MaxValue);

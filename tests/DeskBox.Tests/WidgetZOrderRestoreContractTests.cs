@@ -471,7 +471,12 @@ public sealed class WidgetZOrderRestoreContractTests
         Assert.Contains("Win32Helper.GW_HWNDPREV", coveredWalk, StringComparison.Ordinal);
         Assert.Contains("ClassifyWindowForBedding", coveredWalk, StringComparison.Ordinal);
         Assert.Contains("RectsIntersect", coveredWalk, StringComparison.Ordinal);
-        Assert.Contains("MaxBeddingWalkWindows", coveredWalk, StringComparison.Ordinal);
+        Assert.Contains("WalkBeddingOrder(", coveredWalk, StringComparison.Ordinal);
+        Assert.Contains("upwards: true", coveredWalk, StringComparison.Ordinal);
+        string boundedWalk = File.ReadAllText(TestPaths.FromRepository(
+            "src/DeskBox/Features/Interaction/WidgetLayerService.DetachedDesktop.cs"));
+        Assert.Contains("MaxBeddingWalkWindows", boundedWalk, StringComparison.Ordinal);
+        Assert.Contains("SnapshotToHost(IntPtr.Zero)", boundedWalk, StringComparison.Ordinal);
 
         // The taskbar is neutral: an auto-hide taskbar overlapping a widget
         // must not read as a covering application. The classifier lives on

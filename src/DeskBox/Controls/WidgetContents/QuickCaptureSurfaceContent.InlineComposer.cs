@@ -31,7 +31,10 @@ public sealed partial class QuickCaptureSurfaceContent
     private bool _isCommittingInlineComposer;
     private WidgetFeedbackRequestedEventArgs? _inlineSaveError;
     private long _inlineRevision;
-    private long? _inlineSavingRevision;
+    private long _inlinePasteSession;
+    private readonly EditorCompositionSession _inlineComposition = new();
+    private QuickCaptureDraftCommit _inlineCreation = new();
+    private bool IsInlineSubmissionActive => _isCommittingInlineComposer || _inlineCreation.IsWriting;
     private string? _lastRenderedFilterChipSignature;
     private int _lastMaterialRefreshedTransitionToken = -1;
     private ElementTheme _lastMaterialRefreshedTheme = ElementTheme.Default;
@@ -103,6 +106,7 @@ public sealed partial class QuickCaptureSurfaceContent
 
     private void DisposeOptimizationResources()
     {
+        _inlineComposition.Detach();
         ViewModel.Items.CollectionChanged -= OnQuickCaptureItemsCollectionChanged;
         _localizationService.LanguageChanged -= OnOptimizationLanguageChanged;
         if (_relativeTimestampTimer is not null)
@@ -242,13 +246,12 @@ public sealed partial class QuickCaptureSurfaceContent
 
     private void EnsureInlineComposerRealized()
     {
-        if (InlineComposerCard is not null)
+        if (InlineComposerCard is null)
         {
-            return;
+            _ = FindName(nameof(InlineComposerCard));
+            UpdateOptimizationLocalizedChrome();
         }
-
-        _ = FindName(nameof(InlineComposerCard));
-        UpdateOptimizationLocalizedChrome();
+        if (InlineComposerTextBox is not null) _inlineComposition.Attach(InlineComposerTextBox);
     }
 
     private void OpenInlineComposer()
@@ -367,10 +370,14 @@ public sealed partial class QuickCaptureSurfaceContent
     private void RestoreInlineComposerTransientState(
         bool isOpen,
         string? draftText,
-        DroppedFilePath[]? pendingAttachments)
+        DroppedFilePath[]? pendingAttachments,
+        QuickCaptureDraftCommit? owner)
     {
         bool hasDraft = !string.IsNullOrWhiteSpace(draftText) ||
                         (pendingAttachments is { Length: > 0 });
+        _inlinePasteSession++;
+        _inlineCreation = owner ?? new();
+        _inlineComposition.Reset();
         _isInlineComposerOpen = isOpen || hasDraft;
         if (_isInlineComposerOpen)
         {
@@ -400,11 +407,14 @@ public sealed partial class QuickCaptureSurfaceContent
 
     private void CloseInlineComposer(bool clearDraft)
     {
+        _inlinePasteSession++;
+        _inlineComposition.Reset();
         DismissInlineSaveError();
         WidgetEditorMotion.Reset(InlineComposerCard);
         _isInlineComposerOpen = false;
         if (clearDraft)
         {
+            _inlineCreation = new();
             if (InlineComposerTextBox is not null)
             {
                 InlineComposerTextBox.Text = string.Empty;
@@ -470,7 +480,7 @@ public sealed partial class QuickCaptureSurfaceContent
             return;
         }
 
-        bool canSave = !_isCommittingInlineComposer && (!string.IsNullOrWhiteSpace(InlineComposerTextBox?.Text) ||
+        bool canSave = !IsInlineSubmissionActive && (!string.IsNullOrWhiteSpace(InlineComposerTextBox?.Text) ||
                        _pendingInlineAttachments.Count > 0);
         InlineComposerSaveButton.IsEnabled = canSave;
     }
@@ -498,16 +508,31 @@ public sealed partial class QuickCaptureSurfaceContent
             }))
             .ToArray();
         InlineComposerAttachmentStrip.ItemsSource = attachments.Cast<object>().ToArray();
-        InlineComposerAttachmentStrip.CanRemove = true;
+        InlineComposerAttachmentStrip.CanRemove = !IsInlineSubmissionActive;
         InlineComposerAttachmentStrip.Visibility = attachments.Length > 0
             ? Visibility.Visible
             : Visibility.Collapsed;
         UpdateInlineComposerSaveButtonState();
     }
 
+    internal void ReconcileHibernatedInline(QuickCaptureDraftCommit owner)
+    {
+        if (_isDisposed || _inlineCreation != owner || owner.IsWriting) return;
+        if (owner.HasReceipt)
+        {
+            _inlinePasteSession++;
+            _pendingInlineAttachments.Clear();
+            bool saved = owner.Acknowledges(EditorLineBreaks.Restore(InlineComposerTextBox?.Text ?? string.Empty));
+            if (saved) CloseInlineComposer(clearDraft: true);
+            else if (!owner.LastWriteFailed) _inlineCreation = new();
+        }
+        RefreshInlineComposerAttachments();
+        UpdateInlineComposerSaveButtonState();
+    }
+
     private async Task CommitInlineComposerAsync(bool closeAfterSave = false)
     {
-        if (_isCommittingInlineComposer || InlineComposerTextBox is null)
+        if (IsInlineSubmissionActive || InlineComposerTextBox is null)
         {
             return;
         }
@@ -523,20 +548,22 @@ public sealed partial class QuickCaptureSurfaceContent
             ShowLongNoteWarning(body);
             return;
         }
-        if (ImeCompositionGuard.IsActivelyComposing(InlineComposerTextBox)) return;
+        if (_inlineComposition.Active) return;
+        _inlinePasteSession++;
         long revision = _inlineRevision;
-        _inlineSavingRevision = revision;
+        var request = _inlineCreation.Capture();
         _isCommittingInlineComposer = true;
         bool persisted = false;
         UpdateInlineComposerSaveButtonState();
         try
         {
             DroppedFilePath[] attachments = _pendingInlineAttachments.ToArray();
-            var result = await ViewModel.SaveComposerAsync(EditorLineBreaks.Restore(body), attachments,
+            var result = await ViewModel.SaveDraftAsync(request, EditorLineBreaks.Restore(body), attachments,
                 QuickCaptureAppearancePreset.Default, ViewModel.EditorContentFormat);
             if (!result.Saved || result.Item is null) throw new IOException("Quick Capture write failed.");
             persisted = true;
-            if (_isDisposed) return;
+            if (_isDisposed || _inlineCreation != request.Owner || !request.IsCurrent) return;
+            _inlineCreation = new();
             DismissInlineSaveError();
             ReportBodyTruncation(result);
             bool unchanged = revision == _inlineRevision && !result.WasTruncated && InlineComposerTextBox.Text == body;
@@ -584,7 +611,7 @@ public sealed partial class QuickCaptureSurfaceContent
         catch (Exception ex)
         {
             App.Log($"[QuickCaptureSurface] Inline composer persisted={persisted}: {ex.Message}");
-            if (_isDisposed || persisted) return;
+            if (_isDisposed || persisted || _inlineCreation != request.Owner || !request.IsCurrent) return;
             _inlineSaveError = new(new WidgetFeedbackRequest(
                 T("Common.OperationFailedRetry"), WidgetFeedbackSeverity.Error, "quick-inline-save-error"));
             FeedbackRequested?.Invoke(this, _inlineSaveError);
@@ -592,19 +619,21 @@ public sealed partial class QuickCaptureSurfaceContent
         finally
         {
             _isCommittingInlineComposer = false;
-            _inlineSavingRevision = null;
             if (!_isDisposed) UpdateInlineComposerSaveButtonState();
         }
     }
 
     private async Task PromoteInlineComposerToDetailAsync()
     {
+        if (IsInlineSubmissionActive) return;
+        var owner = _inlineCreation;
         string draftBody = InlineComposerTextBox?.Text ?? string.Empty;
         DroppedFilePath[] draftAttachments = _pendingInlineAttachments.ToArray();
         long revision = _inlineRevision;
         await OpenNewDetailAsync();
         if (!_isCreatingDetail || _isDisposed || _detailHasUnsavedChanges) return;
-        if (revision == _inlineRevision && _pendingInlineAttachments.SequenceEqual(draftAttachments))
+        if (owner == _inlineCreation && !IsInlineSubmissionActive &&
+            revision == _inlineRevision && _pendingInlineAttachments.SequenceEqual(draftAttachments))
             CloseInlineComposer(clearDraft: true);
         else
         {
@@ -640,7 +669,7 @@ public sealed partial class QuickCaptureSurfaceContent
 
     private async void InlineComposerTextBox_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (DeskBox.Helpers.ImeCompositionGuard.IsImeCompositionKeyEvent(e))
+        if (_inlineComposition.Ignores(e))
         {
             return;
         }
@@ -712,78 +741,44 @@ public sealed partial class QuickCaptureSurfaceContent
 
     private async Task PasteInlineComposerAsync(TextControlPasteEventArgs e)
     {
-        var dataView = Platform.ClipboardAccess.TryGetContent();
-        if (dataView is null)
+        var view = ClipboardAccess.TryGetContent();
+        if (view is null || _isDisposed || !_isInlineComposerOpen || IsInlineSubmissionActive)
         {
             e.Handled = true;
             return;
         }
 
-        if (Platform.ClipboardAccess.Inspect(() => DeskBoxDragData.HasDroppedFiles(dataView), false))
+        var input = InlineComposerTextBox;
+        long session = _inlinePasteSession;
+        var Current = CaptureInlineAttachmentTarget();
+
+        if (QuickCapturePaste.PreferText(view))
         {
+            if (ViewModel.EditorContentFormat != TextContentFormat.Markdown || input.SelectionLength == 0)
+                return; // Normal paste belongs to the native undo stack.
+            var selection = EditorPasteSelection.Capture(input, session, _inlineRevision);
+            // Suppress native insertion before awaiting the delayed provider.
             e.Handled = true;
-            try
-            {
-                using DroppedFileBatch batch = await DeskBoxDragData.TryGetDroppedFilesAsync(dataView);
-                foreach (DroppedFilePath file in batch.Files)
-                {
-                    await TryAddPendingDropAttachmentAsync(_pendingInlineAttachments, file);
-                }
-
-                RefreshInlineComposerAttachments();
-            }
-            catch (Exception ex)
-            {
-                App.Log($"[QuickCaptureSurface] Inline paste files failed: {ex.Message}");
-            }
-
+            string text = await ClipboardAccess.ReadTextAsync(view);
+            if (string.IsNullOrEmpty(text) || !Current() ||
+                !selection.Matches(input, _inlinePasteSession, _inlineRevision)) return;
+            string insert = MarkdownSourceEditor.TryFormatSmartUrlPaste(selection.SelectedText, text, out string link)
+                ? link : text;
+            input.SelectedText = insert;
+            input.Select(Math.Min(selection.Start + insert.Length, input.Text.Length), 0);
             return;
         }
 
-        if (Platform.ClipboardAccess.Contains(dataView, StandardDataFormats.Text))
-        {
-            if (ViewModel.EditorContentFormat == TextContentFormat.Markdown &&
-                InlineComposerTextBox.SelectionLength > 0)
-            {
-                try
-                {
-                    string clipText = await Platform.ClipboardAccess.ReadTextAsync(dataView);
-                    if (MarkdownSourceEditor.TryFormatSmartUrlPaste(
-                            InlineComposerTextBox.SelectedText,
-                            clipText,
-                            out string formattedLink))
-                    {
-                        e.Handled = true;
-                        int start = InlineComposerTextBox.SelectionStart;
-                        InlineComposerTextBox.SelectedText = formattedLink;
-                        InlineComposerTextBox.SelectionStart = start + formattedLink.Length;
-                        InlineComposerTextBox.SelectionLength = 0;
-                    }
-                }
-                catch
-                {
-                }
-            }
-
-            return;
-        }
-
-        byte[]? pngBytes = await QuickCaptureService.TryExtractClipboardPngBytesAsync(dataView);
-        if (pngBytes is { Length: > 0 })
-        {
-            e.Handled = true;
-            DroppedFilePath? tempFile =
-                await QuickCaptureWidgetViewModel.SaveClipboardImageBytesToTempFileAsync(pngBytes);
-            if (tempFile is not null)
-            {
-                _pendingInlineAttachments.Add(tempFile);
-                RefreshInlineComposerAttachments();
-            }
-        }
+        e.Handled = true;
+        using var paste = await QuickCapturePaste.ReadAttachmentsAsync(view);
+        if (!paste.IsEmpty && await paste.AppendToDraftAsync(_pendingInlineAttachments, Current))
+            RefreshInlineComposerAttachments();
     }
 
     private async void InlineComposerAttachButton_Click(object sender, RoutedEventArgs e)
     {
+        var current = CaptureInlineAttachmentTarget();
+        if (!current()) return;
         try
         {
             IntPtr owner = ResolveHostOwnerWindowHandle();
@@ -791,6 +786,7 @@ public sealed partial class QuickCaptureSurfaceContent
                 owner,
                 [],
                 PickerLocationId.Desktop);
+            if (!current()) return;
             foreach (string path in files.Where(p => !string.IsNullOrWhiteSpace(p) && File.Exists(p)))
             {
                 if (!_pendingInlineAttachments.Any(existing =>
@@ -818,6 +814,8 @@ public sealed partial class QuickCaptureSurfaceContent
 
     private void InlineComposerCancelButton_Click(object sender, RoutedEventArgs e)
     {
+        if (IsInlineSubmissionActive) return;
+        QuickCapturePaste.Release(_pendingInlineAttachments);
         CloseInlineComposer(clearDraft: true);
     }
 
@@ -830,8 +828,8 @@ public sealed partial class QuickCaptureSurfaceContent
         object? sender,
         AttachmentTileEventArgs e)
     {
-        _pendingInlineAttachments.RemoveAll(file =>
-            string.Equals(file.Path, e.Attachment.FilePath, StringComparison.OrdinalIgnoreCase));
+        if (IsInlineSubmissionActive) return;
+        QuickCapturePaste.Remove(_pendingInlineAttachments, e.Attachment.FilePath);
         RefreshInlineComposerAttachments();
     }
 

@@ -682,9 +682,9 @@ public sealed partial class FileService
         using var perfScope = PerformanceLogger.Measure("FileService.CreateWidgetItem", $"path={entry.Path}");
         var item = CreateSnapshotItem(entry, showFileExtensions, hideShortcutExtensionWhenShowingFileExtensions);
 
-        if (item.IsShortcut && loadShortcutTarget)
+        if (item.IsShortcut && loadShortcutTarget && !item.IsCloudUnhydrated)
         {
-            item.TargetPath = await GetStoredShortcutTargetAsync(entry.Path);
+            item.TargetPath = await GetStoredShortcutTargetAsync(entry.Path, forPreview: true);
         }
 
         if (loadIcon)
@@ -697,6 +697,7 @@ public sealed partial class FileService
     {
         var resolved = await GetIconDetailedAsync(item.Path, hideArrow, showAsIcons);
         item.Icon = resolved.Icon;
+        item.IconResourcePath = resolved.ResourcePath;
         item.IsSharedTypeIcon = resolved.IsSharedTypeIcon;
         item.IsProvisionalIcon = resolved.Retryable;
         if (item.Icon is not null && !resolved.Retryable)
@@ -899,12 +900,15 @@ public sealed partial class FileService
         IconHelper.ResetTransientFailures();
     }
 
-    public async Task<string> GetStoredShortcutTargetAsync(string shortcutPath)
+    public Task<string> GetStoredShortcutTargetAsync(string shortcutPath) =>
+        GetStoredShortcutTargetAsync(shortcutPath, forPreview: false);
+
+    internal async Task<string> GetStoredShortcutTargetAsync(string shortcutPath, bool forPreview)
     {
         BoundedBackgroundWorkResult<string> result =
             await BoundedBackgroundWorkScheduler.SharedShell.RunAsync(
-                () => ShortcutHelper.ReadStoredMetadata(shortcutPath)?.TargetPath ??
-                    string.Empty,
+                () => (forPreview ? ShortcutHelper.ReadStoredMetadataForPreview(shortcutPath, out _)
+                    : ShortcutHelper.ReadStoredMetadata(shortcutPath))?.TargetPath ?? string.Empty,
                 ShortcutMetadataTimeout);
         if (result.Status == BoundedBackgroundWorkStatus.Completed)
         {

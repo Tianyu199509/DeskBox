@@ -199,7 +199,7 @@ public sealed partial class TodoWidgetViewModel
             item.ReleaseAttachmentThumbnails();
             item.Item.IsDeleted = true;
             item.Item.UpdatedAt = clearedAt;
-            TodoWidgetStore.StripTombstonePayload(item.Item);
+            _store.StripDeletedItem(item.Item);
             _tombstones.Add(item.Item);
         }
 
@@ -698,16 +698,10 @@ public sealed partial class TodoWidgetViewModel
             }
         }
 
-        var knownTombstoneIds = _tombstones
-            .Select(stub => stub.Id)
-            .Where(id => !string.IsNullOrWhiteSpace(id))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        return await AttachmentStorageService.RecycleUnreferencedManagedCopiesAsync(
-            _store.AttachmentDirectory,
+        return await _store.RecycleUnreferencedAttachmentsAsync(
             referencedPaths,
             _recycleAttachmentFileAsync,
-            knownTombstoneIds,
+            _tombstones,
             startupSweep ? TimeSpan.Zero : TimeSpan.FromMinutes(2));
     }
 
@@ -718,7 +712,7 @@ public sealed partial class TodoWidgetViewModel
         item.ReleaseAttachmentThumbnails();
         item.Item.IsDeleted = true;
         item.Item.UpdatedAt = DateTimeOffset.UtcNow;
-        TodoWidgetStore.StripTombstonePayload(item.Item);
+        _store.StripDeletedItem(item.Item);
         Items.Remove(item);
         _tombstones.Add(item.Item);
     }

@@ -129,7 +129,9 @@ public sealed class SolidColorBackdropTests
         string contentWindow = File.ReadAllText(TestPaths.FromRepository("src/DeskBox/Views/ContentWidgetWindow.xaml.cs"));
 
         Assert.Contains("internal sealed partial class SolidTintSystemBackdrop : SystemBackdrop, IDisposable", materialBackdrop, StringComparison.Ordinal);
-        Assert.Contains("compositor.CreateColorBrush(_tintColor)", materialBackdrop, StringComparison.Ordinal);
+        Assert.Contains("_connection.Connect(connectedTarget, hwnd, _tintColor)", materialBackdrop, StringComparison.Ordinal);
+        Assert.Contains("TryEnsureThreadCompositor()?.CreateColorBrush(tint)", materialBackdrop, StringComparison.Ordinal);
+        Assert.Contains("_connection.Disconnect(disconnectedTarget)", materialBackdrop, StringComparison.Ordinal);
         Assert.Contains("SolidTintSystemBackdrop? _solidColorBackdrop", baseWindow, StringComparison.Ordinal);
         Assert.Contains("new SolidTintSystemBackdrop(tintColor)", backdrop, StringComparison.Ordinal);
         Assert.Contains("SystemBackdrop = _solidColorBackdrop", backdrop, StringComparison.Ordinal);

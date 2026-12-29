@@ -1,7 +1,5 @@
 namespace DeskBox.Services;
 
-using System.Text.Json;
-
 /// <summary>
 /// Settings-host persistence sink (batch 3b): ships every committed snapshot
 /// to the main process over the settings IPC pipe instead of writing disk.
@@ -18,20 +16,50 @@ public sealed class RemoteSettingsPersistenceSink : ISettingsPersistenceSink
         _client = client;
     }
 
+    // Status queries travel in the same FIFO lane as commits. A reload
+    // uses id zero and never advances the host's echo-suppression token.
+    internal async Task<(Guid Revision, HostPreferenceStatus State)?> ReadPreferenceStatusAsync(long commitId)
+    {
+        var status = await _client.RequestAsync(SettingsIpcMethods.SettingsCommit,
+            commitId + "\n" + HostPreferenceCommit.Status).ConfigureAwait(false);
+        return status.Ok && HostPreferenceCommit.TryReadStatus(commitId, status.Payload,
+            out var revision, out var live) ? (revision, live) : null;
+    }
+
     public async Task<bool> SaveAsync(SettingsService owner, SettingsPersistenceCommit commit)
     {
-        // Serialize under the service lock (batch R9): the commit's Snapshot
-        // is a LIVE graph reference, and serializing it on a pool thread
-        // raced UI-thread mutations — torn enumerations/exceptions. The
-        // locked serializer reads the same graph consistently; the commit
-        // gate keeps this the only save in flight, so the payload cannot
-        // skip ahead of a later edit.
-        string json = owner.SerializeCurrentSettings();
-        string payload = commit.CommitId + "\n" + json;
-        (bool ok, _, string? error) = await _client.RequestAsync(
+        // A timeout can follow a successful durable write. Query through
+        // the same FIFO method as the write, so this read cannot overtake
+        // a still-running attempt. Ordinary snapshots keep the old wire form.
+        if (owner.NeedsPreferenceConfirmation)
+        {
+            var status = await ReadPreferenceStatusAsync(commit.CommitId).ConfigureAwait(false);
+            if (status is not { } result || !owner.ConfirmHostWrite(result.Revision, result.State))
+            {
+                App.Log("[SettingsIpc] Cannot confirm the previous preference write. Draft retained.");
+                return false;
+            }
+        }
+
+        // Capture the live graph under the service lock after reconciliation.
+        var (body, transaction) = owner.BeginHostWrite();
+        string payload = commit.CommitId + "\n" + body;
+        (bool ok, string? receipt, string? error) = await _client.RequestAsync(
             SettingsIpcMethods.SettingsCommit,
             payload).ConfigureAwait(false);
-        if (!ok)
+        if (ok)
+        {
+            bool confirmed = transaction is { } sent
+                ? HostPreferenceCommit.TryReadStatus(commit.CommitId, receipt, out var revision, out var live) &&
+                    revision == sent.Next && owner.ConfirmHostWrite(revision, live)
+                : receipt == commit.CommitId.ToString();
+            if (!confirmed)
+            {
+                App.Log("[SettingsIpc] Main process did not acknowledge the submitted settings.");
+                return false;
+            }
+        }
+        else
         {
             // Detailed reason stays in the log; the caller owns the
             // PersistenceFailed notification for the refusal path (deep
@@ -69,9 +97,16 @@ public static class SettingsIpcDispatch
         }
 
         string json = payload[(separator + 1)..];
-        bool applied = await service.ApplyExternalSnapshotAsync(json);
-        return applied
-            ? (true, commitId.ToString(), null)
-            : (false, null, "apply failed");
+        if (json == HostPreferenceCommit.Status)
+            return service.DescribeHostWrite(commitId, requireStable: true) is { } status
+                ? (true, status, null) : (false, null, "preferences are changing");
+        if (!HostPreferenceCommit.TryUnwrap(ref json, out var transaction))
+            return (false, null, "invalid preference revision");
+        if (!await service.ApplyHostSnapshotAsync(json, transaction, fromPipe: true))
+            return (false, null, "apply failed");
+        // Untouched groups may have changed on the resident while this
+        // request was in flight. Echo the actual values with the revision.
+        return (true, transaction.HasValue
+            ? service.DescribeHostWrite(commitId, requireStable: false) : commitId.ToString(), null);
     }
 }

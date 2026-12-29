@@ -400,6 +400,33 @@ public sealed class TodoWidgetStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task RecurrenceIndex_PreservesFirstKnownSeriesAcrossCyclesForksAndDisconnectedLists()
+    {
+        var store = CreateStore("todo-index");
+        var due = DateTimeOffset.Now.AddDays(1);
+        TodoItem Row(string id, string? next, string? series = null) => new()
+        {
+            Id = id, Text = "same", DueDate = due, IsCompleted = true, GeneratedNextItemId = next,
+            RecurrenceSeriesId = series, Recurrence = new() { Mode = TodoRecurrenceMode.Daily, AnchorDueDate = due }
+        };
+        List<TodoItem> rows = [
+            Row("root", "next"), Row("p1", "root", "other"), Row("p2", "root"),
+            Row("next", "root", "chosen"), Row("disconnected", "missing", "standalone")
+        ];
+        for (int i = 0; i < 1200; i++)
+            rows.Add(Row("item-" + i, i % 12 == 11 ? null : "item-" + (i + 1),
+                i % 12 == 0 ? "series-" + (i / 12) : null));
+        for (int i = 0; i < rows.Count; i++) rows[i].SortOrder = i;
+        await store.SaveAsync(new TodoWidgetData { Items = rows });
+        var saved = (await store.LoadAsync()).Items;
+        Assert.Equal(rows.Count, saved.Count);
+        Assert.All(saved.Take(4), item => Assert.Equal("chosen", item.RecurrenceSeriesId));
+        Assert.Equal("standalone", saved[4].RecurrenceSeriesId);
+        for (int i = 0; i < 1200; i++)
+            Assert.Equal("series-" + (i / 12), saved[5 + i].RecurrenceSeriesId);
+    }
+
+    [Fact]
     public async Task SaveAsync_MigratesAndNormalizesDetailData()
     {
         var store = CreateStore("todo-widget");

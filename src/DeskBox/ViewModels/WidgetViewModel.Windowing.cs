@@ -268,7 +268,8 @@ public partial class WidgetViewModel
         IconCandidates()
             .Any(item =>
                 (item.IsFolder && !item.IsFolderItemCountLoaded) ||
-                (item.IsShortcut && !item.IsShortcutTargetLoaded));
+                (item.IsShortcut && !item.PendingShortcutArtwork &&
+                 !item.IsCloudUnhydrated && !item.IsShortcutTargetLoaded));
 
     private void AttachRenderWindowTracking()
     {

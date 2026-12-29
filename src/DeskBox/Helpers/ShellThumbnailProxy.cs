@@ -1,7 +1,6 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
+using DeskBox.Platform;
 using DeskBox.Services;
-using Microsoft.Win32;
 
 namespace DeskBox.Helpers;
 
@@ -36,10 +35,7 @@ internal static class ShellThumbnailProxy
     }
 
     internal const string ExecutableName = "DeskBox.ThumbnailProxy.exe";
-    private const string ThumbnailHandlerClassId =
-        "{e357fccd-a995-4576-b01f-234630154e96}";
     private const int MaximumPayloadBytes = 2 * 1024 * 1024;
-    private const int MaximumFailureEntries = 256;
     private const long FailureRetryDelayMilliseconds = 30_000;
     private const long IconFailureRetryDelayMilliseconds = 800;
     private static readonly TimeSpan ExtractionTimeout =
@@ -75,9 +71,8 @@ internal static class ShellThumbnailProxy
     }
 
     private static readonly SemaphoreSlim s_singleProcessSlots = new(8, 8);
-    private static readonly ConcurrentDictionary<string, bool>
-        s_registeredProviderByExtension = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly ShellImageRetryCache s_recentFailures = new(MaximumFailureEntries);
+    private static ShellAssociationCache s_associations = new();
+    private static ShellAssociationCache Associations => Volatile.Read(ref s_associations);
     internal static readonly ProxyHealth InstalledProxy = new(Path.Combine(AppContext.BaseDirectory, ExecutableName));
 
     internal sealed class ProxyHealth(string executablePath)
@@ -94,8 +89,8 @@ internal static class ShellThumbnailProxy
             Volatile.Write(ref _lastFailure, error is System.ComponentModel.Win32Exception native ? native.NativeErrorCode : error.HResult);
             if (Interlocked.Exchange(ref _unavailable, 1) != 0) return;
             App.Log($"[ShellThumbnailProxy] Unavailable channel={AppDistributionService.Current.ChannelName} " +
-                $"process={Environment.ProcessPath} proxy={executablePath} architecture={System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture} " +
-                $"error=0x{error.HResult:X8} {error.Message}");
+                $"architecture={System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture} " +
+                $"error=0x{error.HResult:X8} native={LastFailure}");
             _ = Task.Run(RecoverAsync);
         }
 
@@ -146,6 +141,8 @@ internal static class ShellThumbnailProxy
         int Size,
         TaskCompletionSource<ExtractionResult> Completion)
     {
+        internal ShellAssociationCache Registration { get; } = Associations;
+        internal FileArtworkVersion? Source { get; init; }
         internal long ExpiresAt { get; init; }
         internal CancellationToken Interest { get; set; }
         internal LinkedListNode<ProxyBatchRequest>? PendingNode { get; set; }
@@ -165,11 +162,16 @@ internal static class ShellThumbnailProxy
 
         private static string Key(ShellImageMode mode, int size, string path) => $"{mode}:{size}:{path}";
 
-        internal ProxyBatchRequest? Admit(ShellImageMode mode, int size, string path, long now, bool prefetch = false, CancellationToken interest = default)
+        internal ProxyBatchRequest? Admit(ShellImageMode mode, int size, string path, long now,
+            bool prefetch = false, CancellationToken interest = default, FileArtworkVersion? source = null)
         {
             lock (_gate)
             {
                 string key = Key(mode, size, path);
+                // A save-by-replacement can beat the directory watcher.
+                // Never let the replacement join its predecessor's request.
+                if (_active.TryGetValue(key, out var prior) && prior.Source != source)
+                    DiscardQueued(prior);
                 if (_active.TryGetValue(key, out var existing))
                 {
                     Interlocked.Increment(ref BackgroundWorkDiagnostics.MergedThumbnailRequests);
@@ -189,6 +191,7 @@ internal static class ShellThumbnailProxy
                 }
                 var request = new ProxyBatchRequest(mode, path, size, new(TaskCreationOptions.RunContinuationsAsynchronously))
                 {
+                    Source = source,
                     Interest = interest,
                     ExpiresAt = now + (long)BatchWaiterSafetyTimeout.TotalMilliseconds
                 };
@@ -239,13 +242,13 @@ internal static class ShellThumbnailProxy
             }
         }
 
-        internal void Invalidate(string path)
+        internal void Invalidate(string? path = null)
         {
             lock (_gate)
             {
                 foreach (var pair in _active.ToArray())
                 {
-                    if (!StringComparer.OrdinalIgnoreCase.Equals(pair.Value.Path, path)) continue;
+                    if (path is not null && !StringComparer.OrdinalIgnoreCase.Equals(pair.Value.Path, path)) continue;
                     DiscardQueued(pair.Value);
                 }
             }
@@ -273,19 +276,19 @@ internal static class ShellThumbnailProxy
         bool Restricted = false)
     {
         internal static ExtractionResult Busy => new(null, Transient: true, Deferred: true);
+        internal static ExtractionResult OnlineOnly => new(null, Deferred: true, Restricted: true);
     }
 
-    public static Task<bool> HasRegisteredThumbnailProviderAsync(string path)
+    public static async Task<bool> HasRegisteredThumbnailProviderAsync(string path)
     {
         if (TryGetCachedRegisteredThumbnailProvider(path, out bool cached))
         {
-            return Task.FromResult(cached);
+            return cached;
         }
 
         string extension = Path.GetExtension(path);
-        return Task.Run(() => s_registeredProviderByExtension.GetOrAdd(
-            extension,
-            QueryRegisteredThumbnailProvider));
+        var snapshot = Associations;
+        return await snapshot.ResolveAsync(extension) is not null && ReferenceEquals(snapshot, Associations);
     }
 
     internal static bool TryGetCachedRegisteredThumbnailProvider(
@@ -300,10 +303,13 @@ internal static class ShellThumbnailProxy
             return true;
         }
 
-        return s_registeredProviderByExtension.TryGetValue(
-            extension,
-            out hasRegisteredProvider);
+        bool known = Associations.TryRead(extension, out var identity);
+        hasRegisteredProvider = identity is not null;
+        return known;
     }
+
+    internal static string? GetCachedProviderIdentity(string path) =>
+        Associations.TryRead(Path.GetExtension(path), out var identity) ? identity : null;
 
     internal static bool IsExcludedThumbnailExtension(string extension) =>
         IsExcludedExtension(extension);
@@ -315,8 +321,14 @@ internal static class ShellThumbnailProxy
         return (await LoadThumbnailForDisplayAsync(path, requestedSize)).Bytes;
     }
 
-    internal static Task<ExtractionResult> LoadThumbnailForDisplayAsync(string path, int requestedSize) =>
-        ExtractAsync(path, requestedSize, ShellImageMode.Thumbnail);
+    internal static Task<ExtractionResult> LoadThumbnailForDisplayAsync(string path, int requestedSize,
+        FileArtworkVersion? source = null) =>
+        ExtractAsync(path, requestedSize, ShellImageMode.Thumbnail, source ?? FileArtworkVersion.TryRead(path));
+
+    // The candidate already went through native-frame selection. Applying
+    // the down-selection a second time to its reference can change the size.
+    internal static Task<ExtractionResult> ReadReferenceFrameAsync(string path, int size) =>
+        ExtractAsync(path, size, ShellImageMode.Icon);
 
     // This command uses our private decoder, not an Explorer provider. Never
     // consult or populate the Shell negative cache and never join an STA batch.
@@ -341,6 +353,7 @@ internal static class ShellThumbnailProxy
         {
             if (size >= requestedSize) continue;
             var sample = await ExtractAsync(path, size, mode);
+            if (sample.Restricted) return sample;
             if (sample.Bytes is not { } frame) continue;
             var selected = SelectNativeFrame(bytes, frame);
             if (selected is not null) return new(selected);
@@ -367,17 +380,23 @@ internal static class ShellThumbnailProxy
     private static async Task<ExtractionResult> ExtractAsync(
         string path,
         int requestedSize,
-        ShellImageMode mode)
+        ShellImageMode mode,
+        FileArtworkVersion? source = null)
     {
+        if (mode == ShellImageMode.Thumbnail && source is not { IsCloudUnhydrated: false })
+            return source.HasValue ? ExtractionResult.OnlineOnly : ExtractionResult.Busy;
         string normalizedPath = NormalizePath(path);
-        if (mode == ShellImageMode.Thumbnail &&
-            ShellNoThumbnailLedger.Current.HasKnownNoThumbnail(normalizedPath))
+        var registration = Associations;
+        var ledger = ShellNoThumbnailLedger.Current;
+        long ledgerRevision = ledger.Revision;
+        FileThumbnailStamp? stamp = source is { } file ? FileThumbnailStamp.ForHandler(file) : null;
+        if (mode == ShellImageMode.Thumbnail && ledger.HasKnownNoThumbnail(normalizedPath, stamp))
         {
             return new(null, ConfirmedNoThumbnail: true);
         }
 
         int normalizedSize = Math.Clamp(requestedSize, 24, 512);
-        if (s_recentFailures.IsCoolingDown(normalizedPath, mode, normalizedSize, Environment.TickCount64))
+        if (registration.Failures.IsCoolingDown(normalizedPath, mode, normalizedSize, Environment.TickCount64))
         {
             return new(null, Transient: true);
         }
@@ -406,30 +425,36 @@ internal static class ShellThumbnailProxy
                 executablePath,
                 normalizedPath,
                 normalizedSize,
-                mode);
+                mode, source);
 
+        // Invalidation may race a completed single-shot worker or a batch
+        // continuation already posted before the queue was discarded.
+        if (!ReferenceEquals(registration, Associations)) return ExtractionResult.Busy;
+        // The STA checks residency again immediately before invoking the Shell.
+        // This is neither a failed handler nor evidence for the negative ledger.
+        if (result.Restricted) return result;
+        if (source is { } requested && FileArtworkVersion.TryRead(normalizedPath) != requested)
+            return DriveMediaInterop.HasUnhydratedCloudAttributesOnDisk(normalizedPath)
+                ? ExtractionResult.OnlineOnly : ExtractionResult.Busy;
         if (result.Transient) return result;
         byte[]? output = result.Bytes;
         if (output is null || !IsVisibleBitmapPayload(output))
         {
-            s_recentFailures.Record(normalizedPath, mode, normalizedSize, Environment.TickCount64);
-            if (mode == ShellImageMode.Thumbnail && result.ConfirmedNoThumbnail)
-            {
-                ShellNoThumbnailLedger.Current.RecordNoThumbnail(normalizedPath);
-            }
+            registration.Failures.Record(normalizedPath, mode, normalizedSize, Environment.TickCount64);
+            if (mode == ShellImageMode.Thumbnail && result.ConfirmedNoThumbnail &&
+                !ledger.RecordNoThumbnail(normalizedPath, stamp, expectedRevision: ledgerRevision))
+                return new(null, Transient: true);
 
-            App.LogVerbose(
-                $"[ShellThumbnailProxy] No usable image mode={mode} " +
-                $"path={normalizedPath}");
+            App.LogVerbose($"[ShellThumbnailProxy] No usable image mode={mode} size={normalizedSize}");
             return result.ConfirmedNoThumbnail ? result : new(null, Transient: true);
         }
 
         if (mode == ShellImageMode.Thumbnail)
         {
-            ShellNoThumbnailLedger.Current.Invalidate(normalizedPath);
+            ledger.Invalidate(normalizedPath, expectedRevision: ledgerRevision);
         }
 
-        s_recentFailures.Forget(normalizedPath, mode, normalizedSize);
+        registration.Failures.Forget(normalizedPath, mode, normalizedSize);
         return new(output);
     }
 
@@ -487,10 +512,7 @@ internal static class ShellThumbnailProxy
         catch (Exception ex)
         {
             InstalledProxy.ReportFailure(ex);
-            App.Log(
-                $"[ShellThumbnailProxy] Start failed mode={mode} " +
-                $"path={normalizedPath}: " +
-                ex.Message);
+            App.Log($"[ShellThumbnailProxy] Start failed mode={mode} error=0x{ex.HResult:X8}");
             return new(null, Transient: true);
         }
 
@@ -512,7 +534,7 @@ internal static class ShellThumbnailProxy
             App.Log(
                 $"[ShellThumbnailProxy] Extraction timed out " +
                 $"timeoutMs={timeout.TotalMilliseconds:0} " +
-                $"mode={mode} path={normalizedPath}");
+                $"mode={mode} size={normalizedSize}");
             return new(null, Transient: true);
         }
 
@@ -528,7 +550,7 @@ internal static class ShellThumbnailProxy
             TryKill(process);
             App.Log(
                 $"[ShellThumbnailProxy] Invalid proxy output " +
-                $"mode={mode} path={normalizedPath}: {ex.Message}");
+                $"mode={mode} size={normalizedSize} error=0x{ex.HResult:X8}");
             return new(null, Transient: true);
         }
 
@@ -538,10 +560,11 @@ internal static class ShellThumbnailProxy
             // generic extraction failures as 4 and cannot supply durable evidence.
             App.LogVerbose(
                 $"[ShellThumbnailProxy] Proxy exited {process.ExitCode} " +
-                $"mode={mode} path={normalizedPath} error={error.Trim()}");
+                $"mode={mode} size={normalizedSize} stderrLength={error.Length}");
             if (mode == ShellImageMode.Webp)
                 return new(null, Transient: process.ExitCode is not (5 or 7),
                     ConfirmedNoThumbnail: process.ExitCode == 5, Restricted: process.ExitCode == 7);
+            if (process.ExitCode == 7) return ExtractionResult.OnlineOnly;
             return new(null, Transient: process.ExitCode != 4 && process.ExitCode != 5,
                 ConfirmedNoThumbnail: process.ExitCode == 5);
         }
@@ -550,10 +573,11 @@ internal static class ShellThumbnailProxy
     }
 
     private static async Task<ExtractionResult> ExtractViaBatchAsync(
-        string executablePath, string normalizedPath, int normalizedSize, ShellImageMode mode)
+        string executablePath, string normalizedPath, int normalizedSize, ShellImageMode mode, FileArtworkVersion? source)
     {
         var lane = mode == ShellImageMode.Thumbnail ? s_previews : s_icons;
-        var request = lane.Queue.Admit(mode, normalizedSize, normalizedPath, Environment.TickCount64, s_demand.Value.Prefetch, s_demand.Value.Interest);
+        var request = lane.Queue.Admit(mode, normalizedSize, normalizedPath, Environment.TickCount64,
+            s_demand.Value.Prefetch, s_demand.Value.Interest, source);
         if (request is null) return ExtractionResult.Busy;
         lane.Start(executablePath);
         long remaining = request.ExpiresAt - Environment.TickCount64;
@@ -575,6 +599,7 @@ internal static class ShellThumbnailProxy
         internal readonly BatchQueue Queue = new(capacity);
         private readonly object _gate = new();
         private Process? _worker;
+        private ShellAssociationCache? _workerRegistration;
         private Timer? _timer;
         private long _idleUntil;
         private int _served;
@@ -619,7 +644,7 @@ internal static class ShellThumbnailProxy
             }
             catch (Exception error)
             {
-                App.Log($"[ShellThumbnailProxy] Dispatcher stopped: {error.Message}");
+                App.Log($"[ShellThumbnailProxy] Dispatcher stopped error=0x{error.HResult:X8}");
             }
             finally
             {
@@ -659,6 +684,7 @@ internal static class ShellThumbnailProxy
             _retire = false;
             Process? process = _worker;
             _worker = null;
+            _workerRegistration = null;
             _served = 0;
             if (process is null) return;
             try { process.StandardInput.Close(); } catch { }
@@ -699,8 +725,7 @@ internal static class ShellThumbnailProxy
                 int count;
                 while ((count = await process.StandardError.ReadAsync(buffer.AsMemory()).ConfigureAwait(false)) != 0)
                 {
-                    var detail = new string(buffer, 0, count).Trim().ReplaceLineEndings(" | ");
-                    if (detail.Length != 0) App.Log($"[ShellThumbnailProxy] {detail}");
+                    App.LogVerbose($"[ShellThumbnailProxy] Worker stderrLength={count}");
                 }
             }
             catch (Exception) { /* Worker was retired. */ }
@@ -712,8 +737,11 @@ internal static class ShellThumbnailProxy
             using var deadline = new CancellationTokenSource(_legacy ? BatchExtractionTimeout : BatchFrameTimeout);
             try
             {
-                if (_worker is { HasExited: true }) CloseWorker();
+                // A resident STA can still hold the previous provider DLL.
+                if (_worker is not null && (!ReferenceEquals(_workerRegistration, batch[0].Registration) ||
+                    _worker.HasExited)) CloseWorker();
                 var process = _worker ??= Launch(executable, _legacy);
+                _workerRegistration = batch[0].Registration;
                 // Windows anonymous pipes can block even when the read token
                 // is cancelled. Terminating this worker releases both pipes.
                 using var kill = deadline.Token.Register(() => TryKill(process));
@@ -746,9 +774,9 @@ internal static class ShellThumbnailProxy
                 if (current >= 0)
                 {
                     var request = batch[current];
-                    s_recentFailures.Record(request.Path, request.Mode, request.Size, Environment.TickCount64);
+                    request.Registration.Failures.Record(request.Path, request.Mode, request.Size, Environment.TickCount64);
                 }
-                App.Log($"[ShellThumbnailProxy] Worker failed: {error.Message}");
+                App.Log($"[ShellThumbnailProxy] Worker failed error=0x{error.HResult:X8}");
             }
         }
 
@@ -876,11 +904,16 @@ internal static class ShellThumbnailProxy
             else
             {
                 ProxyBatchRequest request = batch[(int)index];
+                if (status == 3)
+                {
+                    request.Completion.TrySetResult(ExtractionResult.OnlineOnly);
+                    continue;
+                }
                 bool confirmedAbsence = status == 2 && request.Mode == ShellImageMode.Thumbnail;
                 if (!confirmedAbsence)
                 {
                     failedCount++;
-                    failedItems?.Add($"#{index} {request.Mode} {request.Size}px {Path.GetFileName(request.Path)}");
+                    failedItems?.Add($"#{index} {request.Mode} {request.Size}px");
                 }
                 request.Completion.TrySetResult(new(null, ConfirmedNoThumbnail: confirmedAbsence));
             }
@@ -890,51 +923,34 @@ internal static class ShellThumbnailProxy
     }
 
     internal static long ThumbnailRetryAt(string path, int size) =>
-        s_recentFailures.RetryAt(NormalizePath(path), ShellImageMode.Thumbnail, size);
+        Associations.Failures.RetryAt(NormalizePath(path), ShellImageMode.Thumbnail, size);
+
+    internal static void InvalidateIconRequest(string path)
+    {
+        string normalizedPath = NormalizePath(path);
+        s_icons.Queue.Invalidate(normalizedPath);
+        Associations.Failures.Invalidate(normalizedPath);
+    }
 
     public static void Invalidate(string path)
     {
         string normalizedPath = NormalizePath(path);
-        s_icons.Queue.Invalidate(normalizedPath);
+        InvalidateIconRequest(normalizedPath);
         s_previews.Queue.Invalidate(normalizedPath);
         ShellNoThumbnailLedger.Current.Invalidate(normalizedPath);
-        s_recentFailures.Invalidate(normalizedPath);
     }
 
     public static void ClearTransientFailures()
     {
-        s_recentFailures.Clear();
+        Associations.Failures.Clear();
     }
 
-    private static bool QueryRegisteredThumbnailProvider(string extension)
+    internal static void InvalidateAssociations()
     {
-        try
-        {
-            using RegistryKey? extensionKey =
-                Registry.ClassesRoot.OpenSubKey(extension);
-            string? programmaticId = extensionKey?.GetValue(null) as string;
-            string? perceivedType = extensionKey?.GetValue(
-                "PerceivedType") as string;
-
-            return HasHandler(extension) ||
-                HasHandler($"SystemFileAssociations\\{extension}") ||
-                (!string.IsNullOrWhiteSpace(programmaticId) &&
-                 HasHandler(programmaticId)) ||
-                (!string.IsNullOrWhiteSpace(perceivedType) &&
-                 HasHandler($"SystemFileAssociations\\{perceivedType}"));
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static bool HasHandler(string classPath)
-    {
-        using RegistryKey? key = Registry.ClassesRoot.OpenSubKey(
-            $"{classPath}\\ShellEx\\{ThumbnailHandlerClassId}");
-        return key?.GetValue(null) is string value &&
-            !string.IsNullOrWhiteSpace(value);
+        // A late registry lookup must not repopulate a new association map.
+        Interlocked.Exchange(ref s_associations, new());
+        s_icons.Queue.Invalidate();
+        s_previews.Queue.Invalidate();
     }
 
     private static bool IsExcludedExtension(string extension) =>

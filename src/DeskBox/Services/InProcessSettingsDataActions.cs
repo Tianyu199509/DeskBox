@@ -35,7 +35,7 @@ public sealed class InProcessSettingsDataActions : ISettingsDataActions
                     AutomaticBackupRoot: backupService?.EffectiveAutomaticSnapshotDirectory
                                          ?? DeskBoxDataPathService.Current.RecoveryDirectory,
                     CustomWidgetExportRoot: SettingsService.NormalizeCustomWidgetExportRootPath(
-                        settingsService.Settings.FileWidget.CustomWidgetExportRootPath)),
+                        settingsService.CommittedExportRoot)),
                 quiesceBeforeCommitAsync: quiesceBeforeDataRootCommitAsync);
         }
     }

@@ -408,9 +408,16 @@ internal static class AdaptiveDisplayPlan
         return AdaptiveFit.Conflict;
     }
 
-    internal static bool TrySlot(RectInt32 preferred, List<RectInt32> taken, int width, int height, int gap, out RectInt32 slot)
+    internal static bool TrySlot(RectInt32 preferred, List<RectInt32> taken, int width, int height, int gap, out RectInt32 slot) =>
+        TrySlot(preferred, taken, new RectInt32(0, 0, width, height), gap, out slot);
+
+    internal static bool TrySlot(RectInt32 preferred, List<RectInt32> taken, RectInt32 area, int gap, out RectInt32 slot)
     {
-        slot = Clamp(preferred, width, height);
+        preferred.X -= area.X;
+        preferred.Y -= area.Y;
+        slot = Clamp(preferred, area.Width, area.Height);
+        slot.X += area.X;
+        slot.Y += area.Y;
         var preferredSlot = slot;
         if (!taken.Any(r => Intersects(r, preferredSlot))) return true;
         // A free interval's nearest point is either the original coordinate or
@@ -419,7 +426,8 @@ internal static class AdaptiveDisplayPlan
         var sorted = taken.OrderBy(r => r.X).ToArray();
         foreach (int inset in gap > 0 ? new[] { gap, 0 } : new[] { 0 })
         {
-            var rows = new HashSet<int> { 0, height - slot.Height, preferredSlot.Y };
+            int lastY = area.Y + area.Height - slot.Height;
+            var rows = new HashSet<int> { area.Y, lastY, preferredSlot.Y };
             foreach (var r in sorted)
             {
                 rows.Add(r.Y - slot.Height - inset);
@@ -427,14 +435,15 @@ internal static class AdaptiveDisplayPlan
             }
             foreach (int y in rows.Order())
             {
-                if (y < 0 || y + slot.Height > height) continue;
-                int left = 0;
+                if (y < area.Y || y > lastY) continue;
+                int left = area.X;
+                int end = area.X + area.Width;
                 for (int i = 0; i <= sorted.Length; ++i)
                 {
                     bool last = i == sorted.Length;
                     var r = last ? default : sorted[i];
                     if (!last && (r.Y >= y + slot.Height + inset || r.Y + r.Height + inset <= y)) continue;
-                    int right = (last ? width : r.X - inset) - slot.Width;
+                    int right = (last ? end : Math.Min(end, r.X - inset)) - slot.Width;
                     if (right >= left)
                     {
                         int x = Math.Clamp(preferredSlot.X, left, right);
@@ -450,7 +459,7 @@ internal static class AdaptiveDisplayPlan
                         }
                     }
                     if (!last) left = Math.Max(left, r.X + r.Width + inset);
-                    if (left + slot.Width > width) break;
+                    if (left + slot.Width > end) break;
                 }
             }
         }

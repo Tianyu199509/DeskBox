@@ -35,6 +35,10 @@ internal static class PortableBackupProcessor
         Path.Combine("clipboard", "hmac-key.bin")
     ];
 
+    internal static bool IsLocalRecoveryKind(string? kind) =>
+        string.Equals(kind, "automatic", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(kind, "pre-restore", StringComparison.OrdinalIgnoreCase);
+
     public static void StripMachineBoundSecretsIfUntrustedRestore(
         string stagedDataDirectory,
         string archivePath,
@@ -47,10 +51,7 @@ internal static class PortableBackupProcessor
             return;
         }
 
-        bool isLocalRecoveryKind =
-            string.Equals(manifestKind, "automatic", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(manifestKind, "pre-restore", StringComparison.OrdinalIgnoreCase);
-        if (isLocalRecoveryKind && !string.IsNullOrWhiteSpace(archivePath))
+        if (IsLocalRecoveryKind(manifestKind) && !string.IsNullOrWhiteSpace(archivePath))
         {
             string fullArchive = Path.GetFullPath(archivePath);
             if (IsUnderTrustedRoot(fullArchive, recoveryRootPath))

@@ -4,7 +4,7 @@ using DeskBox.Services;
 
 namespace DeskBox.Tests;
 
-public sealed class ManagedStorageCopyMigrationTests : IDisposable
+public sealed partial class ManagedStorageCopyMigrationTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "DeskBox.Tests", Guid.NewGuid().ToString("N"));
     private readonly SettingsService _settings;
@@ -780,6 +780,46 @@ public sealed class ManagedStorageCopyMigrationTests : IDisposable
         var switched = await _manager.TrySwitchEmptyManagedStorageRootAsync(New);
         Assert.Null(switched);
         Assert.Equal(Old, _settings.Settings.FileWidget.DefaultManagedStorageRootPath);
+    }
+
+    [Fact]
+    public async Task RestoredProfile_MissingSourceOnReadyDrivePreservesDestinationAndReportsOriginalPath()
+    {
+        Directory.Delete(Source);
+        Directory.CreateDirectory(Destination);
+        DeskBox.Platform.ManagedStorageOwnershipFileOps.RegisterManagedFolders(
+            New, ["A"], ManagedStorageMigrationService.TemporaryFolderName);
+        Assert.Null(await _manager.TrySwitchEmptyManagedStorageRootAsync(New));
+        Assert.True(Directory.Exists(Destination));
+        Assert.False(Directory.Exists(Source));
+        var error = await Assert.ThrowsAsync<StorageMigrationException>(() =>
+            _manager.PreviewManagedStorageMigrationAsync(New, CancellationToken.None));
+        Assert.Equal(StorageMigrationProblem.SourceFolderMissing,
+            ManagedStorageMigrationPresentation.Classify(error));
+        Assert.Equal(Source, error.BlockingPath);
+        Assert.Equal(Old, _settings.Settings.FileWidget.DefaultManagedStorageRootPath);
+        Assert.Equal(Source, Widget.MappedFolderPath);
+        Assert.True(Directory.Exists(Destination));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EmptySwitch_NeverClearsAnUnownedFolderOrADirectoryWithAnAlternateStream(bool stream)
+    {
+        Directory.CreateDirectory(Destination);
+        if (stream)
+        {
+            DeskBox.Platform.ManagedStorageOwnershipFileOps.RegisterManagedFolders(
+                New, ["A"], ManagedStorageMigrationService.TemporaryFolderName);
+            await File.WriteAllTextAsync(Destination + ":user-note", "keep");
+        }
+        var error = await Assert.ThrowsAsync<StorageMigrationException>(() =>
+            _manager.TrySwitchEmptyManagedStorageRootAsync(New));
+        Assert.Equal(StorageMigrationProblem.DestinationConflict, error.Problem);
+        Assert.True(Directory.Exists(Source));
+        Assert.True(Directory.Exists(Destination));
+        if (stream) Assert.Equal("keep", await File.ReadAllTextAsync(Destination + ":user-note"));
     }
 
     [Fact]

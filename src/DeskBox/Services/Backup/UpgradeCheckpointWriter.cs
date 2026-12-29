@@ -36,9 +36,17 @@ internal static class UpgradeCheckpointWriter
                 {
                     cancellation.ThrowIfCancellationRequested();
                     App.MarkStartupProgress();
-                    using var source = UpgradeCheckpointFileOps.OpenSource(item.Path);
-                    byte[] digest = UpgradeCheckpointIo.Write(source, zip, item, buffer, sample, allowStored, cancellation);
-                    item.Seal(source, digest);
+                    if (item.ProjectedSettings is { } settings)
+                    {
+                        using var entry = zip.CreateEntry("data/" + item.Name, CompressionLevel.Fastest).Open();
+                        entry.Write(settings);
+                    }
+                    else
+                    {
+                        using var source = UpgradeCheckpointFileOps.OpenSource(item.Path);
+                        byte[] digest = UpgradeCheckpointIo.Write(source, zip, item, buffer, sample, allowStored, cancellation);
+                        item.Seal(source, digest);
+                    }
                     blocks?.EndEntry();
                 }
 

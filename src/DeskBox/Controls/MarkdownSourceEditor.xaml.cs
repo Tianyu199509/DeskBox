@@ -29,7 +29,15 @@ public sealed partial class MarkdownSourceEditor : UserControl
     private EditorViewportSnapshot? _pendingCommandViewport;
     private Func<string, string>? _textResolver;
     private int _textRevision;
-    private bool _isTextCompositionActive;
+    private readonly EditorCompositionSession _composition = new();
+    internal long PasteSession { get; private set; }
+
+    internal void ResetPasteTarget()
+    {
+        PasteSession++;
+        _composition.Reset();
+        _isEditorPointerActive = false;
+    }
     private bool _isEditorPointerActive;
     private bool _visualHandlersReleased;
     private readonly PointerEventHandler _toolbarPointerPressedHandler;
@@ -77,25 +85,15 @@ public sealed partial class MarkdownSourceEditor : UserControl
             KeyUpEvent,
             _editorKeyUpHandler,
             handledEventsToo: true);
-        EditorTextBox.TextCompositionStarted += EditorTextBox_TextCompositionStarted;
-        EditorTextBox.TextCompositionEnded += EditorTextBox_TextCompositionEnded;
+        EditorTextBox.PointerCanceled += EditorPointerInterrupted;
+        EditorTextBox.PointerCaptureLost += EditorPointerInterrupted;
+        _composition.Attach(EditorTextBox, _ => QueueEditorViewportCapture());
         InitializeSmartEditing();
         ApplyToolbarVisibility();
         ApplyLocalizedText();
     }
 
-    private void EditorTextBox_TextCompositionStarted(TextBox sender, TextCompositionStartedEventArgs args)
-    {
-        _isTextCompositionActive = true;
-        DeskBox.Helpers.ImeCompositionGuard.NotifyCompositionStarted(sender);
-    }
-
-    private void EditorTextBox_TextCompositionEnded(TextBox sender, TextCompositionEndedEventArgs args)
-    {
-        _isTextCompositionActive = false;
-        DeskBox.Helpers.ImeCompositionGuard.NotifyCompositionEnded(sender, recordGrace: true);
-        QueueEditorViewportCapture();
-    }
+    private void EditorPointerInterrupted(object sender, PointerRoutedEventArgs e) => _isEditorPointerActive = false;
 
     internal void ReleaseVisualHandlers()
     {
@@ -119,8 +117,9 @@ public sealed partial class MarkdownSourceEditor : UserControl
         EditorTextBox.SelectionChanged -= EditorTextBox_SelectionChanged;
         EditorTextBox.BeforeTextChanging -= EditorTextBox_BeforeTextChanging;
         EditorTextBox.TextChanged -= EditorTextBox_TextChanged;
-        EditorTextBox.TextCompositionStarted -= EditorTextBox_TextCompositionStarted;
-        EditorTextBox.TextCompositionEnded -= EditorTextBox_TextCompositionEnded;
+        EditorTextBox.PointerCanceled -= EditorPointerInterrupted;
+        EditorTextBox.PointerCaptureLost -= EditorPointerInterrupted;
+        _composition.Detach();
         Bindings.StopTracking();
         Content = null;
     }
@@ -575,7 +574,7 @@ public sealed partial class MarkdownSourceEditor : UserControl
         TextBox sender,
         TextBoxBeforeTextChangingEventArgs args)
     {
-        if (_isSynchronizingText || _isTextCompositionActive ||
+        if (_isSynchronizingText || _composition.Active ||
             args.NewText.Length <= MarkdownDocumentService.MaxCharacters ||
             ContainsInlineDataImage(args.NewText)) return;
 
@@ -703,8 +702,7 @@ public sealed partial class MarkdownSourceEditor : UserControl
     {
         bool control = IsKeyDown(VirtualKey.Control);
         bool shift = IsKeyDown(VirtualKey.Shift);
-        if (_isTextCompositionActive ||
-            DeskBox.Helpers.ImeCompositionGuard.IsImeCompositionKeyEvent(e))
+        if (_composition.Ignores(e))
         {
             return;
         }

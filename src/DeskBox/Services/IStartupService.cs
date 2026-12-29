@@ -14,6 +14,10 @@ public enum StartupRegistrationState
     DisabledByTaskScheduler
 }
 
+// The state describes what Windows has registered. A separate, optional
+// result explains a denied change even when the old method still works.
+public enum StartupTaskDenial { None, Register, Remove }
+
 public sealed record StartupOperationResult(
     StartupRegistrationState State,
     string ErrorMessage = "",
@@ -28,6 +32,8 @@ public sealed record StartupOperationResult(
     public string? RegisteredExecutable { get; init; }
     public int? LastTaskResult { get; init; }
     public DateTime? LastTaskRunLocal { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public StartupTaskDenial TaskDenial { get; init; }
 
     [JsonIgnore]
     public bool IsEnabled => State == StartupRegistrationState.Enabled;

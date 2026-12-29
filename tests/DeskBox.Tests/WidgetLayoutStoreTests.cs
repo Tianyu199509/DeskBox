@@ -323,6 +323,65 @@ public sealed class WidgetLayoutStoreTests : IDisposable
     }
 
     [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task LockedLayout_FallbackIsReadOnlyUntilFullReload(bool hasPrimary, bool lockBackup)
+    {
+        var store = new WidgetLayoutStore(LayoutPath);
+        await store.LoadAsync(CreateSeed("previous"));
+        Assert.True(await store.SaveCheckedAsync(WriterFor(CreateSeed("latest"))));
+        string backup = ResilientJsonStore.GetBackupPath(LayoutPath);
+        if (!hasPrimary) File.Delete(LayoutPath);
+        string? primaryBytes = hasPrimary ? await File.ReadAllTextAsync(LayoutPath) : null;
+        string backupBytes = await File.ReadAllTextAsync(backup);
+        WidgetLayoutLoadResult result;
+        using (hasPrimary ? File.Open(LayoutPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None) : null)
+        using (lockBackup ? File.Open(backup, FileMode.Open, FileAccess.ReadWrite, FileShare.None) : null)
+            result = await store.LoadAsync(CreateSeed("seed"));
+
+        Assert.True(result.ReadIncomplete);
+        Assert.False(result.Authoritative);
+        Assert.False(result.NeedsPersist);
+        Assert.False(store.IsAuthoritative);
+        Assert.False(store.CanWrite);
+        Assert.Equal(lockBackup ? "seed" : "previous", Assert.Single(result.Data.Widgets).Id);
+        Assert.False(await store.SaveCheckedAsync(WriterFor(result.Data)));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveAsync(WriterFor(result.Data)));
+        Assert.Equal(hasPrimary, File.Exists(LayoutPath));
+        if (hasPrimary) Assert.Equal(primaryBytes, await File.ReadAllTextAsync(LayoutPath));
+        Assert.Equal(backupBytes, await File.ReadAllTextAsync(backup));
+
+        var retried = await store.LoadAsync(CreateSeed("seed"));
+        Assert.False(retried.ReadIncomplete);
+        Assert.True(retried.Authoritative);
+        Assert.True(store.CanWrite);
+        Assert.Equal(hasPrimary ? "latest" : "previous", Assert.Single(retried.Data.Widgets).Id);
+        Assert.True(await store.SaveCheckedAsync(WriterFor(retried.Data)));
+    }
+
+    [Fact]
+    public async Task LockedLayout_V1BackupCannotAdoptAQuarantinedLayout()
+    {
+        Directory.CreateDirectory(_tempRoot);
+        await WriterFor(CreateSeed("latest"))(LayoutPath);
+        string quarantine = LayoutPath + ".corrupt-20261228-120000";
+        await WriterFor(CreateSeed("unrelated"))(quarantine);
+        await File.WriteAllTextAsync(ResilientJsonStore.GetBackupPath(LayoutPath),
+            """{"schemaVersion":1,"layout":{"widgets":null}}""");
+        var store = new WidgetLayoutStore(LayoutPath);
+        using (File.Open(LayoutPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var result = await store.LoadAsync(new(), allowRollbackQuarantineRecovery: true);
+            Assert.True(result.ReadIncomplete);
+            Assert.Empty(result.Data.Widgets);
+            Assert.False(result.NeedsPersist);
+        }
+        Assert.True(File.Exists(quarantine));
+        Assert.Equal("latest", Assert.Single((await store.LoadAsync(new())).Data.Widgets).Id);
+    }
+
+    [Theory]
     [InlineData("null")]
     [InlineData("{}")]
     [InlineData("""{"schemaVersion":1,"layout":null}""")]
@@ -378,6 +437,45 @@ public sealed class WidgetLayoutStoreTests : IDisposable
     }
 
     // ── SettingsService integration ────────────────────────────────────
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LockedLayout_DefersSettingsMigrationAndRuleChanges(bool hasPrimary)
+    {
+        Directory.CreateDirectory(_tempRoot);
+        string backup = ResilientJsonStore.GetBackupPath(LayoutPath);
+        var latest = CreateSeed("target");
+        latest.Widgets[0].WidgetKind = WidgetKind.File;
+        await WriterFor(latest)(hasPrimary ? LayoutPath : backup);
+        if (hasPrimary) await WriterFor(CreateSeed("previous"))(backup);
+        const string settings = """
+            {"schemaVersion":22,"desktopAutoOrganizationEnabled":true,
+             "desktopOrganizationRules":[{"targetWidgetId":"target","extensions":[".txt"]}]}
+            """;
+        await File.WriteAllTextAsync(SettingsPath, settings);
+        var service = new SettingsService(_tempRoot);
+        using (File.Open(hasPrimary ? LayoutPath : backup, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            await service.LoadAsync();
+
+        Assert.True(service.LoadCommitFailed);
+        Assert.False(service.CanMutateProfile);
+        Assert.False(await service.TryReloadFromDiskAsync());
+        Assert.False(await service.SaveCheckedAsync());
+        Assert.Equal(0, service.LayoutFileWriteCountForTesting);
+        Assert.Equal(0, service.SettingsFileWriteCountForTesting);
+        Assert.Equal(settings, await File.ReadAllTextAsync(SettingsPath));
+        Assert.False(File.Exists(Path.Combine(_tempRoot, SettingsFileCompatibility.Companion)));
+        Assert.Equal(hasPrimary, File.Exists(LayoutPath));
+
+        await service.LoadAsync();
+        Assert.False(service.LoadCommitFailed);
+        Assert.True(service.CanMutateProfile);
+        Assert.Equal("target", Assert.Single(service.Settings.Widgets).Id);
+        Assert.True(service.Settings.DesktopAutoOrganizationEnabled);
+        Assert.True(Assert.Single(service.Settings.DesktopOrganizationRules).IsEnabled);
+        Assert.True(await service.SaveCheckedAsync());
+    }
 
     [Fact]
     public async Task SettingsService_AdoptsLayout_ThenStripsKeysOnSave()

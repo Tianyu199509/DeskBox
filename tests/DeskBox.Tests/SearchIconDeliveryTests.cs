@@ -22,6 +22,109 @@ public sealed class SearchIconDeliveryTests
     private static BitmapImage IconToken() =>
         (BitmapImage)RuntimeHelpers.GetUninitializedObject(typeof(BitmapImage));
 
+    [Fact]
+    public async Task ShellRevisionSeparatesTypeAndPackageArtworkButKeepsPhotosAndOrdinaryWarmHits()
+    {
+        int revision = 0, photos = 0;
+        var loads = new List<string>();
+        using var service = new FileMetaService(
+            (_, _, _) =>
+            {
+                photos++;
+                return Task.FromResult(new IconResult(IconToken(), false));
+            },
+            (key, _) =>
+            {
+                loads.Add(key);
+                return Task.FromResult<BitmapImage?>(IconToken());
+            }, () => revision);
+        var first = FileItem("one.txt");
+        var second = FileItem("two.txt");
+        var photo = FileItem("picture.png");
+        var app = new SearchResultItem { Kind = SearchResultKind.PackagedApp, Title = "Paint", AppUserModelId = "Demo!Paint" };
+        await service.EnrichIconAsync(first, default);
+        await service.EnrichIconAsync(second, default);
+        await service.EnrichIconAsync(photo, default);
+        await service.EnrichIconAsync(app, default);
+        var original = first.Icon;
+        var oldLogo = app.Icon;
+        Assert.Same(original, second.Icon);
+        Assert.Equal(new[] { ".txt", "app:Demo!Paint" }, loads);
+
+        // A catalog refresh is narrower than an association change.
+        service.InvalidatePackageLogos();
+        await service.EnrichIconAsync(FileItem("third.txt"), default);
+        Assert.Equal(2, loads.Count);
+        revision++;
+        Assert.True(first.NeedsIconFor(revision));
+        Assert.False(photo.NeedsIconFor(revision));
+        await service.EnrichIconAsync(second, default);
+        await service.EnrichIconAsync(first, default);
+        await service.EnrichIconAsync(photo, default);
+        await service.EnrichIconAsync(app, default);
+        Assert.NotSame(original, first.Icon);
+        Assert.NotSame(oldLogo, app.Icon);
+        Assert.Same(first.Icon, second.Icon);
+        Assert.False(first.NeedsIconFor(revision));
+        Assert.Equal(new[] { ".txt", "app:Demo!Paint", ".txt", "app:Demo!Paint" }, loads);
+        Assert.Equal(1, photos);
+        Assert.False(first.StatsResolved);
+    }
+
+    [Fact]
+    public async Task RetiredExtensionTaskCannotPopulateOrEvictTheNewSearchResult()
+    {
+        int revision = 1, calls = 0;
+        var stale = new TaskCompletionSource<BitmapImage?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fresh = IconToken();
+        using var service = new FileMetaService((_, _, _) => throw new InvalidOperationException(),
+            (_, _) => ++calls == 1 ? stale.Task : Task.FromResult<BitmapImage?>(fresh), () => revision);
+        var first = FileItem("example.pdf");
+        var progress = new List<SearchResultItem>();
+        var old = service.EnrichRecommendationIconsAsync([first], progress.Add);
+        revision++;
+        var second = FileItem("another.pdf");
+        await service.EnrichIconAsync(second, default);
+        stale.SetResult(IconToken());
+        await old;
+        Assert.Empty(progress);
+        Assert.Null(first.Icon);
+        Assert.False(first.IconResolved);
+        await service.EnrichIconAsync(first, default);
+        Assert.Same(fresh, first.Icon);
+        Assert.Same(fresh, second.Icon);
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public async Task AssociationChangeIgnoresStaleShortcutCooldownAndLateDelivery()
+    {
+        int revision = 2, calls = 0;
+        var stale = new TaskCompletionSource<IconResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fallback = IconToken();
+        var fresh = IconToken();
+        using var service = new FileMetaService((_, _, _) => ++calls switch
+        {
+            1 => Task.FromResult(new IconResult(fallback, false, Status: Status.RetryLater, RetryAt: long.MaxValue)),
+            2 => stale.Task,
+            _ => Task.FromResult(new IconResult(fresh, false))
+        }, readArtworkRevision: () => revision);
+        var item = FileItem("app.lnk");
+        await service.EnrichIconAsync(item, default);
+        Assert.False(item.NeedsIconFor(revision));
+        revision++;
+        var old = service.EnrichIconAsync(item, default);
+        Assert.Same(fallback, item.Icon);
+        revision++;
+        await service.EnrichIconAsync(item, default);
+        stale.SetResult(new IconResult(IconToken(), false));
+        await old;
+        Assert.Same(fresh, item.Icon);
+        Assert.Equal(0, item.IconRetryAt);
+        Assert.True(item.IconResolved);
+        Assert.Equal(3, calls);
+    }
+
     [Theory]
     [InlineData("launcher.EXE", true)]
     [InlineData("shortcut.lnk", true)]

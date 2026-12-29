@@ -22,6 +22,17 @@ public sealed partial class DirectStartupService
         bool ReadFailed)
     {
         internal bool LegacyTwin => Legacy is not null;
+        internal bool SameTasks(Inspection other) =>
+            DirectStartupTaskRegistration.SameDefinition(Task, other.Task) &&
+            DirectStartupTaskRegistration.SameDefinition(Legacy, other.Legacy);
+
+        internal bool HasOnlyTask(DirectStartupTaskRegistration? installed) =>
+            installed is { Enabled: true } && Legacy is null && DirectStartupTaskRegistration.SameDefinition(Task, installed);
+
+        internal bool SameShortcuts(Inspection other) =>
+            UserShortcut == other.UserShortcut && CommonShortcut == other.CommonShortcut &&
+            string.Equals(UserShortcutPath, other.UserShortcutPath, StringComparison.OrdinalIgnoreCase);
+
         internal bool HasSingleStandardEntry => RunTarget == StartupTarget.Current &&
             Task is null && !LegacyTwin && !AnyShortcut && !HasMissingTarget && !HasConflict;
         internal bool IsHealthyRun =>

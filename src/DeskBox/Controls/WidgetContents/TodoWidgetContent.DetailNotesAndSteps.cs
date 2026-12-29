@@ -306,6 +306,18 @@ public sealed partial class TodoWidgetContent
         EndNotesEditing();
     }
 
+    internal Task FlushForEndSession()
+    {
+        if (_isDisposed || ViewModel is not { } model) return Task.CompletedTask;
+        // An earlier autosave may still own _notesSaveGate until the next
+        // dispatcher turn. Snapshot the latest editor value before title
+        // changes can recycle the detail controls. END(TRUE) is terminal.
+        (string ItemId, string Source)? notes = _notesEditingItemId is { } id && DetailNotesEditor is { } editor
+            ? (id, editor.ReadForSave(_notesOriginalText)) : null;
+        _notesEditingItemId = null;
+        return model.FlushForEndSession(FlushPendingEditsBeforeTeardown, notes);
+    }
+
     private async Task<bool> SaveActiveNotesAsync(bool keepEditing)
     {
         _notesAutosaveTimer.Stop();

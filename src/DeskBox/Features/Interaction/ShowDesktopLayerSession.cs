@@ -86,6 +86,12 @@ internal sealed class ShowDesktopLayerSession
             WindowFacts before = ReadWindow(hwnd, host, desktopView, ranks);
             bool wasLifted = released?.Contains(hwnd) == true;
             bool detached = widget.KeepDetached || hwnd == foreground;
+            // Explorer may have lifted an already-owned resting widget
+            // before our first sample. Its own descent need not lower that
+            // widget. Do not adopt a detached, interactive or unrelated lift.
+            if (promoted && !detached && widget.CanRepair && before.Owned && before.TopMost &&
+                before.Visible && !before.Minimized && !before.Cloaked)
+                WidgetLayerService.RecordShowDesktopLift(hwnd, desktopView);
             bool followedHost = leavingTopMost && before.Owned &&
                 _last.TryGetValue(hwnd, out var prior) && prior.TopMost;
             // Explorer can lower its normal-band host separately from the

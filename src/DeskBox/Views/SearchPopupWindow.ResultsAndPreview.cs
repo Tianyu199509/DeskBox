@@ -691,6 +691,35 @@ public sealed partial class SearchPopupWindow
         row.DataContext = null;
     }
 
+    // Reuse the current query and selection. Off-screen rows validate their
+    // own revision on preparation, without starting a new index or stats scan.
+    internal async Task RefreshShellArtworkAsync()
+    {
+        if (_isWindowClosed || !IsPopupVisible) return;
+        if (!_viewModel.IsQueryActive)
+        {
+            await _viewModel.RefreshRecommendationArtworkAsync();
+            return;
+        }
+
+        var pending = new List<Task>();
+        int count = VisualTreeHelper.GetChildrenCount(ResultsRepeater);
+        for (int i = 0; i < count; i++)
+        {
+            if (VisualTreeHelper.GetChild(ResultsRepeater, i) is SearchResultRowControl row &&
+                row.Item is { NeedsIcon: true } item && FileMetaService.CanEnrich(item))
+                pending.Add(RefreshAsync(row, item));
+        }
+        await Task.WhenAll(pending);
+        if (!_isWindowClosed && IsPopupVisible && pending.Count > 0) ScheduleSelectedItemDetailsRefresh();
+
+        async Task RefreshAsync(SearchResultRowControl row, SearchResultItem item)
+        {
+            await _viewModel.EnsureResultIconAsync(item);
+            if (IsPopupVisible) RefreshPreparedResultRow(row, item);
+        }
+    }
+
     private async Task EnrichPreparedResultRowAsync(
         SearchResultRowControl row,
         SearchResultItem item)

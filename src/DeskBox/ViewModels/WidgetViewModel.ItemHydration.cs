@@ -149,6 +149,16 @@ public partial class WidgetViewModel
         }
 
         long afterEnumerateMs = loadStopwatch.ElapsedMilliseconds;
+        if (_deferredFolderRenames is { } renames && PathsEqual(folderPath, CurrentFolderPath))
+        {
+            EnsureAddedAtDictionaryComparer();
+            if (!renames.TryReconcile(items, confirmedRoots, Config.FileAddedAtByPath, RebaseWatchedItem))
+            {
+                WaitForRenameContinuation(renames);
+                return false;
+            }
+            _deferredFolderRenames = null;
+        }
         InvalidateClassification();
         ApplyPersistedAddedTimes(items, confirmedRoots);
         cancellationToken.ThrowIfCancellationRequested();
@@ -321,9 +331,15 @@ public partial class WidgetViewModel
     private bool TryApplyWarmIcon(WidgetItem item, int signature)
     {
         if (string.IsNullOrWhiteSpace(item.Path)) return false;
+        if (item.PendingShortcutArtwork)
+        {
+            if (_surfaceActivity.IsSuspended) return false;
+            IconHelper.ApplyPendingShortcutArtwork(item);
+        }
+        signature = IconHelper.ArtworkSignature(item, signature, _showImageFilesAsIcons, IconHelper.ShellArtworkRevision);
         if (item.Icon is not null)
         {
-            if (!item.IsProvisionalIcon && item.HydratedIconRequestSignature != 0 &&
+            if (!item.IsProvisionalIcon && (item.HydratedIconRequestSignature != 0 || IconHelper.ShellArtworkRevision != 0) &&
                 item.HydratedIconRequestSignature != signature)
             {
                 item.IsProvisionalIcon = true;
@@ -798,7 +814,7 @@ public partial class WidgetViewModel
 
     internal static bool NeedsIconDelivery(
         WidgetItem item, Dictionary<WidgetItem, long>? cooling, bool retryCooling = false) =>
-        (item.Icon is null || item.IsProvisionalIcon) &&
+        !item.PendingShortcutArtwork && (item.Icon is null || item.IsProvisionalIcon) &&
         !string.IsNullOrWhiteSpace(item.Path) &&
         (cooling?.ContainsKey(item) == true) == retryCooling;
 
@@ -1014,7 +1030,8 @@ public partial class WidgetViewModel
         CancellationToken cancellationToken)
     {
         string path = item.Path;
-        var version = IconRequestVersion.Capture(item, signature);
+        var version = IconRequestVersion.Capture(item,
+            IconHelper.ArtworkSignature(item, signature, _showImageFilesAsIcons, IconHelper.ShellArtworkRevision));
 
         try
         {
@@ -1096,7 +1113,8 @@ public partial class WidgetViewModel
         // generation re-read the shell link of every shortcut in the
         // universe — the stack-projection scroll amplifier.
         var shortcuts = IconCandidates().Distinct()
-            .Where(item => item.IsShortcut && !item.IsShortcutTargetLoaded)
+            .Where(item => item.IsShortcut && !item.PendingShortcutArtwork &&
+                !item.IsCloudUnhydrated && !item.IsShortcutTargetLoaded)
             .OrderBy(item => item.SortOrder)
             .ToList();
 
@@ -1115,10 +1133,11 @@ public partial class WidgetViewModel
                 .Select(async item =>
                 {
                     string expectedPath = item.Path;
+                    int revision = item.ShortcutArtworkRevision;
                     string targetPath = await _fileService
-                        .GetStoredShortcutTargetAsync(expectedPath)
+                        .GetStoredShortcutTargetAsync(expectedPath, forPreview: true)
                         .WaitAsync(cancellationToken);
-                    return (Item: item, ExpectedPath: expectedPath, TargetPath: targetPath);
+                    return (Item: item, ExpectedPath: expectedPath, TargetPath: targetPath, Revision: revision);
                 })
                 .ToArray();
             var results = await Task.WhenAll(batch);
@@ -1140,7 +1159,9 @@ public partial class WidgetViewModel
     {
         if (_isDisposed || _isIconHydrationDormant || !_recentIconItems.Contains(item) ||
             !CanApplyHydrationResult(item, expectedPath, generation)) return;
-        if (TryApplyIconResult(item, result, version, ComputeCurrentIconRequestSignature(), cooling))
+        int signature = IconHelper.ArtworkSignature(item, ComputeCurrentIconRequestSignature(),
+            _showImageFilesAsIcons, IconHelper.ShellArtworkRevision);
+        if (TryApplyIconResult(item, result, version, signature, cooling))
         {
             WidgetIconService.Shared.Remember(item, version.Signature);
             IconDeliveryDiagnostics.RecordWidget(item.Icon is not null, item.IsProvisionalIcon);
@@ -1165,6 +1186,7 @@ public partial class WidgetViewModel
         }
 
         item.Icon = result.Icon;
+        item.IconResourcePath = result.ResourcePath;
         item.IsSharedTypeIcon = result.IsSharedTypeIcon;
         item.IsProvisionalIcon = result.Retryable;
         if (!result.Retryable)
@@ -1200,7 +1222,7 @@ public partial class WidgetViewModel
     }
 
     private void SetShortcutTarget(
-        (WidgetItem Item, string ExpectedPath, string TargetPath)[] results,
+        (WidgetItem Item, string ExpectedPath, string TargetPath, int Revision)[] results,
         int generation)
     {
         if (results.Length == 0)
@@ -1210,9 +1232,10 @@ public partial class WidgetViewModel
 
         void Apply()
         {
-            foreach (var (item, expectedPath, targetPath) in results)
+            foreach (var (item, expectedPath, targetPath, revision) in results)
             {
-                if (!CanApplyHydrationResult(item, expectedPath, generation))
+                if (revision != item.ShortcutArtworkRevision ||
+                    !CanApplyHydrationResult(item, expectedPath, generation))
                 {
                     continue;
                 }

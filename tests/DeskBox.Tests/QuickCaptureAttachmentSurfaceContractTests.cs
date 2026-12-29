@@ -17,7 +17,8 @@ public sealed class QuickCaptureAttachmentSurfaceContractTests
             code,
             StringComparison.Ordinal);
         Assert.Contains("DetailRemoveAttachmentText", xaml, StringComparison.Ordinal);
-        Assert.Contains("_pendingDetailAttachments.RemoveAll", code, StringComparison.Ordinal);
+        Assert.Contains("QuickCapturePaste.Remove(_pendingDetailAttachments, attachment.FilePath)", code, StringComparison.Ordinal);
+        Assert.Contains("if (_isSavingDetail || _detailCreation.HasClaim) return;", code, StringComparison.Ordinal);
         Assert.Contains("ViewModel.DeleteAttachmentAsync", code, StringComparison.Ordinal);
         Assert.Contains("string.IsNullOrWhiteSpace(DetailMarkdownEditor.Text)", code, StringComparison.Ordinal);
     }

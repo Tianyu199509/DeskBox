@@ -563,6 +563,8 @@ public sealed partial class DeskBoxDataBackupService
                 relativePath.Replace('/', Path.DirectorySeparatorChar));
             Directory.CreateDirectory(Path.GetDirectoryName(destinationPath)!);
             await CopyStableSnapshotFileAsync(sourcePath, destinationPath, cancellationToken);
+            if (CloudBackupDomains.TryGetTodoWidgetId(relativePath) is not null)
+                await TodoWidgetStore.CompleteScopedCopyAsync(sourcePath, destinationPath, cancellationToken);
         }
     }
 
@@ -2476,7 +2478,7 @@ public sealed partial class DeskBoxDataBackupService
                 recoveryKind = null;
             // Pre-existing local archives retain their legacy trust checks.
             // A missing proof on new public-desktop settings grants no consent.
-            else if (manifest.LocalDesktopApproval == null && recoveryKind is ("automatic" or "pre-restore") &&
+            else if (manifest.LocalDesktopApproval == null && Backup.PortableBackupProcessor.IsLocalRecoveryKind(recoveryKind) &&
                 Distribution.ChannelMigrationService.TryReadSettingsSchemaVersion(
                     Path.Combine(stagingRoot, "data", "settings.json")) >= 23)
                 recoveryKind = null;

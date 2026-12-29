@@ -113,7 +113,12 @@ public static class DeskBoxDragData
         dataPackage.Properties[ContentDragTokenProperty] = token;
     }
 
-    public static IReadOnlyList<QuickCaptureItem>? TryGetQuickCaptureDragItems(DataPackageView dataView)
+    public static IReadOnlyList<QuickCaptureItem>? TryGetQuickCaptureDragItems(DataPackageView dataView) =>
+        GetQuickCaptureDropPayload(dataView) is { Count: > 0 } items ? items : null;
+
+    // null means a different drag type. An empty list identifies an expired
+    // note drag whose plain-text or file representation has no source IDs.
+    internal static IReadOnlyList<QuickCaptureItem>? GetQuickCaptureDropPayload(DataPackageView dataView)
     {
         if (dataView is null ||
             !dataView.Properties.TryGetValue(ContentDragTokenProperty, out object? rawToken) ||
@@ -128,7 +133,7 @@ public static class DeskBoxDragData
             if (!string.Equals(s_activeQuickCaptureDragToken, token, StringComparison.Ordinal) ||
                 DateTimeOffset.UtcNow - s_activeQuickCaptureDragCreatedAt > s_contentDragTtl)
             {
-                return null;
+                return [];
             }
 
             return s_activeQuickCaptureDragItems;
@@ -1167,6 +1172,7 @@ public sealed record DroppedFilePath(
     DroppedItemOriginKind OriginKind = DroppedItemOriginKind.RealFileSystemPath)
 {
     internal FileTransferSources.Entry? OriginalSource { get; init; }
+    internal QuickCapturePasteFile? OwnedPasteFile { get; init; }
 
     public bool IsProviderTemporary =>
         ForceManagedCopy || OriginKind != DroppedItemOriginKind.RealFileSystemPath;

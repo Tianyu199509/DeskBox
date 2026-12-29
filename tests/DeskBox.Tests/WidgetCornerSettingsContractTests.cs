@@ -206,8 +206,8 @@ public sealed class WidgetCornerSettingsContractTests
         Assert.Contains("IsTransparentWindowHostActive(hWnd)", disableAccentBody[..nextMethod], StringComparison.Ordinal);
         Assert.Contains("ApplyEmptyRegionBlurBehind(hWnd, enable: true)", disableAccentBody[..nextMethod], StringComparison.Ordinal);
 
-        Assert.Contains("Win32Helper.EnableTransparentWindowHost(_hwnd)", materialBackdrop, StringComparison.Ordinal);
-        Assert.Contains("Win32Helper.DisableTransparentWindowHost(_hwnd)", materialBackdrop, StringComparison.Ordinal);
+        Assert.Contains("Win32Helper.EnableTransparentWindowHost(_hwnd, _hostOwner)", materialBackdrop, StringComparison.Ordinal);
+        Assert.Contains("Win32Helper.DisableTransparentWindowHost(_hwnd, _hostOwner)", materialBackdrop, StringComparison.Ordinal);
         Assert.Contains("Win32Helper.EnableTransparentWindowHost(HWnd)", widgetBackdrop, StringComparison.Ordinal);
         Assert.Contains("Win32Helper.DisableTransparentWindowHost(HWnd)", widgetBackdrop, StringComparison.Ordinal);
         Assert.Contains("Win32Helper.EnableTransparentWindowHost(_hwnd)", searchPopup, StringComparison.Ordinal);

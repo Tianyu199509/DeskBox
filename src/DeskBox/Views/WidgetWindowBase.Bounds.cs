@@ -837,7 +837,7 @@ public abstract partial class WidgetWindowBase
             return;
         }
 
-        if (_expandedWidgetLayerLeaseGeneration != 0)
+        if (HasExpandedWidgetLayerLease || IsExpandedCapsule)
         {
             // The expanded capsule owns the top of the desktop band until its
             // collapse re-beds the window; a bottom reassert here would bury
@@ -971,11 +971,12 @@ public abstract partial class WidgetWindowBase
                     windowPos.hwndInsertAfter,
                     windowPos.flags,
                     IsAtDesktopLayer,
-                    _expandedWidgetLayerLeaseGeneration != 0,
+                    HasExpandedWidgetLayerLease,
                     IsDragging || IsResizing || IsBoundsTransitionActive,
                     manager?.WidgetsRaisedFromTray == true,
                     _lastDirectMouseActivateTick,
-                    out bool mayBeDynamicDesktopClick))
+                    out bool mayBeDynamicDesktopClick,
+                    lParam))
             {
                 Win32Helper.SuppressWindowPosZOrder(lParam, windowPos);
                 if (mayBeDynamicDesktopClick && Win32Helper.GetCursorPos(out Win32Helper.POINT clickPt))

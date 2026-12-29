@@ -6,8 +6,10 @@ namespace DeskBox.Tests;
 
 public sealed class GroupTabInstantSwitchAndNoThumbnailLedgerTests
 {
-    [Fact]
-    public void VersionOneNegativeEntry_IsReprobedAfterUpgrade()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void UnscopedNegativeEntry_IsReprobedAfterUpgrade(int legacyVersion)
     {
         var dir = Directory.CreateTempSubdirectory("DeskBox-LedgerUpgrade-");
         try
@@ -19,8 +21,8 @@ public sealed class GroupTabInstantSwitchAndNoThumbnailLedgerTests
             old.RecordNoThumbnail(file, stamp);
             old.FlushIfDirty();
             var data = File.ReadAllBytes(path);
-            Assert.Equal(2, BitConverter.ToInt32(data, 4));
-            BitConverter.GetBytes(1).CopyTo(data, 4);
+            Assert.Equal(3, BitConverter.ToInt32(data, 4));
+            BitConverter.GetBytes(legacyVersion).CopyTo(data, 4);
             File.WriteAllBytes(path, data);
             var upgraded = new ShellNoThumbnailLedger(path, _ => (true, stamp));
             Assert.False(upgraded.HasKnownNoThumbnail(file, stamp));

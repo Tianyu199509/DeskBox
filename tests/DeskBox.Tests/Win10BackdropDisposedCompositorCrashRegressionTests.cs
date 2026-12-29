@@ -1,3 +1,4 @@
+using DeskBox.Platform;
 using DeskBox.Services;
 using Microsoft.UI;
 using Microsoft.UI.Composition;
@@ -6,6 +7,112 @@ namespace DeskBox.Tests;
 
 public sealed class Win10BackdropDisposedCompositorCrashRegressionTests
 {
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void LateRelease_PreservesNewTransparentHostOnSameWindow(bool reusedTarget, bool writeOnly)
+    {
+        RunOnStaWithCompositor(compositor =>
+        {
+            var hwnd = Win32Helper.CreateWindowEx(0, "STATIC", null, Win32Helper.WS_POPUP,
+                -32000, -32000, 8, 8, 0, 0, 0, 0);
+            Assert.NotEqual(IntPtr.Zero, hwnd);
+            try
+            {
+                var first = new StrictElementCompositorBackdropTarget(compositor) { WriteOnly = writeOnly };
+                var second = reusedTarget ? first : new StrictElementCompositorBackdropTarget(compositor);
+                using var old = new SolidTintSystemBackdrop.WindowTintTarget();
+                using var current = new SolidTintSystemBackdrop.WindowTintTarget();
+                old.Connect(first, hwnd, Colors.Transparent);
+                current.Connect(second, hwnd, Colors.Gold);
+                Win32Helper.EnableTransparentWindowHost(hwnd); // owner refresh
+                old.Apply(Colors.Black);
+                old.Disconnect(first);
+                Assert.True(Win32Helper.IsTransparentWindowHostActive(hwnd));
+                Assert.True(current.HasBrush);
+                Assert.Equal(Colors.Gold, Assert.IsType<Windows.UI.Composition.CompositionColorBrush>(
+                    second.AppliedBrush).Color);
+                current.Disconnect(second);
+                Assert.False(Win32Helper.IsTransparentWindowHostActive(hwnd));
+            }
+            finally { Win32Helper.DestroyWindow(hwnd); }
+        });
+    }
+
+    [Fact]
+    public void LateDisconnect_DoesNotReleaseTheNewHostBrush()
+    {
+        RunOnStaWithCompositor(compositor =>
+        {
+            var first = new StrictElementCompositorBackdropTarget(compositor);
+            var next = new StrictElementCompositorBackdropTarget(compositor);
+            using var connection = new SolidTintSystemBackdrop.WindowTintTarget();
+            connection.Connect(first, IntPtr.Zero, Colors.Transparent);
+            var initial = Assert.IsType<Windows.UI.Composition.CompositionColorBrush>(first.SystemBackdrop);
+            connection.Connect(next, IntPtr.Zero, Colors.CornflowerBlue);
+            Assert.Null(first.SystemBackdrop);
+            var replacement = Assert.IsType<Windows.UI.Composition.CompositionColorBrush>(next.SystemBackdrop);
+            Assert.NotSame(initial, replacement);
+            connection.Disconnect(first);
+            connection.Disconnect(first);
+            Assert.True(connection.HasBrush);
+            connection.Apply(Colors.Green);
+            Assert.Same(replacement, next.SystemBackdrop);
+            Assert.Equal(Colors.Green, replacement.Color);
+            connection.Disconnect(next);
+            Assert.Null(next.SystemBackdrop);
+            Assert.False(connection.HasBrush);
+        });
+    }
+
+    [Fact]
+    public void LostHostAssignment_CanRecoverAndWillNotClearANewerOwnersBrush()
+    {
+        RunOnStaWithCompositor(compositor =>
+        {
+            var target = new StrictElementCompositorBackdropTarget(compositor);
+            using var connection = new SolidTintSystemBackdrop.WindowTintTarget();
+            connection.Connect(target, IntPtr.Zero, Colors.Transparent);
+            var assigned = Assert.IsType<Windows.UI.Composition.CompositionColorBrush>(target.SystemBackdrop);
+            target.SystemBackdrop = null;
+            Assert.False(connection.HasBrush);
+            connection.Apply(Colors.Transparent);
+            Assert.Same(assigned, target.SystemBackdrop);
+            using var newer = compositor.CreateColorBrush(Colors.Gold);
+            target.SystemBackdrop = newer;
+            Assert.False(connection.HasBrush);
+            connection.Disconnect(target);
+            Assert.Same(newer, target.SystemBackdrop);
+        });
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(12)]
+    public void LostElementAssignment_SameSourceAndBoundsReapplyWithoutAnEndlessRetry(int radius)
+    {
+        RunOnStaWithCompositor(compositor =>
+        {
+            var target = new StrictElementCompositorBackdropTarget(compositor);
+            using var source = compositor.CreateColorBrush(Colors.CornflowerBlue);
+            int retries = 0;
+            using var proxy = new MaskedBackdropTargetProxy(target, radius, 1, () => retries++);
+            proxy.SystemBackdrop = source;
+            var initial = target.SystemBackdrop;
+            Assert.True(proxy.HasAppliedBrush);
+            target.SystemBackdrop = null;
+            Assert.False(proxy.HasAppliedBrush);
+            proxy.VerifyAppliedBrush();
+            Assert.Same(initial, target.SystemBackdrop);
+            Assert.True(proxy.HasAppliedBrush);
+            proxy.ReleaseSuspendedResources();
+            proxy.VerifyAppliedBrush();
+            Assert.Null(target.SystemBackdrop);
+            Assert.Equal(0, retries);
+        });
+    }
+
     [Fact]
     public void RejectedMaskUsesControllerBrushAndRetriesWithoutAnAppearanceChange()
     {
@@ -347,13 +454,15 @@ public sealed class Win10BackdropDisposedCompositorCrashRegressionTests
         private Windows.UI.Composition.Compositor _expectedCompositor = expectedCompositor;
         private Windows.UI.Composition.CompositionBrush? _systemBackdrop;
         public bool RejectMasks { get; set; }
+        public bool WriteOnly { get; init; }
+        public Windows.UI.Composition.CompositionBrush? AppliedBrush => _systemBackdrop;
 
         public void AllowCompositor(Windows.UI.Composition.Compositor compositor) =>
             _expectedCompositor = compositor;
 
         public Windows.UI.Composition.CompositionBrush? SystemBackdrop
         {
-            get => _systemBackdrop;
+            get => WriteOnly ? throw new NotImplementedException() : _systemBackdrop;
             set
             {
                 if (RejectMasks && value is Windows.UI.Composition.CompositionMaskBrush)

@@ -681,6 +681,7 @@ public partial class WidgetViewModel
         string? folderPath,
         CancellationToken cancellationToken = default)
     {
+        _deferredFolderRenames = null;
         StopFolderEntryWatcher();
         _folderWatcher?.Stop();
         _publicFolderWatcher?.Stop();
@@ -801,7 +802,8 @@ public partial class WidgetViewModel
 
         if (_surfaceActivity.TryDeferChange())
         {
-            ApplyDeferredRenameMetadata(changeBatch.Changes);
+            IconHelper.ObserveShortcutChanges(_recentIconItems, changeBatch, defer: true);
+            DeferFolderRenames(changeBatch);
             return;
         }
 
@@ -822,47 +824,12 @@ public partial class WidgetViewModel
 
             if (_surfaceActivity.TryDeferChange())
             {
-                ApplyDeferredRenameMetadata(changeBatch.Changes);
+                IconHelper.ObserveShortcutChanges(_recentIconItems, changeBatch, defer: true);
+                DeferFolderRenames(changeBatch);
                 return;
             }
 
-            if (ShouldUseFullReload(changeBatch, CurrentFolderPath))
-            {
-                // A full reload mid-import would re-sync, re-sort and
-                // re-hydrate the whole list, throwing away the batching the
-                // open scope just bought — and an import's event storm can
-                // still trip the watcher's buffered-change cap or its
-                // overflow/error channels. Defer one authoritative refresh to
-                // the batch finalization instead of fighting the import for
-                // the list.
-                if (_itemMutationBatchDepth > 0)
-                {
-                    _pendingFolderRefreshAfterBatch = true;
-                    MarkItemMutationBatchDirty();
-                    return;
-                }
-
-                await LoadFolderContentsAsync(CurrentFolderPath);
-                return;
-            }
-
-            // A large batch with a KNOWN change set no longer detours through
-            // a full reload: coalesce the shell/antivirus event multiplication
-            // to one change per path, then apply the batch inside a single
-            // mutation scope so the whole batch pays one sort-order
-            // normalization, one manual-order persistence, one hydration start
-            // (which itself only processes items still missing metadata) and
-            // one render reconcile - cost proportional to the batch, not the
-            // folder. Only the state-loss signals in ShouldUseFullReload still
-            // reload; the watcher's buffered-change cap routes true event
-            // storms there.
-            using (EnterItemMutationScope())
-            {
-                foreach (FolderChange change in CoalesceFolderChanges(changeBatch.Changes))
-                {
-                    await ApplyFolderChangeAsync(change);
-                }
-            }
+            await ApplyAdmittedFolderBatchAsync(changeBatch);
         }
         catch (Exception ex)
         {
@@ -884,6 +851,46 @@ public partial class WidgetViewModel
         finally
         {
             _folderRefreshGate.Release();
+        }
+    }
+
+    // The generation and current directory were checked inside the gate.
+    internal async Task ApplyAdmittedFolderBatchAsync(FolderChangeBatch changeBatch)
+    {
+        if (_isDisposed || string.IsNullOrEmpty(CurrentFolderPath) ||
+            !IsCurrentWatcherBatch(changeBatch, CurrentFolderPath)) return;
+        // A changed .ico can be the artwork for several unchanged links.
+        bool resourcesChanged = IconHelper.ObserveShortcutChanges(_recentIconItems, changeBatch, defer: false);
+        if (_deferredFolderRenames is { WaitingForContinuation: true } pending)
+        {
+            // Keep the projection intact until all missing destinations
+            // either continue, are deleted, or reach the same short deadline.
+            pending.Observe(changeBatch);
+            if (!pending.WaitingForContinuation) await LoadFolderContentsAsync(CurrentFolderPath);
+            return;
+        }
+        if (ShouldUseFullReload(changeBatch, CurrentFolderPath))
+        {
+            DeferFolderRenames(changeBatch);
+            // An import owns its own final refresh. Keep the rename evidence
+            // until that snapshot is available rather than racing the import.
+            if (_itemMutationBatchDepth > 0)
+            {
+                _pendingFolderRefreshAfterBatch = true;
+                MarkItemMutationBatchDirty();
+                return;
+            }
+            await LoadFolderContentsAsync(CurrentFolderPath);
+            return;
+        }
+
+        // Ordinary batches, including independent bulk renames, still pay
+        // for only one sort, one hydration and one presentation update.
+        using (EnterItemMutationScope())
+        {
+            if (resourcesChanged) MarkItemMutationBatchDirty();
+            foreach (FolderChange change in CoalesceFolderChanges(changeBatch.Changes))
+                await ApplyFolderChangeAsync(change);
         }
     }
 
@@ -944,8 +951,8 @@ public partial class WidgetViewModel
     }
 
     /// <summary>
-    /// Decides whether a watcher batch must pay a full reload. Only
-    /// state-loss signals qualify: the watcher's overflow/error/query
+    /// Decides whether a watcher batch must pay a full reload. This includes
+    /// interacting rename paths and the watcher's overflow/error/query
     /// channels (ReadDirectoryChangesW provides just a blanket notification
     /// once its buffer overflows, so <c>RequiresFullReload</c> batches cannot
     /// trust their change list), an empty change list, the combined desktop
@@ -973,8 +980,9 @@ public partial class WidgetViewModel
             return true;
         }
 
-        return mappedFolderPath.Equals(publicDesktop, StringComparison.OrdinalIgnoreCase) &&
-               changeBatch.Changes.Any(change => !FileService.IsPathUnderDirectory(change.FullPath, mappedFolderPath));
+        return DeferredFolderRenames.NeedsFinalSnapshot(changeBatch.Changes) ||
+            (mappedFolderPath.Equals(publicDesktop, StringComparison.OrdinalIgnoreCase) &&
+             changeBatch.Changes.Any(change => !FileService.IsPathUnderDirectory(change.FullPath, mappedFolderPath)));
     }
 
     internal static bool IsCurrentWatcherBatch(
@@ -1073,12 +1081,24 @@ public partial class WidgetViewModel
                 await FileService.ClassifyDirectChildAsync(change.OldFullPath);
             FolderEntryRefreshStatus newState =
                 await FileService.ClassifyDirectChildAsync(change.FullPath);
+            if (oldState == FolderEntryRefreshStatus.NotFound && newState == FolderEntryRefreshStatus.NotFound &&
+                Config.FileAddedAtByPath.ContainsKey(change.OldFullPath) &&
+                !Config.FileAddedAtByPath.ContainsKey(change.FullPath) && CurrentFolderPath is { } root)
+            {
+                DeferFolderRenames(new(root, [change], false));
+                if (_deferredFolderRenames is { } pending && pending.MarkMissing(change.FullPath))
+                {
+                    WaitForRenameContinuation(pending);
+                    return;
+                }
+            }
             if (ShouldRemoveExistingItem(WatcherChangeTypes.Renamed, oldState))
             {
-                if (newState == FolderEntryRefreshStatus.Available)
+                if (newState == FolderEntryRefreshStatus.Available &&
+                    Config.FileAddedAtByPath.ContainsKey(change.OldFullPath) &&
+                    !Config.FileAddedAtByPath.ContainsKey(change.FullPath))
                 {
-                    TransferFileAddedAt(change.OldFullPath, change.FullPath);
-                    UpdateStackMemberOverridePath(change.OldFullPath, change.FullPath);
+                    RebaseWatchedItem(change.OldFullPath, change.FullPath);
                 }
 
                 RemoveItemByPath(
@@ -1115,20 +1135,39 @@ public partial class WidgetViewModel
         }
     }
 
-    private void ApplyDeferredRenameMetadata(IReadOnlyList<FolderChange> changes)
-    {
-        foreach (FolderChange change in changes)
-        {
-            if (change.ChangeType != WatcherChangeTypes.Renamed ||
-                string.IsNullOrWhiteSpace(change.OldFullPath) ||
-                string.IsNullOrWhiteSpace(change.FullPath))
-            {
-                continue;
-            }
+    private DeferredFolderRenames? _deferredFolderRenames;
+    private DeferredFolderRenames? _waitingForRename;
 
-            TransferFileAddedAt(change.OldFullPath, change.FullPath);
-            UpdateStackMemberOverridePath(change.OldFullPath, change.FullPath);
+    private void WaitForRenameContinuation(DeferredFolderRenames pending)
+    {
+        if (_waitingForRename == pending) return;
+        _waitingForRename = pending;
+        _ = ExpireAsync();
+
+        async Task ExpireAsync()
+        {
+            // One watcher debounce window, including its final timer tick.
+            // Do not hold the refresh gate across the wait.
+            await Task.Delay(FolderWatcherService.MaxDebounceWaitMs + FolderWatcherService.DebounceDelayMs);
+            if (_waitingForRename != pending) return;
+            _waitingForRename = null;
+            if (_isDisposed || _deferredFolderRenames != pending || !pending.WaitingForContinuation) return;
+            pending.ExpireMissingTargets();
+            if (!_surfaceActivity.TryDeferChange()) await RunDeferredFolderRefreshAsync();
         }
+    }
+
+    internal void DeferFolderRenames(FolderChangeBatch batch)
+    {
+        if (_deferredFolderRenames is null && !batch.Changes.Any(c => c.ChangeType == WatcherChangeTypes.Renamed))
+            return;
+        (_deferredFolderRenames ??= new()).Observe(batch);
+    }
+
+    private void RebaseWatchedItem(string source, string destination)
+    {
+        TransferFileAddedAt(source, destination);
+        UpdateStackMemberOverridePath(source, destination);
     }
 
     internal static bool ShouldRemoveExistingItem(
@@ -1437,6 +1476,9 @@ public partial class WidgetViewModel
         }
         target.Name = source.Name;
         target.Path = source.Path;
+        if (target.IsShortcut && (target.CreatedAt != source.CreatedAt ||
+            target.CaptureThumbnailStamp() != source.CaptureThumbnailStamp()))
+            IconHelper.ResetShortcutTarget(target);
         if (!string.IsNullOrWhiteSpace(source.TargetPath) ||
             string.IsNullOrWhiteSpace(target.TargetPath))
         {
@@ -1454,12 +1496,12 @@ public partial class WidgetViewModel
             // stored target and the loaded flag so hydration re-reads it.
             // Snapshots never read targets, so without this guard every
             // refresh merge wiped the hydrated value.
-            target.TargetPath = source.TargetPath;
-            target.IsShortcutTargetLoaded = false;
+            IconHelper.ResetShortcutTarget(target);
         }
         if (!preserveExistingIconWhenMissing || source.Icon is not null)
         {
             target.Icon = source.Icon;
+            target.IconResourcePath = source.IconResourcePath;
             target.IsSharedTypeIcon = source.IsSharedTypeIcon;
             target.IsProvisionalIcon = source.IsProvisionalIcon;
             target.HydratedIconRequestSignature = source.HydratedIconRequestSignature;
@@ -1483,6 +1525,7 @@ public partial class WidgetViewModel
             target.IsProvisionalIcon = false;
             target.HydratedIconRequestSignature = 0;
             target.ResolvedIconPath = null;
+            target.IconResourcePath = null;
         }
         target.FileSize = source.FileSize;
         target.LastWriteTimeUtcTicks = source.LastWriteTimeUtcTicks;

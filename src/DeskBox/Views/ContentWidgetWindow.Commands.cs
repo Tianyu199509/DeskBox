@@ -1421,14 +1421,13 @@ public sealed partial class ContentWidgetWindow
             using var operation = widgetManager.BeginWidgetInteraction("remove-widget", WidgetInteractionKind.Shell, HWnd);
             await widgetManager.RemoveWidgetCoreAsync(widgetId, removalAction, HWnd, folder);
         }
-        catch (ManagedFolderNeedsConfirmationException) when (folder is not null)
+        catch (ManagedFolderNeedsConfirmationException decision) when (folder is not null)
         {
-            // A writer arrived after the empty check. The manager has already
-            // restored the watchers. Go straight to the choices, never retry
-            // the automatic path or promote it to whole-folder deletion.
+            // Watchers have been restored. A late file requires the normal
+            // choices. A blocked removal only allows keeping the directory.
             if (IsCurrentWindowInteraction(generation) && _config.Id == widgetId)
             {
-                ShowFlyoutWithInteraction(CreateFileWidgetCloseFlyout(folder), ContentWidgetShell);
+                ShowFlyoutWithInteraction(CreateFileWidgetCloseFlyout(decision.KeepOnly ? null : folder), ContentWidgetShell);
             }
         }
         catch (Exception ex)

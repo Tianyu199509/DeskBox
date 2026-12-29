@@ -2,7 +2,7 @@ using DeskBox.Services;
 
 namespace DeskBox.Tests;
 
-public sealed class DesktopPlacementBehaviorTests
+public sealed partial class DesktopPlacementBehaviorTests
 {
     [Fact]
     public void RevealReleasesTheDesktopOwnerBeforeShowingTheHiddenWindow()

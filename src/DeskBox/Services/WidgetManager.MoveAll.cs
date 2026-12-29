@@ -341,15 +341,7 @@ public sealed partial class WidgetManager
     /// </summary>
     public void ApplyDisconnectCollapsePolicy(IReadOnlyCollection<string> currentDisplayIds)
     {
-        bool legacyCollapse = SettingsService.NormalizeWidgetDisplayDisconnectBehavior(
-            _settingsService.Settings.WidgetDisplayDisconnectBehavior) ==
-            SettingsService.WidgetDisplayDisconnectCollapseToCapsule;
-
         var settings = _settingsService.Settings;
-        bool HomeOnline(string? homeId) =>
-            homeId is not null &&
-            !DisplayPlacementResolver.IsDegenerateIdentity(homeId) &&
-            currentDisplayIds.Any(id => string.Equals(id.Trim(), homeId.Trim(), StringComparison.OrdinalIgnoreCase));
 
         // Materialize first: SetSurfaceCollapsed updates the enumerated
         // widgets (UpdateWidget) and triggers debounced saves whose background
@@ -358,30 +350,9 @@ public sealed partial class WidgetManager
         var surfaces = EnumerateLayoutSurfaces(settings).ToList();
         foreach ((string surfaceId, WidgetConfig config, WidgetGroupConfig? group) in surfaces)
         {
-            string? homeId = group?.BoundScreenId ?? config.BoundScreenId;
-            if (ScreenPresence.RestrictedHome(settings,config) is not null) continue;
-            string? marker = group?.DisconnectCollapsedForScreenId ?? config.DisconnectCollapsedForScreenId;
-            bool visible = group?.IsVisible ?? config.IsVisible;
-            bool collapsed = group?.IsCollapsed ?? config.IsCollapsed;
-
-            if (marker is not null)
-            {
-                if (!HomeOnline(marker))
-                {
-                    continue;
-                }
-
-                // Home display returned (S23): a surface still system-collapsed
-                // expands again; one the user already expanded manually just
-                // clears its stale marker.
-                SetSurfaceCollapsed(config, group, collapsed: false, marker: null);
-            }
-            else if (!collapsed && visible && !HomeOnline(homeId) && HomeIdUsable(homeId) &&
-                (legacyCollapse || _topologyLayoutService.CrowdedVisitors.Contains(surfaceId)))
-            {
-                // Home display just left: collapse non-persistently.
-                SetSurfaceCollapsed(config, group, collapsed: true, marker: homeId);
-            }
+            var change = LayoutParticipation.DisconnectChange(settings, config, group, currentDisplayIds,
+                _topologyLayoutService.CrowdedVisitors.Contains(surfaceId));
+            if (change is { } next) SetSurfaceCollapsed(config, group, next.Collapsed, next.Marker);
         }
     }
 
@@ -491,10 +462,6 @@ public sealed partial class WidgetManager
             break;
         }
     }
-
-    private static bool HomeIdUsable(string? homeId) =>
-        !string.IsNullOrWhiteSpace(homeId) &&
-        !DisplayPlacementResolver.IsDegenerateIdentity(homeId);
 
     private void RepositionAllLoadedWindows()
     {

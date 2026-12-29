@@ -158,8 +158,10 @@ public sealed class ReleaseChannelProfileTests : IDisposable
             await service.LoadAsync();
             session.Complete(service, ChannelMigrationOutcome.None);
             Assert.True(session.Ready);
+            using var document = JsonDocument.Parse(File.ReadAllText(settings));
+            Assert.Equal(22, document.RootElement.GetProperty("schemaVersion").GetInt32());
             Assert.Equal(SettingsMigrationPipeline.CurrentSchemaVersion,
-                JsonDocument.Parse(File.ReadAllText(settings)).RootElement.GetProperty("schemaVersion").GetInt32());
+                document.RootElement.GetProperty("settingsWriterSchema").GetInt32());
         }
         using var again = new ProfileSession(Catalog, Direct, AppDistributionChannel.Direct, "v23");
         again.Prepare(recovery);

@@ -60,6 +60,7 @@ public sealed partial class SearchWidgetContent : UserControl
         _viewModel.StateRefreshed += ViewModel_StateRefreshed;
         _viewModel.PropertyChanged += ViewModel_PropertyChanged;
         _viewModel.FeedbackRequested += ViewModel_FeedbackRequested;
+        Loaded += SearchWidgetContent_Loaded;
         ActualThemeChanged += SearchWidgetContent_ActualThemeChanged;
 
         ApplyLocalizedStrings();
@@ -141,8 +142,12 @@ public sealed partial class SearchWidgetContent : UserControl
         _viewModel.StateRefreshed -= ViewModel_StateRefreshed;
         _viewModel.PropertyChanged -= ViewModel_PropertyChanged;
         _viewModel.FeedbackRequested -= ViewModel_FeedbackRequested;
+        Loaded -= SearchWidgetContent_Loaded;
         ActualThemeChanged -= SearchWidgetContent_ActualThemeChanged;
     }
+
+    // The constructor runs before the host supplies its inherited theme.
+    private void SearchWidgetContent_Loaded(object sender, RoutedEventArgs e) => ApplyAppearanceVisuals();
 
     private void SearchWidgetContent_ActualThemeChanged(FrameworkElement sender, object args)
     {
@@ -1356,10 +1361,14 @@ public sealed partial class SearchWidgetContent : UserControl
 
     private Brush ResolveThemeBrush(string key)
     {
-        if (Resources.TryGetValue(key, out object? localObj) && localObj is Brush localBrush)
+        if (!WindowsCompatibilityService.IsHighContrast &&
+            NeutralInteractionBrush.ResolveThemedResource(key, this) is { } scopedBrush)
         {
-            return localBrush;
+            return scopedBrush;
         }
+
+        if (Resources.TryGetValue(key, out object? localObj) && localObj is Brush localBrush)
+            return localBrush;
 
         if (Application.Current?.Resources is { } appRes &&
             appRes.TryGetValue(key, out object? appObj) &&

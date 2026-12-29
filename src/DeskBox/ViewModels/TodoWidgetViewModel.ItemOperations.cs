@@ -12,7 +12,30 @@ public sealed partial class TodoWidgetViewModel
 {
     public async Task InitializeAsync()
     {
-        var data = await _store.LoadAsync();
+        // A refresh must not reload an old snapshot or sweep note attachments
+        // between staging them and committing the new rows.
+        await _saveGate.WaitAsync();
+        try { await InitializeCoreAsync(); }
+        finally { _saveGate.Release(); }
+    }
+
+    internal async Task TryAdoptListsAsync(string root, IReadOnlySet<string> claimed)
+    {
+        await _saveGate.WaitAsync();
+        try
+        {
+            if (_isDisposed || _store.IsReadOnly || SelectedDetailItem is not null || IsCreatingDetailItem) return;
+            if (await TodoWidgetStore.TryAdoptListsAsync(root, WidgetId, claimed))
+                await InitializeCoreAsync();
+        }
+        finally { _saveGate.Release(); }
+    }
+
+    private async Task InitializeCoreAsync()
+    {
+        if (_isDisposed) return;
+        var data = await _store.LoadForEditingAsync();
+        if (_isDisposed) return;
 
         SelectedDetailItem = null;
         IsCreatingDetailItem = false;
@@ -37,7 +60,8 @@ public sealed partial class TodoWidgetViewModel
         RefreshCountProperties();
         RefreshUndoProperties();
         IsInitialized = true;
-        await ReclaimUnreferencedAttachmentsAsync(startupSweep: true);
+        if (!_store.IsReadOnly)
+            await ReclaimUnreferencedAttachmentsAsync(startupSweep: true);
     }
 
     private long _draftRevision;
@@ -283,117 +307,8 @@ public sealed partial class TodoWidgetViewModel
     }
 
     public async Task<int> ImportQuickCaptureItemsAsync(
-        IReadOnlyList<QuickCaptureItem> sourceItems,
-        bool applyActiveFilterContext = true)
-    {
-        if (sourceItems is null || sourceItems.Count == 0)
-        {
-            return 0;
-        }
-
-        QuickCaptureItem[] validItems = sourceItems
-            .Where(item => item is not null &&
-                           (!string.IsNullOrWhiteSpace(item.Body) || !string.IsNullOrWhiteSpace(item.Title) || !string.IsNullOrWhiteSpace(item.Url) || (item.Attachments?.Count ?? 0) > 0))
-            .ToArray();
-        if (validItems.Length == 0)
-        {
-            return 0;
-        }
-
-        string fallbackTitle = _localizationService.T("QuickCapture.Untitled");
-        DateTimeOffset now = CurrentUtcNow;
-        bool contextImportant = applyActiveFilterContext && SelectedFilter == TodoFilter.Important;
-        DateTimeOffset? contextDueDate = applyActiveFilterContext && SelectedFilter == TodoFilter.Today
-            ? TodoWidgetStore.NormalizeAllDayDueDate(_clock())
-            : null;
-        string? contextColor = applyActiveFilterContext ? MapColorFilterToMarker(SelectedColorFilter) : null;
-        bool insertBottom = NewTaskPosition == SettingsService.TodoNewTaskPositionBottom;
-        int topInsertIndex = 0;
-        var createdIds = new List<string>();
-
-        foreach (QuickCaptureItem source in validItems)
-        {
-            IReadOnlyList<(string Title, bool IsCompleted, List<TodoStep> Steps, string? Notes)> blueprints =
-                QuickCaptureTagParser.SplitItemsForTodoConversion(source, fallbackTitle);
-
-            for (int index = 0; index < blueprints.Count; index++)
-            {
-                (string title, bool isCompleted, List<TodoStep> steps, string? notes) = blueprints[index];
-                var todoItem = new TodoItem
-                {
-                    Id = Guid.NewGuid().ToString("N"),
-                    Text = title,
-                    IsCompleted = isCompleted,
-                    CompletedAt = isCompleted ? now : null,
-                    IsImportant = source.IsPinned || contextImportant,
-                    DueDate = contextDueDate,
-                    HasDueTime = false,
-                    ColorMarker = contextColor,
-                    Steps = steps,
-                    Notes = notes,
-                    CreatedAt = now,
-                    UpdatedAt = now
-                };
-
-                if (index == 0)
-                {
-                    foreach (TodoAttachment attachment in source.Attachments ?? [])
-                    {
-                        if (string.IsNullOrWhiteSpace(attachment.FilePath))
-                        {
-                            continue;
-                        }
-
-                        TodoAttachment cloned = attachment.Clone();
-                        if (cloned.IsManagedCopy && File.Exists(cloned.FilePath))
-                        {
-                            TodoAttachment? imported = await AttachmentStorageService.ImportPathAsync(
-                                cloned.FilePath,
-                                Path.Combine(_store.AttachmentDirectory, todoItem.Id),
-                                copyToManagedStorage: true);
-                            if (imported is not null)
-                            {
-                                todoItem.Attachments.Add(imported);
-                                continue;
-                            }
-                        }
-
-                        todoItem.Attachments.Add(cloned);
-                    }
-                }
-
-                TodoItemViewModel vm = CreateItemViewModel(todoItem);
-                if (insertBottom)
-                {
-                    Items.Add(vm);
-                }
-                else
-                {
-                    Items.Insert(Math.Clamp(topInsertIndex++, 0, Items.Count), vm);
-                }
-
-                createdIds.Add(vm.Id);
-            }
-        }
-
-        if (createdIds.Count == 0)
-        {
-            return 0;
-        }
-
-        _lastSingleCreatedItemId = createdIds.Count == 1 ? createdIds[0] : null;
-        _undoSnapshot = new TodoUndoSnapshot(
-            [],
-            _localizationService.T("Todo.Dropped"),
-            AddedItemIdsToRetract: createdIds);
-
-        NormalizeSortOrders();
-        RefreshVisibleItems();
-        RefreshCountProperties();
-        RefreshUndoProperties();
-        await SaveAsync();
-        return createdIds.Count;
-    }
+        IReadOnlyList<QuickCaptureItem> sourceItems, bool applyActiveFilterContext = true) =>
+        (await ImportNotesAsync(sourceItems, applyActiveFilterContext)).Created;
 
     public async Task<bool> UpdateItemTextAsync(string itemId, string? text)
     {

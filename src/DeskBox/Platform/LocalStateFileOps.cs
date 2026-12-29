@@ -57,6 +57,23 @@ internal static class LocalStateFileOps
         return $"{path}.{Guid.NewGuid():N}.tmp";
     }
 
+    // Quarantine within the same directory. Neither step may overwrite a
+    // file that has appeared since the previous check.
+    internal static string SetAside(string path, bool quarantine = false)
+    {
+        ManagedPath.RejectLink(path);
+        string retired = quarantine ? $"{path}.corrupt-{Guid.NewGuid():N}" : TemporaryPath(path);
+        File.Move(path, retired);
+        return retired;
+    }
+
+    internal static void RestoreAside(string retired, string name)
+    {
+        if (Path.GetFileName(name) != name) throw new ArgumentException(nameof(name));
+        ManagedPath.RejectLink(retired);
+        File.Move(retired, Path.Combine(Path.GetDirectoryName(retired)!, name));
+    }
+
     internal static void TryDelete(string path)
     {
         try { File.Delete(path); }

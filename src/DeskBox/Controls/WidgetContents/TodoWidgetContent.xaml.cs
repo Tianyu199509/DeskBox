@@ -883,25 +883,25 @@ public sealed partial class TodoWidgetContent : UserControl, IDisposable
 
     private async Task OpenAddEditorFromDraftAsync()
     {
-        if (ViewModel is null)
-        {
-            return;
-        }
-
-        if (!await PrepareForDetailSelectionChangeAsync(nextItemId: null))
-        {
-            return;
-        }
+        if (_isDisposed || ViewModel is not { } model || !QuickAddBar.IsComposerOpen) return;
+        var previous = model.SelectedDetailItem;
+        if (!await PrepareForDetailSelectionChangeAsync(nextItemId: null) ||
+            _isDisposed || !IsLoaded || model != ViewModel || !QuickAddBar.IsComposerOpen ||
+            model.SelectedDetailItem is { } current && current != previous ||
+            !DeskBox.Views.WidgetWindowBase.IsOwnerWindowKeyboardFocused(this) ||
+            !QuickAddBar.TrySynchronizeForExpansion()) return;
 
         ClearCopySelection();
         CloseCustomDueDateOverlay();
         CloseTodoEdit();
         MarkDetailSelectionExplicit();
-        ViewModel.OpenNewDetailFromDraft();
+        QuickAddBar.CloseComposer(clearDraft: false);
+        var target = model.OpenNewDetailFromDraft();
         _ = EnsureDetailPageRealized();
         DispatcherQueue.TryEnqueue(() =>
         {
-            if (DetailTitleTextBox is not null)
+            if (!_isDisposed && IsLoaded && ViewModel == model && model.SelectedDetailItem == target &&
+                DetailTitleTextBox is not null && DeskBox.Views.WidgetWindowBase.IsOwnerWindowKeyboardFocused(this))
             {
                 DeskBox.Views.WidgetWindowBase.TryActivateOwnerForKeyboardInput(this, "todo-detail-draft");
                 DeskBox.Helpers.ImeCompositionGuard.AttachAncestors(DetailTitleTextBox);

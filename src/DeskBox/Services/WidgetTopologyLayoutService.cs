@@ -448,7 +448,8 @@ internal sealed partial class WidgetTopologyLayoutService
         bool topologyKeyChanged = !string.Equals(previousKey, topology.Key, StringComparison.Ordinal);
         if (topologyKeyChanged && settings.WidgetLayout.AdaptiveDisplayLayout && sourceProfile is not null)
             changed |= CarryLayeredFrames(sourceProfile, targetProfile);
-        bool firstRestore = !_activated && settings.WidgetLayout.AdaptiveDisplayLayout && !initialCapture &&
+        bool firstActivation = !_activated;
+        bool firstRestore = firstActivation && settings.WidgetLayout.AdaptiveDisplayLayout && !initialCapture &&
             (targetProfile.Arrangements is { Count: > 0 } ||
              targetProfile.Surfaces.Values.Any(s => s.FrameReferences?.Values.Any(r =>
                  r?.CompactPositionAnchor is not null) == true));
@@ -474,6 +475,8 @@ internal sealed partial class WidgetTopologyLayoutService
             // The first run after migration already has the correct active
             // geometry. Capture it without needlessly moving any HWND.
             CaptureAllSurfaces(settings, targetProfile);
+            if (firstActivation && !settings.WidgetLayout.AdaptiveDisplayLayout)
+                changed |= RecoverBorrowedPlacements(settings, targetProfile);
         }
 
         changed |= RemoveStaleSurfaces(settings);
@@ -1424,28 +1427,30 @@ internal sealed partial class WidgetTopologyLayoutService
         if (settings.WidgetLayout.AdaptiveDisplayLayout)
             CoordinateDisplayLayouts(settings, realized, profile);
         else
-            AvoidBorrowedFallbackCollisions(realized, profile.Monitors);
+            CoordinateFixedLayouts(settings, realized, profile.Monitors);
 
         foreach ((string surfaceId, WidgetConfig config, WidgetGroupConfig? group, WidgetSurfaceLayoutProfile layout, bool borrowed) in realized)
         {
             TraceEntry("planned", surfaceId, config, group, layout, profile.Monitors, borrowed);
             profile.Surfaces[surfaceId] = layout;
-            if (group is null)
-            {
-                ApplyToWidget(config, layout);
-                continue;
-            }
+            ApplyToSurface(settings, config, group, layout);
+        }
+    }
 
-            ApplyToGroup(group, layout);
-            foreach (string memberId in group.MemberIds)
-            {
-                WidgetConfig? member = settings.Widgets.FirstOrDefault(
-                    candidate => string.Equals(candidate.Id, memberId, StringComparison.Ordinal));
-                if (member is not null)
-                {
-                    ApplyToWidget(member, layout);
-                }
-            }
+    private static void ApplyToSurface(AppSettings settings, WidgetConfig config,
+        WidgetGroupConfig? group, WidgetSurfaceLayoutProfile layout)
+    {
+        if (group is null)
+        {
+            ApplyToWidget(config, layout);
+            return;
+        }
+        ApplyToGroup(group, layout);
+        foreach (string memberId in group.MemberIds)
+        {
+            WidgetConfig? member = settings.Widgets.FirstOrDefault(
+                candidate => string.Equals(candidate.Id, memberId, StringComparison.Ordinal));
+            if (member is not null) ApplyToWidget(member, layout);
         }
     }
 
@@ -1474,191 +1479,6 @@ internal sealed partial class WidgetTopologyLayoutService
             .FirstOrDefault();
         string? originId = latestAuthored is null ? null : EntryStableId(latestAuthored);
         return originId is not null && FindMonitor(profile, originId) is null;
-    }
-
-    private static void AvoidBorrowedFallbackCollisions(
-        List<(string SurfaceId, WidgetConfig Config, WidgetGroupConfig? Group, WidgetSurfaceLayoutProfile Layout, bool IsBorrowedFallback)> surfaces,
-        IReadOnlyList<WidgetTopologyMonitorProfile> monitors)
-    {
-        if (monitors.Count == 0 || !surfaces.Any(item => item.IsBorrowedFallback))
-        {
-            return;
-        }
-
-        Dictionary<WidgetTopologyMonitorProfile, List<ElasticRect>> occupiedByMonitor = [];
-        foreach (var item in surfaces.Where(candidate => !candidate.Config.IsDisabled && !candidate.IsBorrowedFallback))
-        {
-            if (ResolveRealizationMonitor(item.Layout, monitors) is not { } monitor)
-            {
-                continue;
-            }
-
-            (double workWidth, double workHeight) = EffectiveWorkArea(monitor);
-            if (!occupiedByMonitor.TryGetValue(monitor, out List<ElasticRect>? list))
-            {
-                occupiedByMonitor[monitor] = list = [];
-            }
-
-            list.Add(PlaceLayoutRect(item.Layout, workWidth, workHeight));
-        }
-
-        foreach (var item in surfaces.Where(candidate => !candidate.Config.IsDisabled && candidate.IsBorrowedFallback))
-        {
-            if (ResolveRealizationMonitor(item.Layout, monitors) is not { } monitor)
-            {
-                continue;
-            }
-
-            if (!occupiedByMonitor.TryGetValue(monitor, out List<ElasticRect>? occupied))
-            {
-                occupiedByMonitor[monitor] = occupied = [];
-            }
-
-            (double workWidth, double workHeight) = EffectiveWorkArea(monitor);
-            ElasticRect preferred = PlaceLayoutRect(item.Layout, workWidth, workHeight);
-            if (occupied.Count == 0 || MaxOverlapRatio(preferred, occupied) <= 0.35)
-            {
-                occupied.Add(preferred);
-                continue;
-            }
-
-            ElasticRect chosen = FindNonOverlappingFallbackSlot(preferred, workWidth, workHeight, occupied);
-            bool anchorRight = IsFarAnchorX(item.Layout.PositionAnchor);
-            bool anchorBottom = IsFarAnchorY(item.Layout.PositionAnchor);
-            if (!IsCornerAnchor(item.Layout.PositionAnchor))
-            {
-                item.Layout.PositionAnchor = WidgetPositionAnchors.LeftTop;
-            }
-
-            item.Layout.PositionMarginX = Math.Max(0, anchorRight ? workWidth - chosen.Right : chosen.Left);
-            item.Layout.PositionMarginY = Math.Max(0, anchorBottom ? workHeight - chosen.Bottom : chosen.Top);
-            item.Layout.IsAuthoritative = false;
-            item.Layout.AuthoredAtUtc = null;
-            RealizeEntryPhysicalCache(item.Layout, monitors);
-            occupied.Add(chosen);
-        }
-    }
-
-    private static ElasticRect PlaceLayoutRect(
-        WidgetSurfaceLayoutProfile layout,
-        double workWidth,
-        double workHeight)
-    {
-        double w = Math.Clamp(layout.Width, WidgetElasticLayout.AbsoluteMinWidgetSizeDips, Math.Max(WidgetElasticLayout.AbsoluteMinWidgetSizeDips, workWidth));
-        double h = Math.Clamp(layout.Height, WidgetElasticLayout.AbsoluteMinWidgetSizeDips, Math.Max(WidgetElasticLayout.AbsoluteMinWidgetSizeDips, workHeight));
-        double left = IsFarAnchorX(layout.PositionAnchor)
-            ? workWidth - layout.PositionMarginX - w
-            : layout.PositionMarginX;
-        double top = IsFarAnchorY(layout.PositionAnchor)
-            ? workHeight - layout.PositionMarginY - h
-            : layout.PositionMarginY;
-        left = Math.Clamp(left, 0, Math.Max(0, workWidth - w));
-        top = Math.Clamp(top, 0, Math.Max(0, workHeight - h));
-        return new ElasticRect(left, top, left + w, top + h);
-    }
-
-    private static double MaxOverlapRatio(ElasticRect candidate, IReadOnlyList<ElasticRect> occupied)
-    {
-        double candidateArea = Math.Max(1.0, (candidate.Right - candidate.Left) * (candidate.Bottom - candidate.Top));
-        double maxRatio = 0;
-        foreach (ElasticRect other in occupied)
-        {
-            double interW = Math.Min(candidate.Right, other.Right) - Math.Max(candidate.Left, other.Left);
-            double interH = Math.Min(candidate.Bottom, other.Bottom) - Math.Max(candidate.Top, other.Top);
-            if (interW <= 0 || interH <= 0)
-            {
-                continue;
-            }
-
-            double otherArea = Math.Max(1.0, (other.Right - other.Left) * (other.Bottom - other.Top));
-            double ratio = (interW * interH) / Math.Min(candidateArea, otherArea);
-            if (ratio > maxRatio)
-            {
-                maxRatio = ratio;
-            }
-        }
-
-        return maxRatio;
-    }
-
-    private static ElasticRect FindNonOverlappingFallbackSlot(
-        ElasticRect preferred,
-        double workWidth,
-        double workHeight,
-        IReadOnlyList<ElasticRect> occupied)
-    {
-        double w = preferred.Right - preferred.Left;
-        double h = preferred.Bottom - preferred.Top;
-        double maxLeft = Math.Max(0, workWidth - w);
-        double maxTop = Math.Max(0, workHeight - h);
-        const double gap = 16.0;
-        const double edgeMargin = 24.0;
-
-        List<(double Left, double Top)> candidates = [];
-        foreach (ElasticRect other in occupied)
-        {
-            candidates.Add((other.Left - w - gap, preferred.Top));
-            candidates.Add((other.Right + gap, preferred.Top));
-            candidates.Add((preferred.Left, other.Bottom + gap));
-            candidates.Add((preferred.Left, other.Top - h - gap));
-            candidates.Add((other.Left - w - gap, other.Top));
-            candidates.Add((other.Right + gap, other.Top));
-            candidates.Add((other.Left, other.Bottom + gap));
-            candidates.Add((other.Left, other.Top - h - gap));
-        }
-
-        double stepX = Math.Max(80.0, Math.Min(w + gap, 240.0));
-        double stepY = Math.Max(80.0, Math.Min(h + gap, 180.0));
-        for (double y = edgeMargin; y <= maxTop + 0.5; y += stepY)
-        {
-            for (double x = edgeMargin; x <= maxLeft + 0.5; x += stepX)
-            {
-                candidates.Add((Math.Min(x, maxLeft), Math.Min(y, maxTop)));
-            }
-        }
-
-        for (int step = 1; step <= 6; step++)
-        {
-            candidates.Add((preferred.Left + 36.0 * step, preferred.Top + 36.0 * step));
-            candidates.Add((preferred.Left - 36.0 * step, preferred.Top + 36.0 * step));
-        }
-
-        ElasticRect? bestClean = null;
-        double bestCleanDistSq = double.PositiveInfinity;
-        ElasticRect bestFallback = preferred;
-        double bestFallbackOverlap = MaxOverlapRatio(preferred, occupied);
-
-        foreach ((double rawLeft, double rawTop) in candidates)
-        {
-            if (rawLeft < -0.5 || rawTop < -0.5 || rawLeft > maxLeft + 0.5 || rawTop > maxTop + 0.5)
-            {
-                continue;
-            }
-
-            double left = Math.Clamp(rawLeft, 0, maxLeft);
-            double top = Math.Clamp(rawTop, 0, maxTop);
-            var rect = new ElasticRect(left, top, left + w, top + h);
-            double overlap = MaxOverlapRatio(rect, occupied);
-            double dx = left - preferred.Left;
-            double dy = top - preferred.Top;
-            double distSq = dx * dx + dy * dy;
-
-            if (overlap <= 0.10)
-            {
-                if (distSq < bestCleanDistSq)
-                {
-                    bestCleanDistSq = distSq;
-                    bestClean = rect;
-                }
-            }
-            else if (overlap < bestFallbackOverlap - 0.01)
-            {
-                bestFallbackOverlap = overlap;
-                bestFallback = rect;
-            }
-        }
-
-        return bestClean ?? bestFallback;
     }
 
     private static Dictionary<DisplayPlanKey, ElasticDisplayPlan> BuildDisplayPlans(
@@ -1696,7 +1516,7 @@ internal sealed partial class WidgetTopologyLayoutService
                     : double.PositiveInfinity;
             bool occupies = LayoutParticipation.Occupies(settings, config);
             if (occupies && settings.WidgetLayout.AdaptiveDisplayLayout &&
-                LayoutParticipation.Compact(settings.WidgetShell, config, group))
+                LayoutParticipation.CompactAfterActivation(settings, config, group, monitors))
             {
                 if (IsInCapsuleBar(settings.WidgetShell))
                 {
@@ -1705,7 +1525,7 @@ internal sealed partial class WidgetTopologyLayoutService
                 }
                 else
                 {
-                    var compact = CompactReference(settings.WidgetShell, config, entry, reference);
+                    var compact = CompactReference(settings.WidgetShell, config, entry, reference, group);
                     reference = compact;
                     maxGrowScale = 1;
                 }

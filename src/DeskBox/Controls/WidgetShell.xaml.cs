@@ -3319,6 +3319,23 @@ public sealed partial class WidgetShell : UserControl
     {
         if (previous is not null)
         {
+            if (presentation.IsClockTickFrom(previous))
+            {
+                // A clock must not restart its summary marquee, pulse or
+                // fade the image once a second. Re-measure a scrolling title
+                // only when its length changes (e.g. 9:59 to 10:00).
+                bool remeasure = previous.Title.Length != presentation.Title.Length &&
+                    _compactMarqueePrimary != CompactSummaryText;
+                if (remeasure) StopCompactMarquee();
+                _compactPresentation = presentation;
+                CompactTitleText.Text = presentation.Title;
+                if (CompactTitleMarqueeClone is not null)
+                    CompactTitleMarqueeClone.Text = presentation.Title;
+                CompactTitleIcon.LabelText = presentation.Title;
+                if (remeasure) QueueCompactMarquee();
+                return;
+            }
+
             WidgetCompactPresentation previousWithCurrentProgress = previous with
             {
                 Progress = presentation.Progress,
@@ -4369,19 +4386,23 @@ public sealed partial class WidgetShell : UserControl
         double targetBgOpacity = visible ? 1 : 0;
         double targetOverlayOpacity = visible ? ResolveFullBleedOverlayOpacity() : 0;
 
-        if (SystemAnimationsEnabled() &&
-            _compactFullBleedVisibilityStoryboard.IsActiveFor(visible))
+        var key = (visible, targetOverlayOpacity);
+        bool animate = SystemAnimationsEnabled();
+        if (animate && _compactFullBleedVisibilityStoryboard.IsActiveFor(key))
         {
             return;
         }
 
-        if (!SystemAnimationsEnabled())
-        {
-            _compactFullBleedVisibilityStoryboard.StopAndClear();
-            CompactFullBleedBackground.Opacity = targetBgOpacity;
-            CompactFullBleedOverlay.Opacity = targetOverlayOpacity;
-            return;
-        }
+        // StoryboardSlot stops and detaches clocks on completion. Commit the
+        // destination as the base value first, so stopping an animation never
+        // reveals the initial transparent background. No completion callback
+        // may write an old widget's target after a rapid group switch.
+        double fromBackground = CompactFullBleedBackground.Opacity;
+        double fromOverlay = CompactFullBleedOverlay.Opacity;
+        _compactFullBleedVisibilityStoryboard.StopAndClear();
+        CompactFullBleedBackground.Opacity = targetBgOpacity;
+        CompactFullBleedOverlay.Opacity = targetOverlayOpacity;
+        if (!animate || (fromBackground == targetBgOpacity && fromOverlay == targetOverlayOpacity)) return;
 
         var duration = TimeSpan.FromMilliseconds(250);
         var easing = new CubicEase { EasingMode = EasingMode.EaseOut };
@@ -4389,6 +4410,7 @@ public sealed partial class WidgetShell : UserControl
 
         var bgAnim = new DoubleAnimation
         {
+            From = fromBackground,
             To = targetBgOpacity,
             Duration = new Duration(duration),
             EasingFunction = easing
@@ -4399,6 +4421,7 @@ public sealed partial class WidgetShell : UserControl
 
         var overlayAnim = new DoubleAnimation
         {
+            From = fromOverlay,
             To = targetOverlayOpacity,
             Duration = new Duration(duration),
             EasingFunction = easing
@@ -4407,7 +4430,7 @@ public sealed partial class WidgetShell : UserControl
         Storyboard.SetTargetProperty(overlayAnim, "Opacity");
         storyboard.Children.Add(overlayAnim);
 
-        _compactFullBleedVisibilityStoryboard.Begin(storyboard, visible);
+        _compactFullBleedVisibilityStoryboard.Begin(storyboard, key);
     }
 
     private double ResolveFullBleedOverlayOpacity() => Math.Clamp(

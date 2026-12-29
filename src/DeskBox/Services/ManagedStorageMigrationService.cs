@@ -9,9 +9,10 @@ namespace DeskBox.Services;
 /// Transactional storage migration engine supporting same-volume atomic directory
 /// moves and cross-volume verified copy + commit + identity-verified source cleanup.
 /// </summary>
-internal sealed class ManagedStorageMigrationService(string journalDirectory)
+internal sealed partial class ManagedStorageMigrationService(string journalDirectory)
 {
-    internal const string TemporaryFolderName = ".deskbox-migration";
+    internal const string TemporaryFolderName = StorageMigrationNativeMethods.MigrationWorkspaceName;
+    internal const string UnverifiedMove = "UnverifiedMove";
     private const FileAttributes PreservedDirectoryAttributeMask =
         FileAttributes.ReadOnly |
         FileAttributes.Hidden |
@@ -112,7 +113,8 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
         string newRoot,
         IReadOnlyList<ManagedStorageMigrationFolder> folders,
         IReadOnlyList<ManagedStorageMigrationFolder> orphanFolders,
-        CancellationToken token)
+        CancellationToken token,
+        bool allowOwnedEmpty = false)
     {
         return await Task.Run(async () =>
         {
@@ -138,7 +140,7 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
 
             foreach (var folder in folders)
             {
-                RequireSupportedVolume(folder.SourceFolder);
+                RequireSourceFolder(folder.SourceFolder);
             }
 
             bool sameVolume = !hasPendingResumeCopies &&
@@ -151,7 +153,9 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
             {
                 foreach (var folder in folders)
                 {
-                    if (PathPresent(folder.DestinationFolder))
+                    if (PathPresent(folder.DestinationFolder) &&
+                        !(allowOwnedEmpty && (saved is null or { State: "Committed" }) &&
+                          CanReuseEmptyDestination(newRoot, folder)))
                     {
                         throw new StorageMigrationException(
                             StorageMigrationProblem.DestinationConflict,
@@ -270,8 +274,7 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
 
             foreach (var folder in folders)
             {
-                RequireSupportedVolume(folder.SourceFolder);
-                FileService.RequireStorageDirectory(folder.SourceFolder);
+                RequireSourceFolder(folder.SourceFolder);
                 if (PathPresent(folder.DestinationFolder))
                 {
                     throw new StorageMigrationException(
@@ -281,7 +284,8 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
                 }
             }
 
-            (int fileCount, long totalBytes, _) = ScanStatsForSameVolumeMove(folders, token);
+            (int fileCount, long totalBytes, bool allEmpty) = ScanStatsForSameVolumeMove(folders, token);
+            RequireEmptySwitchUnchanged(options, allEmpty);
             token.ThrowIfCancellationRequested();
 
             bool createdNewRoot = !PathPresent(newRoot);
@@ -296,6 +300,7 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
                 RetainOriginals = false,
                 IncludeOrphanFolders = options.IncludeOrphanFolders,
                 State = "Moving",
+                DestinationRootIdentity = FileService.TryCaptureSourceIdentity(newRoot),
                 Folders = folders.ToList(),
                 FileCount = fileCount,
                 TotalBytes = totalBytes,
@@ -305,9 +310,15 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
                         "The destination volume is unavailable.")
             };
             journal.TemporaryDirectory = Path.Combine(newRoot, TemporaryFolderName, journal.Id);
+            CaptureSourceOwnership(journal);
+            // Every rename must be reversible even if the destination cannot
+            // be opened immediately afterwards.
+            if (journal.SourceIdentities.Any(id => id is not { FileId: not null, VolumeSerialNumber: not 0 }))
+                throw new StorageMigrationException(StorageMigrationProblem.SourceChanged,
+                    "Cannot identify the original directories for a safe move.");
             await SaveAsync(journal);
 
-            var moved = new List<ManagedStorageMigrationFolder>(folders.Count);
+            int moved = 0;
             try
             {
                 for (int i = 0; i < folders.Count; i++)
@@ -317,8 +328,12 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
                     Report(ManagedStorageMigrationPhase.Moving, i, folders.Count, 0, totalBytes,
                         folder.SourceFolder, stepIndex: 1, totalSteps: 1);
 
+                    RequireOriginalDirectory(folder.SourceFolder, journal.SourceIdentities[i]);
+                    FileService.RequireStorageDirectory(newRoot);
+                    if (options.EmptySwitchPlan is not null)
+                        RequireEmptySwitchUnchanged(options, IsEmptyDirectory(folder.SourceFolder));
                     MoveDirectoryAtomicWithRetry(folder.SourceFolder, folder.DestinationFolder, token);
-                    moved.Add(folder);
+                    moved++;
 
                     var destIdentity = FileService.TryCaptureSourceIdentity(folder.DestinationFolder);
                     journal.DestinationIdentities.Add(destIdentity);
@@ -326,13 +341,16 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
                         folder.DestinationFolder, stepIndex: 1, totalSteps: 1);
                 }
 
+                if (!AllMovedFoldersInPlace(journal, destination: true))
+                    throw new StorageMigrationException(StorageMigrationProblem.DestinationChanged,
+                        "A moved directory changed before the migration was committed.");
                 journal.State = "Verified";
                 await SaveAsync(journal);
                 return (journal, createdNewRoot);
             }
             catch (Exception ex)
             {
-                RollbackMovedFolders(moved, newRoot, createdNewRoot);
+                RollbackMovedFolders(journal, moved, createdNewRoot);
                 if (ex is OperationCanceledException)
                 {
                     throw;
@@ -343,8 +361,8 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
                     throw;
                 }
 
-                StorageMigrationProblem problem = ClassifySameVolumeMoveError(ex, moved.Count < folders.Count ? folders[moved.Count].SourceFolder : newRoot);
-                string blockingPath = moved.Count < folders.Count ? folders[moved.Count].SourceFolder : newRoot;
+                string blockingPath = moved < folders.Count ? folders[moved].SourceFolder : newRoot;
+                StorageMigrationProblem problem = ClassifySameVolumeMoveError(ex, blockingPath);
                 throw new StorageMigrationException(problem, ex.Message, ex, blockingPath: blockingPath);
             }
 
@@ -361,7 +379,7 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
 
     internal static void RollbackSameVolumeMoves(StorageMigrationJournal journal, bool createdNewRoot)
     {
-        RollbackMovedFolders(journal.Folders, journal.NewRootPath, createdNewRoot);
+        RollbackMovedFolders(journal, journal.Folders.Count, createdNewRoot);
     }
 
     internal async Task<(StorageMigrationJournal Journal, bool Resumed)> CopyAsync(
@@ -379,19 +397,19 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
             Report(ManagedStorageMigrationPhase.Preparing, 0, 0, 0, 0, null, 0, 0, totalSteps);
             string journalPath = GetJournalPath(newRoot);
             StorageMigrationJournal? saved = await ReadAsync(journalPath);
-            if (saved is { State: not "Committed" }) _activeJournal = saved;
             RequireSupportedVolume(newRoot);
+            FileService.RequireStorageDestinationAncestry(newRoot);
             FileService.RequireStorageDirectory(Path.GetPathRoot(newRoot)!);
             foreach (var folder in folders)
             {
-                RequireSupportedVolume(folder.SourceFolder);
-                FileService.RequireStorageDirectory(folder.SourceFolder);
+                RequireSourceFolder(folder.SourceFolder);
             }
 
             if (saved is { State: not "Committed" })
             {
                 ValidateJournal(saved);
                 RequireDestinationVolume(saved);
+                _activeJournal = saved;
                 StorageMigrationNativeMethods.TryCleanTaskTemporaryFiles(saved.TemporaryDirectory);
                 bool copiesRemoved = saved.Folders.Count > 0 &&
                     saved.Folders.All(f => !PathPresent(f.DestinationFolder));
@@ -410,6 +428,7 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
                 }
             }
             bool resumed = saved is { State: not "Committed" };
+            RequireEmptySwitchUnchanged(options, !resumed);
             StorageMigrationJournal journal;
             if (resumed)
             {
@@ -427,7 +446,8 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
             else
             {
                 foreach (var folder in folders)
-                    if (PathPresent(folder.DestinationFolder))
+                    if (PathPresent(folder.DestinationFolder) &&
+                        (options.EmptySwitchPlan is null || !CanReuseEmptyDestination(newRoot, folder)))
                         throw new StorageMigrationException(StorageMigrationProblem.DestinationConflict,
                             $"The destination already exists and will not be overwritten: '{folder.DestinationFolder}'.",
                             blockingPath: folder.DestinationFolder);
@@ -443,7 +463,9 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
                         ?? throw new StorageMigrationException(StorageMigrationProblem.VolumeUnavailable, "The destination volume is unavailable.")
                 };
                 journal.TemporaryDirectory = Path.Combine(newRoot, TemporaryFolderName, journal.Id);
+                CaptureSourceOwnership(journal);
                 journal.Entries = Scan(folders, token);
+                RequireEmptySwitchUnchanged(options, journal.Entries.Count == 0);
                 journal.TotalBytes = journal.Entries.Where(e => !e.IsDirectory).Sum(e => e.Length);
                 journal.FileCount = journal.Entries.Count(e => !e.IsDirectory);
                 CheckSpace(newRoot, journal.TotalBytes);
@@ -459,6 +481,7 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
                 FileService.RequireStorageDestinationAncestry(newRoot);
                 Directory.CreateDirectory(StorageMigrationNativeMethods.Extended(newRoot));
                 FileService.RequireStorageDirectory(newRoot);
+                journal.DestinationRootIdentity = FileService.TryCaptureSourceIdentity(newRoot);
                 FileService.RequireStorageDestinationAncestry(journal.TemporaryDirectory);
                 Directory.CreateDirectory(StorageMigrationNativeMethods.Extended(journal.TemporaryDirectory));
                 FileService.RequireStorageDirectory(journal.TemporaryDirectory);
@@ -474,14 +497,16 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
                     // Atomic creation refuses a competing directory, even an empty one.
                     // After a saved plan was interrupted, an empty reservation can
                     // be adopted: nothing in it is overwritten or ever deleted.
-                    bool emptyReservation = resumed && exists;
+                    bool emptyReservation = exists && (resumed || options.EmptySwitchPlan is not null);
                     if (emptyReservation)
                     {
                         FileService.RequireStorageDirectory(folder.DestinationFolder);
-                        if (Directory.EnumerateFileSystemEntries(StorageMigrationNativeMethods.Extended(folder.DestinationFolder)).Any())
+                        if (!IsEmptyDirectory(folder.DestinationFolder) ||
+                            (!resumed && !CanReuseEmptyDestination(newRoot, folder)))
                             throw new StorageMigrationException(StorageMigrationProblem.DestinationConflict,
                                 $"The interrupted reservation contains untracked content: '{folder.DestinationFolder}'.",
                                 blockingPath: folder.DestinationFolder);
+                        journal.ReusedDestinationIndices.Add(i);
                     }
                     else if (!Kernel32NativeMethods.CreateDirectory(StorageMigrationNativeMethods.Extended(folder.DestinationFolder), IntPtr.Zero))
                         throw new IOException($"The destination could not be exclusively created: '{folder.DestinationFolder}'.");
@@ -498,7 +523,8 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
             foreach (var entry in journal.Entries.Where(e => e.IsDirectory))
             {
                 string destination = Destination(journal, entry);
-                Directory.CreateDirectory(StorageMigrationNativeMethods.Extended(destination));
+                if (Kernel32NativeMethods.CreateDirectory(StorageMigrationNativeMethods.Extended(destination), IntPtr.Zero))
+                    entry.DestinationIdentity = FileService.TryCaptureSourceIdentity(destination);
                 FileService.RequireStorageDirectory(destination);
             }
 
@@ -546,7 +572,9 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
                         throw new StorageMigrationException(StorageMigrationProblem.DestinationConflict,
                             $"The existing destination differs from its source: '{destination}'.",
                             blockingPath: destination);
-                    entry.DestinationIdentity = FileService.TryCaptureSourceIdentity(destination);
+                    // Matching bytes allow a resume, but do not prove that
+                    // this task created the file currently at this name.
+                    RecordCopyContentReceipt(entry, destination, hash);
                     verifiedHashes.Add(destination, hash);
                     copied += entry.Length;
                     Report(ManagedStorageMigrationPhase.CheckingExisting, ++completed, existing.Count, copied, existingBytes,
@@ -600,7 +628,11 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
                             verifiedSourceUsns[source] = copiedUsn;
                             entry.SourceUsn = copiedUsn;
                         }
+                        // Capture the object we created, before its atomic
+                        // rename. Never take ownership from a later path read.
+                        var created = FileService.TryCaptureSourceIdentity(temporary);
                         FileService.PublishStorageCopy(temporary, destination);
+                        entry.DestinationIdentity = created;
                     }
                     catch
                     {
@@ -608,7 +640,7 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
                         throw;
                     }
                 }
-                entry.DestinationIdentity = FileService.TryCaptureSourceIdentity(destination);
+                RecordCopyContentReceipt(entry, destination, hash);
                 verifiedHashes.Add(destination, hash);
                 copied += entry.Length;
                 completed++;
@@ -740,10 +772,9 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
                 {
                     removed = true;
                 }
-                else if (CanSafelyDeleteVerifiedSource(entry, source) &&
-                         entry.SourceIdentity is { } expectedId)
+                else
                 {
-                    removed = FileService.TryDeleteFileByIdentity(source, expectedId);
+                    removed = TryRemoveVerifiedFile(journal, entry, deleteSource: true, token);
                 }
 
                 if (removed)
@@ -765,9 +796,11 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
                 }
             }
 
-            PruneEmptySourceDirectories(journal);
+            PruneVerifiedDirectories(journal, source: true);
 
-            journal.Entries = remainingEntries;
+            // Retain directory receipts for a later retry of a locked child.
+            journal.Entries = remainingEntries.Count == 0 ? [] :
+                [.. remainingEntries, .. journal.Entries.Where(e => e.IsDirectory)];
             journal.RemainingSourceFiles = remainingEntries.Count;
             journal.CleanupPending = remainingEntries.Count > 0;
             try { await SaveAsync(journal); }
@@ -796,10 +829,7 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
         var result = await CleanupVerifiedSourcesAsync(journal, progress: null, token);
         if (result.RemainingFileCount == 0)
         {
-            ManagedStorageOwnershipFileOps.TryPruneEmptyAbandonedOriginRoot(
-                journal.OldRootPath,
-                journal.Folders.Select(static f => f.ManagedFolderName).ToArray(),
-                TemporaryFolderName);
+            TryPruneEmptyAbandonedOriginRoot(journal);
             result = result with { TargetStillExists = Directory.Exists(StorageMigrationNativeMethods.Extended(journal.OldRootPath)) };
         }
 
@@ -835,41 +865,13 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
             foreach (var entry in saved.Entries.Where(e => !e.IsDirectory))
             {
                 token.ThrowIfCancellationRequested();
-                if (entry.FolderIndex >= saved.DestinationIdentities.Count ||
-                    !DestinationFolderMatchesIdentity(saved, entry.FolderIndex))
-                {
-                    continue;
-                }
-
                 string destination = Destination(saved, entry);
                 if (!PathPresent(destination))
                 {
                     continue;
                 }
 
-                bool deleted = false;
-                if (entry.DestinationIdentity is { } expectedDestId)
-                {
-                    deleted = FileService.TryDeleteFileByIdentity(destination, expectedDestId);
-                }
-                else
-                {
-                    // Legacy interrupted journal without recorded destination identity:
-                    // only remove if destination is proven byte-identical to unchanged source.
-                    string source = Source(saved, entry);
-                    if (PathPresent(source) &&
-                        CanSafelyDeleteVerifiedSource(entry, source) &&
-                        FileService.TryCaptureSourceIdentity(destination) is { } destId &&
-                        string.Equals(
-                            FileService.HashStorageFile(source, token),
-                            FileService.HashStorageFile(destination, token),
-                            StringComparison.Ordinal))
-                    {
-                        deleted = FileService.TryDeleteFileByIdentity(destination, destId);
-                    }
-                }
-
-                if (deleted)
+                if (TryRemoveVerifiedFile(saved, entry, deleteSource: false, token))
                 {
                     cleaned++;
                     freedBytes += entry.Length;
@@ -880,18 +882,7 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
                 }
             }
 
-            // Prune only empty subdirectories inside identity-verified destination folders.
-            for (int i = 0; i < saved.Folders.Count; i++)
-            {
-                if (i >= saved.DestinationIdentities.Count || !DestinationFolderMatchesIdentity(saved, i))
-                {
-                    continue;
-                }
-
-                string destFolder = saved.Folders[i].DestinationFolder;
-                PruneEmptySubdirectoriesBottomUp(destFolder);
-                StorageMigrationNativeMethods.TryDeleteEmptyDirectory(destFolder);
-            }
+            PruneVerifiedDirectories(saved, source: false);
 
             StorageMigrationNativeMethods.TryCleanTaskTemporaryFiles(saved.TemporaryDirectory);
 
@@ -968,7 +959,12 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
                     journal.FileCount, journal.BytesProcessed, journal.TotalBytes,
                     journal.RetainOriginals || journal.RemainingSourceFiles > 0,
                     journal.LastErrorCode, journal.TemporaryBytes));
-            if (journal is { State: "Committing" or "Moving" })
+            // A same-volume rename has already removed the source before
+            // Verified is saved. A verified copy still has both endpoints
+            // and must wait for the user to resume the metadata commit.
+            if (journal is { State: "Committing" or "Moving" } or
+                { State: "Verified", Mode: nameof(ManagedStorageMigrationMode.SameVolumeMove) } or
+                { State: "Failed", LastOutcome: UnverifiedMove })
             {
                 ValidateJournal(journal);
                 result.Add(journal);
@@ -992,10 +988,14 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
             }
             throw new IOException("The migration recovery record cannot be read.");
         }
-        var result = await ResilientJsonStore.LoadAsync<StorageMigrationJournal?>(path,
+        var result = await ResilientJsonStore.LoadWithResultAsync<StorageMigrationJournal?>(path,
             Decode,
             () => null, "ManagedStorageMigration");
-        return result ?? throw new IOException("The migration recovery record cannot be read. Existing files have been preserved.");
+        // An older backup cannot authorize a rename or a mapping change
+        // while the newer primary is locked or could not be restored.
+        if (result.ReadIncomplete || result.Value is null)
+            throw new IOException("The migration recovery record cannot be read. Existing files have been preserved.");
+        return result.Value;
     }
 
     private static void DeleteActiveJournalFiles(string journalPath) =>
@@ -1005,6 +1005,21 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
 
     private string GetJournalPath(string newRoot) => Path.Combine(JournalDirectory,
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.TrimEndingDirectorySeparator(newRoot).ToUpperInvariant()))) + ".json");
+
+    // A profile backup contains references to the user's storage folders,
+    // not their contents. A ready drive with a missing folder needs a
+    // different recovery action from an offline volume. Never synthesize it.
+    private static void RequireSourceFolder(string path)
+    {
+        RequireSupportedVolume(path);
+        try { FileService.RequireStorageDirectory(path); }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            RequireSupportedVolume(path);
+            throw new StorageMigrationException(StorageMigrationProblem.SourceFolderMissing,
+                "The original storage folder was not found.", error, blockingPath: path);
+        }
+    }
 
     private static (int FileCount, long TotalBytes, bool AllEmpty) ScanStatsForSameVolumeMove(
         IReadOnlyList<ManagedStorageMigrationFolder> folders, CancellationToken token)
@@ -1016,10 +1031,7 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
         foreach (var folder in folders)
         {
             token.ThrowIfCancellationRequested();
-            if (!PathPresent(folder.SourceFolder))
-            {
-                continue;
-            }
+            if (!PathPresent(folder.SourceFolder)) RequireSourceFolder(folder.SourceFolder);
 
             var pending = new Stack<string>();
             pending.Push(folder.SourceFolder);
@@ -1138,6 +1150,8 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
 
     private static void RequireUnchangedSources(StorageMigrationJournal journal, CancellationToken token)
     {
+        for (int i = 0; i < journal.Folders.Count && i < journal.SourceIdentities.Count; i++)
+            RequireOriginalDirectory(journal.Folders[i].SourceFolder, journal.SourceIdentities[i]);
         var current = Scan(journal.Folders, token);
         if (current.Count != journal.Entries.Count) throw new StorageMigrationException(
             StorageMigrationProblem.SourceChanged, "The source inventory changed. No path was switched.");
@@ -1171,11 +1185,6 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
     {
         try
         {
-            if (StorageMigrationNativeMethods.IsFileSystemLinkOrMountPoint(source))
-            {
-                return false;
-            }
-
             if (entry.SourceIdentity is null)
             {
                 return false;
@@ -1207,65 +1216,6 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
         }
     }
 
-    private static void PruneEmptySourceDirectories(StorageMigrationJournal journal)
-    {
-        foreach (var folder in journal.Folders)
-        {
-            if (!PathPresent(folder.SourceFolder))
-            {
-                continue;
-            }
-
-            PruneEmptySubdirectoriesBottomUp(folder.SourceFolder);
-            if (StorageMigrationNativeMethods.TryDeleteEmptyDirectory(folder.SourceFolder))
-            {
-                ManagedStorageOwnershipFileOps.UnregisterRemovedOrphanFolder(
-                    journal.OldRootPath,
-                    folder.ManagedFolderName);
-            }
-        }
-    }
-
-    private static void PruneEmptySubdirectoriesBottomUp(string rootDirectory)
-    {
-        try
-        {
-            string extendedRoot = StorageMigrationNativeMethods.Extended(rootDirectory);
-            if (!Directory.Exists(extendedRoot) ||
-                (File.GetAttributes(extendedRoot) & FileAttributes.ReparsePoint) != 0)
-            {
-                return;
-            }
-
-            var directories = new List<string>();
-            var pending = new Stack<string>();
-            pending.Push(rootDirectory);
-            while (pending.TryPop(out string? current))
-            {
-                foreach (string extendedChild in Directory.EnumerateDirectories(StorageMigrationNativeMethods.Extended(current)))
-                {
-                    string child = DriveMediaInterop.StripExtendedPathPrefix(extendedChild);
-                    if ((File.GetAttributes(extendedChild) & FileAttributes.ReparsePoint) != 0)
-                    {
-                        continue;
-                    }
-
-                    directories.Add(child);
-                    pending.Push(child);
-                }
-            }
-
-            foreach (string directory in directories.OrderByDescending(static d => d.Length))
-            {
-                StorageMigrationNativeMethods.TryDeleteEmptyDirectory(directory);
-            }
-        }
-        catch
-        {
-            // Non-empty or locked subdirectories remain intact.
-        }
-    }
-
     private static void MoveDirectoryAtomicWithRetry(string source, string destination, CancellationToken token)
     {
         const int maxAttempts = 3;
@@ -1285,23 +1235,16 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
         }
     }
 
-    private static void RollbackMovedFolders(
-        IReadOnlyList<ManagedStorageMigrationFolder> movedFolders,
-        string newRoot,
-        bool createdNewRoot)
+    private static void RollbackMovedFolders(StorageMigrationJournal journal, int movedCount, bool createdNewRoot)
     {
-        for (int i = movedFolders.Count - 1; i >= 0; i--)
+        for (int i = movedCount - 1; i >= 0; i--)
         {
-            var folder = movedFolders[i];
-            if (!PathPresent(folder.DestinationFolder) || PathPresent(folder.SourceFolder))
-            {
-                continue;
-            }
-
+            var folder = journal.Folders[i];
             for (int attempt = 1; attempt <= 3; attempt++)
             {
                 try
                 {
+                    if (!MovedFolderInPlace(journal, i, destination: true)) break;
                     StorageMigrationNativeMethods.MoveDirectoryAtomic(folder.DestinationFolder, folder.SourceFolder);
                     break;
                 }
@@ -1321,7 +1264,7 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
 
         if (createdNewRoot)
         {
-            StorageMigrationNativeMethods.TryDeleteEmptyDirectory(newRoot);
+            TryRemoveRecordedEmptyDirectory(journal.NewRootPath, journal.DestinationRootIdentity);
         }
     }
 
@@ -1365,8 +1308,7 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
             var before = journal.DestinationIdentities[index];
             var now = FileService.TryCaptureSourceIdentity(path);
             return before is not null && now is not null &&
-                   before.Value.FileId == now.Value.FileId &&
-                   before.Value.VolumeSerialNumber == now.Value.VolumeSerialNumber;
+                   FileService.DirectoryFileIdMatches(now.Value, before.Value);
         }
         catch
         {
@@ -1548,6 +1490,13 @@ internal sealed class ManagedStorageMigrationService(string journalDirectory)
         if (journal.SchemaVersion != 1 || !Guid.TryParseExact(journal.Id, "N", out _) ||
             !Same(journal.TemporaryDirectory, Path.Combine(journal.NewRootPath, TemporaryFolderName, journal.Id)))
             throw new IOException("The migration recovery record is invalid.");
+        foreach (var folder in journal.Folders)
+        {
+            if (!ManagedStoragePathService.IsDirectChildOfRoot(folder.DestinationFolder, journal.NewRootPath) ||
+                !Same(Path.GetFileName(folder.DestinationFolder), folder.ManagedFolderName) ||
+                !Path.IsPathFullyQualified(folder.SourceFolder))
+                throw new IOException("The migration recovery record has an invalid folder mapping.");
+        }
         foreach (var entry in journal.Entries)
         {
             if (entry.FolderIndex < 0 || entry.FolderIndex >= journal.Folders.Count ||

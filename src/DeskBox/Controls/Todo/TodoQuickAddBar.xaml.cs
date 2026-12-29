@@ -13,6 +13,7 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
 {
     private TodoWidgetViewModel? _viewModel;
     private bool _isComposerOpen;
+    private readonly EditorCompositionSession _composition = new();
 
     public TodoQuickAddBar()
     {
@@ -48,6 +49,7 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
                 _viewModel.PropertyChanged -= ViewModel_PropertyChanged;
             }
 
+            _composition.Reset();
             _viewModel = value;
             if (_viewModel is not null)
             {
@@ -69,8 +71,7 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
         get => _viewModel?.InputText ?? string.Empty;
         set
         {
-            if (InlineComposerTextBox is not null &&
-                Helpers.ImeCompositionGuard.IsActivelyComposing(InlineComposerTextBox)) return;
+            if (_composition.Active) return;
             if (_viewModel is not null && !string.Equals(_viewModel.InputText, value, StringComparison.Ordinal))
             {
                 _viewModel.InputText = value;
@@ -159,10 +160,10 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
         if (InlineComposerCard is null)
         {
             _ = FindName(nameof(InlineComposerCard));
-            if (InlineComposerTextBox is not null)
-                InlineComposerTextBox.TextCompositionEnded += ComposerCompositionEnded;
             Bindings.Update();
         }
+        if (InlineComposerTextBox is not null)
+            _composition.Attach(InlineComposerTextBox, SynchronizeCommittedInput);
     }
 
     public void OpenComposer(bool focus = true)
@@ -207,6 +208,7 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
 
     public void CloseComposer(bool clearDraft)
     {
+        _composition.Reset();
         if (clearDraft)
         {
             if (_viewModel is not null)
@@ -232,20 +234,15 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
         }
     }
 
-    private void ComposerCompositionEnded(TextBox sender, TextCompositionEndedEventArgs args)
+    private void SynchronizeCommittedInput(TextBox sender)
     {
-        var model = _viewModel;
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            if (_isComposerOpen && _viewModel == model && !Helpers.ImeCompositionGuard.IsActivelyComposing(sender))
-                InputText = sender.Text;
-        });
+        if (_isComposerOpen && !_composition.Active && sender == InlineComposerTextBox)
+            InputText = sender.Text;
     }
 
     public void ReleaseVisualHandlers()
     {
-        if (InlineComposerTextBox is not null)
-            InlineComposerTextBox.TextCompositionEnded -= ComposerCompositionEnded;
+        _composition.Detach();
         ViewModel = null;
     }
 
@@ -351,7 +348,7 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
     private void InlineComposerTextBox_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
         // Ignore IME composition confirmation/cancellation key events (VK_PROCESSKEY = 229 + 95ms post-end grace).
-        if (DeskBox.Helpers.ImeCompositionGuard.IsImeCompositionKeyEvent(e))
+        if (_composition.Ignores(e))
         {
             return;
         }
@@ -375,6 +372,7 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
                 e.Handled = true;
                 if (!e.KeyStatus.WasKeyDown && !string.IsNullOrWhiteSpace(InlineComposerTextBox.Text))
                 {
+                    SynchronizeCommittedInput(InlineComposerTextBox);
                     if (_viewModel?.ScheduleDraft.Current.Issue != Helpers.ScheduleIssue.None &&
                         TodoSchedulePresenter.FocusChoice(TodoScheduleHost)) return;
                     SubmitRequested?.Invoke(this, false);
@@ -463,8 +461,14 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
 
     private void ExpandToDetailButton_Click(object sender, RoutedEventArgs e)
     {
-        CloseComposer(clearDraft: false);
-        ExpandRequested?.Invoke(this, EventArgs.Empty);
+        if (TrySynchronizeForExpansion()) ExpandRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    internal bool TrySynchronizeForExpansion()
+    {
+        if (!_isComposerOpen || _composition.Active || InlineComposerTextBox is null) return false;
+        SynchronizeCommittedInput(InlineComposerTextBox);
+        return true;
     }
 
     private void InlineComposerCancelButton_Click(object sender, RoutedEventArgs e)
@@ -475,7 +479,8 @@ public sealed partial class TodoQuickAddBar : UserControl, INotifyPropertyChange
 
     private void InlineComposerSaveButton_Click(object sender, RoutedEventArgs e)
     {
-        if (!Helpers.ImeCompositionGuard.IsActivelyComposing(InlineComposerTextBox) && CanSaveDraft)
+        SynchronizeCommittedInput(InlineComposerTextBox);
+        if (!_composition.Active && CanSaveDraft)
         {
             SubmitRequested?.Invoke(this, true);
         }

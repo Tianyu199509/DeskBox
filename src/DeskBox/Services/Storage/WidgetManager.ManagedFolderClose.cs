@@ -12,7 +12,17 @@ internal sealed record ManagedFolderCloseTarget(
     WidgetFolderObjectIdentity Identity,
     int? EntryCount);
 
-internal sealed class ManagedFolderNeedsConfirmationException : IOException;
+internal sealed class ManagedFolderNeedsConfirmationException(Exception? blocked = null)
+    : IOException("An explicit folder close choice is required.", blocked)
+{
+    // Access denied, write-protected volume or an open directory handle.
+    // Do not offer recycle or move as a workaround for these failures.
+    internal bool KeepOnly => InnerException is not null;
+    internal static bool IsRemovalBlocked(Exception error) =>
+        error is UnauthorizedAccessException || error is IOException &&
+        error.HResult is unchecked((int)0x80070005) or unchecked((int)0x80070013)
+            or unchecked((int)0x80070020) or unchecked((int)0x80070021);
+}
 
 public sealed partial class WidgetManager
 {
@@ -149,9 +159,15 @@ public sealed partial class WidgetManager
                 if (action == WidgetRemovalAction.DeleteEmptyManagedFolder)
                 {
                     Stage("remove-empty");
-                    if (!FileService.TryRemoveEmptyManagedFolder(target))
+                    try
                     {
-                        throw new ManagedFolderNeedsConfirmationException();
+                        if (!FileService.TryRemoveEmptyManagedFolder(target))
+                            throw new ManagedFolderNeedsConfirmationException();
+                    }
+                    catch (Exception ex) when (ManagedFolderNeedsConfirmationException.IsRemovalBlocked(ex))
+                    {
+                        App.Log($"[WidgetClose] Empty folder retained hr=0x{ex.HResult:X8}");
+                        throw new ManagedFolderNeedsConfirmationException(ex);
                     }
                     return;
                 }

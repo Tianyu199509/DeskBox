@@ -13,6 +13,11 @@ internal sealed class WidgetPresentation
     internal bool HasMembers => _members.Count != 0;
     internal bool IsGlobal { get; private set; }
     internal bool Contains(IntPtr handle) => _members.Contains(handle);
+    internal bool OwnsPosition(IntPtr handle, bool raised, WidgetTemporaryRaiseLease temporary) =>
+        (raised && Contains(handle)) || temporary.ActiveWindowHandles.Contains(handle);
+
+    internal bool CanReturnFocusTo(IntPtr target, IntPtr closing, IntPtr foreground) =>
+        !Yielded && closing != IntPtr.Zero && closing == foreground && target != closing && Contains(target);
     internal bool OwnsTopMost(IntPtr handle) => _topMost.Contains(handle);
     internal bool Yielded { get; private set; }
     internal long Revision => _revision;
@@ -96,6 +101,12 @@ public sealed partial class WidgetManager
     private bool BlocksOutsideDismiss => _sessionManager.HasExternalOperation ||
         ActiveDeskBoxDragRegistry.HasActivePointerDragSession;
 
+    internal bool OwnsRaisedPosition(IntPtr handle) =>
+        _presentation.OwnsPosition(handle, _widgetsRaisedFromTray, _temporaryRaiseLease);
+
+    private bool DialogOwnsForeground =>
+        _sessionManager.HasPendingDialog || ShellContextMenuProxy.IsMenuRoundInFlight;
+
     internal void NoteWidgetInput(IntPtr handle)
     {
         _presentation.Advance();
@@ -170,11 +181,33 @@ public sealed partial class WidgetManager
         HoldVisibleAuxiliaryWindowsAboveRaisedWidgets();
     }
 
-    private void ResumeQuickReveal()
+    private static bool IsLivePeer(IDesktopWidgetWindow window) =>
+        window.Visible && !window.IsTrayHideInputSuppressed && !window.IsHideAnimationRunning &&
+        !window.IsTitleBarDragTransitionActive && window is not Views.WidgetWindowBase { IsClosing: true } &&
+        WidgetLayerService.IsVisiblePeer(window.WindowHandle);
+
+    // Re-read the current presentation after each handoff. A group may
+    // have switched hosts or an expansion may have ended during animation.
+    private List<IntPtr> GetRaisedPeerOrder(IntPtr preferred = default) =>
+        GetWindowsInIdleHighestFirstOrder(GetLoadedDesktopWindows().Where(w =>
+                _presentation.Contains(w.WindowHandle) && IsLivePeer(w)), preferred: preferred)
+            .Select(w => w.WindowHandle).ToList();
+
+    // After a shell dialog, focus may return to a stack or editor rather than
+    // its widget. An arbitrary DeskBox window cannot resume this presentation.
+    private void TryResumeQuickReveal(IntPtr foreground)
     {
-        var members = GetWindowsInIdleHighestFirstOrder(GetLoadedDesktopWindows()
-            .Where(w => w.Visible && _presentation.Contains(w.WindowHandle)));
-        HoldQuickReveal(members.Select(w => w.WindowHandle).ToList());
+        if (!_presentation.Yielded || DialogOwnsForeground || BlocksOutsideDismiss ||
+            !WidgetLayerService.IsVisiblePeer(foreground)) return;
+        var members = GetRaisedPeerOrder();
+        bool popover = !members.Contains(foreground);
+        if (popover && !_contentWidgets.Values.Any(w => members.Contains(w.WindowHandle) &&
+            w.OwnsVisibleTransient(foreground))) return;
+        if (Win32Helper.GetForegroundWindow() != foreground) return;
+        HoldQuickReveal(members);
+        if (popover && Win32Helper.GetForegroundWindow() == foreground &&
+            WidgetLayerService.IsVisiblePeer(foreground) && Win32Helper.IsWindowTopMost(foreground))
+            Win32Helper.SetWindowTopMost(foreground, showWindow: false);
     }
 
     private void FinishOperation(WidgetInteraction operation)
@@ -195,15 +228,13 @@ public sealed partial class WidgetManager
         if (_widgetsRaisedFromTray && WidgetLayerService.UsesQuickRevealMode())
         {
             IntPtr foreground = Win32Helper.GetForegroundWindow();
-            if (_presentation.Contains(foreground) && _presentation.Yielded && !ShellContextMenuProxy.IsMenuRoundInFlight)
-            {
-                ResumeQuickReveal();
-            }
+            TryResumeQuickReveal(foreground);
             // Neither cancellation nor a late completion can call SetForegroundWindow.
             // A real outside hand-off is resolved by the normal foreground monitor.
         }
         if (!_widgetsRaisedFromTray && !IsForegroundDeskBoxWindow())
             RestoreDynamicDesktop($"{operation.Reason}-interaction-ended");
+        RestorePreferredPeerOrder();
         QueueIdleWidgetZOrderNormalization(operation.Reason);
         App.Current?.ReconcileQuiescenceWorkingSetTrimSchedule();
     }

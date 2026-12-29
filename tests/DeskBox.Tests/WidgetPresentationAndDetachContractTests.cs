@@ -85,8 +85,14 @@ public sealed class WidgetPresentationAndDetachContractTests
             "private async Task<bool?> RaiseWidgetsFromTrayCoreAsync(",
             "private async Task<IDesktopWidgetWindow?> PrepareWidgetForBatchShowAsync(");
 
+        string showBatch = ExtractSection(trayAnimation,
+            "private List<IDesktopWidgetWindow> ShowPreparedBatch(", "private TrayWindowState ObserveTrayWindow(");
+        Assert.Contains("PrepareTrayShowAnimations(pending)", showBatch);
+        Assert.Contains("ShowPreparedAtDesktopLayer(persistVisibility: false, deferRevealUntilAnimationReady: true)", showBatch);
+        Assert.Contains("ShowPreparedRaisedFromTray(persistVisibility: false, deferRevealUntilAnimationReady: true)", showBatch);
+        Assert.Contains("CompleteInterruptedTrayShow(window)", showBatch);
         int deferShowRaise = raiseCore.IndexOf(
-            "deferRevealUntilAnimationReady: true",
+            "ShowPreparedBatch(windowsToRaise, windowsToAnimate, raise: true",
             StringComparison.Ordinal);
         int commitAndRevealRaise = raiseCore.IndexOf(
             "await CommitAndRevealPreparedTrayShowWindowsAsync(shownWindows);",
@@ -115,7 +121,7 @@ public sealed class WidgetPresentationAndDetachContractTests
             "InteractionBreadcrumbRecorder.Record(\"tray-hide-start\");");
 
         int deferShowDesktop = setAllVisible.IndexOf(
-            "deferRevealUntilAnimationReady: true",
+            "ShowPreparedBatch(windowsToShow, windowsToAnimate, raise: false",
             StringComparison.Ordinal);
         int commitAndRevealDesktop = setAllVisible.IndexOf(
             "await CommitAndRevealPreparedTrayShowWindowsAsync(shownWindows);",

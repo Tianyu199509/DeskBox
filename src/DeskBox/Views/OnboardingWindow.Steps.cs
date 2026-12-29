@@ -492,6 +492,7 @@ public sealed partial class OnboardingWindow
         StorageMigrationProblem.DestinationConflict => "Settings.Dialog.SafeMigrationError.DestinationConflict",
         StorageMigrationProblem.RootsOverlap => "Settings.Dialog.SafeMigrationError.RootsOverlap",
         StorageMigrationProblem.VolumeUnavailable => "Settings.Dialog.SafeMigrationError.VolumeUnavailable",
+        StorageMigrationProblem.SourceFolderMissing => "Settings.Dialog.SafeMigrationError.SourceFolderMissing",
         StorageMigrationProblem.SourceChanged => "Settings.Dialog.SafeMigrationError.SourceChanged",
         StorageMigrationProblem.Unsupported => "Settings.Dialog.SafeMigrationError.Unsupported",
         StorageMigrationProblem.InUse => "Settings.Dialog.SafeMigrationError.InUse",

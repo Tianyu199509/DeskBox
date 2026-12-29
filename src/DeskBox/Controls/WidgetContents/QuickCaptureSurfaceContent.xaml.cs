@@ -54,6 +54,8 @@ public sealed partial class QuickCaptureSurfaceContent :
     private QuickCaptureAppearancePreset _pendingDetailAppearance;
     private TextContentFormat _pendingDetailContentFormat = TextContentFormat.Markdown;
     private DroppedFilePath[] _pendingRestoredDetailAttachments = [];
+    private QuickCaptureDraftCommit? _pendingCreation;
+    private QuickCaptureDraftCommit _detailCreation = new();
     private QuickCaptureItemViewModel[] _pendingPointerDragItems = [];
     private string? _draggedQuickCaptureItemId;
     private readonly List<string> _draggedQuickCaptureItemIds = [];
@@ -396,7 +398,8 @@ public sealed partial class QuickCaptureSurfaceContent :
             PendingDetailAttachments: shouldCaptureDetail && isCreatingWithContent && _pendingDetailAttachments.Count > 0
                 ? _pendingDetailAttachments.ToArray()
                 : null,
-            HasAppearanceOverride: shouldCaptureDetail && (isCreatingWithContent || _isDetailEditing || _detailHasUnsavedChanges));
+            HasAppearanceOverride: shouldCaptureDetail && (isCreatingWithContent || _isDetailEditing || _detailHasUnsavedChanges),
+            Creation: isCreatingWithContent ? _detailCreation : null);
         string? inlineDraft = InlineComposerTextBox?.Text;
         bool hasInlineDraft = !string.IsNullOrWhiteSpace(inlineDraft) || _pendingInlineAttachments.Count > 0;
         return new QuickCaptureSurfaceSwitchState(
@@ -405,12 +408,13 @@ public sealed partial class QuickCaptureSurfaceContent :
             InlineComposerDraft: !string.IsNullOrEmpty(inlineDraft) ? inlineDraft : null,
             PendingInlineAttachments: _pendingInlineAttachments.Count > 0
                 ? _pendingInlineAttachments.ToArray()
-                : null);
+                : null,
+            InlineCreation: hasInlineDraft ? _inlineCreation : null);
     }
 
     internal void RestoreSwitchTransientState(object? state)
     {
-        QuickCaptureSurfaceSwitchState? switchState = state as QuickCaptureSurfaceSwitchState;
+        QuickCaptureSurfaceSwitchState? switchState = (state as QuickCaptureSurfaceSwitchState)?.ReconcileInline();
         QuickCaptureExtendedTransientState? extendedState =
             switchState?.ExtendedState ?? state as QuickCaptureExtendedTransientState;
         QuickCaptureWidgetTransientState? resolvedState =
@@ -429,6 +433,7 @@ public sealed partial class QuickCaptureSurfaceContent :
                 quickState.WasDetailVisibleInSinglePane;
             _pendingDetailWasDualPane = extendedState?.WasDualPane ?? false;
             _pendingCreatingDetail = extendedState?.IsCreatingDetail ?? false;
+            _pendingCreation = extendedState?.Creation;
             _pendingDetailAppearance = extendedState?.DetailAppearance ?? QuickCaptureAppearancePreset.Default;
             _pendingDetailContentFormat = extendedState?.DetailContentFormat ?? ViewModel.EditorContentFormat;
             _pendingDetailHasAppearanceOverride = extendedState?.HasAppearanceOverride ?? false;
@@ -436,7 +441,8 @@ public sealed partial class QuickCaptureSurfaceContent :
             RestoreInlineComposerTransientState(
                 switchState?.IsInlineComposerOpen ?? false,
                 switchState?.InlineComposerDraft,
-                switchState?.PendingInlineAttachments);
+                switchState?.PendingInlineAttachments,
+                switchState?.InlineCreation);
             UpdateSelectedViewVisual();
             if (IsLoaded && _isInitialized)
             {
@@ -474,6 +480,7 @@ public sealed partial class QuickCaptureSurfaceContent :
         _pendingDetailWasVisibleInSinglePane = false;
         _pendingDetailWasDualPane = false;
         _pendingCreatingDetail = false;
+        _pendingCreation = null;
         _pendingDetailHasAppearanceOverride = false;
         _pendingRestoredDetailAttachments = [];
     }
@@ -507,6 +514,7 @@ public sealed partial class QuickCaptureSurfaceContent :
             QuickCaptureAppearancePreset draftAppearance = _pendingDetailAppearance;
             TextContentFormat draftFormat = _pendingDetailContentFormat;
             DroppedFilePath[] draftAttachments = _pendingRestoredDetailAttachments;
+            _detailCreation = _pendingCreation ?? new();
             bool showInSinglePane = !_isDualPane && _pendingDetailWasVisibleInSinglePane;
             ClearPendingDetailRestoreFields();
 
@@ -1479,6 +1487,7 @@ public sealed partial class QuickCaptureSurfaceContent :
 
         _detailAutoSaveTimer?.Stop();
         _isCreatingDetail = true;
+        _detailCreation = new();
         _detailItem = null;
         _detailAppearance = QuickCaptureAppearancePreset.Default;
         _detailContentFormat = ViewModel.EditorContentFormat;
@@ -1948,6 +1957,7 @@ public sealed partial class QuickCaptureSurfaceContent :
             do
             {
                 saved = await SaveDetailCoreAsync();
+                if (_isDisposed) return saved;
                 if (!saved)
                 {
                     return false;
@@ -1976,14 +1986,14 @@ public sealed partial class QuickCaptureSurfaceContent :
             _blockAutoRetry = true;
             InteractionBreadcrumbRecorder.Record("qc-detail-save-err", ex.GetType().Name);
             App.Log($"[QuickCaptureSurface] Detail save failed hr=0x{ex.HResult:X8}");
-            NotifySaveFailure();
+            if (!_isDisposed) NotifySaveFailure();
             return false;
         }
         finally
         {
             _isSavingDetail = false;
             _detailSaveGate.Release();
-            if (!_blockAutoRetry && _detailHasUnsavedChanges && _isDetailEditing && !_isCreatingDetail &&
+            if (!_isDisposed && !_blockAutoRetry && _detailHasUnsavedChanges && _isDetailEditing && !_isCreatingDetail &&
                 !string.IsNullOrWhiteSpace(DetailMarkdownEditor?.Text))
             {
                 // An emptied body fails validation on every attempt; re-arming
@@ -2016,14 +2026,12 @@ public sealed partial class QuickCaptureSurfaceContent :
             }
 
             var pending = _pendingDetailAttachments.ToArray();
-            var result = await ViewModel.SaveComposerAsync(body, pending, _detailAppearance, _detailContentFormat);
+            var request = _detailCreation.Capture();
+            var result = await ViewModel.SaveDraftAsync(request, body, pending, _detailAppearance, _detailContentFormat);
+            if (_isDisposed || !_isCreatingDetail || _detailCreation != request.Owner) return result.Saved;
             if (!result.Saved || result.Item is not { } created) return false;
             ReportBodyTruncation(result);
-            _detailItem = ViewModel.Items.FirstOrDefault(entry => entry.Id == created.Id)
-                ?? new QuickCaptureItemViewModel(created, _localizationService,
-                    ViewModel.TextSize, ViewModel.IconSize, ViewModel.SearchText, contentTextSize: ViewModel.ContentTextSize);
-            _isCreatingDetail = false;
-            _editBaseBody = created.Body;
+            BindCreatedDetail(created);
             foreach (var saved in pending) _pendingDetailAttachments.Remove(saved);
 
             _detailSavedRevision = Math.Max(_detailSavedRevision, revisionAtStart);
@@ -2130,6 +2138,7 @@ public sealed partial class QuickCaptureSurfaceContent :
         }
 
         MarkdownSourceEditor editor = EnsureDetailMarkdownEditorRealized();
+        editor.ResetPasteTarget();
         _suppressDetailEditorChanges = true;
         try
         {
@@ -2301,6 +2310,8 @@ public sealed partial class QuickCaptureSurfaceContent :
             return;
         }
 
+        var current = CaptureDetailAttachmentTarget();
+        var target = _detailItem;
         try
         {
             IntPtr owner = ResolveHostOwnerWindowHandle();
@@ -2309,6 +2320,7 @@ public sealed partial class QuickCaptureSurfaceContent :
                     owner,
                     [],
                     PickerLocationId.Desktop);
+            if (!current()) return;
             DroppedFilePath[] paths = files
                 .Where(path => !string.IsNullOrWhiteSpace(path) && File.Exists(path))
                 .Select(path => new DroppedFilePath(
@@ -2321,7 +2333,7 @@ public sealed partial class QuickCaptureSurfaceContent :
                 return;
             }
 
-            if (_isCreatingDetail || _detailItem is null)
+            if (_isCreatingDetail)
             {
                 foreach (DroppedFilePath path in paths)
                 {
@@ -2333,10 +2345,11 @@ public sealed partial class QuickCaptureSurfaceContent :
                 }
                 MarkDetailDirty();
             }
-            else
+            else if (target is not null)
             {
-                _detailItem = await ViewModel.AddAttachmentsAsync(_detailItem, paths) ??
-                    _detailItem;
+                var updated = await ViewModel.AddAttachmentsAsync(target, paths);
+                if (!current()) return;
+                if (updated is not null && updated.Id == target.Id) _detailItem = updated;
             }
 
             RefreshDetailAttachments();
@@ -2344,6 +2357,7 @@ public sealed partial class QuickCaptureSurfaceContent :
         catch (Exception ex)
         {
             App.Log($"[QuickCaptureSurface] Add attachment failed: {ex}");
+            if (!current()) return;
             RaiseFeedback(
                 T("Common.OperationFailedRetry"),
                 WidgetFeedbackSeverity.Error,
@@ -2386,8 +2400,8 @@ public sealed partial class QuickCaptureSurfaceContent :
 
         if (_isCreatingDetail || _detailItem is null)
         {
-            int removed = _pendingDetailAttachments.RemoveAll(file =>
-                string.Equals(file.Path, attachment.FilePath, StringComparison.OrdinalIgnoreCase));
+            if (_isSavingDetail || _detailCreation.HasClaim) return;
+            int removed = QuickCapturePaste.Remove(_pendingDetailAttachments, attachment.FilePath);
             RefreshDetailAttachments();
             if (removed > 0)
             {
@@ -2408,10 +2422,11 @@ public sealed partial class QuickCaptureSurfaceContent :
             return;
         }
 
+        var current = CaptureDetailAttachmentTarget();
         QuickCaptureItemViewModel? updated = await ViewModel.DeleteAttachmentAsync(
             _detailItem,
             attachment.Id);
-        if (updated is not null)
+        if (updated is not null && current())
         {
             _detailItem = updated;
             RefreshDetailAttachments();
@@ -3463,9 +3478,9 @@ public sealed partial class QuickCaptureSurfaceContent :
         try
         {
             if (targetItem is null &&
-                await TryRouteDroppedFilesToActiveSurfaceAsync(files, dropPointInControl))
+                await TryRouteDroppedFilesToActiveSurfaceAsync(files, CaptureDropTarget(dropPointInControl)) is { } routed)
             {
-                return true;
+                return routed;
             }
 
             QuickCaptureItemViewModel? imported = targetItem is null
@@ -4121,7 +4136,34 @@ public sealed partial class QuickCaptureSurfaceContent :
         QuickCaptureExtendedTransientState ExtendedState,
         bool IsInlineComposerOpen = false,
         string? InlineComposerDraft = null,
-        DroppedFilePath[]? PendingInlineAttachments = null);
+        DroppedFilePath[]? PendingInlineAttachments = null,
+        QuickCaptureDraftCommit? InlineCreation = null,
+        QuickCaptureEndSessionDraft? PendingExistingEdit = null)
+    {
+        internal QuickCaptureSurfaceSwitchState AcknowledgeExisting(QuickCaptureEndSessionDraft write) =>
+            !ReferenceEquals(PendingExistingEdit, write) ? this : this with
+            {
+                PendingExistingEdit = null,
+                ExtendedState = ExtendedState with
+                {
+                    BaseState = ExtendedState.BaseState with { DetailDraft = null },
+                    HasAppearanceOverride = false
+                }
+            };
+
+        internal QuickCaptureSurfaceSwitchState ReconcileInline()
+        {
+            if (InlineCreation is not { HasReceipt: true, IsWriting: false } owner) return this;
+            bool saved = owner.Acknowledges(EditorLineBreaks.Restore(InlineComposerDraft ?? string.Empty));
+            return this with
+            {
+                IsInlineComposerOpen = !saved && IsInlineComposerOpen,
+                InlineComposerDraft = saved ? null : InlineComposerDraft,
+                PendingInlineAttachments = null,
+                InlineCreation = owner.LastWriteFailed ? owner : null
+            };
+        }
+    }
 
     internal sealed record QuickCaptureHibernatingWork(
         bool IsCreatingDetail,
@@ -4132,7 +4174,9 @@ public sealed partial class QuickCaptureSurfaceContent :
         DroppedFilePath[] PendingAttachments,
         string? InlineComposerDraft = null,
         DroppedFilePath[]? PendingInlineAttachments = null,
-        string? ExpectedBody = null);
+        string? ExpectedBody = null,
+        QuickCaptureDraftCommit.Request? Creation = null,
+        QuickCaptureDraftCommit.Request? InlineCreation = null);
 
     private void ReleaseDetailStripAttachmentThumbnails()
     {
@@ -4170,12 +4214,12 @@ public sealed partial class QuickCaptureSurfaceContent :
         }
 
         _detailAutoSaveTimer?.Stop();
-        // A submitted revision already owns its attachments. Closing a
-        // widget during that write must not enqueue the same draft twice.
-        bool alreadySaving = _inlineSavingRevision == _inlineRevision;
-        string? inlineDraft = alreadySaving ? null : InlineComposerTextBox?.Text;
-        DroppedFilePath[] inlineAttachments = alreadySaving ? [] : _pendingInlineAttachments.ToArray();
+        // Explicit submit and teardown use the same creation owner, even
+        // when the editor was rematerialized before a previous write ended.
+        string? inlineDraft = InlineComposerTextBox?.Text;
+        DroppedFilePath[] inlineAttachments = _pendingInlineAttachments.ToArray();
         bool hasInlineWork = !string.IsNullOrWhiteSpace(inlineDraft) || inlineAttachments.Length > 0;
+        QuickCaptureDraftCommit.Request? inline = hasInlineWork ? _inlineCreation.Capture() : null;
         if (hasInlineWork)
         {
             if (InlineComposerTextBox is not null)
@@ -4205,7 +4249,8 @@ public sealed partial class QuickCaptureSurfaceContent :
                     _detailContentFormat,
                     attachments,
                     hasInlineWork ? inlineDraft : null,
-                    hasInlineWork ? inlineAttachments : null);
+                    hasInlineWork ? inlineAttachments : null,
+                    Creation: _detailCreation.Capture(), InlineCreation: inline);
             }
         }
         else if (_detailItem is { } existing)
@@ -4227,7 +4272,7 @@ public sealed partial class QuickCaptureSurfaceContent :
                     [],
                     hasInlineWork ? inlineDraft : null,
                     hasInlineWork ? inlineAttachments : null,
-                    ExpectedBody: _editBaseBody);
+                    ExpectedBody: _editBaseBody, InlineCreation: inline);
             }
         }
 
@@ -4240,7 +4285,7 @@ public sealed partial class QuickCaptureSurfaceContent :
                 ViewModel.EditorContentFormat,
                 [],
                 inlineDraft,
-                inlineAttachments)
+                inlineAttachments, InlineCreation: inline)
             : null;
     }
 
@@ -4257,39 +4302,48 @@ public sealed partial class QuickCaptureSurfaceContent :
         return FlushPendingEditsForShutdown();
     }
 
-    internal void PromoteHibernatedDraftToPersistedItem(string createdItemId)
+    private QuickCaptureItemViewModel BindCreatedDetail(QuickCaptureItem created)
     {
-        if (_isDisposed || string.IsNullOrWhiteSpace(createdItemId))
+        // Filters can hide the committed row. Keep editing the same item, and
+        // compare the next edit to the actual receipt even if the list changed.
+        _detailItem = ViewModel.Items.FirstOrDefault(entry => entry.Id == created.Id)
+            ?? new QuickCaptureItemViewModel(created, _localizationService,
+                ViewModel.TextSize, ViewModel.IconSize, ViewModel.SearchText, contentTextSize: ViewModel.ContentTextSize);
+        _isCreatingDetail = false;
+        _editBaseBody = created.Body;
+        return _detailItem;
+    }
+
+    internal void PromoteHibernatedDraftToPersistedItem(QuickCaptureItem created, QuickCaptureDraftCommit owner)
+    {
+        if (_isDisposed || string.IsNullOrWhiteSpace(created.Id))
         {
             return;
         }
 
-        if (_pendingCreatingDetail)
+        if (_pendingCreatingDetail && _pendingCreation == owner)
         {
             _pendingCreatingDetail = false;
-            _pendingDetailItemId = createdItemId;
+            _pendingCreation = null;
+            _pendingDetailItemId = created.Id;
             _pendingDetailEditing = true;
+            _pendingDetailDraft = null;
+            _pendingDetailHasAppearanceOverride = false;
             _pendingRestoredDetailAttachments = [];
             return;
         }
 
-        if (_isCreatingDetail)
+        if (_isCreatingDetail && _detailCreation == owner)
         {
-            QuickCaptureItemViewModel? createdVm = ViewModel.Items.FirstOrDefault(item =>
-                string.Equals(item.Id, createdItemId, StringComparison.Ordinal));
-            if (createdVm is not null)
+            var createdVm = BindCreatedDetail(created);
+            _pendingDetailAttachments.Clear();
+            DetailPinIcon.IsPinned = createdVm.IsPinned;
+            foreach (QuickCaptureItemViewModel candidate in ViewModel.Items)
             {
-                _isCreatingDetail = false;
-                _detailItem = createdVm;
-                _pendingDetailAttachments.Clear();
-                DetailPinIcon.IsPinned = createdVm.IsPinned;
-                foreach (QuickCaptureItemViewModel candidate in ViewModel.Items)
-                {
-                    candidate.IsDetailSelected = candidate.Id == createdVm.Id;
-                }
-                RefreshDetailAttachments();
-                RefreshDetailPresentation();
+                candidate.IsDetailSelected = candidate.Id == createdVm.Id;
             }
+            RefreshDetailAttachments();
+            RefreshDetailPresentation();
         }
     }
 

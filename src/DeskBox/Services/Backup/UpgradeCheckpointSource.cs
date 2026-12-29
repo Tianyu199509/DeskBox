@@ -1,6 +1,8 @@
 using System.Buffers;
 using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using DeskBox.Platform;
 using DeskBox.Services.Distribution;
 
@@ -16,8 +18,24 @@ internal sealed class UpgradeCheckpointSource
         internal string Path { get; } = path;
         internal long Length { get; } = length;
         internal byte[] Digest { get; private set; } = [];
+        // Source checks always use Length and Digest. Only settings.json can
+        // have different archive bytes after a verified v22 handoff.
+        internal byte[]? ProjectedSettings { get; private set; }
+        internal long ArchiveLength => ProjectedSettings?.LongLength ?? Length;
+        internal byte[] ArchiveDigest => _projectedDigest ?? Digest;
+        private byte[]? _projectedDigest;
         private UpgradeFileVersion? _version;
         private byte[]? _baseline;
+
+        internal void ProjectSettings(FileStream source, string complete, CancellationToken cancellation)
+        {
+            // Pin the exact bytes used to produce the merged settings, even
+            // on volumes that do not expose a reliable change journal.
+            source.Position = 0;
+            Seal(source, Hash(source, cancellation));
+            ProjectedSettings = Encoding.UTF8.GetBytes(complete);
+            _projectedDigest = SHA256.HashData(ProjectedSettings);
+        }
 
         internal void Capture(CancellationToken cancellation, bool useJournal = true)
         {
@@ -75,6 +93,7 @@ internal sealed class UpgradeCheckpointSource
     }
 
     private readonly string _data;
+    private Item? _settingsExtension;
     private readonly Dictionary<string, Item> _items = new(StringComparer.OrdinalIgnoreCase);
     internal long Bytes { get; private set; }
     internal bool NeedsRaw { get; private set; }
@@ -95,9 +114,39 @@ internal sealed class UpgradeCheckpointSource
         CheckFiles(x => x.Capture(cancellation), cancellation);
     }
 
+    internal void CompleteSettings(CancellationToken cancellation)
+    {
+        if (!_items.TryGetValue("settings.json", out var primary)) return;
+        string path = Path.Combine(_data, SettingsFileCompatibility.Companion);
+        var companion = new FileInfo(path);
+        if (!companion.Exists) return;
+
+        using var source = UpgradeCheckpointFileOps.OpenSource(primary.Path);
+        using var reader = new StreamReader(source, Encoding.UTF8, true, leaveOpen: true);
+        string json = reader.ReadToEnd();
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object || root.TryGetProperty(SettingsFileCompatibility.WriterKey, out _) ||
+            !root.TryGetProperty("schemaVersion", out var schema) || schema.ValueKind != JsonValueKind.Number ||
+            !schema.TryGetInt32(out int version) || version != SettingsFileCompatibility.ReaderSchema) return;
+
+        // The credential is not a ZIP entry. Pin both files while deriving
+        // the payload, and recheck both again just before publication.
+        using var lease = UpgradeCheckpointFileOps.OpenSource(path);
+        var extension = new Item(SettingsFileCompatibility.Companion, path, companion.Length);
+        extension.Capture(cancellation);
+        string complete = SettingsFileCompatibility.CompleteForTransfer(primary.Path, json);
+        extension.Seal(lease, SHA256.HashData(lease));
+        _settingsExtension = extension;
+        if (complete == json) return;
+        primary.ProjectSettings(source, complete, cancellation);
+        Bytes = checked(Bytes - primary.Length + primary.ArchiveLength);
+    }
+
     internal void Verify(Func<string, bool> include, CancellationToken cancellation)
     {
         CheckFiles(x => x.Verify(cancellation), cancellation);
+        _settingsExtension?.Verify(cancellation);
         // Re-enumerate last so additions/removals during the verification
         // pass cannot be hidden by a previously captured list.
         int count = 0;

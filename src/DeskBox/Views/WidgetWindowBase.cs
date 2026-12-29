@@ -148,7 +148,7 @@ public abstract partial class WidgetWindowBase : Window
     /// permanently topmost.
     /// </summary>
     public bool IsRaisedAboveDesktopLayer =>
-        !IsAtDesktopLayer || _isRaisedForExpandedState;
+        !IsAtDesktopLayer || HasExpandedWidgetLayerLease;
 
     /// <summary>True while a title-bar drag has actually moved the window.</summary>
     public bool IsTitleBarDragTransitionActive => IsDragging && HasMovedTitleBarDrag;

@@ -131,15 +131,7 @@ public sealed class ManagedStorageSettingsCoordinator : IManagedStorageSettings
     public bool SetSyncMappedWidgetShortcuts(bool enabled)
     {
         ThrowIfStopped();
-        FileWidgetSettingsSlice fileWidget = _settings.Settings.FileWidget;
-        if (fileWidget.SyncMappedWidgetShortcuts == enabled)
-        {
-            return false;
-        }
-
-        fileWidget.SyncMappedWidgetShortcuts = enabled;
-        _settings.SaveDebounced();
-        return true;
+        return _settings.UpdateManagedStoragePreferences(sync: enabled);
     }
 
     public string ReadEffectiveCustomWidgetExportRootPath() =>
@@ -152,7 +144,6 @@ public sealed class ManagedStorageSettingsCoordinator : IManagedStorageSettings
     public string SetCustomWidgetExportRootPath(string? path)
     {
         ThrowIfStopped();
-        FileWidgetSettingsSlice fileWidget = _settings.Settings.FileWidget;
         string defaultPath = SettingsService.GetDefaultCustomWidgetExportRootPath();
         string normalized = string.IsNullOrWhiteSpace(path)
             ? string.Empty
@@ -163,15 +154,21 @@ public sealed class ManagedStorageSettingsCoordinator : IManagedStorageSettings
                 Path.TrimEndingDirectorySeparator(defaultPath),
                 StringComparison.OrdinalIgnoreCase))
         {
+            // Resolution also returns the default for an unsupported path.
+            // Only an actual choice of the default may clear a prior root.
+            string candidate = Environment.ExpandEnvironmentVariables(path!.Trim());
+            if (!Path.IsPathFullyQualified(candidate) ||
+                !string.Equals(Path.TrimEndingDirectorySeparator(candidate),
+                    Path.TrimEndingDirectorySeparator(defaultPath), StringComparison.OrdinalIgnoreCase))
+            {
+                _settings.ReportPersistenceFailure(new("export-root",
+                    "The selected export folder is unsupported.", DateTimeOffset.UtcNow));
+                return ReadEffectiveCustomWidgetExportRootPath();
+            }
             normalized = string.Empty;
         }
 
-        if (!string.Equals(fileWidget.CustomWidgetExportRootPath, normalized, StringComparison.OrdinalIgnoreCase))
-        {
-            fileWidget.CustomWidgetExportRootPath = normalized;
-            _settings.SaveDebounced();
-        }
-
+        _settings.UpdateManagedStoragePreferences(exportRoot: normalized);
         return ReadEffectiveCustomWidgetExportRootPath();
     }
 

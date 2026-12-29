@@ -84,6 +84,7 @@ internal static partial class StoreProfileUpgrade
             }
         }
         DeskBoxDataBackupService.CheckFeatureDocuments(stage, repairStage: true);
+        SettingsFileCompatibility.CompleteStagedCopy(from, stage);
         StoreUserAssetMigrationFileOps.RebaseMigratedJsonStorePaths(from, stage, finalData);
         if (!HasProfileFiles(stage) || (hadSettings && !IsSettings(Path.Combine(stage, "settings.json"))) ||
             (hadLayout && !IsLayout(Path.Combine(stage, "widget-layout.json"))))

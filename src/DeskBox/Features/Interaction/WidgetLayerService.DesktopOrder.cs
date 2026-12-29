@@ -6,6 +6,8 @@ internal enum DesktopPlacement
 {
     Unchanged,
     Positioned,
+    // Resting above a replacement desktop. Attach only when Explorer returns.
+    RestingDetached,
     Deferred,
     HostChanged,
     Failed
@@ -14,11 +16,22 @@ internal enum DesktopPlacement
 internal static class DesktopPlacementExtensions
 {
     internal static bool Settled(this DesktopPlacement placement) =>
-        placement is DesktopPlacement.Unchanged or DesktopPlacement.Positioned;
+        placement is DesktopPlacement.Unchanged or DesktopPlacement.Positioned or DesktopPlacement.RestingDetached;
 }
 
 public static partial class WidgetLayerService
 {
+    // A registered handle is a hint, not authority to move it. Settings and
+    // Studio run in separate processes. Check their live PID as well as the
+    // local process when consuming deferred foreground or visibility work.
+    internal static bool IsManagedBandGuest(IntPtr handle, out uint process)
+    {
+        Win32Helper.GetWindowThreadProcessId(handle, out process);
+        return process != 0 && (process == Environment.ProcessId ||
+            (App.Current is { } app &&
+             (app.BelongsToSettingsHostProcess(process) || app.BelongsToStudioHostProcess(process))));
+    }
+
     // Most widgets are adjacent to the host. A bounded walk is a fast path;
     // only a snapshot can distinguish truncation from an actual displacement.
     private static bool IsRestingDesktopOrder(
@@ -96,7 +109,8 @@ public static partial class WidgetLayerService
 
     // Passive ordering never carries a member across an unrelated visible
     // window or the topmost boundary. A separate explicit raise grants that.
-    internal static bool OrderWithinPeerBands(IReadOnlyList<IntPtr> requested, bool onlyFirstBand = false)
+    internal static bool OrderWithinPeerBands(IReadOnlyList<IntPtr> requested, bool onlyFirstBand = false,
+        IReadOnlyList<IntPtr>? preferences = null)
     {
         if (requested.Count < 2) return true;
         var wanted = requested.ToHashSet();
@@ -135,15 +149,44 @@ public static partial class WidgetLayerService
         {
             if (group.Count < 2 || (onlyFirstBand && !group.Contains(requested[0]))) continue;
             var members = group.ToHashSet();
-            var target = requested.Where(members.Contains).ToList();
+            var target = preferences is null
+                ? requested.Where(members.Contains).ToList()
+                : OrderOverlappingPeers(group, members, preferences);
             if (target.SequenceEqual(group)) continue;
             IntPtr previous = Win32Helper.GetWindow(group[0], Win32Helper.GW_HWNDPREV);
             bool top = Win32Helper.IsWindowTopMost(group[0]);
-            if (members.Contains(previous)) return false;
+            if (group.Contains(previous)) return false;
             IntPtr anchor = previous == IntPtr.Zero || Win32Helper.IsWindowTopMost(previous) != top
                 ? (top ? Win32Helper.HWND_TOPMOST : Win32Helper.HWND_TOP) : previous;
             applied &= ApplyWindowOrderHighestToLowest(target, anchor, "peer-in-band");
         }
         return applied;
+    }
+
+    // An expanded peer on another monitor can be between the two windows
+    // that overlap. Resolve all priorities against one committed band, not
+    // a sequence of moves that mistakes an earlier preference for a barrier.
+    private static List<IntPtr> OrderOverlappingPeers(
+        List<IntPtr> group, HashSet<IntPtr> members, IReadOnlyList<IntPtr> preferences)
+    {
+        bool displaced = false;
+        List<IntPtr> ordered = [];
+        foreach (IntPtr preferred in preferences)
+        {
+            if (!members.Remove(preferred)) continue;
+            ordered.Add(preferred);
+            if (displaced || !Win32Helper.GetWindowRect(preferred, out var bounds)) continue;
+            foreach (IntPtr above in group)
+            {
+                if (above == preferred) break;
+                if (!members.Contains(above) || !Win32Helper.GetWindowRect(above, out var other) ||
+                    !RectsIntersect(bounds, other)) continue;
+                displaced = true;
+                break;
+            }
+        }
+        if (!displaced) return group;
+        ordered.AddRange(group.Where(members.Contains));
+        return ordered;
     }
 }

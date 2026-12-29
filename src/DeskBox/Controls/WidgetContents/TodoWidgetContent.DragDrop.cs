@@ -1124,15 +1124,7 @@ public sealed partial class TodoWidgetContent
             return;
         }
 
-        bool hasQuickCaptureItems =
-            DeskBoxDragData.TryGetQuickCaptureDragItems(e.DataView) is { Count: > 0 };
-        bool hasDroppedFiles = !hasQuickCaptureItems && DeskBoxDragData.HasDroppedFiles(e.DataView);
-        bool supported =
-            hasQuickCaptureItems ||
-            hasDroppedFiles ||
-            e.DataView.Contains(DeskBoxDragData.TextFormat) ||
-            e.DataView.Contains(StandardDataFormats.Text) ||
-            e.DataView.Contains(StandardDataFormats.WebLink);
+        bool supported = CanImportExternalDropData(e.DataView, out bool hasDroppedFiles);
         e.AcceptedOperation = supported
             ? hasDroppedFiles
                 ? DeskBoxDragData.GetFileAssociationOperation(
@@ -1223,47 +1215,51 @@ public sealed partial class TodoWidgetContent
         }
     }
 
-    internal static bool CanImportExternalDropData(DataPackageView dataView)
+    internal static bool CanImportExternalDropData(DataPackageView dataView) =>
+        CanImportExternalDropData(dataView, out _);
+
+    private static bool CanImportExternalDropData(DataPackageView dataView, out bool hasDroppedFiles)
     {
-        return DeskBoxDragData.TryGetQuickCaptureDragItems(dataView) is { Count: > 0 } ||
-               DeskBoxDragData.HasDroppedFiles(dataView) ||
+        var notes = DeskBoxDragData.GetQuickCaptureDropPayload(dataView);
+        hasDroppedFiles = notes is null && DeskBoxDragData.HasDroppedFiles(dataView);
+        if (notes is not null) return notes.Count > 0;
+        return hasDroppedFiles ||
                dataView.Contains(DeskBoxDragData.TextFormat) ||
                dataView.Contains(StandardDataFormats.Text) ||
                dataView.Contains(StandardDataFormats.WebLink);
     }
 
-    internal bool CanImportExternalDrop(DataPackageView dataView)
-    {
-        return DeskBoxDragData.TryGetQuickCaptureDragItems(dataView) is { Count: > 0 } ||
-               DeskBoxDragData.HasDroppedFiles(dataView) ||
-               dataView.Contains(DeskBoxDragData.TextFormat) ||
-               dataView.Contains(StandardDataFormats.Text) ||
-               dataView.Contains(StandardDataFormats.WebLink);
-    }
+    internal bool CanImportExternalDrop(DataPackageView dataView) => CanImportExternalDropData(dataView);
 
     internal async Task<bool> ImportExternalDropAsync(DataPackageView dataView)
     {
         try
         {
-            if (DeskBoxDragData.TryGetQuickCaptureDragItems(dataView) is { Count: > 0 } qcItems)
+            if (DeskBoxDragData.GetQuickCaptureDropPayload(dataView) is { } qcItems)
             {
-                if (ViewModel is null)
+                if (ViewModel is not { } target)
                 {
                     return false;
                 }
 
-                int importedCount = await ViewModel.ImportQuickCaptureItemsAsync(qcItems);
-                if (importedCount > 0)
+                var result = await target.ImportNotesAsync(qcItems);
+                if (result.Skipped.Count > 0)
                 {
-                    if (!ViewModel.CanUndoLastAction)
+                    TodoNoteImportFeedback.OfferCopy(result, target.Localization,
+                        () => target.ImportNotesAsync(result.Skipped, allowCopies: true),
+                        args => FeedbackRequested?.Invoke(this, args));
+                }
+                else if (result.Created > 0)
+                {
+                    if (!target.CanUndoLastAction)
                     {
                         ShowUndoToast(
                             App.Current.LocalizationService.T("Todo.Dropped"),
                             clearUndoOnHide: false);
                     }
-
-                    return true;
                 }
+                // Do not reinterpret skipped notes as dropped text or files.
+                return result.Created > 0;
             }
 
             if (DeskBoxDragData.HasDroppedFiles(dataView))

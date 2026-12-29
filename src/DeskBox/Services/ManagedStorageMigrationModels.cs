@@ -31,7 +31,12 @@ public sealed record ManagedStorageMigrationOptions(
     CancellationToken CancellationToken = default,
     bool RestartIfCopiesRemoved = false,
     bool RetainOriginals = false,
-    bool IncludeOrphanFolders = false);
+    bool IncludeOrphanFolders = false)
+{
+    // Only the onboarding fast path can request reuse of a verified, empty
+    // reservation. Never grant this authority to a caller over settings IPC.
+    internal IReadOnlyList<ManagedStorageMigrationFolder>? EmptySwitchPlan { get; init; }
+}
 
 public sealed record ManagedStorageMigrationResult(
     int AffectedWidgetCount, string OldRootPath, string NewRootPath,
@@ -53,7 +58,8 @@ public sealed record ManagedStorageMigrationCleanupResult(
 internal enum StorageMigrationProblem
 {
     Unknown, CopiesRemoved, DestinationChanged, DestinationConflict, RootsOverlap,
-    VolumeUnavailable, SourceChanged, Unsupported, InUse, AccessDenied, DiskFull
+    VolumeUnavailable, SourceChanged, Unsupported, InUse, AccessDenied, DiskFull,
+    SourceFolderMissing
 }
 
 internal sealed class StorageMigrationException(
@@ -102,6 +108,10 @@ internal sealed class StorageMigrationEntry
     public FileService.FileTransferSourceIdentity? SourceIdentity { get; set; }
     public long? SourceUsn { get; set; }
     public FileService.FileTransferSourceIdentity? DestinationIdentity { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? DestinationUsn { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? VerifiedCopyHash { get; set; }
 }
 
 internal sealed class StorageMigrationJournal
@@ -120,6 +130,14 @@ internal sealed class StorageMigrationJournal
     public List<ManagedStorageMigrationFolder> Folders { get; set; } = [];
     public List<StorageMigrationEntry> Entries { get; set; } = [];
     public List<FileService.FileTransferSourceIdentity?> DestinationIdentities { get; set; } = [];
+    // Optional schema-1 fields. A receipt written by an earlier version can
+    // still resume. Missing directory identities never confer delete authority.
+    public List<FileService.FileTransferSourceIdentity?> SourceIdentities { get; set; } = [];
+    public FileService.FileTransferSourceIdentity? OldRootIdentity { get; set; }
+    public FileService.FileTransferSourceIdentity? OldManifestIdentity { get; set; }
+    [JsonIgnore]
+    public FileService.FileTransferSourceIdentity? DestinationRootIdentity { get; set; }
+    public List<int> ReusedDestinationIndices { get; set; } = [];
     public long TotalBytes { get; set; }
     public int FileCount { get; set; }
     public ulong? TargetVolumeSerialNumber { get; set; }

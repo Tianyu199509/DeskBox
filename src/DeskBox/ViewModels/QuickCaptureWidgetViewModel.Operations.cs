@@ -199,6 +199,14 @@ public sealed partial class QuickCaptureWidgetViewModel
         return result;
     }
 
+    internal Task<QuickCaptureWriteResult> SaveDraftAsync(QuickCaptureDraftCommit.Request request,
+        string body, IReadOnlyList<DroppedFilePath> files,
+        QuickCaptureAppearancePreset appearance, TextContentFormat format, bool keepView = false) =>
+        request.Owner.SaveAsync(request, body, appearance, format,
+            () => SaveComposerAsync(body, files, appearance, format, keepView),
+            item => _quickCaptureService.UpdateItemDetailsWithResultAsync(
+                item.Id, item.Title, body, appearance, format, item.Body));
+
     internal async Task<QuickCaptureWriteResult> SaveComposerAsync(
         string body, IReadOnlyList<DroppedFilePath> files,
         QuickCaptureAppearancePreset appearance, TextContentFormat format, bool keepView = false)
@@ -211,7 +219,7 @@ public sealed partial class QuickCaptureWidgetViewModel
             null, body, appearance, format, IsPinnedView, files, copyLinked);
         if (result is { Saved: true, Item: not null })
         {
-            TryCleanupTempPasteFiles(files.Where(f => f.ForceManagedCopy).Select(f => f.Path).ToArray());
+            QuickCapturePaste.Release(files);
             // A successful write must still be locatable under an old tag,
             // archive or search filter.
             try
@@ -299,7 +307,7 @@ public sealed partial class QuickCaptureWidgetViewModel
         }
         finally
         {
-            TryCleanupTempPasteFiles(managedPaths);
+            QuickCapturePaste.Release(droppedFiles);
         }
 
         await RefreshVisibleItemsAsync();
@@ -348,7 +356,7 @@ public sealed partial class QuickCaptureWidgetViewModel
             }
             finally
             {
-                TryCleanupTempPasteFiles(managedPaths);
+                QuickCapturePaste.Release(droppedFiles);
             }
         }
 

@@ -46,6 +46,10 @@ public sealed record SettingsPersistenceFailure(
     WriteIndented = true)]
 [JsonSerializable(typeof(AppSettings), TypeInfoPropertyName = "AppSettings")]
 [JsonSerializable(typeof(WidgetLayoutSettingsSlice))]
+[JsonSerializable(typeof(SettingsCompatibilityFields))]
+[JsonSerializable(typeof(SettingsHostPreferences))]
+[JsonSerializable(typeof(HostPreferenceVersions))]
+[JsonSerializable(typeof(HostPreferenceStatus))]
 internal sealed partial class SettingsJsonContext : JsonSerializerContext
 {
 }
@@ -506,6 +510,7 @@ public const int DefaultSearchMaxResults = 100;
     private CancellationTokenSource? _debounceCts;
     private CancellationTokenSource? _appearancePreviewCts;
     private long _debounceGeneration;
+    private long _reloadGeneration;
     private int _hasPendingSave;
 
     public event Action? SettingsChanged;
@@ -837,8 +842,7 @@ settings.FocusClickedWidgetOnRaise = false;
         Layout = new WidgetLayoutStore(
             Path.Combine(Path.GetDirectoryName(_settingsPath)!, "widget-layout.json"));
         _persistenceSink = persistenceSink ?? new LocalPersistenceSink();
-        CustomWidgetLocalFileEngine.ConfiguredExportRootProvider =
-            () => Settings.FileWidget.CustomWidgetExportRootPath;
+        CustomWidgetLocalFileEngine.ConfiguredExportRootProvider = () => CommittedExportRoot;
     }
 
     internal SettingsService(string dataDir, ISettingsPersistenceSink? persistenceSink = null)
@@ -860,7 +864,6 @@ settings.FocusClickedWidgetOnRaise = false;
     private long _lastOutboundCommitId;
     private bool _lastCommitIncludedLayout;
     private bool _lastCommitWroteSettingsFile;
-    private bool _forceNextLocalPersistNotice;
     private byte[]? _lastPersistedSettingsSha256;
     private long _settingsFileWriteCount;
     private long _layoutFileWriteCount;
@@ -908,6 +911,7 @@ settings.FocusClickedWidgetOnRaise = false;
             await MigrateLegacySettingsIfNeededAsync();
 
             bool loadedJsonHadAutoStartDefaultApplied = false;
+            var diskFormat = default(SettingsFileCompatibility.Document);
             ResilientJsonLoadResult<AppSettings> loadResult =
                 await ResilientJsonStore.LoadWithResultAsync(
                     _settingsPath,
@@ -917,10 +921,11 @@ settings.FocusClickedWidgetOnRaise = false;
                         {
                             AppSettings parsed = JsonSerializer.Deserialize(json, SettingsJsonContext.Default.AppSettings)
                                 ?? throw new InvalidDataException("DeskBox settings JSON is empty.");
+                            diskFormat = SettingsFileCompatibility.Inspect(json, parsed);
                             loadedJsonHadAutoStartDefaultApplied = parsed.Core.AutoStart || parsed.Core.AutoStartDefaultApplied || AutoStartDefaultPolicy.HasAutoStartDefaultAppliedProperty(json);
                             return parsed;
                         }
-                        catch (JsonException) when (ResilientJsonStore.TryReadSchemaVersion(json, out int rawVer) && rawVer > SettingsMigrationPipeline.CurrentSchemaVersion)
+                        catch (JsonException) when (SettingsFileCompatibility.IsFutureDocument(json, out int rawVer))
                         {
                             ResilientJsonStore.PreserveFutureSchemaCopyIfMissing(_settingsPath, json, rawVer);
                             var fallback = new AppSettings { DefaultManagedStorageRootPath = ManagedStoragePathService.GetRecommendedPath() };
@@ -934,6 +939,9 @@ settings.FocusClickedWidgetOnRaise = false;
             bool loadedFromDisk = loadResult.Source is
                 ResilientJsonLoadSource.Primary or
                 ResilientJsonLoadSource.Backup;
+            _settingsReadIncomplete = loadResult.ReadIncomplete ||
+                (loadResult.Source == ResilientJsonLoadSource.Primary && diskFormat.LegacyRewrite &&
+                 !await SettingsFileCompatibility.TryRecoverAsync(_settingsPath, loadResult.Value));
             LastLoadRecoveryState = loadResult.Source switch
             {
                 ResilientJsonLoadSource.Primary => SettingsLoadRecoveryState.Primary,
@@ -941,6 +949,12 @@ settings.FocusClickedWidgetOnRaise = false;
                 ResilientJsonLoadSource.DefaultAfterFailure => SettingsLoadRecoveryState.DefaultsAfterFailure,
                 _ => SettingsLoadRecoveryState.DefaultsForMissingFile
             };
+            if (_settingsReadIncomplete)
+            {
+                LoadCommitFailed = true;
+                App.Log("[SettingsService] Deferred load: profile is still in use.");
+                return;
+            }
             lock (_lock)
             {
                 _settings = loadResult.Value;
@@ -965,7 +979,7 @@ settings.FocusClickedWidgetOnRaise = false;
             int loadedSettingsSchemaVersion = SettingsMigrationPipeline.CurrentSchemaVersion;
             lock (_lock)
             {
-                changed = false;
+                changed = loadedFromDisk && diskFormat.NeedsProjection;
                 if (!loadedFromDisk)
                 {
                     ApplyDefaultPreferences(_settings);
@@ -1061,6 +1075,14 @@ settings.FocusClickedWidgetOnRaise = false;
                 await Layout.LoadAsync(
                     _settings.WidgetLayout,
                     allowRollbackQuarantineRecovery: loadedFromDisk && loadedSettingsSchemaVersion >= 16);
+            if (layoutResult.ReadIncomplete)
+            {
+                // A previous layout can be missing active rule targets. Do not
+                // prune them or publish a new settings/layout pair from it.
+                _settingsReadIncomplete = true;
+                LoadCommitFailed = true;
+                return;
+            }
             lock (_lock)
             {
                 _settings.WidgetLayout.CopyFrom(layoutResult.Data);
@@ -1105,6 +1127,8 @@ settings.FocusClickedWidgetOnRaise = false;
                 // widget is running. Never migrate consent against an empty seed.
                 changed |= ClipboardRecordingPolicy.RepairClipboardWidgetRequiresRecording(_settings);
                 changed |= layoutResult.NeedsPersist;
+                if (loadedFromDisk && !_settingsSchemaNewerThanBuild)
+                    RememberCommittedChoices(SettingsHostPreferences.Read(_settings));
             }
 
             // Local-layer migration: the FileSafety-domain history store
@@ -1119,13 +1143,19 @@ settings.FocusClickedWidgetOnRaise = false;
                 changed = true;
             }
 
+            // Normalizing the independent layout can request a commit even
+            // when the settings projection is already byte-for-byte current.
+            bool projectedPrimary = loadResult.Source == ResilientJsonLoadSource.Primary && diskFormat.Projected;
+            if (projectedPrimary || (!changed && loadedFromDisk))
+                _lastPersistedSettingsSha256 = TryComputeFileSha256(_settingsPath);
             if (changed)
             {
-                LoadCommitFailed = !await SaveToFileOnlyAsync();
+                LoadCommitFailed = !await SaveToFileOnlyAsync(allowUnchangedSettingsSkip: projectedPrimary);
             }
-            else if (loadedFromDisk)
+            if (projectedPrimary && !LoadCommitFailed && (!changed || !_lastCommitWroteSettingsFile) &&
+                _persistenceSink is LocalPersistenceSink)
             {
-                _lastPersistedSettingsSha256 = TryComputeFileSha256(_settingsPath);
+                await SettingsFileCompatibility.MirrorAsync(_settingsPath, SettingsCompatibilityFields.Capture(_settings));
             }
         }
         catch (Exception ex)
@@ -1201,11 +1231,7 @@ settings.FocusClickedWidgetOnRaise = false;
     /// </summary>
     public async Task SaveAsync(bool notifySubscribers = true)
     {
-        CancelPendingDebouncedSave();
-        bool saved = await SaveToFileOnlyAsync(allowUnchangedSettingsSkip: true);
-        // Clear even on failure (batch R9): a latched pending flag suppressed
-        // every later reload push — divergence without convergence.
-        Volatile.Write(ref _hasPendingSave, 0);
+        await CommitImmediatelyAsync(allowUnchangedSettingsSkip: true);
         if (notifySubscribers)
         {
             NotifySettingsChangedSafely();
@@ -1219,10 +1245,7 @@ settings.FocusClickedWidgetOnRaise = false;
     /// </summary>
     public async Task<bool> SaveCheckedAsync(bool notifySubscribers = true)
     {
-        CancelPendingDebouncedSave();
-        bool saved = await SaveToFileOnlyAsync();
-        // Clear even on failure (batch R9): see SaveAsync.
-        Volatile.Write(ref _hasPendingSave, 0);
+        bool saved = await CommitImmediatelyAsync(allowUnchangedSettingsSkip: false);
         if (saved && notifySubscribers)
         {
             NotifySettingsChangedSafely();
@@ -1240,8 +1263,14 @@ settings.FocusClickedWidgetOnRaise = false;
         return SaveCheckedAsync(notifySubscribers);
     }
 
-    private async Task<bool> SaveToFileOnlyAsync(bool allowUnchangedSettingsSkip = false)
+    private async Task<bool> SaveToFileOnlyAsync(bool allowUnchangedSettingsSkip = false, HostCommit? external = null)
     {
+        if (_settingsReadIncomplete)
+        {
+            ReportPersistenceFailure(new SettingsPersistenceFailure(
+                "save", "Reload the complete profile before saving changes.", DateTimeOffset.UtcNow));
+            return false;
+        }
         if (_settingsSchemaNewerThanBuild)
         {
             string schemaNewerReason =
@@ -1271,9 +1300,21 @@ settings.FocusClickedWidgetOnRaise = false;
             return false;
         }
 
-        await FileWriteLock.WaitAsync();
+        // The settings window waits for a final worker flush while closing.
+        // A preceding IPC write must release the gate without the window's
+        // dispatcher. Host persistence observers enqueue their own UI work.
+        // SaveAsync / SaveCheckedAsync still notify SettingsChanged on the
+        // caller's context after this method releases the gate.
+        bool resumeOnCaller = _persistenceSink is not RemoteSettingsPersistenceSink;
+        await FileWriteLock.WaitAsync().ConfigureAwait(resumeOnCaller);
         try
         {
+            if (external is not null && !await external.PrepareAsync(this))
+            {
+                ReportPersistenceFailure(new SettingsPersistenceFailure("settings.commit",
+                    "The profile or protected preferences changed. Reopen Settings and retry.", DateTimeOffset.UtcNow));
+                return false;
+            }
             long commitId = Interlocked.Increment(ref _commitSequence);
             Volatile.Write(ref _lastOutboundCommitId, commitId);
             SettingsPersistenceCommit commit;
@@ -1281,12 +1322,12 @@ settings.FocusClickedWidgetOnRaise = false;
             {
                 commit = new SettingsPersistenceCommit(
                     commitId,
-                    _settings,
+                    external?.Proposal ?? _settings,
                     _widgetLayoutMerged,
-                    allowUnchangedSettingsSkip);
+                    allowUnchangedSettingsSkip) { IsExternal = external is not null };
             }
 
-            bool saved = await _persistenceSink.SaveAsync(this, commit);
+            bool saved = await _persistenceSink.SaveAsync(this, commit).ConfigureAwait(resumeOnCaller);
             if (!saved)
             {
                 // Deep review R13 (R12 debt ①): the refusal path (sink
@@ -1303,10 +1344,12 @@ settings.FocusClickedWidgetOnRaise = false;
                 return false;
             }
 
+            external?.Publish(this);
+            LastPersistenceFailure = null;
             try
             {
                 PersistenceSucceeded?.Invoke();
-                if (_lastCommitWroteSettingsFile || _forceNextLocalPersistNotice)
+                if (_lastCommitWroteSettingsFile || external is not null)
                 {
                     LocalPersistCompleted?.Invoke(commitId);
                 }
@@ -1414,10 +1457,7 @@ settings.FocusClickedWidgetOnRaise = false;
     /// </summary>
     public string SerializeCurrentSettings()
     {
-        lock (_lock)
-        {
-            return SerializeSettingsSnapshot(_settings);
-        }
+        lock (_lock) return _preferences.Snapshot(SerializeSettingsSnapshot(_settings), SettingsHostPreferences.Read(_settings));
     }
 
     private static string SerializeSettingsSnapshot(AppSettings settings) =>
@@ -1458,10 +1498,15 @@ settings.FocusClickedWidgetOnRaise = false;
             throw new InvalidOperationException(
                 "Main-process settings snapshot was empty");
         }
+        SettingsFileCompatibility.Inspect(settingsJson, parsed);
+        var (revision, versions) = HostPreferenceCommit.ReadRevision(settingsJson);
 
         lock (_lock)
         {
+            Interlocked.Increment(ref _reloadGeneration);
             _settings = parsed;
+            _preferences.Adopt(SettingsHostPreferences.Read(parsed), revision, versions);
+            _committedStorage = CommittedStorage.Read(parsed);
             _prePreviewSettings = null;
             _settingsSchemaNewerThanBuild = parsed.SchemaVersion > SettingsMigrationPipeline.CurrentSchemaVersion;
             _lastPersistedSettingsSha256 = null;
@@ -1501,6 +1546,7 @@ settings.FocusClickedWidgetOnRaise = false;
         lock (_lock)
         {
             mutation();
+            _preferences.ObserveLocal(_settings);
         }
     }
 
@@ -1604,11 +1650,14 @@ settings.FocusClickedWidgetOnRaise = false;
         search.SearchDesktopPrivacyMask = false;
     }
 
-    public async Task<bool> ApplyExternalSnapshotAsync(string settingsJson)
+    public Task<bool> ApplyExternalSnapshotAsync(string settingsJson) => ApplyHostSnapshotAsync(settingsJson);
+
+    internal async Task<bool> ApplyHostSnapshotAsync(string settingsJson,
+        HostPreferenceCommit? transaction = null, bool fromPipe = false)
     {
         if (string.IsNullOrWhiteSpace(settingsJson))
         {
-            return false;
+            return default;
         }
 
         AppSettings? parsed;
@@ -1621,68 +1670,41 @@ settings.FocusClickedWidgetOnRaise = false;
         catch (System.Text.Json.JsonException ex)
         {
             App.Log($"[SettingsService] External snapshot parse failed: {ex}");
-            return false;
+            return default;
         }
 
         if (parsed is null)
         {
-            return false;
+            return default;
         }
 
         if (SnapshotCarriesNullCollections(parsed))
         {
             App.Log("[SettingsService] External snapshot carried explicit nulls into non-nullable collections; refused");
-            return false;
+            return default;
         }
 
-        if (parsed.SchemaVersion > SettingsMigrationPipeline.CurrentSchemaVersion)
+        if (_settingsSchemaNewerThanBuild || _settingsReadIncomplete ||
+            SettingsFileCompatibility.Inspect(settingsJson, parsed).LegacyRewrite ||
+            parsed.SchemaVersion > SettingsMigrationPipeline.CurrentSchemaVersion ||
+            !SettingsHostEdits.TryRead(settingsJson, parsed, out var edits) ||
+            fromPipe && transaction.HasValue != (edits is not null))
         {
-            App.Log(
-                "[SettingsService] External snapshot schema " +
-                $"{parsed.SchemaVersion} is newer than this build; refused");
-            return false;
+            App.Log($"[SettingsService] Incompatible external settings snapshot ({parsed.SchemaVersion}); refused");
+            return default;
         }
 
         WeatherPlaceBook.Normalize(parsed.Weather);
-        AppSettings before;
-        bool appearanceOrAnimationOnly;
-        lock (_lock)
-        {
-            before = _prePreviewSettings ?? _settings;
-            _prePreviewSettings = null;
-            PreserveMainOwnedState(_settings, parsed);
-            if (!ReferenceEquals(before, _settings))
-            {
-                PreserveMainOwnedState(_settings, before);
-            }
-            appearanceOrAnimationOnly = IsUnchangedOutsideWidgetAnimation(before, parsed);
-            _settings = parsed;
-            _settingsSchemaNewerThanBuild = false;
-        }
-
-        bool savedExternal;
-        _forceNextLocalPersistNotice = true;
-        try
-        {
-            savedExternal = await SaveCheckedAsync(notifySubscribers: false);
-        }
-        finally
-        {
-            _forceNextLocalPersistNotice = false;
-        }
-
-        if (!savedExternal)
-        {
-            return false;
-        }
+        var external = new HostCommit(parsed, edits, transaction);
+        if (!await SaveToFileOnlyAsync(external: external)) return default;
 
         NotifySettingsChangedSafely(
-            appearanceOrAnimationOnly
+            external.AnimationOnly
                 ? SettingsChangeKind.Appearance
                 : SettingsChangeKind.General);
         try
         {
-            ExternalSnapshotApplied?.Invoke(before, parsed);
+            ExternalSnapshotApplied?.Invoke(external.Before, parsed);
         }
         catch (Exception observerException)
         {
@@ -1702,6 +1724,17 @@ settings.FocusClickedWidgetOnRaise = false;
     /// </summary>
     public async Task<bool> TryReloadFromDiskAsync(bool notifySubscribers = true)
     {
+        // A partial reload does not re-read the layout or complete migrations.
+        if (_settingsReadIncomplete) return false;
+        long reload = Interlocked.Increment(ref _reloadGeneration);
+        long generation = Volatile.Read(ref _debounceGeneration);
+        if (HasPendingSave || HasUnresolvedPreferenceDraft()) return false;
+        SettingsHostPreferences? initial = null;
+        if (_persistenceSink is RemoteSettingsPersistenceSink)
+        {
+            lock (_lock)
+                if (_preferences.Negotiated) initial = SettingsHostPreferences.Read(_settings);
+        }
         string json;
         try
         {
@@ -1730,15 +1763,39 @@ settings.FocusClickedWidgetOnRaise = false;
             return false;
         }
 
-        if (parsed is null ||
-            parsed.SchemaVersion > SettingsMigrationPipeline.CurrentSchemaVersion ||
-            SnapshotCarriesNullCollections(parsed))
-        {
+        if (parsed is null || SnapshotCarriesNullCollections(parsed)) return false;
+        var diskFormat = SettingsFileCompatibility.Inspect(json, parsed);
+        if (parsed.SchemaVersion > SettingsMigrationPipeline.CurrentSchemaVersion) return false;
+        if (diskFormat.LegacyRewrite && !await SettingsFileCompatibility.TryRecoverAsync(_settingsPath, parsed))
             return false;
+        if (parsed.SchemaVersion is >= SettingsFileCompatibility.ReaderSchema and < SettingsFileCompatibility.WriterSchema)
+            parsed = new SettingsMigrationPipeline().RunMigrationsOnCopy(parsed).Settings;
+
+        // Disk has no session clocks. Pair its protected choices with the
+        // resident's matching durable status, without adopting a preview or
+        // any other part of the resident's uncommitted in-memory graph.
+        (Guid Revision, HostPreferenceStatus State)? observed = null;
+        if (initial.HasValue && _persistenceSink is RemoteSettingsPersistenceSink remote)
+        {
+            if (reload != Volatile.Read(ref _reloadGeneration) || HasPendingSave) return false;
+            try { observed = await remote.ReadPreferenceStatusAsync(0); }
+            catch (Exception ex) when (ex is IOException or OperationCanceledException or InvalidOperationException)
+            {
+                App.Log($"[SettingsService] Reload status unavailable hr=0x{ex.HResult:X8}");
+                return false;
+            }
+            if (!observed.HasValue) return false;
         }
 
         lock (_lock)
         {
+            // A newer edit or outbound commit can start while the file is
+            // being read. Never let a late reload overwrite that edit.
+            if (HasPendingSave || HasUnresolvedPreferenceDraft() ||
+                generation != Volatile.Read(ref _debounceGeneration) ||
+                reload != Volatile.Read(ref _reloadGeneration) ||
+                (initial.HasValue && initial.Value != SettingsHostPreferences.Read(_settings)) ||
+                !_preferences.TryReloadMirror(parsed, initial, observed)) return false;
             // settings.json never carries the widget-layout domain (the
             // durable pair strips it), so a whole-graph swap here would wipe
             // this process's layout mirror — the feature-enable dictionary
@@ -1746,6 +1803,7 @@ settings.FocusClickedWidgetOnRaise = false;
             // main process owns it and feature switches travel as commands.
             parsed.WidgetLayout.CopyFrom(_settings.WidgetLayout);
             _settings = parsed;
+            _committedStorage = CommittedStorage.Read(parsed);
             _prePreviewSettings = null;
             _settingsSchemaNewerThanBuild = false;
         }
@@ -1813,14 +1871,19 @@ settings.FocusClickedWidgetOnRaise = false;
                     }
                 }
 
+                // A host does not own the layout. Reject its private proposal
+                // before writing either preference on a layout refusal.
+                if (!layoutSaved && commit.IsExternal) return false;
+
                 // Fail-closed: when the layout commit failed, the layout slice
                 // exists only in memory — the settings file must keep carrying
                 // the keys so the data survives to the next successful save.
                 bool stripLayoutKeys = owner.Layout.IsAuthoritative && owner._widgetLayoutMerged && layoutSaved;
+                SettingsHostPreferences savedChoices;
                 try
                 {
-                    ArrayBufferWriter<byte> encodedSettings =
-                        await owner.EncodeSettingsPayloadAsync(stripLayoutKeys);
+                    (var encodedSettings, var extension, savedChoices) =
+                        await owner.EncodeSettingsPayloadAsync(stripLayoutKeys, commit, layoutSaved);
                     byte[] currentSettingsSha256 = SHA256.HashData(encodedSettings.WrittenSpan);
                     bool skipSettingsWrite =
                         commit.AllowUnchangedSettingsSkip &&
@@ -1831,6 +1894,17 @@ settings.FocusClickedWidgetOnRaise = false;
 
                     if (!skipSettingsWrite)
                     {
+                        using var pending = await SettingsFileCompatibility.PrepareAsync(owner._settingsPath, extension);
+                        if (!pending.CanProject)
+                        {
+                            // Do not expose an editable legacy view while a stale
+                            // authorization is locked. Retain every current field.
+                            (encodedSettings, extension, savedChoices) =
+                                await owner.EncodeSettingsPayloadAsync(stripLayoutKeys, commit, layoutSaved, project: false);
+                            currentSettingsSha256 = SHA256.HashData(encodedSettings.WrittenSpan);
+                        }
+                        if (layoutSaved && !commit.IsExternal && !await owner.ValidateExportChangeAsync(savedChoices.ExportRoot))
+                            throw new IOException("Export destination changed before commit.");
                         await ResilientJsonStore.SaveAsync(
                             owner._settingsPath,
                             async tempPath =>
@@ -1848,6 +1922,7 @@ settings.FocusClickedWidgetOnRaise = false;
                             });
                         owner._lastPersistedSettingsSha256 = currentSettingsSha256;
                         owner._lastCommitWroteSettingsFile = true;
+                        await pending.CompleteAsync(owner._settingsPath, extension);
                     }
                 }
                 catch
@@ -1883,6 +1958,7 @@ settings.FocusClickedWidgetOnRaise = false;
                 }
 
                 if (layoutCommitted) await owner.Layout.CommitLayeredPlacementsAsync();
+                owner.RememberCommittedChoices(savedChoices);
                 owner.LastPersistenceFailure = null;
                 return true;
             }
@@ -1926,42 +2002,50 @@ settings.FocusClickedWidgetOnRaise = false;
     /// pass and the serialization itself still run under <c>_lock</c> on a
     /// pool thread so one save corresponds to one coherent snapshot.
     /// </summary>
-    private Task<ArrayBufferWriter<byte>> EncodeSettingsPayloadAsync(bool stripLayoutKeys) => Task.Run(() =>
+    private Task<(ArrayBufferWriter<byte>, SettingsCompatibilityFields?, SettingsHostPreferences)> EncodeSettingsPayloadAsync(
+        bool stripLayoutKeys, SettingsPersistenceCommit commit, bool layoutSaved, bool project = true) => Task.Run(() =>
     {
         var buffer = new ArrayBufferWriter<byte>(16 * 1024);
+        SettingsCompatibilityFields? extension = null;
         lock (_lock)
         {
-            PerformanceSettingsPolicy.Normalize(_settings);
-            NormalizePresentationSettings(_settings);
-            NormalizeAppearanceSettings(_settings);
-            NormalizeFeatureWidgetSettings(_settings);
-            NormalizeWidgetContentSettings(_settings);
-            NormalizeWidgetTopologyLayouts(_settings);
+            var graph = commit.IsExternal ? commit.Snapshot : _settings;
+            PerformanceSettingsPolicy.Normalize(graph);
+            NormalizePresentationSettings(graph);
+            NormalizeAppearanceSettings(graph);
+            NormalizeFeatureWidgetSettings(graph);
+            NormalizeWidgetContentSettings(graph);
+            NormalizeWidgetTopologyLayouts(graph);
             if (_widgetLayoutMerged)
             {
                 // The organizer normalize may only run against the merged
                 // widget topology; during the load's layout-await window the
                 // list is empty or legacy and the normalize would disable
                 // every enabled rule as a deleted target.
-                NormalizeOrganizerSettings(_settings);
-                ClearRetiredQuickCaptureClipboardFlags(_settings);
+                NormalizeOrganizerSettings(graph);
+                ClearRetiredQuickCaptureClipboardFlags(graph);
             }
-            NormalizeHotkeySettings(_settings);
-            NormalizeSearchSettings(_settings);
-            NormalizeClipboardSettings(_settings);
-            NormalizeQuickCaptureSettings(_settings);
-            NormalizeTodoSettings(_settings);
-            NormalizeWeatherSettings(_settings);
-            if (stripLayoutKeys)
+            NormalizeHotkeySettings(graph);
+            NormalizeSearchSettings(graph);
+            NormalizeClipboardSettings(graph);
+            NormalizeQuickCaptureSettings(graph);
+            NormalizeTodoSettings(graph);
+            NormalizeWeatherSettings(graph);
+            var savedChoices = SettingsHostPreferences.Read(graph);
+            bool preserveStorage = !layoutSaved && CommittedStorage.Read(graph) != _committedStorage;
+            if (stripLayoutKeys || preserveStorage)
             {
+                if (stripLayoutKeys && project && SettingsFileCompatibility.CanProject(graph))
+                    extension = SettingsCompatibilityFields.Capture(graph);
                 // Write-time projection: while the layout store owns the
                 // device domain, its 11 wire keys are stripped from
                 // settings.json without materializing a JsonObject DOM tree.
                 WriteSettingsStrippingTopLevelKeys(
                     buffer,
-                    _settings,
+                    graph,
                     SettingsJsonContext.Default.AppSettings,
-                    WidgetLayoutStore.SettingsWireKeys);
+                    stripLayoutKeys ? WidgetLayoutStore.SettingsWireKeys : null,
+                    extension is not null, preserveStorage ? _committedStorage : null);
             }
             else
             {
@@ -1970,13 +2054,12 @@ settings.FocusClickedWidgetOnRaise = false;
                     new JsonWriterOptions { Indented = true });
                 SerializeSettingsToWriter(
                     directWriter,
-                    _settings,
+                    graph,
                     SettingsJsonContext.Default.AppSettings);
                 directWriter.Flush();
             }
+            return (buffer, extension, savedChoices);
         }
-
-        return buffer;
     });
 
     private static void SerializeSettingsToWriter(
@@ -1985,130 +2068,6 @@ settings.FocusClickedWidgetOnRaise = false;
         JsonTypeInfo<AppSettings> typeInfo)
     {
         JsonSerializer.Serialize(writer, settings, typeInfo);
-    }
-
-    private static void WriteSettingsStrippingTopLevelKeys(
-        IBufferWriter<byte> destination,
-        AppSettings settings,
-        JsonTypeInfo<AppSettings> typeInfo,
-        IReadOnlySet<string> keysToStrip)
-    {
-        var rawBuffer = new ArrayBufferWriter<byte>(32 * 1024);
-        using (var rawWriter = new Utf8JsonWriter(rawBuffer))
-        {
-            SerializeSettingsToWriter(rawWriter, settings, typeInfo);
-            rawWriter.Flush();
-        }
-
-        var reader = new Utf8JsonReader(rawBuffer.WrittenSpan);
-        using var writer = new Utf8JsonWriter(
-            destination,
-            new JsonWriterOptions { Indented = true });
-
-        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
-        {
-            return;
-        }
-
-        writer.WriteStartObject();
-        while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
-        {
-            if (reader.TokenType != JsonTokenType.PropertyName)
-            {
-                continue;
-            }
-
-            string propertyName = reader.GetString()!;
-            if (keysToStrip.Contains(propertyName))
-            {
-                if (reader.Read())
-                {
-                    reader.Skip();
-                }
-
-                continue;
-            }
-
-            writer.WritePropertyName(propertyName);
-            if (reader.Read())
-            {
-                CopyJsonTokenTree(ref reader, writer);
-            }
-        }
-
-        writer.WriteEndObject();
-        writer.Flush();
-    }
-
-    private static void CopyJsonTokenTree(ref Utf8JsonReader reader, Utf8JsonWriter writer)
-    {
-        switch (reader.TokenType)
-        {
-            case JsonTokenType.StartObject:
-                writer.WriteStartObject();
-                while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
-                {
-                    if (reader.TokenType != JsonTokenType.PropertyName)
-                    {
-                        continue;
-                    }
-
-                    if (reader.ValueIsEscaped)
-                    {
-                        writer.WritePropertyName(reader.GetString()!);
-                    }
-                    else
-                    {
-                        writer.WritePropertyName(reader.ValueSpan);
-                    }
-
-                    if (reader.Read())
-                    {
-                        CopyJsonTokenTree(ref reader, writer);
-                    }
-                }
-
-                writer.WriteEndObject();
-                break;
-
-            case JsonTokenType.StartArray:
-                writer.WriteStartArray();
-                while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
-                {
-                    CopyJsonTokenTree(ref reader, writer);
-                }
-
-                writer.WriteEndArray();
-                break;
-
-            case JsonTokenType.String:
-                if (reader.ValueIsEscaped)
-                {
-                    writer.WriteStringValue(reader.GetString());
-                }
-                else
-                {
-                    writer.WriteStringValue(reader.ValueSpan);
-                }
-
-                break;
-
-            case JsonTokenType.Number:
-                writer.WriteRawValue(reader.ValueSpan, skipInputValidation: true);
-                break;
-
-            case JsonTokenType.True:
-                writer.WriteBooleanValue(true);
-                break;
-
-            case JsonTokenType.False:
-                writer.WriteBooleanValue(false);
-                break;
-
-            case JsonTokenType.Null:
-                writer.WriteNullValue();
-                break;
-        }
     }
 
     /// <summary>
@@ -2146,12 +2105,16 @@ settings.FocusClickedWidgetOnRaise = false;
         bool notifySubscribers = true,
         SettingsChangeKind changeKind = SettingsChangeKind.General)
     {
+        // Some legacy callers still set individual properties directly.
+        // Observe them before another edit can replace this debounce.
+        lock (_lock) _preferences.ObserveLocal(_settings);
         if (notifySubscribers)
         {
             NotifySettingsChangedSafely(changeKind);
         }
 
         CancellationTokenSource debounceCts;
+        CancellationToken token;
         long generation;
         lock (_debounceLock)
         {
@@ -2166,11 +2129,10 @@ settings.FocusClickedWidgetOnRaise = false;
 
             debounceCts = new CancellationTokenSource();
             _debounceCts = debounceCts;
+            token = debounceCts.Token;
             generation = ++_debounceGeneration;
             Volatile.Write(ref _hasPendingSave, 1);
         }
-
-        CancellationToken token = debounceCts.Token;
 
         Task.Run(async () =>
         {
@@ -2199,22 +2161,7 @@ settings.FocusClickedWidgetOnRaise = false;
             catch (TaskCanceledException) { }
             finally
             {
-                lock (_debounceLock)
-                {
-                    if (ReferenceEquals(_debounceCts, debounceCts))
-                    {
-                        _debounceCts = null;
-                        debounceCts.Dispose();
-                        if (generation == _debounceGeneration)
-                        {
-                            // Clear even on failure: the pending-edit guard
-                            // must not outlive its save attempt, or reload
-                            // pushes stayed suppressed forever after one bad
-                            // commit — divergence without convergence.
-                            Volatile.Write(ref _hasPendingSave, 0);
-                        }
-                    }
-                }
+                FinishSaveAttempt(generation, saved, debounceCts);
             }
         });
     }
@@ -2241,11 +2188,13 @@ settings.FocusClickedWidgetOnRaise = false;
         }
     }
 
-    private void CancelPendingDebouncedSave()
+    private async Task<bool> CommitImmediatelyAsync(bool allowUnchangedSettingsSkip)
     {
+        long generation;
         lock (_debounceLock)
         {
-            _debounceGeneration++;
+            generation = ++_debounceGeneration;
+            Volatile.Write(ref _hasPendingSave, 1);
             try
             {
                 _debounceCts?.Cancel();
@@ -2257,10 +2206,21 @@ settings.FocusClickedWidgetOnRaise = false;
 
             _debounceCts = null;
         }
+        bool saved = false;
+        try
+        {
+            saved = await SaveToFileOnlyAsync(allowUnchangedSettingsSkip);
+            return saved;
+        }
+        finally
+        {
+            FinishSaveAttempt(generation, saved);
+        }
     }
 
     public void RequestAppearancePreview()
     {
+        Interlocked.Increment(ref _reloadGeneration);
         // Dispose the previous CTS to avoid leaking native handles.
         try
         {
@@ -2290,6 +2250,7 @@ settings.FocusClickedWidgetOnRaise = false;
 
     public void NotifyAppearancePreviewNow()
     {
+        Interlocked.Increment(ref _reloadGeneration);
         _appearancePreviewCts?.Cancel();
         LastAppearancePreviewWasAnimationOnly = false;
         AppearancePreviewChanged?.Invoke();
@@ -2297,6 +2258,7 @@ settings.FocusClickedWidgetOnRaise = false;
 
     public void NotifyWidgetAnimationSettingsChangedNow()
     {
+        Interlocked.Increment(ref _reloadGeneration);
         _appearancePreviewCts?.Cancel();
         LastAppearancePreviewWasAnimationOnly = true;
         try
@@ -2338,7 +2300,8 @@ settings.FocusClickedWidgetOnRaise = false;
             return false;
         }
 
-        if (parsed is null ||
+        if (parsed is null || _settingsSchemaNewerThanBuild || _settingsReadIncomplete ||
+            SettingsFileCompatibility.Inspect(settingsJson, parsed).LegacyRewrite ||
             parsed.SchemaVersion > SettingsMigrationPipeline.CurrentSchemaVersion ||
             SnapshotCarriesNullCollections(parsed))
         {
@@ -2424,8 +2387,12 @@ settings.FocusClickedWidgetOnRaise = false;
     /// <c>_lock</c> and discard the <paramref name="before"/> graph right
     /// after the swap (collection reference-sharing relies on that).
     /// </summary>
-    private static void PreserveMainOwnedState(AppSettings before, AppSettings parsed)
+    private static void PreserveMainOwnedState(AppSettings before, AppSettings parsed,
+        SettingsHostEdits? edits = null, HostPreferenceStatus? staged = null,
+        HostPreferenceVersions current = default)
     {
+        // A mirror cannot lower the writer version of the resident graph.
+        parsed.SchemaVersion = Math.Max(before.SchemaVersion, parsed.SchemaVersion);
         // Runtime markers, auto-start, onboarding, layout, backup, managed-storage root/shortcut,
         // Everything probe path, search popup custom bounds, and capsule placements are authored by
         // the MAIN process; host-side snapshot commits carry stale-or-equal copies and must not rewind them.
@@ -2448,8 +2415,7 @@ settings.FocusClickedWidgetOnRaise = false;
         parsed.FileWidget.DefaultManagedStorageRootPath = before.FileWidget.DefaultManagedStorageRootPath;
         parsed.FileWidget.ManagedStorageDesktopShortcutEnabled = before.FileWidget.ManagedStorageDesktopShortcutEnabled;
         parsed.FileWidget.ManagedStorageDesktopShortcutPath = before.FileWidget.ManagedStorageDesktopShortcutPath;
-        parsed.FileWidget.SyncMappedWidgetShortcuts = before.FileWidget.SyncMappedWidgetShortcuts;
-        parsed.FileWidget.CustomWidgetExportRootPath = before.FileWidget.CustomWidgetExportRootPath;
+        SettingsHostEdits.PreserveCurrentChoices(SettingsHostPreferences.Read(before), parsed, edits, staged, current);
         parsed.Search.SearchEverythingExecutablePath = before.Search.SearchEverythingExecutablePath;
         parsed.Search.SearchPopupCustomX = before.Search.SearchPopupCustomX;
         parsed.Search.SearchPopupCustomY = before.Search.SearchPopupCustomY;

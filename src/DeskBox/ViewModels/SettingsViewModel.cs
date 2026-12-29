@@ -119,7 +119,7 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
         get
         {
             string? key = ResolveAutoStartStatusKey(_autoStartState, _autoStartUsedFallback,
-                _autoStartOperationFailed, _autoStartPreferenceAtLoad);
+                _autoStartOperationFailed, _autoStartPreferenceAtLoad, _startupDetails?.TaskDenial ?? default);
             if (_startupDetails?.ConflictingExecutable is { Length: > 0 } target)
             {
                 string failure = _autoStartOperationFailed
@@ -141,14 +141,17 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
         StartupRegistrationState state,
         bool usedFallback,
         bool operationFailed,
-        bool? preferenceAtLoad) =>
+        bool? preferenceAtLoad,
+        StartupTaskDenial denial = StartupTaskDenial.None) =>
         state switch
         {
             StartupRegistrationState.DisabledByUser => "Settings.AutoStart.WindowsDisabled",
             StartupRegistrationState.DisabledByTaskScheduler => "Settings.AutoStart.TaskDisabled",
             StartupRegistrationState.Pending => "Settings.AutoStart.Pending",
-            StartupRegistrationState.Enabled when usedFallback => "Settings.AutoStart.Fallback",
+            _ when operationFailed && denial == StartupTaskDenial.Register => "Settings.AutoStart.TaskRegisterDenied",
+            _ when operationFailed && denial == StartupTaskDenial.Remove => "Settings.AutoStart.TaskRemoveDenied",
             _ when operationFailed => "Settings.AutoStart.ChangeFailed",
+            StartupRegistrationState.Enabled when usedFallback => "Settings.AutoStart.Fallback",
             StartupRegistrationState.PathMismatch => "Settings.AutoStart.Conflict",
             StartupRegistrationState.BlockedOrFailed => "Settings.AutoStart.Failed",
             StartupRegistrationState.NotRegistered when preferenceAtLoad == true =>

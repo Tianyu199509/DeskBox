@@ -636,15 +636,19 @@ public sealed partial class TodoWidgetContent
         }
     }
 
-    private void ApplyEditorVisualStyle()
+    internal void ApplyEditorVisualStyle()
     {
+        if (_isDisposed) return;
         bool isDark = ActualTheme == ElementTheme.Dark;
+        RefreshTodoCardSurface(isDark);
         if (TodoInlineEditor is not null)
         {
-            TodoInlineEditor.OverlaySurface.Background = new SolidColorBrush(GetNeutralOverlaySurfaceColor(isDark));
+            TodoInlineEditor.OverlaySurface.Background = GetBrushResourceOrFallback(
+                "WidgetOverlaySurfaceBrush", GetNeutralOverlaySurfaceColor(isDark));
             TodoInlineEditor.OverlaySurface.BorderBrush = GetNeutralOverlayBorderBrush(isDark);
             TodoInlineEditor.OverlaySurface.BorderThickness = new Thickness(0.8);
-            TodoEditTextBox.Background = new SolidColorBrush(GetNeutralInputSurfaceColor(isDark));
+            TodoEditTextBox.Background = GetBrushResourceOrFallback(
+                "WidgetOverlayInputSurfaceBrush", GetNeutralInputSurfaceColor(isDark));
             TodoEditTextBox.BorderBrush = GetNeutralOverlayBorderBrush(isDark);
             TodoEditTextBox.Foreground = GetBrushResourceOrFallback(
                 "TextFillColorPrimaryBrush",
@@ -661,7 +665,8 @@ public sealed partial class TodoWidgetContent
             return;
         }
 
-        CustomDueDateOverlay.Background = new SolidColorBrush(GetNeutralOverlaySurfaceColor(isDark));
+        CustomDueDateOverlay.Background = GetBrushResourceOrFallback(
+            "WidgetOverlaySurfaceBrush", GetNeutralOverlaySurfaceColor(isDark));
         CustomDueDateOverlay.BorderBrush = GetNeutralOverlayBorderBrush(isDark);
         CustomDueDateOverlay.BorderThickness = new Thickness(0.8);
     }

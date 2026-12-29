@@ -125,7 +125,14 @@ public sealed class Feedback1284And1286RegressionTests
             "private void ResetBeddingLeakTracking()");
 
         Assert.Contains("activeInputWindow.IsHoldingDesktopPinnedInputOrPopupFocus()", verifyBedding, StringComparison.Ordinal);
-        Assert.Contains("activeInputWindow.IsHoldingDesktopPinnedInputOrPopupFocus()", rebedGroup, StringComparison.Ordinal);
+        string restoreSource = File.ReadAllText(
+            TestPaths.FromRepository("src/DeskBox/Features/Interaction/WidgetManager.DesktopRestore.cs"));
+        string eligibility = SliceBetween(restoreSource, "private bool CanReturnToDesktop(",
+            "private bool ReturnToDesktop(");
+        Assert.Contains("Where(CanReturnToDesktop)", rebedGroup, StringComparison.Ordinal);
+        Assert.Contains("ReturnToDesktop(windows, reason)", rebedGroup, StringComparison.Ordinal);
+        Assert.Contains("!widget.IsHoldingDesktopPinnedInputOrPopupFocus()", eligibility, StringComparison.Ordinal);
+        Assert.Contains("if (!CanReturnToDesktop(window))", restoreSource, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -4,6 +4,37 @@ namespace DeskBox.Tests;
 
 public sealed class WidgetPresentationTests
 {
+    [Fact]
+    public void CollapseCannotLowerAnIndividualPeerAfterF7OrADynamicClickTakesOver()
+    {
+        var batch = new WidgetPresentation();
+        var temporary = WidgetTemporaryRaiseLeasePolicy.Acquire(default, [21, 22]);
+        batch.Begin([11, 12], global: true);
+        Assert.True(batch.OwnsPosition(11, true, default));
+        Assert.False(batch.OwnsPosition(11, false, default));
+        Assert.False(batch.OwnsPosition(13, true, temporary));
+        Assert.True(batch.OwnsPosition(21, false, temporary));
+        batch.Forget(11);
+        Assert.False(batch.OwnsPosition(11, true, temporary));
+        temporary = WidgetTemporaryRaiseLeasePolicy.Release(temporary, temporary.Generation);
+        Assert.False(batch.OwnsPosition(21, false, temporary));
+    }
+
+    [Fact]
+    public void AnAuxiliaryCloseCanReturnFocusOnlyToTheLiveRaisedScope()
+    {
+        var batch = new WidgetPresentation();
+        batch.Begin([22]);
+        Assert.False(batch.CanReturnFocusTo(11, 99, 99));
+        Assert.False(batch.CanReturnFocusTo(22, 99, 77));
+        Assert.True(batch.CanReturnFocusTo(22, 99, 99));
+        batch.Yield();
+        Assert.False(batch.CanReturnFocusTo(22, 99, 99));
+        batch.Resumed();
+        batch.Forget(22);
+        Assert.False(batch.CanReturnFocusTo(22, 99, 99));
+    }
+
     [Theory]
     [InlineData(SettingsService.WidgetLayerModeDynamic, SettingsService.WidgetLayerModeQuickReveal)]
     [InlineData(SettingsService.WidgetLayerModeDesktopPinned, SettingsService.WidgetLayerModeDynamic)]

@@ -126,6 +126,13 @@ public partial class WidgetItem : ObservableObject
 
     internal string? ResolvedIconPath { get; set; }
 
+    // Optional external artwork used by a shortcut (.ico, executable, etc.).
+    // Keep this distinct from ResolvedIconPath, the canonical item location.
+    internal string? IconResourcePath { get; set; }
+    internal int ShortcutArtworkRevision { get; set; }
+    internal bool PendingShortcutArtwork { get; set; }
+    internal bool PendingShortcutTarget { get; set; }
+
     internal Helpers.FileThumbnailStamp CaptureThumbnailStamp() =>
         new(FileSize, LastWriteTimeUtcTicks, IsCloudUnhydrated);
 

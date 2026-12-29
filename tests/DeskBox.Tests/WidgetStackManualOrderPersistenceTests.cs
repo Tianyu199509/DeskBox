@@ -1014,6 +1014,211 @@ public sealed class WidgetStackManualOrderPersistenceTests : IDisposable
         Assert.Equal(["y", "x"], GetVisibleNames(vm));
     }
 
+    [Theory]
+    [InlineData("replace")]
+    [InlineData("replace-with-backup")]
+    [InlineData("rename")]
+    [InlineData("two-renames")]
+    public Task SuspendedStack_FollowsOnlyConfirmedRenames_AndSurvivesRestart(string scenario) =>
+        VerifyWatchedStackAsync(scenario, suspended: true);
+
+    [Theory]
+    [InlineData("replace")]
+    [InlineData("replace-with-backup")]
+    [InlineData("rename")]
+    [InlineData("two-renames")]
+    [InlineData("duplicate-chain")]
+    [InlineData("split-chain")]
+    [InlineData("split-chain-snapshot")]
+    [InlineData("early-delete")]
+    [InlineData("early-create")]
+    [InlineData("recreate")]
+    public Task VisibleStack_FollowsOnlyConfirmedRenames_AndSurvivesRestart(string scenario) =>
+        VerifyWatchedStackAsync(scenario, suspended: false);
+
+    private async Task VerifyWatchedStackAsync(string scenario, bool suspended)
+    {
+        string root = Directory.CreateDirectory(Path.Combine(_tempRoot, "files")).FullName;
+        string settingsRoot = Path.Combine(_tempRoot, "settings");
+        string original = Path.Combine(root, "report.txt");
+        string peer = Path.Combine(root, "other.txt");
+        string backup = Path.Combine(root, "prior.txt");
+        string final = Path.Combine(root, "final.txt");
+        await File.WriteAllTextAsync(original, "original");
+        await File.WriteAllTextAsync(peer, "peer");
+        var settings = await CreateManualStackSettingsAsync(settingsRoot);
+        var config = new WidgetConfig { Name = "reports", MappedFolderPath = root, SortMode = WidgetSortMode.Manual };
+        settings.Settings.Widgets.Add(config);
+        var service = new FileService();
+        string expected = scenario switch
+        {
+            "rename" or "early-create" or "early-delete" => backup,
+            "two-renames" or "duplicate-chain" or "split-chain" or "split-chain-snapshot" => final,
+            _ => original
+        };
+        using (var vm = new WidgetViewModel(config, service, TestOrganizerServices.Create(settings, service),
+                   settings, dispatcherQueue: null))
+        {
+            await vm.InitializeAsync();
+            Assert.True(vm.CreateManualStack(vm.Items.ToArray()));
+            var before = Assert.Single(vm.VisibleItems.OfType<WidgetStackItem>()).StackKey;
+            var addedAt = config.FileAddedAtByPath[original];
+            var changes = new List<FolderChange>();
+            void Observe(FolderChange change)
+            {
+                if (suspended) vm.DeferFolderRenames(new(root, [change], false));
+                else changes.Add(change);
+            }
+            if (suspended) vm.SuspendBackgroundActivity();
+            if (scenario == "recreate")
+            {
+                File.Delete(original);
+                Observe(new(original, WatcherChangeTypes.Deleted));
+                await File.WriteAllTextAsync(original, "edited");
+                Observe(new(original, WatcherChangeTypes.Created));
+            }
+            else
+            {
+                File.Move(original, backup);
+                if (scenario == "early-delete") Observe(new(original, WatcherChangeTypes.Deleted));
+                if (scenario is "early-create" or "split-chain-snapshot")
+                    Observe(new(backup, WatcherChangeTypes.Created));
+                Observe(new(backup, WatcherChangeTypes.Renamed, original));
+            }
+            if (scenario is "two-renames" or "duplicate-chain" or "split-chain" or "split-chain-snapshot")
+            {
+                File.Move(backup, final);
+                if (scenario.StartsWith("split-chain", StringComparison.Ordinal))
+                {
+                    // Both renames finished while the first notification was
+                    // queued. B is gone by the time the widget processes A -> B.
+                    await vm.ApplyAdmittedFolderBatchAsync(new(root, changes.ToArray(), false));
+                    changes.Clear();
+                    Assert.Equal(addedAt, config.FileAddedAtByPath[original]);
+                    await vm.ApplyAdmittedFolderBatchAsync(new(root, [new(peer, WatcherChangeTypes.Changed)], false));
+                }
+                Observe(new(final, WatcherChangeTypes.Renamed, backup));
+                if (scenario == "duplicate-chain")
+                {
+                    Observe(new(final, WatcherChangeTypes.Renamed, backup));
+                    Observe(new(final, WatcherChangeTypes.Created));
+                }
+            }
+            else if (scenario.StartsWith("replace", StringComparison.Ordinal))
+            {
+                var temporary = Path.Combine(root, "writing.tmp");
+                await File.WriteAllTextAsync(temporary, "replaced");
+                File.Move(temporary, original);
+                Observe(new(original, WatcherChangeTypes.Renamed, temporary));
+                if (scenario == "replace")
+                {
+                    File.Delete(backup);
+                    Observe(new(backup, WatcherChangeTypes.Deleted));
+                }
+            }
+            if (suspended)
+            {
+                vm.ResumeBackgroundActivity();
+                await vm.RefreshFolderContentsAsync();
+            }
+            else
+            {
+                await vm.ApplyAdmittedFolderBatchAsync(new(root, changes, false));
+            }
+            var stack = Assert.Single(vm.VisibleItems.OfType<WidgetStackItem>());
+            Assert.Equal(before, stack.StackKey);
+            Assert.Contains(stack.Members, item => item.Path == expected);
+            Assert.Equal(addedAt, config.FileAddedAtByPath[expected]);
+            Assert.True(await settings.SaveCheckedAsync(notifySubscribers: false));
+        }
+
+        var reopened = new SettingsService(settingsRoot);
+        await reopened.LoadAsync();
+        var fresh = new FileService();
+        using var restored = new WidgetViewModel(Assert.Single(reopened.Settings.Widgets), fresh,
+            TestOrganizerServices.Create(reopened, fresh), reopened, dispatcherQueue: null);
+        await restored.InitializeAsync();
+        var members = Assert.Single(restored.VisibleItems.OfType<WidgetStackItem>()).Members;
+        Assert.Equal(2, members.Count);
+        Assert.Contains(members, item => item.Path == expected);
+        Assert.Contains(members, item => item.Path == peer);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RecreatedRenameTargetDoesNotInheritADeletedFilesStackAndAddedTime(bool split)
+    {
+        string root = Directory.CreateDirectory(Path.Combine(_tempRoot, "replace")).FullName;
+        var settings = await CreateManualStackSettingsAsync(Path.Combine(_tempRoot, "settings"));
+        string original = Path.Combine(root, "original.txt"), destination = Path.Combine(root, "renamed.txt");
+        foreach (string path in new[] { original, Path.Combine(root, "b.txt"), Path.Combine(root, "c.txt") })
+            await File.WriteAllTextAsync(path, "original");
+        var config = new WidgetConfig { Name = "tasks", MappedFolderPath = root, SortMode = WidgetSortMode.Manual };
+        settings.Settings.Widgets.Add(config);
+        var files = new FileService();
+        using var vm = new WidgetViewModel(config, files, TestOrganizerServices.Create(settings, files), settings, null);
+        await vm.InitializeAsync();
+        Assert.True(vm.CreateManualStack(vm.Items.ToArray()));
+        config.FileAddedAtByPath[original] = DateTimeOffset.UnixEpoch;
+        File.Move(original, destination);
+        File.Delete(destination);
+        var changes = new List<FolderChange> { new(destination, WatcherChangeTypes.Renamed, original) };
+        if (split)
+        {
+            await vm.ApplyAdmittedFolderBatchAsync(new(root, changes.ToArray(), false));
+            changes.Clear();
+        }
+        await File.WriteAllTextAsync(destination, "unrelated");
+        changes.Add(new(destination, WatcherChangeTypes.Deleted));
+        changes.Add(new(destination, WatcherChangeTypes.Created));
+        if (split)
+        {
+            // A late Shell duplicate cannot revive the old A -> B edge.
+            changes.Add(new(destination, WatcherChangeTypes.Renamed, original));
+            var renamed = Path.Combine(root, "unrelated.txt");
+            File.Move(destination, renamed);
+            changes.Add(new(renamed, WatcherChangeTypes.Renamed, destination));
+            destination = renamed;
+        }
+        await vm.ApplyAdmittedFolderBatchAsync(new(root, changes, false));
+        Assert.False(config.FileAddedAtByPath.ContainsKey(original));
+        Assert.NotEqual(DateTimeOffset.UnixEpoch, config.FileAddedAtByPath[destination]);
+        var stack = Assert.Single(vm.VisibleItems.OfType<WidgetStackItem>());
+        Assert.DoesNotContain(stack.Members, row => row.Path == destination);
+        Assert.Contains(vm.VisibleItems, row => row.Path == destination);
+    }
+
+    [Fact]
+    public void MissingRenameDestinationExpiresWithoutClaimingARecreatedFile()
+    {
+        string root = Path.Combine(_tempRoot, "timeout");
+        string original = Path.Combine(root, "a.txt"), intermediate = Path.Combine(root, "b.txt");
+        var previous = new Dictionary<string, DateTimeOffset> { [original] = DateTimeOffset.UnixEpoch };
+        var renames = new DeferredFolderRenames();
+        renames.Observe(new(root, [new(intermediate, WatcherChangeTypes.Renamed, original)], false));
+        static void Unexpected(string from, string to) => Assert.Fail($"Unexpected transfer {from} to {to}");
+        Assert.False(renames.TryReconcile([], [root], previous, Unexpected));
+        Assert.True(renames.WaitingForContinuation);
+        renames.ExpireMissingTargets();
+        Assert.False(renames.WaitingForContinuation);
+        Assert.True(renames.TryReconcile([new() { Path = intermediate }], [root], previous, Unexpected));
+    }
+
+    [Fact]
+    public void UnrelatedBulkRenamesAndDeletesStayIncremental()
+    {
+        string root = Path.Combine(_tempRoot, "bulk");
+        var updates = Enumerable.Range(0, 64).SelectMany(i => new FolderChange[]
+        {
+            new(Path.Combine(root, $"gone-{i}.txt"), WatcherChangeTypes.Deleted),
+            new(Path.Combine(root, $"new-{i}.txt"), WatcherChangeTypes.Renamed, Path.Combine(root, $"prior-{i}.txt")),
+            new(Path.Combine(root, $"new-{i}.txt"), WatcherChangeTypes.Changed)
+        }).ToArray();
+        Assert.False(WidgetViewModel.ShouldUseFullReload(new(root, updates, false), root));
+        Assert.False(WidgetViewModel.ShouldUseFullReload(new(root, [updates[1], updates[1]], false), root));
+    }
+
     private static async Task<SettingsService> CreateManualStackSettingsAsync(string settingsRoot)
     {
         var settings = new SettingsService(settingsRoot);

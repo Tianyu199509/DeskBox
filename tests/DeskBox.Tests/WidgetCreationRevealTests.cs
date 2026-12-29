@@ -81,6 +81,99 @@ public sealed class WidgetCreationRevealTests : IDisposable
     }
 
     [Fact]
+    public void FilePrompt_OnlyTheRequestedCurrentHostCanFinishCreationAtRest()
+    {
+        using var dialog = _manager.SessionManager.BeginInteraction("export", WidgetInteractionKind.Shell, 10);
+        var target = Add("new", Left, -1000, 12);
+        var peer = Add("peer", Left, -500, 0);
+        var plan = _manager.PlanCreationReveal([target], _screens);
+        Assert.Contains(peer.Id, plan.Participants);
+        bool Present(WidgetConfig config, TrayWindowState state = TrayWindowState.NeedsShow) =>
+            _manager.CanPresentUnraisedCreation(plan, config, state, quickReveal: false, sessionActive: false);
+        Assert.True(Present(target));
+        Assert.False(Present(peer));
+        Assert.False(Present(target, TrayWindowState.Unavailable));
+        Assert.False(Present(target, TrayWindowState.Presented));
+        Assert.False(_manager.CanPresentUnraisedCreation(plan, target, TrayWindowState.NeedsShow,
+            quickReveal: true, sessionActive: false));
+        Assert.True(_manager.CanPresentUnraisedCreation(plan, target, TrayWindowState.NeedsShow,
+            quickReveal: true, sessionActive: true));
+        target.IsDisabled = true;
+        Assert.False(Present(target));
+        target.IsDisabled = false;
+        _settings.WidgetLayout.WidgetGroups.Add(new WidgetGroupConfig
+        {
+            MemberIds = [target.Id, peer.Id], ActiveMemberId = peer.Id
+        });
+        Assert.False(Present(target));
+        _settings.WidgetLayout.WidgetGroups.Clear();
+        _settings.WidgetLayout.Widgets.Remove(target);
+        Add(target.Id, Left, -900, 10);
+        Assert.False(Present(target));
+        Assert.True(dialog.IsCurrent);
+        Assert.False(_manager.WidgetsRaisedFromTray);
+        Assert.False(_manager.HasDeferredLayerWork);
+    }
+
+    [Fact]
+    public void ColdFrameInterruption_DoesNotFinishShowingUnrequestedPeersOrStartAQuickReveal()
+    {
+        var first = Add("first", Left, -1000, 12);
+        var second = Add("second", Left, -1300, 12);
+        var peer = Add("peer", Left, -500, 0);
+        var plan = _manager.PlanCreationReveal([first, second], _screens);
+        Assert.True(plan.Raise(peer.Id));
+        Assert.True(plan.KeepAfterInterruption(first.Id, quickReveal: false, sessionActive: false));
+        Assert.True(plan.KeepAfterInterruption(second.Id, quickReveal: true, sessionActive: true));
+        Assert.False(plan.KeepAfterInterruption(first.Id, quickReveal: true, sessionActive: false));
+        Assert.False(plan.KeepAfterInterruption(peer.Id, quickReveal: false, sessionActive: true));
+        Assert.False(plan.KeepAfterInterruption(peer.Id, quickReveal: true, sessionActive: true));
+    }
+
+    [Fact]
+    public void InterruptedCreation_SavesOnlyWhenTheRequestedHostChangedItsVisibilityIntent()
+    {
+        var target = Add("target", Left, -1000, 12);
+        var prior = _manager.CaptureCreationVisibility(target);
+        Assert.False(prior.Changed);
+        target.IsVisible = true;
+        Assert.True(prior.Changed);
+
+        // An already enabled host may have been hidden only for startup.
+        var prepared = _manager.CaptureCreationVisibility(target);
+        target.IsVisible = true;
+        Assert.False(prepared.Changed);
+        Assert.True(prepared.IsVisible);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void InterruptedCreation_GroupIntentSurvivesTemporaryShow(
+        bool groupVisible, bool activeVisible)
+    {
+        var active = Add("active", Left, -1000, 12);
+        var inactive = Add("other", Left, -500, 0);
+        active.IsVisible = activeVisible;
+        inactive.IsVisible = groupVisible;
+        var group = new WidgetGroupConfig
+        {
+            MemberIds = [active.Id, inactive.Id], ActiveMemberId = active.Id, IsVisible = groupVisible
+        };
+        _settings.WidgetLayout.WidgetGroups.Add(group);
+        var prior = _manager.CaptureCreationVisibility(active);
+        Assert.False(prior.Changed);
+        Assert.True(_manager.SetWidgetGroupVisibility(active, true, persist: false));
+        bool needsSave = prior.Changed;
+        Assert.True(_manager.SetWidgetGroupVisibility(active, prior.IsVisible, persist: false));
+        Assert.Equal(groupVisible, group.IsVisible);
+        Assert.Equal(groupVisible, active.IsVisible);
+        Assert.Equal(groupVisible, inactive.IsVisible);
+        Assert.Equal(!groupVisible, needsSave);
+    }
+
+    [Fact]
     public void NewWidget_ReservesHiddenPeersAndPendingHostsAtPhysicalScale()
     {
         Add("unavailable", Left, -456, -92).IsDisabled = true;

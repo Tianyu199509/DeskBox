@@ -7,6 +7,10 @@ namespace DeskBox.Services;
 /// </summary>
 internal sealed class DisplayRecoveryState
 {
+    internal static bool RequiresShellArtworkRefresh(string reason) =>
+        reason.Contains("explorer-restart", StringComparison.OrdinalIgnoreCase) ||
+        reason.Contains(Platform.ShellChangeNotificationService.AssociationsChangedReason, StringComparison.OrdinalIgnoreCase);
+
     private bool _expectInitial = true;
 
     internal void FinishRegistration() => _expectInitial = false;
@@ -21,7 +25,12 @@ internal sealed class DisplayRecoveryState
 }
 
 [Flags]
-internal enum RecoveryScope { None = 0, Calendar = 1, Files = 2, Widgets = 4, All = Calendar | Files | Widgets }
+internal enum RecoveryScope
+{
+    None = 0, Calendar = 1, Files = 2, Widgets = 4, All = Calendar | Files | Widgets,
+    // Explicit opt-in. Wake, unlock and ordinary content refresh keep their warm artwork.
+    ShellArtwork = 8
+}
 
 /// <summary>
 /// Owned by the application dispatcher. Fold requests arriving during

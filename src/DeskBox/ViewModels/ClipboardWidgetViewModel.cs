@@ -1657,15 +1657,20 @@ public sealed partial class ClipboardWidgetViewModel : ObservableObject, IDispos
             return;
         }
 
-        // Paused → turn recording back on; recording → turn it off.
-        ClipboardRecordingPolicy.SetRecordingByUser(_settingsService.Settings.Clipboard, IsPaused);
-        _settingsService.SaveDebounced();
-        NotifyPauseStateChanged();
+        ChangeRecording(toggle: true);
     }
 
-    public void ResumeMonitoring()
+    public void ResumeMonitoring() => ChangeRecording(toggle: false);
+
+    private void ChangeRecording(bool toggle)
     {
-        ClipboardRecordingPolicy.SetRecordingByUser(_settingsService.Settings.Clipboard, true);
+        // The settings host can publish a new graph on a pipe thread. Read,
+        // change and record this choice on the same graph under its lock.
+        _settingsService.MutateGraphUnderLock(() =>
+        {
+            var clipboard = _settingsService.Settings.Clipboard;
+            ClipboardRecordingPolicy.SetRecordingByUser(clipboard, !toggle || !clipboard.ClipboardRecordingEnabled);
+        });
         _settingsService.SaveDebounced();
         NotifyPauseStateChanged();
     }

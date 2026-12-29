@@ -43,10 +43,16 @@ internal static partial class ManagedPath
         {
             if (Attributes(directory) is not { } attributes || (attributes & FileAttributes.ReparsePoint) == 0)
                 return "none";
-            using var link = OpenDirectory(directory, follow: false);
-            return GetAttributeTag(link, 9, out var info, 8) ? $"0x{info.Tag:X8}" : "unknown";
+            return ReadReparseTag(directory) is { } tag ? $"0x{tag:X8}" : "unknown";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return "unavailable"; }
+    }
+
+    internal static uint? ReadReparseTag(string path)
+    {
+        using var link = OpenDirectory(path, follow: false);
+        return GetAttributeTag(link, 9, out var info, 8) &&
+            (info.Attributes & (uint)FileAttributes.ReparsePoint) != 0 ? info.Tag : null;
     }
 
     [StructLayout(LayoutKind.Sequential)]

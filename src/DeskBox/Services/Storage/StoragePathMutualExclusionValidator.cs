@@ -70,6 +70,12 @@ internal static class StoragePathMutualExclusionValidator
         }
 
         string rawTrimmed = candidatePath.Trim();
+        // The local-file engine cannot use UNC export roots. Reject them
+        // before probing the share or turning the choice into a default reset.
+        if (targetSlot == StoragePathSlot.CustomWidgetExport &&
+            rawTrimmed.StartsWith(@"\\", StringComparison.Ordinal))
+            return new(StoragePathValidationProblem.NetworkPath, rawTrimmed);
+
         if (rawTrimmed.StartsWith(@"\??\", StringComparison.Ordinal))
         {
             return new StoragePathValidationResult(StoragePathValidationProblem.InvalidPath, rawTrimmed);
@@ -118,6 +124,36 @@ internal static class StoragePathMutualExclusionValidator
 
         string normalized = baseResult.NormalizedPath;
 
+        StorageOutputAliases? aliases;
+        try
+        {
+            // Compare both ways: moving a backup into an existing redirected
+            // export root must be rejected just like the reverse operation.
+            aliases = StorageOutputAliases.Capture();
+            if (targetSlot is StoragePathSlot.FileWidgetStorage or StoragePathSlot.CustomWidgetExport)
+            {
+                ManagedOutputDirectory.CheckDirectory(normalized);
+                if (aliases is not null)
+                {
+                    string physical = aliases.Resolve(normalized);
+                    if (!ManagedPath.Same(normalized, physical)) ManagedOutputDirectory.CheckDirectory(physical);
+                    var resolved = ManagedStoragePathService.ValidateStorageRootCandidate(
+                        physical, isStoreChannel, aliases.Resolve(userDesktop), aliases.Resolve(commonDesktop),
+                        aliases.Resolve(userProfile), aliases.Resolve(localAppData), aliases.Resolve(roamingAppData));
+                    if (!resolved.IsValid)
+                        return new(StoragePathValidationProblem.ReparsePointInChain, normalized);
+                }
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException
+                                      or ArgumentException or NotSupportedException or System.Security.SecurityException)
+        {
+            return new(StoragePathValidationProblem.ReparsePointInChain, normalized);
+        }
+
+        bool Overlaps(string path) => PathsOverlap(normalized, path) ||
+            (aliases is not null && aliases.Overlap(normalized, path));
+
         // Even when AppDataRoot is relocated to a custom drive, keep non-AppData slots out of the
         // channel anchor directory (%LOCALAPPDATA%\DeskBox / %USERPROFILE%\.deskbox) that stores data-root.json
         // and updater staging.
@@ -125,7 +161,7 @@ internal static class StoragePathMutualExclusionValidator
         {
             string anchorRoot = AppDataRootBootstrapStore.GetAnchorRootPath(isStoreChannel, localAppData, userProfile);
             if (TryNormalizeSlot(anchorRoot, out string normalizedAnchor) &&
-                PathsOverlap(normalized, normalizedAnchor))
+                Overlaps(normalizedAnchor))
             {
                 return new StoragePathValidationResult(
                     StoragePathValidationProblem.OverlapsAppDataRoot,
@@ -137,7 +173,7 @@ internal static class StoragePathMutualExclusionValidator
         if (!string.IsNullOrWhiteSpace(userProfile))
         {
             string localLow = Path.Combine(userProfile, "AppData", "LocalLow");
-            if (PathsOverlap(normalized, localLow))
+            if (Overlaps(localLow))
             {
                 return new StoragePathValidationResult(
                     StoragePathValidationProblem.LowIntegrityAppData,
@@ -146,12 +182,9 @@ internal static class StoragePathMutualExclusionValidator
             }
         }
 
-        if (AppDataRootBootstrapStore.HasReparsePointInExistingAncestors(normalized))
-        {
-            return new StoragePathValidationResult(
-                StoragePathValidationProblem.ReparsePointInChain,
-                normalized);
-        }
+        if (targetSlot is not (StoragePathSlot.FileWidgetStorage or StoragePathSlot.CustomWidgetExport) &&
+            AppDataRootBootstrapStore.HasReparsePointInExistingAncestors(normalized))
+            return new(StoragePathValidationProblem.ReparsePointInChain, normalized);
 
         // AppDataRoot carries extra stability/concurrency rules: fixed internal local disk only, no cloud sync.
         if (targetSlot == StoragePathSlot.AppDataRoot)
@@ -230,7 +263,7 @@ internal static class StoragePathMutualExclusionValidator
         // Four-way mutual exclusion against all other active slots.
         if (targetSlot != StoragePathSlot.FileWidgetStorage &&
             TryNormalizeSlot(activePaths.FileWidgetStorageRoot, out string fileRoot) &&
-            PathsOverlap(normalized, fileRoot))
+            Overlaps(fileRoot))
         {
             return new StoragePathValidationResult(
                 StoragePathValidationProblem.OverlapsFileWidgetStorage,
@@ -240,7 +273,7 @@ internal static class StoragePathMutualExclusionValidator
 
         if (targetSlot != StoragePathSlot.AppDataRoot &&
             TryNormalizeSlot(activePaths.AppDataRoot, out string appDataRoot) &&
-            PathsOverlap(normalized, appDataRoot))
+            Overlaps(appDataRoot))
         {
             return new StoragePathValidationResult(
                 StoragePathValidationProblem.OverlapsAppDataRoot,
@@ -250,7 +283,7 @@ internal static class StoragePathMutualExclusionValidator
 
         if (targetSlot != StoragePathSlot.AutomaticBackup &&
             TryNormalizeSlot(activePaths.AutomaticBackupRoot, out string backupRoot) &&
-            PathsOverlap(normalized, backupRoot))
+            Overlaps(backupRoot))
         {
             return new StoragePathValidationResult(
                 StoragePathValidationProblem.OverlapsAutomaticBackup,
@@ -260,7 +293,7 @@ internal static class StoragePathMutualExclusionValidator
 
         if (targetSlot != StoragePathSlot.CustomWidgetExport &&
             TryNormalizeSlot(activePaths.CustomWidgetExportRoot, out string exportRoot) &&
-            PathsOverlap(normalized, exportRoot))
+            Overlaps(exportRoot))
         {
             return new StoragePathValidationResult(
                 StoragePathValidationProblem.OverlapsCustomWidgetExport,

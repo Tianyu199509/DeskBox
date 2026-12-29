@@ -111,6 +111,35 @@ public sealed class CloudBackupScopedTests : IDisposable
     }
 
     [Fact]
+    public async Task ExportScoped_AfterOldWriter_EmbedsOnlyVerifiedOriginsInThePrivateCopy()
+    {
+        var store = new TodoWidgetStore(Path.Combine(_appDataRoot, "data", "widgets"), "list");
+        await store.SaveAsync(new TodoWidgetData
+        {
+            Items = [new TodoItem { Id = "a", Text = "same", ConvertedFromNoteId = "note-a" },
+                new TodoItem { Id = "b", Text = "same", ConvertedFromNoteId = "note-b" }]
+        });
+        var legacy = JsonNode.Parse(await File.ReadAllTextAsync(store.StorePath))!.AsObject();
+        var rows = legacy["items"]!.AsArray();
+        foreach (var row in rows) row!.AsObject().Remove("convertedFromNoteId");
+        rows.Single(row => row!["id"]!.GetValue<string>() == "b")!["createdAt"] = DateTimeOffset.UnixEpoch;
+        legacy["extra"] = "keep";
+        string original = legacy.ToJsonString();
+        await File.WriteAllTextAsync(store.StorePath, original);
+        string path = await new DeskBoxDataBackupService(_appDataRoot)
+            .ExportScopedBackupAsync(_exportRoot, CloudBackupDomain.TodoData);
+        Assert.Equal(original, await File.ReadAllTextAsync(store.StorePath));
+        using var archive = ZipFile.OpenRead(path);
+        Assert.Null(archive.GetEntry("data/widgets/list/" + TodoWidgetStore.NoteOriginsFileName));
+        using var stream = archive.GetEntry("data/widgets/list/todo.json")!.Open();
+        var doc = (await JsonNode.ParseAsync(stream))!.AsObject();
+        var byId = doc["items"]!.AsArray().ToDictionary(row => row!["id"]!.GetValue<string>());
+        Assert.Equal("note-a", byId["a"]!["convertedFromNoteId"]!.GetValue<string>());
+        Assert.Null(byId["b"]!["convertedFromNoteId"]);
+        Assert.Equal("keep", doc["extra"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task ExportScoped_WithStyle_WritesStyleEntryAndDomain()
     {
         string dataDir = Directory.CreateDirectory(Path.Combine(_appDataRoot, "data")).FullName;

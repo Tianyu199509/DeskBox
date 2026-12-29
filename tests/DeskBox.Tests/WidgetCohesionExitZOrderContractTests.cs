@@ -57,7 +57,7 @@ public sealed class WidgetCohesionExitZOrderContractTests
 
         Assert.DoesNotContain("_idleNormalizeAnimationDefers", manager, StringComparison.Ordinal);
         Assert.DoesNotContain("MaxIdleNormalizeAnimationDefers", manager, StringComparison.Ordinal);
-        Assert.Contains("GetWindowsInIdleHighestFirstOrder(candidates)", normalize, StringComparison.Ordinal);
+        Assert.Contains("GetWindowsInIdleHighestFirstOrder(candidates, preferred: PreferredPeerHandle())", normalize, StringComparison.Ordinal);
     }
 
     [Fact]

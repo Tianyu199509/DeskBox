@@ -129,11 +129,13 @@ public sealed partial class MarkdownSourceEditor
 
     private void MarkdownSourceEditor_Unloaded(object sender, RoutedEventArgs e)
     {
+        ResetPasteTarget();
         HideSelectionBubble();
     }
 
     private void EditorTextBox_LostFocus(object sender, RoutedEventArgs e)
     {
+        _isEditorPointerActive = false;
         DispatcherQueue.TryEnqueue(() =>
         {
             if (_visualHandlersReleased || EditorTextBox.FocusState == FocusState.Unfocused)
@@ -230,14 +232,13 @@ public sealed partial class MarkdownSourceEditor
         //    and apply smart [selectedText](url) wrapping when text is currently selected.
         if (Platform.ClipboardAccess.Contains(dataView, StandardDataFormats.Text))
         {
-            int selectionStart = EditorTextBox.SelectionStart;
-            int selectionLength = EditorTextBox.SelectionLength;
-            if (!ShowFormattingToolbar || selectionLength <= 0)
+            if (!ShowFormattingToolbar || EditorTextBox.SelectionLength <= 0)
             {
                 return;
             }
 
-            string selectedSnapshot = EditorTextBox.SelectedText;
+            var selection = EditorPasteSelection.Capture(EditorTextBox, PasteSession, _textRevision);
+            string selectedSnapshot = selection.SelectedText;
             if (string.IsNullOrWhiteSpace(selectedSnapshot) ||
                 selectedSnapshot.IndexOfAny(['\r', '\n', '[', ']']) >= 0)
             {
@@ -249,22 +250,16 @@ public sealed partial class MarkdownSourceEditor
             try
             {
                 string pastedText = await Platform.ClipboardAccess.ReadTextAsync(dataView);
-                if (_visualHandlersReleased)
+                if (_visualHandlersReleased || IsReadOnly || string.IsNullOrEmpty(pastedText) ||
+                    !selection.Matches(EditorTextBox, PasteSession, _textRevision))
                 {
                     return;
                 }
 
-                if (TryFormatSmartUrlPaste(selectedSnapshot, pastedText, out string markdownLink))
-                {
-                    ReplaceTextRange(selectionStart, selectionLength, markdownLink);
-                    EditorTextBox.Select(selectionStart + markdownLink.Length, 0);
-                }
-                else
-                {
-                    ReplaceTextRange(selectionStart, selectionLength, pastedText ?? string.Empty);
-                    int caret = selectionStart + (pastedText?.Length ?? 0);
-                    EditorTextBox.Select(Math.Min(caret, EditorTextBox.Text.Length), 0);
-                }
+                string insert = TryFormatSmartUrlPaste(selectedSnapshot, pastedText, out string markdownLink)
+                    ? markdownLink : pastedText;
+                ReplaceTextRange(selection.Start, selection.Length, insert);
+                EditorTextBox.Select(Math.Min(selection.Start + insert.Length, EditorTextBox.Text.Length), 0);
             }
             catch
             {

@@ -162,7 +162,7 @@ internal sealed partial class WidgetTopologyLayoutService
             if (layout.Reference is not { } r) continue;
             bool compact = LayoutParticipation.Compact(shell, config, group);
             if (compact && IsInCapsuleBar(shell)) continue;
-            if (compact) r = CompactReference(shell, config, layout, r);
+            if (compact) r = CompactReference(shell, config, layout, r, group);
             var rect = PlaceRect(r, width, height);
             int? mask = id == editedId ? edges : prior?.Members?.GetValueOrDefault(id)?.SnapEdges;
             if (mask is null && profile.Surfaces.TryGetValue(id, out var stored))

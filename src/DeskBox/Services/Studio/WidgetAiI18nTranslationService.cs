@@ -579,6 +579,7 @@ internal sealed class WidgetAiI18nTranslationService
     {
         const int maxRetries = 2;
         ResolvedAiInvocation activeInvocation = resolved;
+        var limits = new AiTokenLimitNegotiation(_aiService);
         bool includeThinkingParams = activeInvocation.ThinkingMode != AiThinkingMode.Auto &&
                                      !_aiService.IsThinkingParamsUnsupportedRoute(activeInvocation);
 
@@ -611,9 +612,9 @@ internal sealed class WidgetAiI18nTranslationService
                     baseTranslatedOffset,
                     onLocaleProgress,
                     cancellationToken,
-                    maxOutputTokens);
+                    maxOutputTokens, limits: limits);
 
-                if (!ok && statusCode is 400 or 422)
+                if (!ok && !limits.Exhausted && statusCode is 400 or 422)
                 {
                     includeThinkingParams = false;
                     (ok, statusCode, retryAfter, content, err) = await StreamSingleLocaleCompletionAttemptAsync(
@@ -627,7 +628,7 @@ internal sealed class WidgetAiI18nTranslationService
                         onLocaleProgress,
                         cancellationToken,
                         maxOutputTokens,
-                        omitTemperature: true);
+                        omitTemperature: true, limits: limits);
                 }
 
                 if (!ok &&
@@ -652,7 +653,7 @@ internal sealed class WidgetAiI18nTranslationService
                         onLocaleProgress,
                         cancellationToken,
                         maxOutputTokens,
-                        omitTemperature: true);
+                        omitTemperature: true, limits: limits);
                 }
             }
             finally
@@ -710,7 +711,7 @@ internal sealed class WidgetAiI18nTranslationService
             Action<LocaleTranslationProgressUpdate>? onLocaleProgress,
             CancellationToken cancellationToken,
             int? maxOutputTokens = null,
-            bool omitTemperature = false)
+            bool omitTemperature = false, AiTokenLimitNegotiation? limits = null)
     {
         int lastCountedKeys = -1;
         Action<string>? onVisibleSnapshot = onLocaleProgress is null
@@ -742,7 +743,7 @@ internal sealed class WidgetAiI18nTranslationService
             onVisibleSnapshot: onVisibleSnapshot,
             cancellationToken: cancellationToken,
             omitTemperature: omitTemperature,
-            includeStreamUsageOptions: true);
+            includeStreamUsageOptions: true, limits: limits);
     }
 
     internal static int CountCompletedDeltaKeysInPartialJson(string partialText, HashSet<string> expectedKeys)

@@ -300,12 +300,14 @@ public sealed partial class DirectStartupService : IStartupService
         bool alreadyPreferred = existingTask is not null &&
             _taskBackend.IsPreferred(existingTask, executablePath) && !view.LegacyTwin;
 
-        if (!alreadyPreferred && !_taskBackend.TryRegisterChecked(executablePath, existingTask))
+        DirectStartupTaskRegistration? installed = null;
+        if (!alreadyPreferred && !_taskBackend.TryRegisterChecked(executablePath, existingTask, view.Legacy, out installed))
         {
             string taskError = _taskBackend.LastError;
             Log($"Failed to register the preferred startup task: {taskError}");
             // Do not replace the other installation's Run if switching its task failed.
-            if (!allowFallback || view.HasConflict) return new(StartupRegistrationState.BlockedOrFailed, taskError);
+            if (!allowFallback || view.HasConflict)
+                return new(StartupRegistrationState.BlockedOrFailed, taskError) { TaskDenial = _taskBackend.LastDenial };
             StartupOperationResult fallback = EnableStandardAndRemoveAlternatives(view);
             return fallback with
             {
@@ -314,8 +316,18 @@ public sealed partial class DirectStartupService : IStartupService
             };
         }
 
+        bool attemptedRunRemoval = false;
         try
         {
+            // Task registration can outlive the user's decision in Startup
+            // Apps. Recheck both the task and all previous entries, including
+            // an initially absent Run, before retiring the old launch path.
+            var beforeCleanup = Inspect(executablePath);
+            if (beforeCleanup.ReadFailed || !beforeCleanup.HasOnlyTask(alreadyPreferred ? existingTask : installed) ||
+                beforeCleanup.Run != existingRun || beforeCleanup.RunBlocked ||
+                beforeCleanup.ShortcutBlocked || !beforeCleanup.SameShortcuts(view))
+                throw new IOException("Startup changed during the switch to fast mode.");
+
             // Remove shortcuts before Run, so a failed shortcut cleanup leaves
             // the previous standard registration available for rollback.
             if (!DeleteAllLegacyStartupShortcutsIfOwnedBy(executablePath, out string shortcutError))
@@ -325,6 +337,7 @@ public sealed partial class DirectStartupService : IStartupService
             {
                 if (!string.Equals(_runEntryStore.Read(), existingRun, StringComparison.Ordinal))
                     throw new IOException("The Run entry changed during registration.");
+                attemptedRunRemoval = true;
                 _runEntryStore.Delete();
                 if (_runEntryStore.Read() is not null)
                     throw new IOException("The Run entry still exists after removal.");
@@ -335,12 +348,10 @@ public sealed partial class DirectStartupService : IStartupService
         {
             // If an old launch path cannot be removed, roll back the new task
             // instead of deliberately leaving two active registrations.
-            string rollbackError = (alreadyPreferred || (existingTask is null
-                ? _taskBackend.TryDelete(executablePath)
-                : _taskBackend.TryRestore(existingTask)))
-                ? string.Empty : _taskBackend.LastError;
-            if (_runEntryStore.Read() is null)
-                rollbackError = CombineErrors(rollbackError, RestoreRunValue(existingRun));
+            string rollbackError = alreadyPreferred
+                ? string.Empty : RollbackRegisteredTask(executablePath, existingTask, installed);
+            if (attemptedRunRemoval)
+                rollbackError = CombineErrors(rollbackError, RestoreRunValue(existingRun, expected: null));
             return new(StartupRegistrationState.BlockedOrFailed,
                 CombineErrors(ex.Message, rollbackError));
         }
@@ -369,12 +380,14 @@ public sealed partial class DirectStartupService : IStartupService
             }
 
             List<string> failures = [];
+            StartupTaskDenial denial = StartupTaskDenial.None;
             DirectStartupTaskRegistration? task = _taskBackend.Read();
             bool hasOwnedOrCompanionTask =
                 (task is not null && (task.IsOwnedBy(executablePath) || IsSameInstallCompanionTask(task, executablePath))) ||
                 _taskBackend.HasCurrentUserLegacyTask(executablePath);
             if (hasOwnedOrCompanionTask && !_taskBackend.TryDelete(executablePath))
             {
+                denial = _taskBackend.LastDenial;
                 string failure =
                     $"Failed to delete the owned startup task: {_taskBackend.LastError}";
                 failures.Add(failure);
@@ -397,7 +410,7 @@ public sealed partial class DirectStartupService : IStartupService
 
             StartupRegistrationState state = GetStateCore();
             Log($"Startup disable completed state={state} failures={failures.Count}");
-            return new StartupOperationResult(state, string.Join("; ", failures));
+            return new StartupOperationResult(state, string.Join("; ", failures)) { TaskDenial = denial };
         }
         catch (Exception ex)
         {

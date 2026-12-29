@@ -1,4 +1,5 @@
 using DeskBox.Services;
+using DeskBox.Services.Display;
 using Windows.Graphics;
 using Obstacle = DeskBox.Services.WidgetPlacementPlanner.Obstacle;
 
@@ -80,8 +81,20 @@ public sealed class WidgetPlacementPlannerTests
             Assert.InRange(result.Y, 7, 28-h);
             foreach (int g in new[] { gap, 0 })
                 if (!Fits(result.X, result.Y, g))
-                    Assert.False(Enumerable.Range(-28, 29-w).Any(x =>
-                        Enumerable.Range(7, 22-h).Any(y => Fits(x, y, g))));
+                    Assert.DoesNotContain(Enumerable.Range(-28, 29-w), x =>
+                        Enumerable.Range(7, 22-h).Any(y => Fits(x, y, g)));
+
+            // A derived bar has a smaller, offset feasible area. Peers can
+            // extend outside either side of this rectangle. The adaptive
+            // solver may relax gutters, but must always find a real vacancy.
+            bool found = AdaptiveDisplayPlan.TrySlot(new(-w - 2, 10, w, h),
+                obstacles.Select(o => o.Bounds).ToList(), area, gap, out var bar);
+            Assert.InRange(bar.X, -28, -w);
+            Assert.InRange(bar.Y, 7, 28-h);
+            Assert.Equal(found, Fits(bar.X, bar.Y, 0));
+            if (!found)
+                Assert.DoesNotContain(Enumerable.Range(-28, 29-w), x =>
+                    Enumerable.Range(7, 22-h).Any(y => Fits(x, y, 0)));
         }
     }
 }

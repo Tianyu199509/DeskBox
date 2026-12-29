@@ -21,11 +21,13 @@ internal readonly record struct LongHiddenWidgetResourceReleaseResult(
     int ContentHostCount,
     int CachedContentCount);
 
+internal enum WidgetOcclusionTransition { None, Suspend, Resume }
+
 public sealed partial class WidgetManager
 {
     private static readonly HashSet<IntPtr> s_emptyMonitorSet = [];
     private IReadOnlySet<IntPtr> _occludedMonitors = s_emptyMonitorSet;
-    private readonly HashSet<IntPtr> _occludedSuspendedWindowHandles = [];
+    private bool _occlusionCheckQueued;
     private Action? _refreshMonitorOcclusionAction;
     private Action<bool>? _setMonitorOcclusionPausedAction;
     private Func<IntPtr, bool>? _isDeskBoxWindowPredicate;
@@ -106,6 +108,36 @@ public sealed partial class WidgetManager
         }
     }
 
+    private void QueueOcclusionCheckAfterNativeShow()
+    {
+        // AppWindow can report a show before IsWindowVisible observes it.
+        // Coalesce a batch of shows and recheck the live monitor and window
+        // states after the native transition, even if the monitor set is unchanged.
+        if (_occlusionCheckQueued ||
+            !_contentWidgets.Values.Any(static w => w.IsSuspendedForMonitorOcclusion)) return;
+
+        QueueOcclusionCheck();
+    }
+
+    private void QueueOcclusionCheck()
+    {
+        if (_occlusionCheckQueued) return;
+        _occlusionCheckQueued = true;
+        UiDispatch.PostAfterCallback(() =>
+        {
+            _occlusionCheckQueued = false;
+            if (!App.IsShuttingDown) ApplyMonitorOcclusionState();
+        });
+    }
+
+    internal static WidgetOcclusionTransition ResolveOcclusionTransition(
+        bool visible, bool suspended, bool shouldSuspend, bool nativeVisible)
+    {
+        if (!visible || suspended == shouldSuspend) return WidgetOcclusionTransition.None;
+        if (shouldSuspend) return WidgetOcclusionTransition.Suspend;
+        return nativeVisible ? WidgetOcclusionTransition.Resume : WidgetOcclusionTransition.None;
+    }
+
     internal void ApplyMonitorOcclusionState(IReadOnlySet<IntPtr>? occludedMonitors = null)
     {
         if (!HasUiThreadAccess())
@@ -134,35 +166,17 @@ public sealed partial class WidgetManager
 
         if (App.IsShuttingDown)
         {
-            _occludedSuspendedWindowHandles.Clear();
             return;
         }
 
-        var liveWindowsByHandle = new Dictionary<IntPtr, ContentWidgetWindow>();
+        // GetLoadedDesktopWindows already snapshots one host per HWND.
         foreach (ContentWidgetWindow window in GetLoadedDesktopWindows().OfType<ContentWidgetWindow>())
         {
-            if (window.WindowHandle != IntPtr.Zero)
-            {
-                liveWindowsByHandle.TryAdd(window.WindowHandle, window);
-            }
-        }
-
-        if (_occludedSuspendedWindowHandles.Count > 0)
-        {
-            _occludedSuspendedWindowHandles.RemoveWhere(
-                handle => !liveWindowsByHandle.ContainsKey(handle));
-        }
-
-        foreach ((IntPtr handle, ContentWidgetWindow window) in liveWindowsByHandle)
-        {
-            if (!window.IsSuspendedForMonitorOcclusion)
-            {
-                _occludedSuspendedWindowHandles.Remove(handle);
-            }
-
+            IntPtr handle = window.WindowHandle;
+            if (handle == IntPtr.Zero) continue;
+            bool visible = window.Visible && !window.IsClosing;
             bool isVisibleAtDesktopLayer =
-                window.Visible &&
-                !window.IsClosing &&
+                visible &&
                 !window.IsRaisedAboveDesktopLayer &&
                 _expandedWidgetLayerLease.WindowHandle != handle &&
                 !_widgetsRaisedFromTray &&
@@ -173,35 +187,22 @@ public sealed partial class WidgetManager
                 _occludedMonitors.Count > 0 &&
                 _occludedMonitors.Contains(MonitorOcclusionTracker.GetMonitorFromWindow(handle));
 
-            if (shouldSuspend)
+            // The host owns suspension. Never consume a pending resume merely
+            // because Explorer has not shown the HWND yet.
+            bool suspended = window.IsSuspendedForMonitorOcclusion;
+            var transition = ResolveOcclusionTransition(visible, suspended, shouldSuspend,
+                visible && suspended && !shouldSuspend && Win32Helper.IsWindowVisible(handle));
+            if (transition == WidgetOcclusionTransition.None) continue;
+            try
             {
-                if (_occludedSuspendedWindowHandles.Add(handle))
-                {
-                    try
-                    {
-                        window.SuspendContentForMonitorOcclusion();
-                    }
-                    catch (Exception ex)
-                    {
-                        App.Log($"[Occlusion] Failed suspending occluded widget '{window.Config.Id}': {ex.Message}");
-                    }
-                }
+                if (transition == WidgetOcclusionTransition.Suspend)
+                    window.SuspendContentForMonitorOcclusion();
+                else
+                    window.ResumeContentFromMonitorOcclusion();
             }
-            else if (_occludedSuspendedWindowHandles.Remove(handle))
+            catch (Exception ex)
             {
-                if (window.Visible &&
-                    !window.IsClosing &&
-                    Win32Helper.IsWindowVisible(handle))
-                {
-                    try
-                    {
-                        window.ResumeContentFromMonitorOcclusion();
-                    }
-                    catch (Exception ex)
-                    {
-                        App.Log($"[Occlusion] Failed resuming unoccluded widget '{window.Config.Id}': {ex.Message}");
-                    }
-                }
+                App.Log($"[Occlusion] Failed to {transition} widget '{window.Config.Id}': {ex.Message}");
             }
         }
 

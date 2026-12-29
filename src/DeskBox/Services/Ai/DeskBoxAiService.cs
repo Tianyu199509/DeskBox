@@ -350,6 +350,7 @@ public sealed class DeskBoxAiService
     private readonly ConcurrentDictionary<string, int> _discoveredModelContextTokens = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, bool> _discoveredModelVisionSupport = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, int> _learnedRouteContextTokens = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, bool> _completionTokenRoutes = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _sessionAutoFetchedProviders = new(StringComparer.OrdinalIgnoreCase);
     private long _observedCredentialGeneration;
 
@@ -382,6 +383,7 @@ public sealed class DeskBoxAiService
         _toolsUnsupportedRoutes.Clear();
         _reasoningHistoryRequiredRoutes.Clear();
         _learnedRouteContextTokens.Clear();
+        _completionTokenRoutes.Clear();
     }
 
     private void EnsureRouteCachesCurrent()
@@ -636,6 +638,19 @@ public sealed class DeskBoxAiService
         {
             dict.Clear();
         }
+    }
+
+    internal bool UsesCompletionTokenLimit(ResolvedAiInvocation route)
+    {
+        EnsureRouteCachesCurrent();
+        return _completionTokenRoutes.TryGetValue($"{route.Endpoint}|{route.Model}", out bool useCompletion)
+            ? useCompletion : AiProviderCatalog.IsReasoningOnlyModel(route.Model);
+    }
+
+    internal void RememberTokenLimitField(ResolvedAiInvocation route, bool useCompletion)
+    {
+        TrimCacheIfOverCapacity(_completionTokenRoutes);
+        _completionTokenRoutes[$"{route.Endpoint}|{route.Model}"] = useCompletion;
     }
 
     internal void MarkThinkingExhaustedRoute(ResolvedAiInvocation invocation)
@@ -1234,6 +1249,7 @@ public sealed class DeskBoxAiService
     {
         bool includeThinkingParams = resolved.ThinkingMode != AiThinkingMode.Auto && !IsThinkingParamsUnsupportedRoute(resolved);
         // Keep provider diagnostics private while preserving parameter negotiation and context retries.
+        var limits = new AiTokenLimitNegotiation(this);
         string? rejection = null;
         (bool ok, int statusCode, string content, string? err) = await AiChatTransportClient.SendSingleNonStreamingCompletionAsync(
             this,
@@ -1245,14 +1261,14 @@ public sealed class DeskBoxAiService
             requestToken,
             callerToken,
             maxOutputTokens,
-            onParameterError: body => rejection = body);
+            onParameterError: body => rejection = body, limits: limits);
 
         if (ok)
         {
             return (true, content, resolved.Model, null);
         }
 
-        if (statusCode is 400 or 422 &&
+        if (!limits.Exhausted && statusCode is 400 or 422 &&
             AiContextBudgetResolver.ErrorLooksLikeContextOverflow(rejection, out int? parsedLimit))
         {
             int learnedLimit = parsedLimit ?? 16_384;
@@ -1272,7 +1288,7 @@ public sealed class DeskBoxAiService
                 callerToken,
                 compactMaxOut,
                 omitTemperature: true,
-                onParameterError: body => rejection = body);
+                onParameterError: body => rejection = body, limits: limits);
             if (ctxOk)
             {
                 return (true, ctxContent, resolved.Model, null);
@@ -1283,7 +1299,7 @@ public sealed class DeskBoxAiService
         }
 
         // Fallback 1: Strip vendor-specific thinking parameters & fixed temperature constraints if rejected with HTTP 400 / 422.
-        if (statusCode is 400 or 422)
+        if (!limits.Exhausted && statusCode is 400 or 422)
         {
             if (includeThinkingParams && AiChatTransportClient.ErrorMentionsUnsupportedThinkingParams(rejection))
             {
@@ -1300,7 +1316,7 @@ public sealed class DeskBoxAiService
                 requestToken,
                 callerToken,
                 maxOutputTokens,
-                omitTemperature: true);
+                omitTemperature: true, limits: limits);
 
             if (retryOk)
             {
@@ -1332,7 +1348,7 @@ public sealed class DeskBoxAiService
                 requestToken,
                 callerToken,
                 maxOutputTokens,
-                omitTemperature: true);
+                omitTemperature: true, limits: limits);
 
             if (modelRetryOk)
             {

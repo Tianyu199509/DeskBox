@@ -3,6 +3,7 @@ using DeskBox.Controls.WidgetContents;
 using DeskBox.Models;
 using DeskBox.Services;
 using DeskBox.ViewModels;
+using Windows.ApplicationModel.DataTransfer;
 
 namespace DeskBox.Tests;
 
@@ -70,6 +71,40 @@ public sealed class TodoWidgetContentAdapterTests : IDisposable
                 Assert.True(item.IsCompleted);
             });
         Assert.True(WidgetRegistry.Default.CanCreateWindow(WidgetKind.Todo));
+    }
+
+    [Fact]
+    public async Task HibernatedDrop_NeverImportsANoteThroughItsPlainTextFallback()
+    {
+        var config = CreateConfig("todo-drop");
+        using var adapter = new TodoWidgetContentAdapter(config, CreateViewModel(config));
+        await adapter.InitializeAsync();
+        var note = new QuickCaptureItem { Body = "Keep the note ID" };
+        var package = new DataPackage();
+        DeskBoxDragData.SetQuickCaptureDragItems(package, [note]);
+        DeskBoxDragData.SetText(package, "Fallback text", DeskBoxDragData.SourceQuickCapture);
+        var view = package.GetView();
+        Assert.True(adapter.CanImportExternalDrop(view));
+        Assert.True(await adapter.ImportExternalDropAsync(view));
+        WidgetFeedbackRequest? offer = null;
+        adapter.FeedbackRequested += (_, args) => offer = args.Request;
+        Assert.False(await adapter.ImportExternalDropAsync(view));
+        Assert.True(offer?.HasAction);
+        Assert.Equal(note.Id, Assert.Single(adapter.ViewModel.Items).Item.ConvertedFromNoteId);
+
+        // Supersede the drag session without waiting for the two-minute TTL.
+        DeskBoxDragData.SetQuickCaptureDragItems(new DataPackage(), [new QuickCaptureItem { Body = "Other" }]);
+        Assert.Null(DeskBoxDragData.TryGetQuickCaptureDragItems(view));
+        Assert.False(adapter.CanImportExternalDrop(view));
+        Assert.False(await adapter.ImportExternalDropAsync(view));
+        Assert.Single(adapter.ViewModel.Items);
+        Assert.False(adapter.HasMaterializedView);
+
+        var external = new DataPackage();
+        external.SetText("External text");
+        Assert.True(adapter.CanImportExternalDrop(external.GetView()));
+        Assert.True(await adapter.ImportExternalDropAsync(external.GetView()));
+        Assert.Equal(2, adapter.ViewModel.Items.Count);
     }
 
     [Fact]

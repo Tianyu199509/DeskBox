@@ -128,6 +128,60 @@ public sealed class OrphanedTodoStoreAdoptionTests : IDisposable
     }
 
     [Fact]
+    public async Task MergeHeadless_PreservesOriginalAndRepointsManagedAttachmentsAfterCommit()
+    {
+        var source = new TodoWidgetStore(_widgetsRoot, "todo-default");
+        var target = new TodoWidgetStore(_widgetsRoot, "native");
+        string path = Path.Combine(Directory.CreateDirectory(source.AttachmentDirectory).FullName, "a.txt");
+        await File.WriteAllTextAsync(path, "keep this");
+        await source.SaveAsync(new TodoWidgetData
+        {
+            Items = [new TodoItem
+            {
+                Id = "local", Text = "local", ConvertedFromNoteId = "note",
+                Attachments = [new TodoAttachment { FilePath = path, StorageMode = TodoAttachment.ManagedStorageMode }]
+            }]
+        });
+        var before = await File.ReadAllBytesAsync(source.StorePath);
+        await File.WriteAllTextAsync(source.StorePath + ".bak", "{corrupt");
+        await target.SaveAsync(new TodoWidgetData { Items = [new TodoItem { Id = "restored", Text = "cloud" }] });
+        Assert.True(await TodoWidgetStore.TryMergeHeadlessAsync(_widgetsRoot, "native"));
+        Assert.False(File.Exists(source.StorePath));
+        Assert.False(await TodoWidgetStore.TryMergeHeadlessAsync(_widgetsRoot, "native"));
+        var items = (await target.LoadForEditingAsync()).Items;
+        Assert.Equal(["restored", "local"], items.Select(t => t.Id));
+        Assert.Equal("note", items[1].ConvertedFromNoteId);
+        var moved = Assert.Single(items[1].Attachments);
+        Assert.StartsWith(target.AttachmentDirectory, moved.FilePath);
+        Assert.Equal("keep this", await File.ReadAllTextAsync(moved.FilePath));
+        string original = Assert.Single(Directory.GetDirectories(Path.Combine(_tempRoot, "local-cache", "merged-todo")));
+        Assert.Equal(before, await File.ReadAllBytesAsync(Path.Combine(original, "todo.json")));
+        Assert.Equal("{corrupt", await File.ReadAllTextAsync(Path.Combine(original, "todo.json.bak")));
+    }
+
+    [Theory]
+    [InlineData("todo-default", "todo.json", "{bad")]
+    [InlineData("todo-default", "todo.json.bak", "{\"version\":99,\"items\":[]}")]
+    [InlineData("todo-default", "todo-note-origins.json", "{\"version\":99,\"items\":{}}")]
+    [InlineData("native", "todo.json", "{\"version\":99,\"items\":[]}")]
+    [InlineData("native", "todo-note-origins.json", "{\"version\":99}")]
+    public async Task RejectedAdoption_CannotFallThroughToDestructiveHeadlessMerge(string id, string name, string raw)
+    {
+        var source = new TodoWidgetStore(_widgetsRoot, "todo-default");
+        var target = new TodoWidgetStore(_widgetsRoot, "native");
+        await source.SaveAsync(new TodoWidgetData { Items = [new TodoItem { Id = "one", Text = "one" }] });
+        await target.SaveAsync(new TodoWidgetData { Items = [new TodoItem { Id = "two", Text = "two" }] });
+        string unsupported = Path.Combine(_widgetsRoot, id, name);
+        await File.WriteAllTextAsync(unsupported, raw);
+        var before = File.ReadAllBytes(source.StorePath);
+        var other = File.ReadAllBytes(target.StorePath);
+        Assert.False(await TodoWidgetStore.TryMergeHeadlessAsync(_widgetsRoot, "native"));
+        Assert.Equal(raw, await File.ReadAllTextAsync(unsupported));
+        Assert.Equal(before, File.ReadAllBytes(source.StorePath));
+        Assert.Equal(other, File.ReadAllBytes(target.StorePath));
+    }
+
+    [Fact]
     public async Task ReturnsNull_WhenTargetDirIsNonEmpty()
     {
         // Defensive: never merge into or overwrite an existing directory,
