@@ -56,6 +56,8 @@ internal sealed class MaterialPreviewGallery : IDisposable
     private readonly List<Tile> _tiles = [];
     private Brush? _background;
     private WriteableBitmap? _acrylicWallpaper;
+    private WriteableBitmap? _glassWallpaper;
+    private WriteableBitmap? _glassSoftWallpaper;
     private WriteableBitmap? _micaWallpaper;
     private int _columns;
 
@@ -131,6 +133,7 @@ internal sealed class MaterialPreviewGallery : IDisposable
             case nameof(_editor.SelectedMaterial):
             case nameof(_editor.WidgetTransparency):
             case nameof(_editor.MaterialIntensity):
+            case nameof(_editor.GlassBlur):
             case nameof(_editor.WidgetBackgroundMode):
             case nameof(_editor.ShowSystemTransparencyWarning):
             case nameof(_editor.ShowEnergySaverWarning):
@@ -228,10 +231,11 @@ internal sealed class MaterialPreviewGallery : IDisposable
 
     internal static int ColumnsFor(double width, int count)
     {
-        // Keep the six (or four) samples together, then wrap into equal rows.
+        // Prefer a single row, then balanced groups (4 + 3 on Windows 11).
         int capacity = (int)((width + TileSpacing) / (MinimumTileWidth + TileSpacing));
         if (capacity >= count) return count;
-        if (capacity >= 3 && count == 6) return 3;
+        if (count == 7 && capacity >= 4) return 4;
+        if (capacity >= 3 && count >= 6) return 3;
         return capacity >= 2 ? 2 : 1;
     }
 
@@ -259,7 +263,22 @@ internal sealed class MaterialPreviewGallery : IDisposable
         if (WidgetMaterialKinds.SupportsMaterialIntensity(choice))
         {
             var detail = new Border { IsHitTestVisible = false };
-            detail.SizeChanged += static (sender, _) => AlignDetail((Border)sender);
+            if (choice == WidgetMaterialKinds.LiquidGlass)
+            {
+                detail.Child = new Border();
+                detail.BorderThickness = new Thickness(1);
+                detail.BorderBrush = new LinearGradientBrush
+                {
+                    StartPoint = new(0, 0), EndPoint = new(1, 1),
+                    GradientStops =
+                    {
+                        new GradientStop { Offset = 0, Color = Color.FromArgb(240, 255, 255, 255) },
+                        new GradientStop { Offset = 0.52, Color = Color.FromArgb(45, 255, 255, 255) },
+                        new GradientStop { Offset = 1, Color = Color.FromArgb(200, 255, 255, 255) }
+                    }
+                };
+            }
+            else detail.SizeChanged += static (sender, _) => AlignDetail((Border)sender);
             surface.Child = detail;
             SetDetail(detail, choice);
         }
@@ -296,6 +315,26 @@ internal sealed class MaterialPreviewGallery : IDisposable
     internal void SetWallpaper(ImageSource? source, Color? color, WriteableBitmap? acrylic = null)
     {
         _acrylicWallpaper = acrylic;
+        _glassWallpaper = null;
+        _glassSoftWallpaper = null;
+        if (source is WriteableBitmap sample && acrylic is not null &&
+            _tiles.Any(tile => tile.Choice == WidgetMaterialKinds.LiquidGlass))
+        {
+            // Bake both endpoints once. The slider crossfades these small images
+            // without decoding the wallpaper or rebuilding a brush per tick.
+            byte[] raw = sample.PixelBuffer.ToArray();
+            _glassWallpaper = Swatch(raw);
+            _glassSoftWallpaper = Swatch(acrylic.PixelBuffer.ToArray());
+
+            WriteableBitmap Swatch(byte[] softened)
+            {
+                var pixels = LiquidGlassPreview.Create(raw, softened, sample.PixelWidth, sample.PixelHeight);
+                var bitmap = new WriteableBitmap(LiquidGlassPreview.Width, LiquidGlassPreview.Height);
+                pixels.AsBuffer().CopyTo(bitmap.PixelBuffer);
+                bitmap.Invalidate();
+                return bitmap;
+            }
+        }
         _background = source is not null
             ? new ImageBrush { ImageSource = source, Stretch = Stretch.UniformToFill }
             : color is { } fill ? new SolidColorBrush(fill) : null;
@@ -308,6 +347,15 @@ internal sealed class MaterialPreviewGallery : IDisposable
 
     private void SetDetail(Border detail, string choice)
     {
+        if (choice == WidgetMaterialKinds.LiquidGlass)
+        {
+            detail.Background = _glassWallpaper is null ? null :
+                new ImageBrush { ImageSource = _glassWallpaper, Stretch = Stretch.Fill };
+            if (detail.Child is Border soft)
+                soft.Background = _glassSoftWallpaper is null ? null :
+                    new ImageBrush { ImageSource = _glassSoftWallpaper, Stretch = Stretch.Fill };
+            return;
+        }
         var image = choice is WidgetMaterialKinds.Mica or WidgetMaterialKinds.MicaAlt
             ? (_showingExample ? _micaWallpaper : null) : _acrylicWallpaper;
         detail.Background = image is null ? null : new ImageBrush
@@ -348,7 +396,21 @@ internal sealed class MaterialPreviewGallery : IDisposable
             string kind = tile.Choice == AppearanceSettingsViewModel.TransparentChoice
                 ? WidgetMaterialKinds.Solid : tile.Choice;
             tile.Surface.CornerRadius = new CornerRadius(radius);
-            if (effects && _showingExample && _micaWallpaper is not null &&
+            if (kind == WidgetMaterialKinds.LiquidGlass && tile.Surface.Child is Border lens)
+            {
+                var tint = tile.Surface.Background as SolidColorBrush ?? new SolidColorBrush();
+                tint.Color = WidgetMaterialVisualCalculator.BuildContentTintColor(dark, accent);
+                tile.Surface.Background = tint;
+                tile.Surface.Opacity = effects ? _editor.PreviewOpacity(kind) : 1;
+                lens.CornerRadius = tile.Surface.CornerRadius;
+                lens.Opacity = effects ? 0.92 - 0.34 * _editor.MaterialIntensity : 0;
+                if (lens.Child is Border soft)
+                {
+                    soft.CornerRadius = tile.Surface.CornerRadius;
+                    soft.Opacity = Math.Sqrt(_editor.GlassBlur);
+                }
+            }
+            else if (effects && _showingExample && _micaWallpaper is not null &&
                 kind is WidgetMaterialKinds.Mica or WidgetMaterialKinds.MicaAlt &&
                 tile.Surface.Child is Border mica)
             {

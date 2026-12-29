@@ -19,20 +19,25 @@ public static class WidgetMaterialKinds
 {
     public const string Acrylic = "Acrylic";
     public const string AcrylicBase = "AcrylicBase";
+    public const string LiquidGlass = "LiquidGlass";
     public const string Mica = "Mica";
     public const string MicaAlt = "MicaAlt";
     public const string Solid = "Solid";
     public const double DefaultOpacity = 0.80;
+    public const double DefaultGlassBlur = 0.20;
+
+    public static double GlassBlur(double? value) =>
+        value is { } blur && double.IsFinite(blur) ? Math.Clamp(blur, 0, 1) : DefaultGlassBlur;
 
     public static bool SupportsOpacity(string? materialType) =>
-        materialType is Acrylic or AcrylicBase or Solid;
+        materialType is Acrylic or AcrylicBase or LiquidGlass or Solid;
 
     public static bool SupportsMaterialIntensity(string? materialType) =>
-        materialType is Acrylic or AcrylicBase or Mica or MicaAlt;
+        materialType is Acrylic or AcrylicBase or LiquidGlass or Mica or MicaAlt;
 
     public static bool UsesGlassBackground(string? materialType, string? backgroundMode) =>
         WidgetBackgroundModeKinds.Normalize(backgroundMode) == WidgetBackgroundModeKinds.Material &&
-        materialType is Acrylic or AcrylicBase or Mica or MicaAlt;
+        SupportsMaterialIntensity(materialType);
 }
 
 /// <summary>Canonical widget border color modes and border styles.</summary>
@@ -419,7 +424,8 @@ public readonly record struct AppearanceMaterialSettings(
     string CornerPreference,
     string BorderColorMode,
     string BorderStyle,
-    string MicaSource = MicaSourceKinds.Auto);
+    string MicaSource = MicaSourceKinds.Auto,
+    double GlassBlur = WidgetMaterialKinds.DefaultGlassBlur);
 
 public readonly record struct AppearanceDensitySettings(
     string LayoutDensity,
@@ -484,6 +490,7 @@ public interface IAppearanceSettings
     // preview/debounce dance to the shell's SaveAppearanceChange path.
     AppearanceValueUpdate UpdateWidgetOpacity(double value);
     AppearanceValueUpdate UpdateWidgetMaterialIntensity(double value);
+    AppearanceValueUpdate UpdateGlassBlur(double value);
     AppearanceValueUpdate UpdateIconSize(double value);
     AppearanceValueUpdate UpdateTextSize(double value);
     AppearanceValueUpdate UpdateLayoutDensityScale(double value);

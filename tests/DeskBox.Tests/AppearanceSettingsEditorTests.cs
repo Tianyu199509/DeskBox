@@ -519,6 +519,40 @@ public sealed class AppearanceSettingsEditorTests : IDisposable
     }
 
     [Fact]
+    public void LiquidGlass_SelectsMaterialModeAndRestoresBothControls()
+    {
+        var (service, editor) = CreateEditor(_root);
+        editor.UpdateHostEnvironment(windows10Compatibility: false, supportsNativeCorners: true,
+            supportedMaterialKinds: DeskBox.ViewModels.SettingsViewModel.ResolveSupportedMaterialKinds(true));
+        editor.WidgetTransparency = 0.24;
+        editor.SelectedMaterial = AppearanceSettingsViewModel.TransparentChoice;
+        editor.WidgetBackgroundMode = WidgetBackgroundModeKinds.Panorama;
+        editor.SelectedMaterial = WidgetMaterialKinds.LiquidGlass;
+        editor.MaterialIntensity = 0.56;
+        editor.SyncPresentation();
+        Assert.Equal(WidgetMaterialKinds.LiquidGlass, service.Settings.WidgetMaterialType);
+        Assert.Equal(WidgetMaterialKinds.LiquidGlass, editor.SelectedMaterial);
+        Assert.True(editor.ShowLiquidGlassHint);
+        Assert.True(editor.ShowOpacitySlider);
+        Assert.True(editor.ShowMaterialIntensitySlider);
+        Assert.False(editor.ShowImageBackgroundOptions);
+        Assert.False(editor.ShowMicaSource);
+        Assert.Equal(0.76, service.Settings.WidgetOpacity, 6);
+        Assert.Equal(0.56, service.Settings.WidgetMaterialIntensity, 6);
+        Assert.Equal(WidgetMaterialKinds.DefaultGlassBlur, editor.GlassBlur);
+        editor.GlassBlur = 0;
+        Assert.Equal(0d, service.Settings.WidgetShell.WidgetLiquidGlassBlur);
+        Assert.Equal("0%", editor.GlassBlurValueText);
+        editor.GlassBlur = 1;
+        editor.SyncPresentation();
+        Assert.Equal(1d, editor.GlassBlur);
+        Assert.Equal(0.56, editor.MaterialIntensity, 6);
+        Assert.Equal(0.24, editor.WidgetTransparency, 6);
+        editor.WidgetBackgroundMode = WidgetBackgroundModeKinds.Panorama;
+        Assert.False(editor.ShowLiquidGlassHint);
+    }
+
+    [Fact]
     public void TransparentChoice_RoundTripsAsSolidAndRestoresTheLastVisibleOpacity()
     {
         var (service, editor) = CreateEditor(_root);

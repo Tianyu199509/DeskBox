@@ -47,7 +47,8 @@ public sealed class AppearanceSettingsCoordinator : IAppearanceSettings
                 shell.WidgetCornerPreference),
             WidgetBorderKinds.NormalizeColorMode(shell.WidgetBorderColorMode),
             WidgetBorderKinds.NormalizeStyle(shell.WidgetBorderStyle),
-            MicaSourceKinds.Normalize(shell.WidgetMicaSource));
+            MicaSourceKinds.Normalize(shell.WidgetMicaSource),
+            WidgetMaterialKinds.GlassBlur(shell.WidgetLiquidGlassBlur));
     }
 
     public FileIconProfile? ReadFileProfile() => _settings.Settings.FileWidget.FileIconProfile;
@@ -183,6 +184,18 @@ public sealed class AppearanceSettingsCoordinator : IAppearanceSettings
         return AppearanceValueUpdate.CommittedValue(normalized);
     }
 
+    public AppearanceValueUpdate UpdateGlassBlur(double value)
+    {
+        ThrowIfStopped();
+        var shell = _settings.Settings.WidgetShell;
+        if (!double.IsFinite(value))
+            return AppearanceValueUpdate.Rejected(WidgetMaterialKinds.GlassBlur(shell.WidgetLiquidGlassBlur));
+        double normalized = Normalize(value, 0.02, 0, 1);
+        if (NeedsReentry(normalized, value)) return AppearanceValueUpdate.NeedsNormalization(normalized);
+        shell.WidgetLiquidGlassBlur = normalized;
+        return AppearanceValueUpdate.CommittedValue(normalized);
+    }
+
     public AppearanceValueUpdate UpdateIconSize(double value)
     {
         ThrowIfStopped();
@@ -292,6 +305,7 @@ public sealed class AppearanceSettingsCoordinator : IAppearanceSettings
             SettingsService.WidgetMaterialTypeMicaAlt or
             SettingsService.WidgetMaterialTypeAcrylic or
             SettingsService.WidgetMaterialTypeAcrylicBase or
+            SettingsService.WidgetMaterialTypeLiquidGlass or
             SettingsService.WidgetMaterialTypeSolid
                 ? materialType
                 : SettingsService.WidgetMaterialTypeAcrylic;

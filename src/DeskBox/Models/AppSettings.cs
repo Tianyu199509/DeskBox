@@ -405,6 +405,9 @@ public sealed class AppSettings
     public double WidgetMaterialIntensity { get => WidgetShell.WidgetMaterialIntensity; set => WidgetShell.WidgetMaterialIntensity = value; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? WidgetLiquidGlassBlur { get => WidgetShell.WidgetLiquidGlassBlur; set => WidgetShell.WidgetLiquidGlassBlur = value; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? WidgetMicaSource { get => WidgetShell.WidgetMicaSource; set => WidgetShell.WidgetMicaSource = value; }
 
     /// <inheritdoc cref="WidgetShellSettingsSlice.WidgetForegroundMode"/>

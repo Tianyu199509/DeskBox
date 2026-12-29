@@ -29,7 +29,8 @@ public abstract partial class WidgetWindowBase
         Windows.UI.Color TintColor,
         double MaterialIntensity,
         double EffectiveCornerRadius,
-        bool BuiltInMica);
+        bool BuiltInMica,
+        bool LiveGlass = false);
 
     private readonly record struct SharedMicaKey(
         bool IsDark,
@@ -91,6 +92,8 @@ public abstract partial class WidgetWindowBase
         string requestedMaterialType = SettingsService.Settings.WidgetMaterialType;
         string materialType = WindowsCompatibilityService.ResolveWidgetMaterialType(
             requestedMaterialType);
+        if (materialType == SettingsService.WidgetMaterialTypeLiquidGlass && surfaceOpacity <= 0)
+            materialType = SettingsService.WidgetMaterialTypeSolid;
         double effectiveCornerRadius = GetCornerRadiusFromPreference();
         var tintColor = materialType == SettingsService.WidgetMaterialTypeSolid
             ? BuildSolidColorBackdropTintColor(isDark, surfaceOpacity)
@@ -105,15 +108,17 @@ public abstract partial class WidgetWindowBase
             Math.Round(effectiveCornerRadius, 1),
             texture is not null);
 
-        if (CanReuseAppliedBackdrop(signature))
-        {
-            (_materialBackdropBridge?.Target as MaskedBackdropTargetProxy)?.RetryPendingBrush();
-            ApplySurfaceStyle();
-            return;
-        }
-
         try
         {
+            UpdateLiquidGlass(signature);
+            if (_glassPane?.Brush is not null) signature = signature with { LiveGlass = true };
+            if (CanReuseAppliedBackdrop(signature))
+            {
+                (_materialBackdropBridge?.Target as MaskedBackdropTargetProxy)?.RetryPendingBrush();
+                ApplySurfaceStyle();
+                return;
+            }
+
             _isInteractionBackdropDowngraded = false;
             SetMicaTexture(texture, isDark, materialType == SettingsService.WidgetMaterialTypeMicaAlt,
                 signature.MaterialIntensity);
@@ -136,12 +141,17 @@ public abstract partial class WidgetWindowBase
             bool controllerApplied = false;
             bool awaitingElementTarget = false;
 
-            if (signature.BuiltInMica || materialType == SettingsService.WidgetMaterialTypeSolid)
+            if (signature.LiveGlass || signature.BuiltInMica || materialType == SettingsService.WidgetMaterialTypeSolid)
             {
                 WidgetShellControl.MaterialSurface.Visibility = Visibility.Collapsed;
                 DetachAcrylicControllerTarget();
                 DetachMicaControllerTarget();
-                if (!signature.BuiltInMica && effectiveCornerRadius <= 0)
+                if (signature.LiveGlass)
+                {
+                    controllerApplied = ApplyTransparentHostBackdrop();
+                    AttachGlassBrush();
+                }
+                else if (!signature.BuiltInMica && effectiveCornerRadius <= 0)
                 {
                     Windows.UI.Color solidBackdropColor = tintColor.A == 0
                         ? Windows.UI.Color.FromArgb(1, tintColor.R, tintColor.G, tintColor.B)
@@ -253,6 +263,7 @@ public abstract partial class WidgetWindowBase
                 $"acrylicController={AcrylicController is { IsClosed: false } && AcrylicControllerAttached} " +
                 $"micaController={MicaController is not null && MicaControllerAttached} " +
                 $"builtInMica={signature.BuiltInMica} " +
+                $"liquidGlass={_appliedGlass is not null} " +
                 $"solidColorBackdrop={IsSolidColorBackdropActive} " +
                 $"legacyAccent={LegacyAccentBackdropActive}");
             if (WindowsCompatibilityService.UsesLegacyWindowAcrylic)
@@ -269,6 +280,7 @@ public abstract partial class WidgetWindowBase
         catch (Exception ex)
         {
             App.Log($"ApplyBackdropPreference fallback: {ex}");
+            ReleaseLiquidGlass();
             SetMicaTexture(null, isDark, false, 0);
             _lastAppliedBackdropSignature = null;
             WidgetShellControl.MaterialSurface.Visibility = Visibility.Collapsed;
@@ -397,6 +409,9 @@ public abstract partial class WidgetWindowBase
 
         if (signature.BuiltInMica)
             return transparentHostReady && _micaTexture is not null && !MicaControllerAttached;
+        if (signature.LiveGlass)
+            return transparentHostReady && _appliedGlass is not null &&
+                ReferenceEquals(_appliedGlass.Brush, _glassPane?.Brush);
 
         return SettingsService.IsMicaMaterial(signature.MaterialType)
             ? (transparentHostReady && MicaController is not null && MicaControllerAttached) ||
@@ -427,6 +442,8 @@ public abstract partial class WidgetWindowBase
                 ReferenceEquals(SystemBackdrop, _solidColorBackdrop);
             var material = WindowsCompatibilityService.ResolveWidgetMaterialType(
                 SettingsService.Settings.WidgetMaterialType);
+            if (material == SettingsService.WidgetMaterialTypeLiquidGlass && WidgetOpacity <= 0) return !hostReady;
+            if (_appliedGlass is not null) return !hostReady || _appliedGlass.Brush is null;
             bool needsController = !HasBuiltInMica &&
                 (SettingsService.IsAcrylicMaterial(material) && WindowsCompatibilityService.SupportsDesktopAcrylic ||
                  SettingsService.IsMicaMaterial(material) && WindowsCompatibilityService.SupportsMica);
@@ -458,6 +475,7 @@ public abstract partial class WidgetWindowBase
             // visible rebind. The hidden-window cleanup disables alpha and
             // exposes the black redirection bitmap in the intervening frame.
             _lastAppliedBackdropSignature = null;
+            ReleaseLiquidGlass();
             DetachAcrylicControllerTarget();
             DetachMicaControllerTarget();
             _materialBackdropBridge?.Suspend();
@@ -524,6 +542,7 @@ public abstract partial class WidgetWindowBase
     private void OnEffectiveMaterialCornerRadiusChanged(double effectiveRadius)
     {
         _materialBackdropBridge?.SetCornerRadius(effectiveRadius);
+        UpdateLiquidGlassBounds();
     }
 
     private void OnMaterialBackdropTargetChanged()
@@ -561,6 +580,7 @@ public abstract partial class WidgetWindowBase
 
     private void DisposeMaterialBackdropBridge()
     {
+        ReleaseLiquidGlass();
         if (_materialCornerHooked)
         {
             WidgetShellControl.EffectiveMaterialCornerRadiusChanged -= OnEffectiveMaterialCornerRadiusChanged;
@@ -951,6 +971,7 @@ public abstract partial class WidgetWindowBase
 
         _isInteractionBackdropDowngraded = false;
         _lastAppliedBackdropSignature = null;
+        ReleaseLiquidGlass();
         DetachAcrylicControllerTarget();
         DetachMicaControllerTarget();
         RoundedBackdropMaskService.TrimIdle();
@@ -964,6 +985,7 @@ public abstract partial class WidgetWindowBase
         }
 
         _isInteractionBackdropDowngraded = false;
+        ReleaseLiquidGlass();
         _pendingMica = null;
         _micaMonitor = null;
         SetMicaTexture(null, false, false, 0);

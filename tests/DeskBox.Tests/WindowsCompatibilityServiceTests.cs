@@ -58,6 +58,8 @@ public sealed class WindowsCompatibilityServiceTests
     [InlineData(SettingsService.WidgetMaterialTypeSolid, 19045, SettingsService.WidgetMaterialTypeSolid)]
     [InlineData(SettingsService.WidgetMaterialTypeMica, 22000, SettingsService.WidgetMaterialTypeMica)]
     [InlineData(SettingsService.WidgetMaterialTypeMicaAlt, 26100, SettingsService.WidgetMaterialTypeMicaAlt)]
+    [InlineData(SettingsService.WidgetMaterialTypeLiquidGlass, 19045, SettingsService.WidgetMaterialTypeAcrylic)]
+    [InlineData(SettingsService.WidgetMaterialTypeLiquidGlass, 22000, SettingsService.WidgetMaterialTypeLiquidGlass)]
     [InlineData("Unknown", 19045, SettingsService.WidgetMaterialTypeAcrylic)]
     public void ResolveWidgetMaterialTypeForBuild_UsesAcrylicForWin10Mica(
         string requested,
@@ -190,13 +192,14 @@ public sealed class WindowsCompatibilityServiceTests
     }
 
     [Fact]
-    public void ResolveSupportedMaterialKinds_OffersAllFiveKindsOnWindows11()
+    public void ResolveSupportedMaterialKinds_OffersLiquidGlassOnWindows11()
     {
         Assert.Equal(
             new[]
             {
                 SettingsService.WidgetMaterialTypeAcrylic,
                 SettingsService.WidgetMaterialTypeAcrylicBase,
+                SettingsService.WidgetMaterialTypeLiquidGlass,
                 SettingsService.WidgetMaterialTypeMica,
                 SettingsService.WidgetMaterialTypeMicaAlt,
                 SettingsService.WidgetMaterialTypeSolid

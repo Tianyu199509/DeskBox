@@ -76,6 +76,7 @@ public sealed class SettingsService
     public const string WidgetMaterialTypeMicaAlt = Contracts.WidgetMaterialKinds.MicaAlt;
     public const string WidgetMaterialTypeAcrylic = Contracts.WidgetMaterialKinds.Acrylic;
     public const string WidgetMaterialTypeAcrylicBase = Contracts.WidgetMaterialKinds.AcrylicBase;
+    public const string WidgetMaterialTypeLiquidGlass = Contracts.WidgetMaterialKinds.LiquidGlass;
     public const string WidgetMaterialTypeSolid = Contracts.WidgetMaterialKinds.Solid;
     public const string WidgetBorderColorModeNeutral = Contracts.WidgetBorderKinds.ColorNeutral;
     public const string WidgetBorderColorModeAccent = Contracts.WidgetBorderKinds.ColorAccent;
@@ -126,8 +127,9 @@ public sealed class SettingsService
     public static bool IsMicaMaterial(string? materialType) =>
         materialType is WidgetMaterialTypeMica or WidgetMaterialTypeMicaAlt;
 
+    // Transient surfaces and widgets awaiting a glass frame use the thin acrylic controller.
     public static bool IsAcrylicMaterial(string? materialType) =>
-        materialType is WidgetMaterialTypeAcrylic or WidgetMaterialTypeAcrylicBase;
+        materialType is WidgetMaterialTypeAcrylic or WidgetMaterialTypeAcrylicBase or WidgetMaterialTypeLiquidGlass;
 
     public static bool SupportsWidgetOpacity(string? materialType) =>
         Contracts.WidgetMaterialKinds.SupportsOpacity(materialType);
@@ -589,6 +591,7 @@ public const int DefaultSearchMaxResults = 100;
         // facade-access ratchet stays untouched.
         WidgetShellSettingsSlice backgroundShell = settings.WidgetShell;
         backgroundShell.WidgetMicaSource = null;
+        backgroundShell.WidgetLiquidGlassBlur = null;
         backgroundShell.WidgetBackgroundMode = null;
         backgroundShell.WidgetBackgroundUnifiedImage = null;
         backgroundShell.WidgetBackgroundPanoramaImage = null;
@@ -2720,6 +2723,7 @@ settings.FocusClickedWidgetOnRaise = false;
             WidgetMaterialTypeMicaAlt or
             WidgetMaterialTypeAcrylic or
             WidgetMaterialTypeAcrylicBase or
+            WidgetMaterialTypeLiquidGlass or
             WidgetMaterialTypeSolid))
         {
             // Migrate legacy "Auto" to "Acrylic"
@@ -2748,6 +2752,11 @@ settings.FocusClickedWidgetOnRaise = false;
 
         changed |= WidgetForegroundSettings.NormalizeGlobal(settings);
         var widgetShell = settings.WidgetShell;
+        if (widgetShell.WidgetLiquidGlassBlur is { } blur && Contracts.WidgetMaterialKinds.GlassBlur(blur) != blur)
+        {
+            widgetShell.WidgetLiquidGlassBlur = Contracts.WidgetMaterialKinds.GlassBlur(blur);
+            changed = true;
+        }
         if (MicaSourceKinds.Stored(widgetShell.WidgetMicaSource) != widgetShell.WidgetMicaSource)
         {
             widgetShell.WidgetMicaSource = null;

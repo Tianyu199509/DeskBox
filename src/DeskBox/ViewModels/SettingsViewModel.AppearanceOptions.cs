@@ -157,7 +157,7 @@ public partial class SettingsViewModel
     }
 
     /// <summary>
-    /// The OS filter behind the material picker: the Mica kinds are never
+    /// The OS filter behind the material picker: Mica and Liquid Glass are never
     /// offered below Windows 11 — their effective value degrades to acrylic
     /// there anyway (<see cref="WindowsCompatibilityService.ResolveWidgetMaterialTypeForBuild"/>).
     /// </summary>
@@ -167,6 +167,7 @@ public partial class SettingsViewModel
             [
                 SettingsService.WidgetMaterialTypeAcrylic,
                 SettingsService.WidgetMaterialTypeAcrylicBase,
+                SettingsService.WidgetMaterialTypeLiquidGlass,
                 SettingsService.WidgetMaterialTypeMica,
                 SettingsService.WidgetMaterialTypeMicaAlt,
                 SettingsService.WidgetMaterialTypeSolid

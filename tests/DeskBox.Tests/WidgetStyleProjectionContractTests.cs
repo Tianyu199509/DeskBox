@@ -111,6 +111,7 @@ public sealed class WidgetStyleProjectionContractTests
         {
             LegacyWidgetCapsuleModeEnabled = true,
             WidgetMicaSource = "System",
+            WidgetLiquidGlassBlur = 0.42,
             WidgetBackgroundMode = "Panorama",
             WidgetBackgroundUnifiedImage = "background.png",
             WidgetBackgroundPanoramaImage = "panorama.png",

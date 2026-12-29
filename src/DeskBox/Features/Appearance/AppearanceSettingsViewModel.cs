@@ -173,6 +173,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
     private string _materialType = WidgetMaterialKinds.Acrylic;
     private double _widgetOpacity;
     private double _materialIntensity;
+    private double _glassBlur = WidgetMaterialKinds.DefaultGlassBlur;
     private string _cornerPreference = WidgetCornerKinds.Round;
     private string _borderColorMode = WidgetBorderKinds.ColorNeutral;
     private string _borderStyle = WidgetBorderKinds.StyleThin;
@@ -429,6 +430,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             OnPropertyChanged(nameof(MaterialSummaryText));
             OnPropertyChanged(nameof(ShowOpacitySlider));
             OnPropertyChanged(nameof(ShowMaterialIntensitySlider));
+            OnPropertyChanged(nameof(ShowLiquidGlassHint));
             OnPropertyChanged(nameof(ShowMicaSource));
             OnPropertyChanged(nameof(ShowEnergySaverWarning));
             OnPropertyChanged(nameof(ShowMultiWindowAcrylicAdvisory));
@@ -436,6 +438,8 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
     }
 
     public string MaterialTypeText => GetMaterialTypeDisplayName(MaterialType);
+
+    public bool ShowLiquidGlassHint => !ShowImageBackgroundOptions && MaterialType == WidgetMaterialKinds.LiquidGlass;
 
     public bool ShowMicaSource => !ShowImageBackgroundOptions &&
         MaterialType is WidgetMaterialKinds.Mica or WidgetMaterialKinds.MicaAlt;
@@ -674,6 +678,30 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
     public string MaterialIntensityValueText =>
         $"{Math.Round(_materialIntensity * 100):0}%";
 
+    public double GlassBlur
+    {
+        get => _glassBlur;
+        set
+        {
+            if (!double.IsFinite(value) || Math.Abs(value - _glassBlur) <= EqualityEpsilon) return;
+            if (!_isSyncingPresentation)
+            {
+                var update = _settings.UpdateGlassBlur(value);
+                if (!update.Committed)
+                {
+                    GlassBlur = update.Value;
+                    return;
+                }
+            }
+            _glassBlur = value;
+            OnPropertyChanged(nameof(GlassBlur));
+            OnPropertyChanged(nameof(GlassBlurValueText));
+            if (!_isSyncingPresentation) AppearanceValueCommitted?.Invoke();
+        }
+    }
+
+    public string GlassBlurValueText => $"{Math.Round(_glassBlur * 100):0}%";
+
     public string ForegroundMode
     {
         get => _foregroundMode;
@@ -749,6 +777,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             OnPropertyChanged(nameof(ShowUnifiedBackgroundOptions));
             OnPropertyChanged(nameof(ShowPanoramaBackgroundOptions));
             OnPropertyChanged(nameof(ShowImageBackgroundOptions));
+            OnPropertyChanged(nameof(ShowLiquidGlassHint));
             OnPropertyChanged(nameof(ShowMicaSource));
             OnPropertyChanged(nameof(CurrentBackgroundImageFileName));
             OnPropertyChanged(nameof(HasCurrentBackgroundImage));
@@ -2009,6 +2038,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             WidgetMaterialKinds.Mica => _localize("Settings.Material.Mica"),
             WidgetMaterialKinds.MicaAlt => _localize("Settings.Material.MicaAlt"),
             WidgetMaterialKinds.AcrylicBase => _localize("Settings.Material.AcrylicBase"),
+            WidgetMaterialKinds.LiquidGlass => _localize("Settings.Material.LiquidGlass"),
             WidgetMaterialKinds.Solid => _localize("Settings.Material.Solid"),
             _ => _localize("Settings.Material.Acrylic")
         };
@@ -2113,6 +2143,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             MaterialType = material.MaterialType;
             WidgetTransparency = 1.0 - material.Opacity;
             MaterialIntensity = material.MaterialIntensity;
+            GlassBlur = material.GlassBlur;
             MicaSource = material.MicaSource;
             CornerPreference = material.CornerPreference;
             BorderColorMode = material.BorderColorMode;

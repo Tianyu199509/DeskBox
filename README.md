@@ -72,7 +72,7 @@ Try the project tracker, ledger and timetable in Widget Studio. Native tables su
 ### 4. Capsule Mode, Native Materials & Multi-Monitor Memory
 
 - **Smart capsules & Quick Reveal**: Collapse any widget into a smart capsule or a unified movable capsule bar with hover-to-expand and collapsed text masking. Summon widgets via the tray, `F7`, double `Ctrl`, `Alt+Space`, desktop double-click, or custom global hotkeys.
-- **Native Windows styling**: Choose Mica or Acrylic materials, DWM rounded corners, custom per-widget icons and backgrounds, and material-matched, unified, or desktop-panorama global backgrounds.
+- **Widget backgrounds** include Mica, Acrylic, solid colors, custom images, and panoramic backgrounds. On Windows 11, choose **Settings → Personalization → Widget background → Liquid Glass** to adjust transparency, refraction strength, and blur independently. At 0% blur, the lens samples the full-resolution desktop. DeskBox processes the wallpaper and desktop icons locally without storing frames, and falls back to Acrylic if sampling is unavailable.
 - **Hardware-aware multi-monitor memory**: Remembers per-display-topology arrangements bound to monitor hardware identities — unplugging a screen gracefully collapses or relocates its widgets and restores every position upon reconnect, immune to DPI scaling changes, sleep, or full-screen games.
 
 ### 5. Lightweight Native AOT Runtime, Backup & Reliability

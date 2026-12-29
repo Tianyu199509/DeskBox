@@ -126,6 +126,9 @@ public sealed class SettingsPersonalizationTests
     [InlineData(100, 6, 1)]
     [InlineData(322, 4, 4)]
     [InlineData(321, 4, 2)]
+    [InlineData(568, 7, 7)]
+    [InlineData(567, 7, 4)]
+    [InlineData(320, 7, 3)]
     public void MaterialPreviews_FitOneRowAndWrapIntoEvenRows(double width, int count, int columns)
     {
         Assert.Equal(columns, MaterialPreviewGallery.ColumnsFor(width, count));

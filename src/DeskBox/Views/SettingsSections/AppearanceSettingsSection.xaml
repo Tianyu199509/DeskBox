@@ -70,6 +70,10 @@
                                 TextWrapping="Wrap"
                                 Visibility="{Binding ShowImageBackgroundOptions, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
                                 svc:Localized.Key="Settings.Material.ImageModeHint" />
+                            <TextBlock Style="{StaticResource SettingDescriptionTextStyle}"
+                                TextWrapping="Wrap"
+                                Visibility="{Binding ShowLiquidGlassHint, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                                svc:Localized.Key="Settings.Material.LiquidGlassHint" />
                         </StackPanel>
                     </toolkit:SettingsCard>
                     <toolkit:SettingsCard
@@ -110,6 +114,26 @@
                                 ManipulationMode="TranslateX"
                                 Style="{StaticResource InlineMetricSliderStyle}"
                                 Value="{Binding MaterialIntensity, Mode=TwoWay}"
+                                ManipulationStarted="AppearanceSlider_ManipulationStarted"
+                                ManipulationCompleted="AppearanceSlider_ManipulationCompleted"
+                                ValueChanged="AppearanceSlider_ValueChanged"
+                                PointerPressed="AppearanceSlider_PointerPressed"
+                                PointerReleased="AppearanceSlider_PointerReleased"
+                                LostFocus="AppearanceSlider_LostFocus" />
+                        </StackPanel>
+                    </toolkit:SettingsCard>
+
+                    <toolkit:SettingsCard
+                        HorizontalContentAlignment="Right"
+                        Visibility="{Binding ShowLiquidGlassHint, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
+                        svc:Localized.HeaderKey="Settings.Material.GlassBlur">
+                        <StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
+                            <TextBlock Style="{StaticResource SliderSettingValueTextStyle}" Text="{Binding GlassBlurValueText}" />
+                            <Slider svc:Localized.AutomationNameKey="Settings.Material.GlassBlur"
+                                Maximum="1" Minimum="0" StepFrequency="0.02"
+                                ManipulationMode="TranslateX"
+                                Style="{StaticResource InlineMetricSliderStyle}"
+                                Value="{Binding GlassBlur, Mode=TwoWay}"
                                 ManipulationStarted="AppearanceSlider_ManipulationStarted"
                                 ManipulationCompleted="AppearanceSlider_ManipulationCompleted"
                                 ValueChanged="AppearanceSlider_ValueChanged"

@@ -41,7 +41,7 @@ internal static class WidgetStyleBackupProjection
     // WidgetStyleProjectionContractTests can enumerate the whitelist.
     internal static readonly HashSet<string> ShellKeys = new(StringComparer.Ordinal)
     {
-        "widgetOpacity", "widgetMaterialType", "widgetMaterialIntensity",
+        "widgetOpacity", "widgetMaterialType", "widgetMaterialIntensity", "widgetLiquidGlassBlur",
         "widgetForegroundMode", "widgetForegroundColor",
         "widgetBorderColorMode", "widgetBorderStyle",
         "widgetCornerPreference",

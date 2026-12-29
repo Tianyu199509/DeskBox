@@ -897,8 +897,15 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
             ?? AccentColorHelper.DefaultAccentColor;
         string materialType = WindowsCompatibilityService.ResolveWidgetMaterialType(
             SettingsService.Settings.WidgetMaterialType);
+        if (materialType == SettingsService.WidgetMaterialTypeLiquidGlass && surfaceOpacity <= 0)
+            materialType = SettingsService.WidgetMaterialTypeSolid;
 
-        if (HasBuiltInMica)
+        if (HasLiquidGlass)
+        {
+            ContentWidgetShell.BackgroundSurface.Background = GetOrUpdateSolidColorBrush(
+                ContentWidgetShell.BackgroundSurface.Background, Colors.Transparent);
+        }
+        else if (HasBuiltInMica)
         {
             ContentWidgetShell.BackgroundSurface.Background = GetOrUpdateSolidColorBrush(
                 ContentWidgetShell.BackgroundSurface.Background,

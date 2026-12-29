@@ -26,6 +26,8 @@ public sealed class MaterialRecoveryAndImeTests
     [InlineData(true, false, false, WidgetMaterialKinds.AcrylicBase, true)]
     [InlineData(true, true, false, WidgetMaterialKinds.Acrylic, false)]
     [InlineData(false, true, false, WidgetMaterialKinds.Mica, true)]
+    [InlineData(false, true, false, WidgetMaterialKinds.LiquidGlass, true)]
+    [InlineData(true, false, false, WidgetMaterialKinds.LiquidGlass, true)]
     [InlineData(true, true, true, WidgetMaterialKinds.MicaAlt, true)]
     [InlineData(true, false, false, WidgetMaterialKinds.Solid, false)]
     public void SystemEffectsTransitionsAlsoRecoverAcrylic(

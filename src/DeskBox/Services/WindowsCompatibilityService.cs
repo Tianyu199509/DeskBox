@@ -157,11 +157,13 @@ public static class WindowsCompatibilityService
             SettingsService.WidgetMaterialTypeMicaAlt or
             SettingsService.WidgetMaterialTypeAcrylic or
             SettingsService.WidgetMaterialTypeAcrylicBase or
+            SettingsService.WidgetMaterialTypeLiquidGlass or
             SettingsService.WidgetMaterialTypeSolid
                 ? requestedMaterialType
                 : SettingsService.WidgetMaterialTypeAcrylic;
 
-        if (osBuild < Windows11Build && SettingsService.IsMicaMaterial(normalized))
+        if (osBuild < Windows11Build &&
+            (SettingsService.IsMicaMaterial(normalized) || normalized == SettingsService.WidgetMaterialTypeLiquidGlass))
         {
             return SettingsService.WidgetMaterialTypeAcrylic;
         }

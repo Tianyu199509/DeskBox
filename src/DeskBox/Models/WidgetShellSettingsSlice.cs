@@ -19,12 +19,15 @@ public sealed class WidgetShellSettingsSlice
     /// <summary>
     /// Material type for widget window backdrops.
     /// Valid values: <c>"Mica"</c>, <c>"MicaAlt"</c>, <c>"Acrylic"</c>,
-    /// <c>"AcrylicBase"</c>, <c>"Solid"</c>.
+    /// <c>"AcrylicBase"</c>, <c>"LiquidGlass"</c>, <c>"Solid"</c>.
     /// </summary>
     public string WidgetMaterialType { get; set; } = "Mica";
 
     /// <summary>Independent tint strength for native widget backdrop materials.</summary>
     public double WidgetMaterialIntensity { get; set; } = 0.65;
+
+    /// <summary>Independent optical blur. Zero preserves the original full-resolution desktop.</summary>
+    public double? WidgetLiquidGlassBlur { get; set; }
 
     /// <summary>Null selects automatic wallpaper fallback on this device.</summary>
     public string? WidgetMicaSource { get; set; }

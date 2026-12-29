@@ -1068,12 +1068,14 @@ public sealed class SettingsServiceTests : IDisposable
     [Theory]
     [InlineData(SettingsService.WidgetMaterialTypeMicaAlt)]
     [InlineData(SettingsService.WidgetMaterialTypeAcrylicBase)]
+    [InlineData(SettingsService.WidgetMaterialTypeLiquidGlass)]
     public async Task LoadAsync_PreservesNewNativeWidgetMaterials(string materialType)
     {
         var settings = new AppSettings
         {
             WidgetMaterialType = materialType,
             WidgetMaterialIntensity = 0.72,
+            WidgetLiquidGlassBlur = 0,
             WidgetBorderColorMode = SettingsService.WidgetBorderColorModeAccent
         };
         await File.WriteAllTextAsync(
@@ -1084,6 +1086,7 @@ public sealed class SettingsServiceTests : IDisposable
         await service.LoadAsync();
 
         Assert.Equal(materialType, service.Settings.WidgetMaterialType);
+        Assert.Equal(0d, service.Settings.WidgetShell.WidgetLiquidGlassBlur);
         Assert.Equal(0.72, service.Settings.WidgetMaterialIntensity, precision: 3);
         Assert.Equal(SettingsService.WidgetBorderColorModeAccent, service.Settings.WidgetBorderColorMode);
     }
@@ -1876,6 +1879,7 @@ public sealed class SettingsServiceTests : IDisposable
     [Theory]
     [InlineData(SettingsService.WidgetMaterialTypeAcrylic, true)]
     [InlineData(SettingsService.WidgetMaterialTypeAcrylicBase, true)]
+    [InlineData(SettingsService.WidgetMaterialTypeLiquidGlass, true)]
     [InlineData(SettingsService.WidgetMaterialTypeSolid, true)]
     [InlineData(SettingsService.WidgetMaterialTypeMica, false)]
     [InlineData(SettingsService.WidgetMaterialTypeMicaAlt, false)]

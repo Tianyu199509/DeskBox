@@ -172,6 +172,7 @@ public abstract partial class WidgetWindowBase
     /// </summary>
     protected void UpdateCustomPanoramaViewport()
     {
+        UpdateLiquidGlassBounds();
         BitmapSource? bitmap = _micaTexture ?? _customPanoramaSource as BitmapSource;
         if ((bitmap is null && _micaMonitor is null && _foregroundMonitor is null) || HWnd == IntPtr.Zero ||
             !Win32Helper.TryGetWindowMonitorRect(HWnd, out Win32Helper.RECT monitorRect))
