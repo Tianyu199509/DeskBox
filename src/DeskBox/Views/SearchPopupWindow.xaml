@@ -525,6 +525,13 @@
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                        VerticalAlignment="Center"/>
                         </Border>
+                        <Button x:Name="LiteralSearchButton" IsTabStop="True" Visibility="Collapsed"
+                                svc:Localized.AutomationNameKey="Search.QuickCreate.SearchLiteral"
+                                svc:Localized.ToolTipKey="Search.QuickCreate.SearchLiteral"
+                                Style="{StaticResource ClearInputButtonStyle}"
+                                Click="LiteralSearchButton_Click">
+                            <FontIcon Glyph="&#xE721;" FontSize="14" />
+                        </Button>
                         <Button x:Name="ClearQuickCreateButton" Visibility="Collapsed"
                                 svc:Localized.AutomationNameKey="Widget.Search.Clear"
                                 svc:Localized.ToolTipKey="Widget.Search.Clear"
@@ -763,6 +770,8 @@
                                   PointerMoved="ResultsPanel_PointerMoved"
                                   PointerReleased="ResultsPanel_PointerReleased"
                                   PointerCaptureLost="ResultsPanel_PointerCaptureLost"
+                                  Tapped="ResultsPanel_Tapped"
+                                  PointerCanceled="ResultsPanel_PointerCaptureLost"
                                   DoubleTapped="ResultsPanel_DoubleTapped"
                                   RightTapped="ResultsPanel_RightTapped">
                         <ScrollViewer.RenderTransform>
@@ -1024,11 +1033,11 @@
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
                 <Button svc:Localized.AutomationNameKey="Search.Recommend.Hide"
-                        x:Name="BatchHideSelectedButton"
+                        x:Name="BatchHideSelectedButton" IsTabStop="True"
                         Grid.Column="0"
                         Style="{StaticResource QuickButtonStyle}"
                         Visibility="Collapsed"
-                        AllowFocusOnInteraction="False" IsTabStop="False"
+                        AllowFocusOnInteraction="False"
                         HorizontalAlignment="Left"
                         MinHeight="30" Padding="9,0"
                         Click="BatchHideSelectedButton_Click">
@@ -1046,27 +1055,27 @@
                 <StackPanel x:Name="RecommendationFooterRightPanel" Grid.Column="1" Orientation="Horizontal" Spacing="6"
                             HorizontalAlignment="Right" VerticalAlignment="Center">
                     <Button svc:Localized.AutomationNameKey="Search.Recommend.HiddenTitle"
-                            x:Name="HiddenAppsEntryButton"
+                            x:Name="HiddenAppsEntryButton" IsTabStop="True"
                             Style="{StaticResource QuickButtonStyle}"
                             Visibility="Collapsed"
-                            AllowFocusOnInteraction="False" IsTabStop="False"
+                            AllowFocusOnInteraction="False"
                             MinHeight="30" Padding="9,0"
                             Click="HiddenAppsEntryButton_Click">
                         <StackPanel Orientation="Horizontal" Spacing="6">
                             <FontIcon x:Name="HiddenAppsEntryIcon" Glyph="&#xED1A;" FontSize="14"/>
-                            <TextBlock x:Name="HiddenAppsEntryLabel"/>
+                            <TextBlock x:Name="HiddenAppsEntryLabel" MaxWidth="104" TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
                     </Button>
                     <Button svc:Localized.AutomationNameKey="Search.Recommend.Edit"
-                            x:Name="EditRecommendationsButton"
+                            x:Name="EditRecommendationsButton" IsTabStop="True"
                             Style="{StaticResource QuickButtonStyle}"
                             Visibility="Collapsed"
-                            AllowFocusOnInteraction="False" IsTabStop="False"
+                            AllowFocusOnInteraction="False"
                             MinHeight="30" Padding="9,0"
                             Click="EditRecommendationsButton_Click">
                         <StackPanel Orientation="Horizontal" Spacing="6">
                             <FontIcon x:Name="EditRecommendationsIcon" Glyph="&#xE70F;" FontSize="14"/>
-                            <TextBlock x:Name="EditRecommendationsLabel"/>
+                            <TextBlock x:Name="EditRecommendationsLabel" MaxWidth="104" TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
                     </Button>
                     <Button svc:Localized.AutomationNameKey="Search.Action.OpenSettings" x:Name="OpenSettingsButton"

@@ -164,6 +164,24 @@ public sealed partial class SearchPopupWindow
         ExitLatchedScope();
     }
 
+    private void LiteralSearchButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isWindowClosed || !IsPopupVisible || _searchComposition.Holding ||
+            ImeCompositionGuard.IsActivelyComposing(SearchTextBox) ||
+            Services.SearchQuickCreate.LiteralQuery(_viewModel.QuickCreatePrefix, SearchTextBox.Text) is not { } query)
+            return;
+
+        _enterRequest++;
+        _searchDebounceTimer?.Stop();
+        if (_viewModel.Session.MatchesDraft(SearchTextBox.Text))
+            _viewModel.Session.DiscardDraft(_viewModel.QuickCreateKind);
+        ResetLatchedScopeState();
+        SetInputAfterPrefix(query);
+        ApplySearchInput();
+        SearchTextBox.Focus(FocusState.Programmatic);
+        SearchTextBox.SelectionStart = query.Length - 1;
+    }
+
     private void SyncScopeHeaderVisuals(string? currentBoxText)
     {
         if (SearchTextBox is null)
@@ -956,6 +974,8 @@ public sealed partial class SearchPopupWindow
 
     private void UpdateQuickCreateInputState()
     {
+        LiteralSearchButton.Visibility = _viewModel.QuickCreatePrefix is not null
+            ? Visibility.Visible : Visibility.Collapsed;
         bool canClear = IsQuickCreating && !string.IsNullOrEmpty(SearchTextBox.Text);
         ClearQuickCreateButton.Visibility = canClear ? Visibility.Visible : Visibility.Collapsed;
         ClosePopupButton.Visibility = canClear ? Visibility.Collapsed : Visibility.Visible;
@@ -1536,6 +1556,7 @@ public sealed partial class SearchPopupWindow
             actions.Add(new("copy-path", _localizationService.T("Search.Menu.CopyPath"), "\uE8C8", "Ctrl+Shift+C",
                 "copy path url link 路径 复制", () => { CopyPathToClipboard(item); return Task.CompletedTask; }));
 
+        if (CreatePinCommand(item) is { } pin) actions.Add(pin);
         if (!CanOpenItemLocation(item)) return;
         if (fileAvailable) actions.AddRange(CaptureCommands(item));
         actions.Add(new("copy-file", _localizationService.T("Common.Copy"), "\uE8C8", null, "copy file 复制文件",

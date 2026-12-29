@@ -64,7 +64,7 @@ public sealed class WidgetStyleProjectionContractTests
         "widgetMicaSource", // Wallpaper availability is specific to this PC.
         "widgetBackgroundMode", "widgetBackgroundUnifiedImage",
         "widgetBackgroundPanoramaImage", "widgetBackgroundDim",
-        "widgetBackgroundUnifiedFit",
+        "widgetBackgroundUnifiedFit", "widgetBackgroundImageTransparency",
         // Pure visual device preference (schema v11) — syncs nothing the
         // remote side could not re-derive locally.
         "widgetTextShadowEnabled"

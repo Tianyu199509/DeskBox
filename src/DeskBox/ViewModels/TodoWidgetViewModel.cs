@@ -70,7 +70,8 @@ internal sealed record TodoUndoSnapshot(
     IReadOnlyList<TodoUndoDeletedEntry> DeletedEntries,
     string Message,
     IReadOnlyList<TodoUndoModifiedEntry>? ModifiedEntries = null,
-    IReadOnlyList<string>? AddedItemIdsToRetract = null);
+    IReadOnlyList<string>? AddedItemIdsToRetract = null,
+    TodoStepPromotion? StepPromotion = null);
 
 public sealed partial class TodoWidgetViewModel : ObservableObject, IDisposable
 {

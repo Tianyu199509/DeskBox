@@ -777,7 +777,8 @@ public sealed partial class ContentWidgetWindow
 
     private void TitleBarGrid_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
-        if (IsGroupNavigationInput(e.OriginalSource) || IsFileCloseButtonSource(e.OriginalSource))
+        if (IsGroupNavigationInput(e.OriginalSource) || IsFileCloseButtonSource(e.OriginalSource) ||
+            e.OriginalSource is DependencyObject hit && IsWithin(hit, ContentWidgetShell.TemporaryPinActionButton))
         {
             return;
         }
@@ -850,6 +851,7 @@ public sealed partial class ContentWidgetWindow
                !IsWithin(source, ContentWidgetShell.SizeLockActionButton) &&
                !IsWithin(source, ContentWidgetShell.AddActionButton) &&
                !IsWithin(source, ContentWidgetShell.QuickSettingsActionButton) &&
+               !IsWithin(source, ContentWidgetShell.TemporaryPinActionButton) &&
                !IsWithin(source, ContentWidgetShell.MoreActionButton) &&
                !IsWithin(source, ContentWidgetShell.CloseActionButton) &&
                !HasAncestorOfType<TextBox>(source);

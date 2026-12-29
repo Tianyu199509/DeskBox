@@ -171,7 +171,8 @@ public sealed partial class SettingsService
     // Keep the proposed settings private until the durable write succeeds.
     // A failed sink must not leave a new export destination live for local
     // file actions, or let a later layout-only save publish a refused change.
-    private sealed class HostCommit(AppSettings proposal, SettingsHostEdits? edits, HostPreferenceCommit? transaction)
+    private sealed class HostCommit(AppSettings proposal, SettingsHostEdits? edits, HostPreferenceCommit? transaction,
+        bool preservePresentation)
     {
         private HostPreferenceStatus _staged;
         internal AppSettings Proposal => proposal;
@@ -191,7 +192,7 @@ public sealed partial class SettingsService
                 Before = owner._prePreviewSettings ?? owner._settings;
                 _staged = new(owner._preferences.Versions, SettingsHostPreferences.Read(owner._settings));
                 if (edits?.Matches(_staged.Choices) == false) return false;
-                PreserveMainOwnedState(owner._settings, proposal, edits);
+                PreserveMainOwnedState(owner._settings, proposal, edits, preservePresentation: preservePresentation);
                 if (!ReferenceEquals(Before, owner._settings))
                     PreserveMainOwnedState(owner._settings, Before);
                 AnimationOnly = IsUnchangedOutsideWidgetAnimation(Before, proposal);
@@ -205,7 +206,8 @@ public sealed partial class SettingsService
             {
                 // Preserve runtime markers and layout changes which occurred
                 // while the writer was waiting on disk.
-                PreserveMainOwnedState(owner._settings, proposal, staged: _staged, current: owner._preferences.Versions);
+                PreserveMainOwnedState(owner._settings, proposal, staged: _staged, current: owner._preferences.Versions,
+                    preservePresentation: preservePresentation);
                 owner._settings = proposal;
                 if (edits is not null) owner._preferences.Advance(transaction, proposal);
                 owner._prePreviewSettings = null;

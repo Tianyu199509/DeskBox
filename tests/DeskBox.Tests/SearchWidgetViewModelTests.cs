@@ -329,7 +329,7 @@ public sealed class SearchWidgetViewModelTests : IDisposable
             searchInline: (query, ct) => Task.FromResult(Results(query,
                 new() { Kind = SearchResultKind.File, Title = "one" },
                 new() { Kind = SearchResultKind.File, Title = "two" })),
-            openResult: item => { opened.Add(item.Title); return Task.CompletedTask; });
+            openResult: item => { opened.Add(item.Title); return Task.FromResult(true); });
         vm.RunQuery("  desk  ");
         Assert.Equal("desk", vm.QueryText);
         Assert.False(vm.ShouldTriggerInstantHandoff());
@@ -355,7 +355,7 @@ public sealed class SearchWidgetViewModelTests : IDisposable
         {
             if (q == "old") { started.SetResult(token); return late.Task; }
             return Task.FromResult(Results(q, new SearchResultItem { Kind = SearchResultKind.File, Title = q }));
-        }, openResult: item => { opened.Add(item.Title); return Task.CompletedTask; });
+        }, openResult: item => { opened.Add(item.Title); return Task.FromResult(true); });
         vm.QueryText = "old";
         var pending = vm.SubmitAsync();
         var token = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -399,7 +399,7 @@ public sealed class SearchWidgetViewModelTests : IDisposable
         var opened = new List<string>();
         using var vm = CreateViewModel(searchInline: (q, _) => Task.FromResult(Results(q,
             new SearchResultItem { Kind = SearchResultKind.File, Title = q, IsFallback = true })),
-            openResult: item => { opened.Add(item.Title); return Task.CompletedTask; },
+            openResult: item => { opened.Add(item.Title); return Task.FromResult(true); },
             isTodoEnabled: () => true, isQuickCaptureEnabled: () => true);
         foreach (string draft in new[] { "+ task", "; note", "2+3" })
         {
@@ -422,7 +422,7 @@ public sealed class SearchWidgetViewModelTests : IDisposable
             .Select(i => new SearchResultItem { Kind = SearchResultKind.File, Title = $"Doc{i}" })
             .ToArray();
         using var vm = CreateViewModel(searchInline: (q, _) => Task.FromResult(Results(q, results)),
-            openResult: item => { opened.Add(item.Title); return Task.CompletedTask; });
+            openResult: item => { opened.Add(item.Title); return Task.FromResult(true); });
         vm.QueryText = "Doc";
         await vm.SubmitAsync();
         Assert.Equal(SearchWidgetViewModel.MaxInlineResults, vm.InlineResults.Count);
@@ -455,6 +455,125 @@ public sealed class SearchWidgetViewModelTests : IDisposable
         Assert.Equal(2, calls);
     }
 
+    [Fact]
+    public async Task InlineResultPinsApplyBeforeTheVisibleLimitAndDoNotRequireLearning()
+    {
+        var settings = new SettingsService(_tempRoot);
+        settings.Settings.Search.SearchSaveHistory = false;
+        var history = new SearchHistoryService(Path.Combine(_tempRoot, "history.json"));
+        var files = Enumerable.Range(0, SearchWidgetViewModel.MaxInlineResults + 1)
+            .Select(i => new SearchResultItem { Kind = SearchResultKind.File, Title = $"doc{i}.txt",
+                DetailPath = $@"C:\docs\doc{i}.txt" }).ToArray();
+        Assert.True(await history.ResultPins.SetAsync(files[^1], true));
+        var opened = new List<SearchResultItem>();
+        using var vm = CreateViewModel(settings, history,
+            searchInline: (q, _) => Task.FromResult(Results(q, files)),
+            openResult: item => { opened.Add(item); return Task.FromResult(true); });
+        vm.RunQuery("doc");
+        await vm.SubmitAsync();
+        Assert.Same(files[^1], Assert.Single(opened));
+        Assert.Equal(SearchWidgetViewModel.MaxInlineResults, vm.InlineResults.Count);
+        Assert.True(vm.HasMoreInlineResults);
+        Assert.False(history.HasApplicationChoices);
+        Assert.Empty(history.RecentResults);
+        Assert.Empty(history.RecentQueries);
+    }
+
+    [Fact]
+    public async Task PinningAnInlineResultDoesNotRetargetEnter()
+    {
+        var history = new SearchHistoryService(Path.Combine(_tempRoot, "history.json"));
+        var first = new SearchResultItem { Kind = SearchResultKind.File,
+            Title = "a.txt", DetailPath = @"C:\Work\a.txt" };
+        var second = new SearchResultItem { Kind = SearchResultKind.File,
+            Title = "b.txt", DetailPath = @"C:\Work\b.txt" };
+        var opened = new List<SearchResultItem>();
+        using var vm = CreateViewModel(historyService: history,
+            searchInline: (query, _) => Task.FromResult(Results(query, first, second)),
+            openResult: item => { opened.Add(item); return Task.FromResult(true); });
+        vm.RunQuery("txt");
+        await vm.SubmitAsync();
+        Assert.Same(first, Assert.Single(opened));
+        await vm.SetInlinePinAsync(second, true);
+        await vm.SubmitAsync();
+        Assert.Same(second, vm.InlineResults[0]);
+        Assert.Equal(2, opened.Count);
+        Assert.Same(first, opened[1]);
+    }
+
+    [Fact]
+    public async Task InlineOnlyLearnsConfirmedOpensAndClearDuringShellLaunchWins()
+    {
+        var history = new SearchHistoryService(Path.Combine(_tempRoot, "history.json"));
+        var file = new SearchResultItem { Kind = SearchResultKind.File,
+            Title = "report.docx", DetailPath = @"C:\docs\report.docx" };
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int calls = 0;
+        using var vm = CreateViewModel(historyService: history,
+            searchInline: (q, _) => Task.FromResult(Results(q, file)),
+            openResult: item =>
+            {
+                if (++calls == 1) return Task.FromResult(false);
+                if (calls == 2) { started.SetResult(); return finish.Task; }
+                return Task.FromResult(true);
+            });
+        vm.RunQuery("report");
+        await vm.SubmitAsync();
+        Assert.False(history.HasApplicationChoices);
+        Assert.Empty(history.RecentResults);
+        var opening = vm.SubmitAsync();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await history.ClearRecentResultsAsync();
+        finish.SetResult(true);
+        await opening;
+        Assert.False(history.HasApplicationChoices);
+        Assert.Empty(history.RecentResults);
+        Assert.Equal("report", Assert.Single(history.RecentQueries));
+        await vm.SubmitAsync();
+        Assert.True(history.HasApplicationChoices);
+        Assert.Equal(file.DetailPath, Assert.Single(history.RecentResults).DetailPath);
+    }
+
+    [Theory]
+    [InlineData("remove")]
+    [InlineData("queries")]
+    [InlineData("all")]
+    public async Task ClearingQueriesWhileAnInlineOpenIsPendingDoesNotRestoreTheClearedText(string action)
+    {
+        string path = Path.Combine(_tempRoot, "history.json");
+        var history = new SearchHistoryService(path);
+        history.RecordQuery("report");
+        history.RecordQuery("other");
+        var file = new SearchResultItem { Kind = SearchResultKind.File,
+            Title = "report.docx", DetailPath = @"C:\docs\report.docx" };
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var vm = CreateViewModel(historyService: history,
+            searchInline: (q, _) => Task.FromResult(Results(q, file)),
+            openResult: _ => { started.TrySetResult(); return finish.Task; });
+        vm.RunQuery("report");
+        var opening = vm.SubmitAsync();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (action == "remove") Assert.True(history.RemoveRecentQuery("report"));
+        else if (action == "queries") history.ClearRecentHistory();
+        else history.ClearAllHistory();
+        finish.SetResult(true);
+        await opening;
+
+        var saved = new SearchHistoryService(path);
+        Assert.False(saved.HasApplicationChoices);
+        Assert.DoesNotContain("report", saved.RecentQueries);
+        if (action == "remove") Assert.Equal("other", Assert.Single(saved.RecentQueries));
+        else Assert.Empty(saved.RecentQueries);
+        if (action == "all") Assert.Empty(saved.RecentResults);
+        else Assert.Equal(file.DetailPath, Assert.Single(saved.RecentResults).DetailPath);
+
+        // An explicit new open after the clear is not stale.
+        await vm.SubmitAsync();
+        Assert.Contains("report", history.RecentQueries);
+    }
+
     private SearchWidgetViewModel CreateViewModel(
         SettingsService? settingsService = null,
         SearchHistoryService? historyService = null,
@@ -465,7 +584,7 @@ public sealed class SearchWidgetViewModelTests : IDisposable
         Func<bool>? isTodoEnabled = null,
         Func<bool>? isQuickCaptureEnabled = null,
         Func<string, CancellationToken, Task<SearchResponse>>? searchInline = null,
-        Func<SearchResultItem, Task>? openResult = null)
+        Func<SearchResultItem, Task<bool>>? openResult = null)
     {
         var settings = settingsService ?? new SettingsService(_tempRoot);
         var localization = new LocalizationService(settings);

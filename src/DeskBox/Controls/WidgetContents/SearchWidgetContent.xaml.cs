@@ -472,6 +472,13 @@ public sealed partial class SearchWidgetContent : UserControl
 
     private void ClearLatchedModeButton_Click(object sender, RoutedEventArgs e) => ExitDraft();
 
+    private void LiteralSearchButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_disposed || _composing || ImeCompositionGuard.IsActivelyComposing(SearchInputBox)) return;
+        _instantHandoffTimer?.Stop();
+        if (_viewModel.SearchLiteral()) FocusInputForTyping(insideQuotes: true);
+    }
+
     private void ExitDraft()
     {
         _instantHandoffTimer?.Stop();
@@ -509,6 +516,9 @@ public sealed partial class SearchWidgetContent : UserControl
         _viewModel.ClearRecentQueries();
     }
 
+    private async void ClearRecentOpenedButton_Click(object sender, RoutedEventArgs e) =>
+        await _viewModel.ClearRecentOpenedAsync();
+
     private void PrivacyMaskButton_Click(object sender, RoutedEventArgs e)
     {
         _viewModel.TogglePrivacyMask();
@@ -524,27 +534,19 @@ public sealed partial class SearchWidgetContent : UserControl
         _viewModel.OpenSearchSettings();
     }
 
-    private void FocusInputForTyping()
+    private void FocusInputForTyping(bool insideQuotes = false)
     {
         DeskBox.Views.WidgetWindowBase.TryActivateOwnerForKeyboardInput(this, "search-widget-focus");
         ImeCompositionGuard.AttachAncestors(SearchInputBox);
-        if (DispatcherQueue is { } dispatcher)
+        void Focus()
         {
-            dispatcher.TryEnqueue(() =>
-            {
-                if (!_disposed && _isWindowVisible)
-                {
-                    SearchInputBox.Focus(FocusState.Programmatic);
-                    SearchInputBox.SelectionStart = SearchInputBox.Text.Length;
-                    SearchInputBox.SelectionLength = 0;
-                }
-            });
-            return;
+            if (_disposed || !_isWindowVisible) return;
+            SearchInputBox.Focus(FocusState.Programmatic);
+            string text = SearchInputBox.Text;
+            SearchInputBox.SelectionStart = insideQuotes && text.EndsWith('"') ? text.Length - 1 : text.Length;
+            SearchInputBox.SelectionLength = 0;
         }
-
-        SearchInputBox.Focus(FocusState.Programmatic);
-        SearchInputBox.SelectionStart = SearchInputBox.Text.Length;
-        SearchInputBox.SelectionLength = 0;
+        if (DispatcherQueue?.TryEnqueue(Focus) != true) Focus();
     }
 
     private void ApplyLocalizedStrings()
@@ -571,6 +573,9 @@ public sealed partial class SearchWidgetContent : UserControl
         EmptyHistoryText.Text = _localization.T("Search.Widget.EmptyHistory");
 
         RecentOpenedHeaderText.Text = _localization.T("Search.Widget.RecentOpened");
+        string clearOpened = _localization.T("Search.Widget.ClearRecentOpened");
+        ToolTipService.SetToolTip(ClearRecentOpenedButton, clearOpened);
+        AutomationProperties.SetName(ClearRecentOpenedButton, clearOpened);
         EmptyRecentOpenedText.Text = _localization.T("Search.Widget.EmptyRecentOpened");
 
         ExpandPopupLabel.Text = _localization.T("Search.Widget.ExpandPopup");
@@ -639,10 +644,14 @@ public sealed partial class SearchWidgetContent : UserControl
         QuickTodoButton.IsEnabled = CompactQuickTodoButton.IsEnabled = _viewModel.CanBeginQuickMode(SearchQuickMode.Todo);
         QuickNoteButton.IsEnabled = CompactQuickNoteButton.IsEnabled = _viewModel.CanBeginQuickMode(SearchQuickMode.Note);
         SearchBoxGlyphIcon.Visibility = _viewModel.HasActiveQuickMode ? Visibility.Collapsed : Visibility.Visible;
+        LiteralSearchButton.Visibility = _viewModel.CanSearchLiteral ? Visibility.Visible : Visibility.Collapsed;
+        string literal = _localization.T("Search.QuickCreate.SearchLiteral");
+        AutomationProperties.SetName(LiteralSearchButton, literal);
+        ToolTipService.SetToolTip(LiteralSearchButton, literal);
         LatchedModeBadge.Visibility = _viewModel.ActiveQuickMode == SearchQuickMode.Command
             ? Visibility.Visible : Visibility.Collapsed;
         LatchedModeLabel.Text = _localization.T("Search.Widget.QuickCommand");
-        DraftBackButton.Visibility = DraftDivider.Visibility = _viewModel.IsQuickCreating
+        DraftBackButton.Visibility = _viewModel.IsQuickCreating
             ? Visibility.Visible : Visibility.Collapsed;
         bool todo = _viewModel.ActiveQuickMode == SearchQuickMode.Todo;
         string save = _localization.T(_viewModel.IsQuickCreating ? SearchQuickCreate.SaveKey(todo) : "Search.Title");
@@ -786,6 +795,13 @@ public sealed partial class SearchWidgetContent : UserControl
         _currentTier = SearchWidgetViewModel.ResolveLayoutTier(width, height);
 
         bool creating = _viewModel.IsQuickCreating;
+        // A narrow bar may need four actions (search, date, clear, submit).
+        // Collapse only the decorative part so the input remains editable.
+        bool tight = creating && width < 244;
+        SearchInputRow.ColumnSpacing = tight ? 2 : 6;
+        SearchInputActions.Spacing = tight ? 0 : 4;
+        DraftTitle.Visibility = DraftDivider.Visibility = creating && !tight
+            ? Visibility.Visible : Visibility.Collapsed;
         bool showActions = creating && _currentTier is not (SearchWidgetLayoutTier.CompactBar or SearchWidgetLayoutTier.MicroTile);
         UpdateTodoSchedule(height < 118);
         DraftActions.Visibility = showActions ? Visibility.Visible : Visibility.Collapsed;
@@ -808,7 +824,7 @@ public sealed partial class SearchWidgetContent : UserControl
             // Keep an editable body on narrow widgets. At single-row height the
             // existing submit and schedule icons take the place of the footer.
             ExpandedRootGrid.RowSpacing = 0;
-            DraftTitle.MaxWidth = Math.Clamp(width - 192, 32, 154);
+            DraftTitle.MaxWidth = Math.Clamp(width - (_viewModel.CanSearchLiteral ? 220 : 192), 0, 154);
             DraftEscapeLabel.Visibility = width >= 440 ? Visibility.Visible : Visibility.Collapsed;
             DraftEscapeLabel.MaxWidth = Math.Max(0, width - 380);
             DraftSaveLabel.MaxWidth = Math.Clamp((width - 180) * 0.4, 20, 140);
@@ -1262,6 +1278,7 @@ public sealed partial class SearchWidgetContent : UserControl
         RecentOpenedPanel.Children.Clear();
         IReadOnlyList<SearchRecentOpenedItem> items = _viewModel.RecentOpenedItems;
         EmptyRecentOpenedText.Visibility = items.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
+        ClearRecentOpenedButton.Visibility = items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         foreach (SearchRecentOpenedItem item in items)
         {
@@ -1283,7 +1300,7 @@ public sealed partial class SearchWidgetContent : UserControl
                 var image = new Image { Width = 20, Height = 20, Stretch = Stretch.Uniform, Source = FileIconArtwork.Current[kind] };
                 image.ImageFailed += FileIconArtwork.OnImageFailed;
                 iconHost = image;
-                if (!string.IsNullOrWhiteSpace(detailPath))
+                if (!_viewModel.EffectivePrivacyMaskActive && !string.IsNullOrWhiteSpace(detailPath))
                     _ = LoadRecentOpenedIconAsync(detailPath, image, generation);
             }
             else
@@ -1330,7 +1347,25 @@ public sealed partial class SearchWidgetContent : UserControl
 
             Models.SearchRecommendationItem source = item.Source;
             button.Click += async (_, _) => await _viewModel.OpenRecentItemAsync(source);
-            RecentOpenedPanel.Children.Add(button);
+            var remove = new Button
+            {
+                Style = (Style)Resources["SearchSubtleIconButtonStyle"],
+                VerticalAlignment = VerticalAlignment.Center,
+                Content = new FontIcon { FontSize = 10, Glyph = "\uE711" }
+            };
+            string label = _localization.T("Search.Widget.RemoveRecentOpened");
+            ToolTipService.SetToolTip(remove, label);
+            AutomationProperties.SetName(remove, $"{label}: {item.DisplayTitle}");
+            remove.Click += async (_, _) => await _viewModel.RemoveRecentOpenedAsync(source);
+
+            // Separate hit targets: a removal must never bubble into an open.
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(remove, 1);
+            row.Children.Add(button);
+            row.Children.Add(remove);
+            RecentOpenedPanel.Children.Add(row);
         }
     }
 

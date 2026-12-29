@@ -319,6 +319,11 @@ public sealed class SearchRecommendationLayoutTests : IDisposable
         Assert.Contains("x:Name=\"SingleIconHost\"", xaml, StringComparison.Ordinal);
         Assert.Contains("x:Name=\"CardLabelTextBlock\"", xaml, StringComparison.Ordinal);
         Assert.Contains("HideSelectedRecommendations", code, StringComparison.Ordinal);
+        Assert.Contains("Search.Recommend.ManageHint", code, StringComparison.Ordinal);
+        Assert.Contains("Search.Recommend.EditHint", code, StringComparison.Ordinal);
+        Assert.Contains("Search.Recommend.HiddenHint", code, StringComparison.Ordinal);
+        Assert.Contains("RecommendedAppsGrid.HideSelected()", code, StringComparison.Ordinal);
+        Assert.Contains("RecommendationOverlays.OpenHiddenApps()", code, StringComparison.Ordinal);
     }
 
     [Fact]

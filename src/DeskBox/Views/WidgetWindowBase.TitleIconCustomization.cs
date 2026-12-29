@@ -91,6 +91,7 @@ public abstract partial class WidgetWindowBase
             imagePath,
             shared: ownFile is null);
         shell.CustomBackgroundFit = fit;
+        shell.SetPhotoTransparency(shellSettings.WidgetBackgroundImageTransparency);
         // The color only shows when no image layer resolved — image wins,
         // per-widget color beats the global image modes, the material is the
         // floor for everything.

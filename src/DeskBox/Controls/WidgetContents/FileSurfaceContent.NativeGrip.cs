@@ -112,6 +112,15 @@ public sealed partial class FileSurfaceContent
             {
                 switch (message)
                 {
+                    case Win32Helper.WM_SETCURSOR:
+                        // The Win10 child HWND owns its client cursor, bypassing WinUI.
+                        if ((nint)keys == hwnd && (ushort)lparam == Win32Helper.HTCLIENT &&
+                            AcceptsNativeItems && FileItemPointerFeedback.ShowsOpenCursor(
+                                ViewModel.OpensFilesWithSingleClick, !_checkingRegion && !_scrollingGestureView,
+                                Win32Helper.IsKeyPressed(VirtualKey.Control) || Win32Helper.IsKeyPressed(VirtualKey.Shift),
+                                _gripPress != null || _rightItem != null || _ignoreNativeContact) &&
+                            TryShowOpenCursor()) return 1;
+                        break;
                     case Win32Helper.WM_NCHITTEST:
                         if (_nativeMouseStarting || NativeFileOleSession.Current != null || _isDisposed ||
                             (!_checkingRegion && _gripPress == null && _rightItem == null &&

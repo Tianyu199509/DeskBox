@@ -279,6 +279,13 @@ public sealed partial class SearchSettingsSection : UserControl
             SearchRecommendationsToggle.IsOn = settings.ShowRecommendations;
             SearchResumeBubbleToggle.IsOn = settings.ShowResumeBubble;
             SearchPopupAutoHideToggle.IsOn = settings.PopupAutoHide;
+            SearchPresentationExpander.IsEnabled = featureEnabled;
+            SearchOpenOnSingleClickToggle.IsOn = settings.OpenOnSingleClick;
+            SearchPopupFollowPointerToggle.IsOn = settings.PopupFollowPointer;
+            SearchSolidFollowOpacityToggle.IsOn = settings.SolidFollowOpacity;
+            SearchResultDensityComboBox.SelectedItem = SearchResultDensityComboBox.Items
+                .OfType<ComboBoxItem>()
+                .FirstOrDefault(item => item.Tag as string == settings.ResultDensity);
             SearchRecommendationsCard.IsEnabled = featureEnabled;
             SearchResumeBubbleCard.IsEnabled = featureEnabled;
             SearchPopupAutoHideCard.IsEnabled = featureEnabled;
@@ -700,6 +707,30 @@ public sealed partial class SearchSettingsSection : UserControl
     {
         if (!_isLoading)
             _viewModel?.UpdatePreferences(new(ShowResumeBubble: SearchResumeBubbleToggle.IsOn));
+    }
+
+    private void SearchOpenOnSingleClickToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (!_isLoading)
+            _viewModel?.UpdatePreferences(new(OpenOnSingleClick: SearchOpenOnSingleClickToggle.IsOn));
+    }
+
+    private void SearchPopupFollowPointerToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (!_isLoading)
+            _viewModel?.UpdatePreferences(new(PopupFollowPointer: SearchPopupFollowPointerToggle.IsOn));
+    }
+
+    private void SearchSolidFollowOpacityToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (!_isLoading)
+            _viewModel?.UpdatePreferences(new(SolidFollowOpacity: SearchSolidFollowOpacityToggle.IsOn));
+    }
+
+    private void SearchResultDensityComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_isLoading && SearchResultDensityComboBox.SelectedItem is ComboBoxItem { Tag: string density })
+            _viewModel?.UpdatePreferences(new(ResultDensity: density));
     }
 
     private void SearchPopupAutoHideToggle_Toggled(object sender, RoutedEventArgs e)

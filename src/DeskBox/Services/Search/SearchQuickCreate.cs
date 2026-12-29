@@ -3,7 +3,8 @@ using DeskBox.Models;
 
 namespace DeskBox.Services;
 
-internal readonly record struct SearchQuickCreate(WidgetKind Kind, string Body, TodoScheduleDraft Schedule)
+internal readonly record struct SearchQuickCreate(
+    WidgetKind Kind, string Body, TodoScheduleDraft Schedule, string? Prefix)
 {
     internal static bool IsEnabled(AppSettings settings, WidgetKind kind, bool explicitPrefix = true)
     {
@@ -21,6 +22,7 @@ internal readonly record struct SearchQuickCreate(WidgetKind Kind, string Body, 
     // Called once on committed input, never on the body of an existing draft.
     internal static SearchQuickCreate? Begin(string input, AppSettings settings, bool suppressNaturalTodo)
     {
+        if (SearchQuerySyntaxParser.IsQuotedQuickInput(input)) return null;
         var prefix = SearchQuerySyntaxParser.SplitQuickCreateInput(input, out string body);
         if (!prefix.HasValue)
         {
@@ -37,8 +39,15 @@ internal readonly record struct SearchQuickCreate(WidgetKind Kind, string Body, 
             schedule.Update(body, DateTimeOffset.Now, settings.Todo);
             if (!prefix.HasValue && !schedule.Current.ShouldLatch) return null;
         }
-        return new(kind, body, schedule);
+        // Capture exactly the delimiter the editor consumed, including a full-width
+        // symbol, original casing or intervening spaces. The body can still change.
+        return new(kind, body, schedule, prefix.HasValue ? input[..^body.Length] : null);
     }
+
+    // The quotes travel with the query through history, paging and popup handoff.
+    // Only the explicit search button may turn an active draft into provider input.
+    internal static string? LiteralQuery(string? prefix, string body) =>
+        string.IsNullOrEmpty(prefix) ? null : $"\"{prefix}{body}\"";
 
     internal static bool CanSave(WidgetKind kind, string? body, TodoScheduleDraft schedule) =>
         !string.IsNullOrWhiteSpace(body) && (kind != WidgetKind.Todo || schedule.Current.CanSave);

@@ -316,7 +316,7 @@ public sealed class SearchEngineService : IDisposable
                     null,
                     "local-apps"));
 
-        IReadOnlyList<SearchResultItem> actions = normalizedOffset == 0
+        IReadOnlyList<SearchResultItem> actions = normalizedOffset == 0 && !parsed.IsLiteral
             ? SearchActionsAndSettings(parsed)
             : [];
 
@@ -413,7 +413,7 @@ public sealed class SearchEngineService : IDisposable
         bool hasHighPriorityTopHit = rankedItems.Any(item => item.RelevanceScore >= 10000);
         int localMatchCount = rankedItems.Count;
 
-        if (parsed.Scope == SearchInlineScope.None &&
+        if (!parsed.IsLiteral && parsed.Scope == SearchInlineScope.None &&
             string.IsNullOrEmpty(parsed.QuickTodoText) &&
             string.IsNullOrEmpty(parsed.QuickNoteText) &&
             !parsed.IsQuickTodoIntent &&
@@ -425,7 +425,7 @@ public sealed class SearchEngineService : IDisposable
             rankedItems = AppendInlineQuickCreateItems(rankedItems, parsed.EffectiveQuery, localMatchCount);
         }
 
-        if (_settingsService.Settings.Search.SearchIncludeWebFallback &&
+        if (!parsed.IsLiteral && _settingsService.Settings.Search.SearchIncludeWebFallback &&
             parsed.Scope == SearchInlineScope.None &&
             SearchWebAndUrlEvaluator.ShouldOfferFallbackWebSearch(parsed.EffectiveQuery) &&
             localMatchCount <= 6 &&

@@ -7,6 +7,17 @@ namespace DeskBox.Services;
 /// </summary>
 internal static class SearchResultSelectionPolicy
 {
+    internal static bool CanArmSingleClick(bool enabled, bool primary, bool modified, bool preserveBatch) =>
+        enabled && primary && !modified && !preserveBatch;
+
+    internal static bool IsClickDistance(double dx, double dy) =>
+        EvaluateDragOutMove(true, true, true, Math.Sqrt(dx * dx + dy * dy)) == DragOutMoveDecision.Ignore;
+
+    internal static bool IsRepeatedActivation(
+        string? lastKey, string key, long elapsedMs, uint doubleClickMs) =>
+        elapsedMs >= 0 && elapsedMs <= doubleClickMs &&
+        string.Equals(lastKey, key, StringComparison.OrdinalIgnoreCase);
+
     internal static bool ShouldPreserveSelectionForDrag(
         bool itemIsSelected,
         int selectedItemCount,

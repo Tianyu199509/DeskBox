@@ -314,6 +314,15 @@ public sealed class WidgetShellSettingsSlice
     /// </summary>
     public double? WidgetBackgroundDim { get; set; }
 
+    private double _backgroundImageTransparency;
+
+    /// <summary>Global transparency for the photo and its contrast scrim, in percent.</summary>
+    public double WidgetBackgroundImageTransparency
+    {
+        get => _backgroundImageTransparency;
+        set => _backgroundImageTransparency = double.IsFinite(value) ? Math.Clamp(value, 0, 100) : 0;
+    }
+
     /// <summary>
     /// Fit for the unified background image.
     /// Valid values: <c>"Fill"</c>, <c>"Contain"</c>. Null follows Fill.

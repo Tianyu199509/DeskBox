@@ -148,7 +148,8 @@ public sealed partial class TodoWidgetContent
     {
         if (sender is TextBox textBox)
         {
-            await SaveDetailStepTextAsync(textBox);
+            try { await SaveDetailStepTextAsync(textBox); }
+            catch (Exception ex) { ReportTodoWriteFailure(ex); }
         }
     }
 
@@ -188,6 +189,26 @@ public sealed partial class TodoWidgetContent
         }
 
         Focus(FocusState.Programmatic);
+    }
+
+    private async void DetailPromoteStepButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: TodoStepViewModel step } &&
+            ViewModel?.SelectedDetailItem is { } item)
+            await PromoteStepAsync(item, step);
+    }
+
+    private async Task PromoteStepAsync(TodoItemViewModel item, TodoStepViewModel step)
+    {
+        if (_isDisposed || ViewModel is not { } vm ||
+            !ReferenceEquals(vm.FindItem(item.Id), item) || !item.Steps.Contains(step)) return;
+        try
+        {
+            if (await vm.PromoteStepAsync(item.Id, step.Id) is null &&
+                ViewModel == vm && item.Steps.Contains(step))
+                ReportTodoWriteFailure();
+        }
+        catch (Exception ex) { ReportTodoWriteFailure(ex); }
     }
 
     private async void DetailDeleteStepButton_Click(object sender, RoutedEventArgs e)

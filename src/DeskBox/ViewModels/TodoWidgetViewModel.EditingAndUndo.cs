@@ -541,6 +541,8 @@ public sealed partial class TodoWidgetViewModel
         {
             return false;
         }
+        if (_undoSnapshot.StepPromotion is { } promotion)
+            return await UndoStepPromotionAsync(promotion);
 
         bool retractedItems = false;
         if (_undoSnapshot.AddedItemIdsToRetract is { Count: > 0 } retractIds)

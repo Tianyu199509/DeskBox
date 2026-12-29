@@ -47,6 +47,12 @@ public sealed partial class FileSurfaceContent
             {
                 Text = T(label), GroupName = token + group, IsEnabled = enabled, IsChecked = enabled && selected
             };
+            if (label == "Widget.Sort.Manual")
+            {
+                string hint = string.Format(T("Widget.Sort.ManualHint"), T("Settings.DragDropPermission.Title"));
+                ToolTipService.SetToolTip(option, hint);
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(option, hint);
+            }
             option.Click += (_, _) => { if (Current()) change(); };
             parent.Items.Add(option);
         }

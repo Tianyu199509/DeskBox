@@ -441,6 +441,12 @@ public sealed class AppSettings
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public double? WidgetBackgroundDim { get => WidgetShell.WidgetBackgroundDim; set => WidgetShell.WidgetBackgroundDim = value; }
 
+    public double WidgetBackgroundImageTransparency
+    {
+        get => WidgetShell.WidgetBackgroundImageTransparency;
+        set => WidgetShell.WidgetBackgroundImageTransparency = value;
+    }
+
     /// <inheritdoc cref="WidgetShellSettingsSlice.WidgetBackgroundUnifiedFit"/>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? WidgetBackgroundUnifiedFit { get => WidgetShell.WidgetBackgroundUnifiedFit; set => WidgetShell.WidgetBackgroundUnifiedFit = value; }
@@ -894,6 +900,11 @@ public sealed class AppSettings
 
     /// <inheritdoc cref="SearchSettingsSlice.SearchPopupAutoHide"/>
     public bool SearchPopupAutoHide { get => Search.SearchPopupAutoHide; set => Search.SearchPopupAutoHide = value; }
+
+    public bool SearchOpenOnSingleClick { get => Search.SearchOpenOnSingleClick; set => Search.SearchOpenOnSingleClick = value; }
+    public bool SearchPopupFollowPointer { get => Search.SearchPopupFollowPointer; set => Search.SearchPopupFollowPointer = value; }
+    public string SearchResultDensity { get => Search.SearchResultDensity; set => Search.SearchResultDensity = value; }
+    public bool SearchSolidFollowOpacity { get => Search.SearchSolidFollowOpacity; set => Search.SearchSolidFollowOpacity = value; }
 
     /// <inheritdoc cref="SearchSettingsSlice.SearchSaveHistory"/>
     public bool SearchSaveHistory { get => Search.SearchSaveHistory; set => Search.SearchSaveHistory = value; }

@@ -132,9 +132,13 @@ public sealed partial class SearchPopupWindow
         });
     }
 
-    private void RefreshRecentUse(SearchResultRowControl row) =>
+    private void RefreshRecentUse(SearchResultRowControl row)
+    {
+        row.SetPinIndicator(row.Item is { } result && _viewModel.ResultPins.IsPinned(result)
+            ? _localizationService.T("Search.Result.Pinned") : null);
         row.SetUsedRecently(row.Item is { Kind: SearchResultKind.File or SearchResultKind.Folder } item &&
             _viewModel.Session.WasUsed(item.DetailPath) ? _localizationService.T("Search.Resume.Used") : null);
+    }
 
     private ResumeTarget PrimaryResumeTarget()
     {

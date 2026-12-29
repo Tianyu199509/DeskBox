@@ -5,6 +5,18 @@ namespace DeskBox.Tests;
 public sealed class FileItemPointerFeedbackTests
 {
     [Theory]
+    [InlineData(true, true, false, false, true)]
+    [InlineData(false, true, false, false, false)]
+    [InlineData(true, false, false, false, false)]
+    [InlineData(true, true, true, false, false)]
+    [InlineData(true, true, false, true, false)]
+    public void OpenCursor_RequiresAnUnmodifiedSingleClickFileHit(
+        bool singleClick, bool fileHit, bool selecting, bool contact, bool expected)
+    {
+        Assert.Equal(expected, FileItemPointerFeedback.ShowsOpenCursor(singleClick, fileHit, selecting, contact));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void DragHandoff_ClearsOnlyPressedPaintAndKeepsTheNextHover(bool isDark)

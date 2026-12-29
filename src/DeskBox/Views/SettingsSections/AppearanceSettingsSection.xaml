@@ -239,6 +239,28 @@
 
                     <toolkit:SettingsCard
                         HorizontalContentAlignment="Right"
+                        svc:Localized.DescriptionKey="Settings.WidgetBackground.Transparency.Description"
+                        svc:Localized.HeaderKey="Settings.WidgetBackground.Transparency.Title">
+                        <StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
+                            <TextBlock Style="{StaticResource SliderSettingValueTextStyle}" Text="{Binding ImageTransparencyText}" />
+                            <Slider svc:Localized.AutomationNameKey="Settings.WidgetBackground.Transparency.Title"
+                                Maximum="100"
+                                Minimum="0"
+                                StepFrequency="5"
+                                ManipulationMode="TranslateX"
+                                Style="{StaticResource InlineMetricSliderStyle}"
+                                Value="{Binding ImageTransparency, Mode=TwoWay}"
+                                ManipulationStarted="AppearanceSlider_ManipulationStarted"
+                                ManipulationCompleted="AppearanceSlider_ManipulationCompleted"
+                                ValueChanged="AppearanceSlider_ValueChanged"
+                                PointerPressed="AppearanceSlider_PointerPressed"
+                                PointerReleased="AppearanceSlider_PointerReleased"
+                                LostFocus="AppearanceSlider_LostFocus" />
+                        </StackPanel>
+                    </toolkit:SettingsCard>
+
+                    <toolkit:SettingsCard
+                        HorizontalContentAlignment="Right"
                         Visibility="{Binding HasPerWidgetBackgroundOverrides, Converter={StaticResource SettingsBoolToVisibilityConverter}}"
                         svc:Localized.DescriptionKey="Settings.WidgetBackground.PerWidget.Description"
                         svc:Localized.HeaderKey="Settings.WidgetBackground.PerWidget.Title">

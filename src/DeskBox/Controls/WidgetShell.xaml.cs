@@ -767,6 +767,22 @@ public sealed partial class WidgetShell : UserControl
         set => SetValue(CustomBackgroundFitProperty, value);
     }
 
+    private double _photoOpacity = 1;
+
+    internal void SetPhotoTransparency(double percent)
+    {
+        _photoOpacity = 1 - Math.Clamp(percent, 0, 100) / 100d;
+        UpdatePhotoOpacity();
+    }
+
+    private void UpdatePhotoOpacity()
+    {
+        // Fade the image and its contrast scrim as one layer. This host also
+        // displays custom colors and simulated Mica when there is no photo.
+        CustomBackgroundClipHost.Opacity = CustomBackgroundSource is not null ||
+            CustomBackgroundPanoramaSource is not null ? _photoOpacity : 1;
+    }
+
     /// <summary>Scrim strength over the background image, 0 (clear) to 1 (solid).</summary>
     public double CustomBackgroundDim
     {
@@ -1131,6 +1147,8 @@ public sealed partial class WidgetShell : UserControl
     public Button AddActionButton => AddButton;
     public Button QuickSettingsActionButton => QuickSettingsButton;
     public Button CollapseActionButton => CollapseButton;
+    internal Button TemporaryPinActionButton => TemporaryPinButton;
+    internal bool HasCompactPress => _isCollapsed && _isDragHandlePressed;
     public Button? CompactExpandActionButton => CompactExpandButton;
     public FrameworkElement? OverlayDragHandleElement => OverlayDragHandle;
 
@@ -1596,6 +1614,7 @@ public sealed partial class WidgetShell : UserControl
     public void SetCompactInteractionMode(bool usesSmartBehavior)
     {
         _usesSmartCompactBehavior = usesSmartBehavior;
+        TemporaryPinButton.Visibility = usesSmartBehavior ? Visibility.Visible : Visibility.Collapsed;
         ApplyCompactAdaptiveLayout();
         ApplyCompactActionVisibility(animate: false);
     }
@@ -5187,6 +5206,8 @@ public sealed partial class WidgetShell : UserControl
         WidgetTitleBarMetricsCalculator.ApplyActionButton(NarrowActionsButton, metrics);
         WidgetTitleBarMetricsCalculator.ApplyActionButton(CloseButton, metrics);
         WidgetTitleBarMetricsCalculator.ApplyActionButton(CollapseButton, metrics);
+        WidgetTitleBarMetricsCalculator.ApplyActionButton(TemporaryPinButton, metrics);
+        WidgetTitleBarMetricsCalculator.ApplyActionIcon(TemporaryPinIcon, metrics);
         WidgetActionIconHelper.ApplyPairSize(PositionLockButtonIcon, PositionLockButtonFilledIcon, metrics);
         WidgetActionIconHelper.ApplyPairSize(SizeLockButtonIcon, SizeLockButtonFilledIcon, metrics);
         WidgetTitleBarMetricsCalculator.ApplyActionIcon(AddButtonIcon, metrics);
@@ -5489,6 +5510,7 @@ public sealed partial class WidgetShell : UserControl
                 ? Windows.UI.Color.FromArgb(0xFF, 0x00, 0x00, 0x00)
                 : Windows.UI.Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF));
         CustomBackgroundScrim.Opacity = dim;
+        UpdatePhotoOpacity();
         CustomBackgroundScrim.Visibility = imageActive ? Visibility.Visible : Visibility.Collapsed;
         SyncMaterialBackdropCornerRadius();
     }
@@ -5730,6 +5752,7 @@ public sealed partial class WidgetShell : UserControl
              SizeLockButton.Visibility == Visibility.Visible ||
              AddButton.Visibility == Visibility.Visible ||
              QuickSettingsButton.Visibility == Visibility.Visible ||
+             TemporaryPinButton.Visibility == Visibility.Visible ||
              MoreButton.Visibility == Visibility.Visible ||
              CloseButton.Visibility == Visibility.Visible ||
              _isCollapseActionAvailable);
@@ -5779,7 +5802,7 @@ public sealed partial class WidgetShell : UserControl
         var border = isOverlay ? CreateOpaqueOverlayButtonBorder() : transparent;
         var thickness = isOverlay ? new Thickness(0.8) : new Thickness(0);
 
-        foreach (var button in new[] { PositionLockButton, SizeLockButton, AddButton, QuickSettingsButton, CollapseButton, MoreButton, CloseButton })
+        foreach (var button in new[] { PositionLockButton, SizeLockButton, AddButton, QuickSettingsButton, TemporaryPinButton, CollapseButton, MoreButton, CloseButton })
         {
             button.Background = background;
             button.BorderBrush = border;
@@ -5945,7 +5968,7 @@ public sealed partial class WidgetShell : UserControl
                     isActiveMoveDrag ? 1.0 : 0.92,
                     0.0,
                     0.16),
-                WidgetCompactDragAffordanceStage.LockedCue => (0.88, 0.0, 0.85, 0.26),
+                WidgetCompactDragAffordanceStage.LockedCue => (0.46, 0.0, 0.85, 0.26),
                 _ => (0.0, 0.0, 0.0, 1.0)
             };
 

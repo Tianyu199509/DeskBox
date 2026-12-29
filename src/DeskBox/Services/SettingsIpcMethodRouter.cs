@@ -938,6 +938,11 @@ public sealed class SettingsIpcMethodRouter
                 });
                 return (true, null, null);
 
+            case SettingsIpcMethods.AppRequestWidgetCreation:
+                if (_appActions is null) return unavailable(method);
+                if (payload is not ("file" or "folder")) return (false, null, "Unknown creation kind.");
+                return (await _appActions.RequestWidgetCreationAsync(payload == "folder"), null, null);
+
             case SettingsIpcMethods.AppOpenReleaseNotes:
                 if (_appActions is null) return unavailable(method);
                 if (SettingsIpcPayload.Decode(payload, SettingsIpcJsonContext.Default.SettingsIpcReleaseNotes)

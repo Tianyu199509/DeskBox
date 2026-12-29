@@ -757,7 +757,7 @@
                                         Visibility="{Binding ExpandedStepsVisibility}">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate>
-                                                <Grid MinHeight="22" Margin="0,1" ColumnSpacing="4">
+                                                <Grid MinHeight="22" Margin="0,1" ColumnSpacing="4" Background="Transparent">
                                                     <Grid.ColumnDefinitions>
                                                         <ColumnDefinition Width="20" />
                                                         <ColumnDefinition Width="*" />
@@ -1226,6 +1226,7 @@
                                             <ColumnDefinition Width="22" />
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="28" />
+                                            <ColumnDefinition Width="28" />
                                         </Grid.ColumnDefinitions>
                                         <CheckBox
                                             x:Name="DetailStepCheckBox"
@@ -1258,9 +1259,17 @@
                                             IsHitTestVisible="False"
                                             Opacity="0.75"
                                             Visibility="{Binding StrikethroughVisibility}" />
+                                        <Button svc:Localized.AutomationNameKey="Todo.Detail.PromoteStep"
+                                            svc:Localized.ToolTipKey="Todo.Detail.PromoteStep"
+                                            Grid.Column="2"
+                                            Width="28" Height="28" MinWidth="28" MinHeight="28" Padding="0"
+                                            Click="DetailPromoteStepButton_Click"
+                                            Style="{StaticResource SubtleButtonStyle}">
+                                            <FontIcon FontSize="12" Glyph="&#xE8A7;" />
+                                        </Button>
                                         <Button AutomationProperties.Name="{Binding ElementName=RootGrid, Path=DataContext.DeleteText}"
                                             x:Name="DetailDeleteStepButton"
-                                            Grid.Column="2"
+                                            Grid.Column="3"
                                             Width="28"
                                             Height="28"
                                             MinWidth="28"

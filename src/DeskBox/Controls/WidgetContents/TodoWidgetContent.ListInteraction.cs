@@ -66,10 +66,7 @@ public sealed partial class TodoWidgetContent
             if (ViewModel.CanUndoLastAction)
             {
                 e.Handled = true;
-                await ViewModel.UndoLastActionAsync();
-                ShowUndoToast(
-                    App.Current.LocalizationService.T("Common.Undone"),
-                    clearUndoOnHide: false);
+                await UndoFromViewAsync(ViewModel);
             }
             return;
         }

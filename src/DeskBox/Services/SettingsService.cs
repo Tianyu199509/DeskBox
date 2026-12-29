@@ -47,6 +47,7 @@ public sealed record SettingsPersistenceFailure(
 [JsonSerializable(typeof(AppSettings), TypeInfoPropertyName = "AppSettings")]
 [JsonSerializable(typeof(WidgetLayoutSettingsSlice))]
 [JsonSerializable(typeof(SettingsCompatibilityFields))]
+[JsonSerializable(typeof(SettingsPresentationFields))]
 [JsonSerializable(typeof(SettingsHostPreferences))]
 [JsonSerializable(typeof(HostPreferenceVersions))]
 [JsonSerializable(typeof(HostPreferenceStatus))]
@@ -604,6 +605,7 @@ public const int DefaultSearchMaxResults = 100;
         backgroundShell.WidgetBackgroundUnifiedImage = null;
         backgroundShell.WidgetBackgroundPanoramaImage = null;
         backgroundShell.WidgetBackgroundDim = null;
+        backgroundShell.WidgetBackgroundImageTransparency = 0;
         backgroundShell.WidgetBackgroundUnifiedFit = null;
         backgroundShell.WidgetTextShadowEnabled = false;
         backgroundShell.WidgetAnimationEffect = WidgetAnimationEffectScreenEdgeSlide;
@@ -757,6 +759,10 @@ settings.WeatherRefreshIntervalMinutes = 60;
         settings.SearchShowRecommendations = true;
         settings.Search.SearchShowResumeBubble = true;
         settings.Search.SearchPopupAutoHide = true;
+        settings.Search.SearchOpenOnSingleClick = false;
+        settings.Search.SearchPopupFollowPointer = false;
+        settings.Search.SearchResultDensity = "standard";
+        settings.Search.SearchSolidFollowOpacity = false;
         settings.SearchMaxResults = DefaultSearchMaxResults;
         settings.SearchDefaultTab = "all";
         settings.SearchSaveHistory = true;
@@ -940,8 +946,8 @@ settings.FocusClickedWidgetOnRaise = false;
                 ResilientJsonLoadSource.Primary or
                 ResilientJsonLoadSource.Backup;
             _settingsReadIncomplete = loadResult.ReadIncomplete ||
-                (loadResult.Source == ResilientJsonLoadSource.Primary && diskFormat.LegacyRewrite &&
-                 !await SettingsFileCompatibility.TryRecoverAsync(_settingsPath, loadResult.Value));
+                (loadResult.Source == ResilientJsonLoadSource.Primary && diskFormat.NeedsRecovery &&
+                 !await SettingsFileCompatibility.TryRecoverAsync(_settingsPath, loadResult.Value, diskFormat.EarlierPresentation));
             LastLoadRecoveryState = loadResult.Source switch
             {
                 ResilientJsonLoadSource.Primary => SettingsLoadRecoveryState.Primary,
@@ -1684,8 +1690,8 @@ settings.FocusClickedWidgetOnRaise = false;
             return default;
         }
 
-        if (_settingsSchemaNewerThanBuild || _settingsReadIncomplete ||
-            SettingsFileCompatibility.Inspect(settingsJson, parsed).LegacyRewrite ||
+        var format = SettingsFileCompatibility.Inspect(settingsJson, parsed);
+        if (_settingsSchemaNewerThanBuild || _settingsReadIncomplete || format.LegacyRewrite ||
             parsed.SchemaVersion > SettingsMigrationPipeline.CurrentSchemaVersion ||
             !SettingsHostEdits.TryRead(settingsJson, parsed, out var edits) ||
             fromPipe && transaction.HasValue != (edits is not null))
@@ -1695,7 +1701,7 @@ settings.FocusClickedWidgetOnRaise = false;
         }
 
         WeatherPlaceBook.Normalize(parsed.Weather);
-        var external = new HostCommit(parsed, edits, transaction);
+        var external = new HostCommit(parsed, edits, transaction, format.EarlierPresentation);
         if (!await SaveToFileOnlyAsync(external: external)) return default;
 
         NotifySettingsChangedSafely(
@@ -1766,7 +1772,7 @@ settings.FocusClickedWidgetOnRaise = false;
         if (parsed is null || SnapshotCarriesNullCollections(parsed)) return false;
         var diskFormat = SettingsFileCompatibility.Inspect(json, parsed);
         if (parsed.SchemaVersion > SettingsMigrationPipeline.CurrentSchemaVersion) return false;
-        if (diskFormat.LegacyRewrite && !await SettingsFileCompatibility.TryRecoverAsync(_settingsPath, parsed))
+        if (diskFormat.NeedsRecovery && !await SettingsFileCompatibility.TryRecoverAsync(_settingsPath, parsed, diskFormat.EarlierPresentation))
             return false;
         if (parsed.SchemaVersion is >= SettingsFileCompatibility.ReaderSchema and < SettingsFileCompatibility.WriterSchema)
             parsed = new SettingsMigrationPipeline().RunMigrationsOnCopy(parsed).Settings;
@@ -2300,8 +2306,9 @@ settings.FocusClickedWidgetOnRaise = false;
             return false;
         }
 
-        if (parsed is null || _settingsSchemaNewerThanBuild || _settingsReadIncomplete ||
-            SettingsFileCompatibility.Inspect(settingsJson, parsed).LegacyRewrite ||
+        if (parsed is null) return false;
+        var format = SettingsFileCompatibility.Inspect(settingsJson, parsed);
+        if (_settingsSchemaNewerThanBuild || _settingsReadIncomplete || format.LegacyRewrite ||
             parsed.SchemaVersion > SettingsMigrationPipeline.CurrentSchemaVersion ||
             SnapshotCarriesNullCollections(parsed))
         {
@@ -2317,7 +2324,7 @@ settings.FocusClickedWidgetOnRaise = false;
             // graph live, the NEXT durable save from any source would
             // persist the rollback (deep review R13 unified the two
             // previously hand-copied preserve lists).
-            PreserveMainOwnedState(_settings, parsed);
+            PreserveMainOwnedState(_settings, parsed, preservePresentation: format.EarlierPresentation);
             _prePreviewSettings ??= _settings;
             onlyAnimationChanged =
                 HasAnyWidgetAnimationDifference(_settings, parsed) &&
@@ -2389,8 +2396,11 @@ settings.FocusClickedWidgetOnRaise = false;
     /// </summary>
     private static void PreserveMainOwnedState(AppSettings before, AppSettings parsed,
         SettingsHostEdits? edits = null, HostPreferenceStatus? staged = null,
-        HostPreferenceVersions current = default)
+        HostPreferenceVersions current = default, bool preservePresentation = false)
     {
+        // A previous settings process has no controls for the new fields.
+        // Preserve the live values under the owner lock, never consult disk for IPC.
+        if (preservePresentation) SettingsCompatibilityFields.Capture(before).RestorePresentation(parsed);
         // A mirror cannot lower the writer version of the resident graph.
         parsed.SchemaVersion = Math.Max(before.SchemaVersion, parsed.SchemaVersion);
         // Runtime markers, auto-start, onboarding, layout, backup, managed-storage root/shortcut,

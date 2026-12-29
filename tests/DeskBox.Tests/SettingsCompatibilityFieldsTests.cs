@@ -13,6 +13,11 @@ public sealed class SettingsCompatibilityFieldsTests
     private static readonly string[] NewKeys =
     [
         "searchPopupAutoHide",
+        "searchOpenOnSingleClick",
+        "searchPopupFollowPointer",
+        "searchResultDensity",
+        "searchSolidFollowOpacity",
+        "widgetBackgroundImageTransparency",
         "desktopAutoOrganizationMasterEnabled", "desktopAutoOrganizePersonal",
         "desktopAutoOrganizePublicShortcuts", "desktopPublicShortcutsBaselineUtc",
         "musicSpectrumIntensity", "musicSourceMode", "musicPinnedSourceAppId",
@@ -43,6 +48,11 @@ public sealed class SettingsCompatibilityFieldsTests
         {
             SchemaVersion = version,
             SearchPopupAutoHide = false,
+            SearchOpenOnSingleClick = true,
+            SearchPopupFollowPointer = true,
+            SearchResultDensity = "large",
+            SearchSolidFollowOpacity = true,
+            WidgetBackgroundImageTransparency = 65,
             DesktopAutoOrganizationEnabled = true,
             DesktopAutoOrganizePersonal = false,
             DesktopAutoOrganizePublicShortcuts = true,
@@ -75,6 +85,11 @@ public sealed class SettingsCompatibilityFieldsTests
         Assert.Equal("Dark", reopened.Theme);
         Assert.False(reopened.SearchShowResumeBubble);
         Assert.False(reopened.SearchPopupAutoHide);
+        Assert.True(reopened.SearchOpenOnSingleClick);
+        Assert.True(reopened.SearchPopupFollowPointer);
+        Assert.Equal("large", reopened.SearchResultDensity);
+        Assert.True(reopened.SearchSolidFollowOpacity);
+        Assert.Equal(65d, reopened.WidgetBackgroundImageTransparency);
         Assert.True(reopened.DesktopAutoOrganizationEnabled);
         Assert.False(reopened.DesktopAutoOrganizePersonal);
         Assert.True(reopened.DesktopAutoOrganizePublicShortcuts);

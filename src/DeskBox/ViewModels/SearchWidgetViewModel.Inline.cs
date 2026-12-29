@@ -10,7 +10,7 @@ public sealed partial class SearchWidgetViewModel
 {
     internal const int MaxInlineResults = 12;
     private readonly Func<string, CancellationToken, Task<SearchResponse>>? _searchInline;
-    private readonly Func<SearchResultItem, Task>? _openResult;
+    private readonly Func<SearchResultItem, Task<bool>>? _openResult;
     private readonly Func<IReadOnlyList<SearchResultItem>, CancellationToken, Task>? _loadResultIcons;
     private CancellationTokenSource? _inlineRequest;
     private Task _pendingResults = Task.CompletedTask;
@@ -28,6 +28,32 @@ public sealed partial class SearchWidgetViewModel
         SearchSettingsSlice.DesktopHandoffInline;
     internal event Action? InlineResultsChanged;
     internal event Action? InlineIconsChanged;
+
+    internal SearchResultPins? ResultPins => _historyService?.ResultPins;
+
+    private void OnResultPinsChanged()
+    {
+        void Refresh()
+        {
+            if (_disposed || QueryState != WidgetQueryState.Ready) return;
+            string? selected = (uint)InlineSelectedIndex < (uint)InlineResults.Count
+                ? SearchResultRanker.GetIdentityKey(InlineResults[InlineSelectedIndex]) : null;
+            RefreshInlineQuery(force: true, preserveKey: selected);
+        }
+        if (_uiDispatch is null) Refresh();
+        else _uiDispatch(Refresh);
+    }
+
+    internal async Task SetInlinePinAsync(SearchResultItem item, bool pinned)
+    {
+        // A context menu can take hover away from the original row. The
+        // menu owns the exact rendered item, never a position in a masked list.
+        if (_disposed || QueryState != WidgetQueryState.Ready ||
+            !InlineResults.Contains(item) || ResultPins is not { } pins) return;
+        if (!await pins.SetAsync(item, pinned) && !_disposed)
+            FeedbackRequested?.Invoke(this, new WidgetFeedbackRequestedEventArgs(
+                new WidgetFeedbackRequest(_localization.T("Search.Result.PinFailed"), WidgetFeedbackSeverity.Error)));
+    }
 
     internal void SetInlineSurfaceAvailable(bool available)
     {
@@ -49,7 +75,7 @@ public sealed partial class SearchWidgetViewModel
         return parsed.IsQuickNoteIntent || parsed.IsQuickTodoIntent ? null : text;
     }
 
-    private void RefreshInlineQuery(bool force = false)
+    private void RefreshInlineQuery(bool force = false, string? preserveKey = null)
     {
         string? next = GetInlineQuery();
         if (_inlineQuery == next && (!force || next is null)) return;
@@ -62,7 +88,7 @@ public sealed partial class SearchWidgetViewModel
         if (next is not null)
         {
             _inlineRequest = new CancellationTokenSource();
-            _pendingResults = FetchInlineResultsAsync(next, _inlineRequest.Token);
+            _pendingResults = FetchInlineResultsAsync(next, _inlineRequest.Token, preserveKey);
         }
         InlineResultsChanged?.Invoke();
     }
@@ -76,18 +102,30 @@ public sealed partial class SearchWidgetViewModel
         _pendingResults = Task.CompletedTask;
     }
 
-    private async Task FetchInlineResultsAsync(string query, CancellationToken token)
+    private async Task FetchInlineResultsAsync(string query, CancellationToken token, string? preserveKey)
     {
         try
         {
             await Task.Delay(160, token);
             var response = await _searchInline!(query, token);
             if (token.IsCancellationRequested || _disposed) return;
-            InlineResults = response.RankedItems.Take(MaxInlineResults).ToArray();
+            var ordered = _historyService?.OrderResults(response.RankedItems, query,
+                _settings.Settings.Search.SearchSaveHistory) ?? response.RankedItems;
+            InlineResults = ordered.Take(MaxInlineResults).ToArray();
             HasMoreInlineResults = response.HasMoreResults || response.RankedItems.Count > InlineResults.Count;
             QueryState = WidgetQueryState.Ready;
             // Web fallbacks and quick-create suggestions require an explicit selection.
-            if (InlineResults.Count > 0 && !RequiresSelection(InlineResults[0])) InlineSelectedIndex = 0;
+            if (preserveKey is not null)
+            {
+                for (int i = 0; i < InlineResults.Count; i++)
+                {
+                    if (!string.Equals(SearchResultRanker.GetIdentityKey(InlineResults[i]), preserveKey,
+                            StringComparison.OrdinalIgnoreCase)) continue;
+                    InlineSelectedIndex = i;
+                    break;
+                }
+            }
+            else if (InlineResults.Count > 0 && !RequiresSelection(InlineResults[0])) InlineSelectedIndex = 0;
             InlineResultsChanged?.Invoke();
             if (_loadResultIcons is not null && InlineResults.Count > 0 && !token.IsCancellationRequested)
                 _ = LoadInlineIconsAsync(InlineResults, token);
@@ -167,20 +205,25 @@ public sealed partial class SearchWidgetViewModel
         try
         {
             string query = _inlineQuery ?? string.Empty;
-            var choice = _settings.Settings.Search.SearchSaveHistory && _openResult is not null
-                ? _historyService?.PrepareApplicationChoice(query, item) : null;
+            bool remember = _settings.Settings.Search.SearchSaveHistory &&
+                item.Kind != SearchResultKind.Clipboard && !RequiresSelection(item) &&
+                SearchSessionMemory.CanRememberQuery(query) && _historyService?.Session.MatchesDraft(query) == false;
+            var generations = remember ? _historyService?.CaptureGenerations() : null;
+            var choice = remember && _openResult is not null
+                ? _historyService?.PrepareResultChoice(query, item) : null;
             if (_openResult is not null)
-                await _openResult(item);
+            {
+                if (!await _openResult(item)) return;
+            }
             else if (item.ActionId is { } id && _executeSearchAction is not null)
                 await _executeSearchAction(id);
             else return;
 
-            if (!_disposed && _settings.Settings.Search.SearchSaveHistory &&
-                item.Kind != SearchResultKind.Clipboard && !RequiresSelection(item) &&
-                SearchQuerySyntaxParser.Parse(query).Scope != SearchInlineScope.Clipboard)
+            if (generations is { } pending && !_disposed && _settings.Settings.Search.SearchSaveHistory)
             {
                 if (choice is { } confirmed) _historyService?.ConfirmApplicationChoice(confirmed);
-                _historyService?.RecordQuery(query);
+                _historyService?.RecordQuery(query, pending.Query);
+                _historyService?.RecordResult(item, pending.Result);
             }
         }
         catch (Exception ex)

@@ -142,6 +142,36 @@ public sealed class SearchSettingsCoordinatorTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ResultPresentation_UpdatesOnlyChangedPreferencesAndRestoresTraditionalDefaults()
+    {
+        var coordinator = Create(() => null, () => null);
+        var defaults = coordinator.Read().Preferences;
+        Assert.False(defaults.OpenOnSingleClick);
+        Assert.False(defaults.PopupFollowPointer);
+        Assert.False(defaults.SolidFollowOpacity);
+        Assert.Equal("standard", defaults.ResultDensity);
+
+        coordinator.UpdatePreferences(new(OpenOnSingleClick: true, PopupFollowPointer: true));
+        coordinator.UpdatePreferences(new(ResultDensity: " COMPACT ", SolidFollowOpacity: true));
+        coordinator.UpdatePreferences(new(ShowResumeBubble: false));
+        await _settings.FlushPendingSaveAsync();
+        var reloaded = new SettingsService(_root);
+        await reloaded.LoadAsync();
+        var settings = reloaded.Settings.Search;
+        Assert.True(settings.SearchOpenOnSingleClick);
+        Assert.True(settings.SearchPopupFollowPointer);
+        Assert.True(settings.SearchSolidFollowOpacity);
+        Assert.Equal("compact", settings.SearchResultDensity);
+        Assert.True(settings.SearchPopupAutoHide);
+        Assert.False(settings.SearchShowResumeBubble);
+        SettingsService.ApplyDefaultPreferences(reloaded.Settings);
+        Assert.False(settings.SearchOpenOnSingleClick);
+        Assert.False(settings.SearchPopupFollowPointer);
+        Assert.False(settings.SearchSolidFollowOpacity);
+        Assert.Equal("standard", settings.SearchResultDensity);
+    }
+
+    [Fact]
     public async Task PopupAutoHide_DefaultsOnPersistsAndResets()
     {
         var coordinator = Create(() => null, () => null);

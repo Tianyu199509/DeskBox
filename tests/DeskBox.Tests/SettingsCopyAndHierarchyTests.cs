@@ -601,7 +601,7 @@ public sealed class SettingsCopyAndHierarchyTests
     }
 
     [Fact]
-    public void WidgetCreationEntries_AreAvailableFromTrayAndEveryWidgetTitleBar()
+    public void WidgetCreationEntries_AreAvailableFromSettingsTrayAndEveryWidgetTitleBar()
     {
         string root = FindRepositoryRoot();
         string traySource = File.ReadAllText(Path.Combine(
@@ -628,9 +628,17 @@ public sealed class SettingsCopyAndHierarchyTests
         Assert.Contains("ContentWidgetShell.ShowAddButton =", widgetCommands, StringComparison.Ordinal);
         Assert.Contains("actions.Contains(SettingsService.WidgetHoverActionAdd)", widgetCommands, StringComparison.Ordinal);
         Assert.Contains("ShowWidgetCreateFlyout();", widgetCommands, StringComparison.Ordinal);
-        Assert.Contains("Common.NewWidget", widgetCommands, StringComparison.Ordinal);
-        Assert.Contains("Common.NewFolderMapping", widgetCommands, StringComparison.Ordinal);
-        Assert.Contains("Common.AddFeatureWidget", widgetCommands, StringComparison.Ordinal);
+        string menu = File.ReadAllText(Path.Combine(root, "src/DeskBox/Controls/WidgetCreationMenu.cs"));
+        string settings = File.ReadAllText(Path.Combine(root, "src/DeskBox/Views/SettingsWindow.WidgetCreation.cs"));
+        Assert.Contains("WidgetCreationMenu.Create(", widgetCommands, StringComparison.Ordinal);
+        Assert.Contains("WidgetCreationMenu.Create(", settings, StringComparison.Ordinal);
+        Assert.Contains("Common.NewWidget", menu, StringComparison.Ordinal);
+        Assert.Contains("Common.NewFolderMapping", menu, StringComparison.Ordinal);
+        Assert.Contains("Common.AddFeatureWidget", menu, StringComparison.Ordinal);
+        Assert.Contains("menu.Closed +=", menu, StringComparison.Ordinal);
+        Assert.Contains("_appActions.RequestWidgetCreationAsync(", settings, StringComparison.Ordinal);
+        Assert.Contains("NavigateToSettingsSection(\"FeatureWidgets\")", settings, StringComparison.Ordinal);
+        Assert.DoesNotContain("App.Current.WidgetManager", settings, StringComparison.Ordinal);
         Assert.Contains("CreateFolderWidgetFromPickerAsync", widgetCommands, StringComparison.Ordinal);
         Assert.Contains("ShowSettings(\"FeatureWidgets\")", widgetCommands, StringComparison.Ordinal);
         Assert.DoesNotContain("Common.CreateAiWidget", traySource, StringComparison.Ordinal);

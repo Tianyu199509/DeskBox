@@ -309,7 +309,7 @@ public sealed class FileServiceOpenItemTests
             search,
             StringComparison.Ordinal);
         Assert.Contains(
-            "OpenSearchFileItemAsync(folderPath)",
+            "OpenSearchFileItemAsync(folderPath, item, generation)",
             search,
             StringComparison.Ordinal);
         Assert.Contains(

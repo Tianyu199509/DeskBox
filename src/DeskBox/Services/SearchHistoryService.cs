@@ -28,6 +28,8 @@ public sealed partial class SearchHistoryService
     private readonly SemaphoreSlim _writeGate = new(1, 1);
     private long _saveVersion;
     private long _flushedVersion;
+    private long _queryGeneration;
+    private long _resultGeneration;
     private PersistedData _data = new();
     private volatile Dictionary<string, FrecencyEntry> _frecencySnapshot = EmptyFrecencySnapshot;
 
@@ -42,13 +44,17 @@ public sealed partial class SearchHistoryService
     {
         _storePath = storePath;
         Load();
+        ResultPins = new SearchResultPins(Path.ChangeExtension(storePath, ".pins.json"));
     }
+
+    internal SearchResultPins ResultPins { get; }
 
     /// <summary>Raised whenever the recent-query list changes (record/clear).</summary>
     public event Action? RecentQueriesChanged;
 
     /// <summary>Raised whenever any history list changes (recent, favorites, or recently opened items).</summary>
     public event Action? HistoryChanged;
+    internal event Action? RecentResultsForgotten;
 
     /// <summary>Most recent queries, newest first.</summary>
     public IReadOnlyList<string> RecentQueries
@@ -127,7 +133,16 @@ public sealed partial class SearchHistoryService
     /// <summary>
     /// Records a query into history (deduplicated, newest first, capped).
     /// </summary>
-    public void RecordQuery(string? query)
+    public void RecordQuery(string? query) => RecordQuery(query, null);
+
+    // An inline launch can outlive a clear in another search surface.
+    // Clearing one list must not suppress a valid entry in the other.
+    internal (long Query, long Result) CaptureGenerations()
+    {
+        lock (_gate) return (_queryGeneration, _resultGeneration);
+    }
+
+    internal void RecordQuery(string? query, long? generation)
     {
         if (string.IsNullOrWhiteSpace(query) || Session.MatchesDraft(query) || !SearchSessionMemory.CanRememberQuery(query))
         {
@@ -143,6 +158,7 @@ public sealed partial class SearchHistoryService
         bool changed;
         lock (_gate)
         {
+            if (generation.HasValue && generation.Value != _queryGeneration) return;
             _data.Recent.RemoveAll(q => string.Equals(q, normalized, StringComparison.OrdinalIgnoreCase));
             _data.Recent.Insert(0, normalized);
             if (_data.Recent.Count > MaxHistoryEntries)
@@ -166,7 +182,11 @@ public sealed partial class SearchHistoryService
     /// treated as usage; this keeps the empty state free of downloads and cache churn.
     /// Clipboard items are excluded so copied secrets or transient text never leak into search-history.json.
     /// </summary>
-    public void RecordResult(SearchResultItem? item)
+    public void RecordResult(SearchResultItem? item) => RecordResult(item, null);
+
+    internal long ResultGeneration { get { lock (_gate) return _resultGeneration; } }
+
+    internal void RecordResult(SearchResultItem? item, long? generation)
     {
         if (item is null ||
             item.Kind is SearchResultKind.Action or
@@ -181,6 +201,7 @@ public sealed partial class SearchHistoryService
         long nowTicks = DateTimeOffset.UtcNow.UtcTicks;
         lock (_gate)
         {
+            if (generation.HasValue && generation.Value != _resultGeneration) return;
             int existingIndex = _data.RecentResults.FindIndex(existing =>
                 string.Equals(existing.Identity, stored.Identity, StringComparison.OrdinalIgnoreCase));
             int nextUseCount = 1;
@@ -207,6 +228,78 @@ public sealed partial class SearchHistoryService
         HistoryChanged?.Invoke();
     }
 
+    // A row represents one opening. If that file was reopened while a menu
+    // was up, a stale click must not delete its replacement (or a namesake).
+    internal enum RecentChange { Stale, Saved, WriteFailed }
+
+    internal Task<RecentChange> RemoveRecentResultAsync(SearchRecommendationItem? item) =>
+        item is null ? Task.FromResult(RecentChange.Stale) : ForgetResultsAsync(item);
+
+    internal Task<RecentChange> ClearRecentResultsAsync() => ForgetResultsAsync(null);
+
+    private async Task<RecentChange> ForgetResultsAsync(SearchRecommendationItem? selected)
+    {
+        HashSet<PersistedResult> rows = new(ReferenceEqualityComparer.Instance);
+        HashSet<ApplicationChoice> choices = new(ReferenceEqualityComparer.Instance);
+        lock (_gate)
+        {
+            if (selected is null)
+            {
+                rows.UnionWith(_data.RecentResults);
+                choices.UnionWith(_data.ApplicationChoices);
+            }
+            else
+            {
+                var match = _data.RecentResults.Find(r => ReferenceEquals(r.ToRecommendation(), selected));
+                if (match is null) return RecentChange.Stale;
+                rows.Add(match);
+                string id = match.Identity;
+                if (id.Length != 0)
+                {
+                    rows.UnionWith(_data.RecentResults.Where(r =>
+                        string.Equals(r.Identity, id, StringComparison.OrdinalIgnoreCase)));
+                    string fileChoice = FileChoiceIdentity(id);
+                    choices.UnionWith(_data.ApplicationChoices.Where(c => c.Identity == fileChoice ||
+                        string.Equals(c.Identity, id, StringComparison.OrdinalIgnoreCase)));
+                }
+            }
+
+            // An outstanding Shell launch must not reintroduce cleared history.
+            _choiceGeneration++;
+            _resultGeneration++;
+        }
+
+        // Publish only after the write succeeds. Each new launch replaces its
+        // row, so removing the captured references keeps even a re-open of
+        // the very same file. Ordinary queued saves snapshot after this gate.
+        void RemoveCaptured(PersistedData data)
+        {
+            data.RecentResults.RemoveAll(rows.Contains);
+            data.ApplicationChoices.RemoveAll(choices.Contains);
+        }
+        await _writeGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var snapshot = CaptureSnapshot();
+            RemoveCaptured(snapshot);
+            await Task.Run(() => PersistHistoryToDisk(snapshot)).ConfigureAwait(false);
+            lock (_gate)
+            {
+                RemoveCaptured(_data);
+                RebuildFrecencySnapshotUnderGate();
+            }
+        }
+        catch (Exception ex)
+        {
+            App.Log($"[SearchHistory] Failed to clear recent items ({ex.GetType().Name}).");
+            return RecentChange.WriteFailed;
+        }
+        finally { _writeGate.Release(); }
+        RecentResultsForgotten?.Invoke();
+        HistoryChanged?.Invoke();
+        return RecentChange.Saved;
+    }
+
     /// <summary>
     /// Removes one query from recent history while preserving pinned favorites and
     /// recently-opened result cards.
@@ -222,10 +315,11 @@ public sealed partial class SearchHistoryService
         lock (_gate)
         {
             _choiceGeneration++;
-            if (KeywordFor(query) is { } keyword)
+            if ((KeywordFor(query) ?? KeywordFor(query, files: true)) is { } keyword)
                 changed = _data.ApplicationChoices.RemoveAll(c => c.Keyword == keyword) > 0;
             changed |= _data.Recent.RemoveAll(
                 existing => string.Equals(existing, query.Trim(), StringComparison.OrdinalIgnoreCase)) > 0;
+            if (changed) _queryGeneration++;
         }
 
         if (!changed)
@@ -296,6 +390,7 @@ public sealed partial class SearchHistoryService
         lock (_gate)
         {
             _choiceGeneration++;
+            _queryGeneration++;
             _data.ApplicationChoices.Clear();
             _data.Recent.Clear();
         }
@@ -311,6 +406,8 @@ public sealed partial class SearchHistoryService
         lock (_gate)
         {
             _choiceGeneration++;
+            _queryGeneration++;
+            _resultGeneration++;
             _data.ApplicationChoices.Clear();
             _data.Recent.Clear();
             _data.Favorites.Clear();
@@ -319,6 +416,7 @@ public sealed partial class SearchHistoryService
         }
 
         Save();
+        RecentResultsForgotten?.Invoke();
         RecentQueriesChanged?.Invoke();
         HistoryChanged?.Invoke();
     }
@@ -555,7 +653,9 @@ public sealed partial class SearchHistoryService
             CustomWidgetItemId = item.CustomWidgetItemId
         };
 
-        public SearchRecommendationItem ToRecommendation() => new()
+        // Records are replaced, never mutated, on the next launch.
+        private SearchRecommendationItem? _row;
+        public SearchRecommendationItem ToRecommendation() => _row ??= new()
         {
             Kind = Kind,
             Title = Title,
@@ -576,7 +676,11 @@ public sealed partial class SearchHistoryService
         PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
         WriteIndented = true)]
     [JsonSerializable(typeof(PersistedData), TypeInfoPropertyName = "PersistedData")]
+    [JsonSerializable(typeof(string[]), TypeInfoPropertyName = "PinFingerprints")]
     private sealed partial class SearchHistoryJsonContext : JsonSerializerContext
     {
     }
+
+    internal static System.Text.Json.Serialization.Metadata.JsonTypeInfo<string[]> PinFingerprints =>
+        SearchHistoryJsonContext.Default.PinFingerprints;
 }

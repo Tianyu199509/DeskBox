@@ -17,6 +17,8 @@ public partial class WidgetViewModel
     private double _iconCellHeight;
     private bool _folderUnavailable;
 
+    internal bool OpensFilesWithSingleClick => !_settingsService.Settings.FileWidget.DoubleClickToOpen;
+
     /// <summary>
     /// Uniform slot dimensions consumed by the main ItemsWrapGrid. They
     /// include the item's outer margin so the panel never derives its global

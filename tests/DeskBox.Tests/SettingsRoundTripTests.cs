@@ -20,6 +20,11 @@ public sealed class SettingsRoundTripTests : IDisposable
         var writer = new SettingsService(Data);
         await writer.LoadAsync();
         writer.Settings.SearchPopupAutoHide = false;
+        writer.Settings.SearchOpenOnSingleClick = true;
+        writer.Settings.SearchPopupFollowPointer = true;
+        writer.Settings.SearchSolidFollowOpacity = true;
+        writer.Settings.SearchResultDensity = "large";
+        writer.Settings.WidgetBackgroundImageTransparency = 65;
         writer.Settings.MusicSpectrumIntensity = "Soft";
         writer.Settings.MusicSourceMode = "Pinned";
         writer.Settings.MusicPinnedSourceAppId = "private-test-player";
@@ -73,6 +78,11 @@ public sealed class SettingsRoundTripTests : IDisposable
             await returning.LoadAsync();
             Assert.Equal(24, returning.Settings.SchemaVersion);
             Assert.False(returning.Settings.SearchPopupAutoHide);
+            Assert.True(returning.Settings.SearchOpenOnSingleClick);
+            Assert.True(returning.Settings.SearchPopupFollowPointer);
+            Assert.True(returning.Settings.SearchSolidFollowOpacity);
+            Assert.Equal("large", returning.Settings.SearchResultDensity);
+            Assert.Equal(65d, returning.Settings.WidgetBackgroundImageTransparency);
             Assert.Equal("Soft", returning.Settings.MusicSpectrumIntensity);
             Assert.Equal("private-test-player", returning.Settings.MusicPinnedSourceAppId);
             Assert.Equal(200, returning.Settings.SearchMaxResults);
@@ -83,6 +93,156 @@ public sealed class SettingsRoundTripTests : IDisposable
             returning.Settings.SearchMaxResults = 50;
             Assert.True(await returning.SaveCheckedAsync());
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EarlierProjectedBuildCanOnlyRecoverMissingPresentationOptions(bool explicitOptionPresent)
+    {
+        await SeedAsync();
+        // Same schema as the prior QA build. Common options written there
+        // must win even if the matching profile still has the older mirror.
+        for (int i = 0; i < 2; i++)
+        {
+            var doc = Read();
+            doc.Remove("searchPopupFollowPointer");
+            doc.Remove("searchOpenOnSingleClick");
+            doc.Remove("searchSolidFollowOpacity");
+            doc.Remove("searchResultDensity");
+            doc.Remove("widgetBackgroundImageTransparency");
+            if (explicitOptionPresent) doc["searchOpenOnSingleClick"] = false;
+            doc["searchPopupAutoHide"] = true;
+            doc["musicSpectrumIntensity"] = "Soft";
+            doc["desktopAutoOrganizePublicShortcuts"] = false;
+            doc["desktopAutoOrganizationMasterEnabled"] = false;
+            doc["clipboardRecordingEnabled"] = false;
+            doc["searchMaxResults"] = 200;
+            File.WriteAllText(Primary + ".next", doc.ToJsonString());
+            File.Replace(Primary + ".next", Primary, Primary + ".bak", true);
+        }
+
+        string original = File.ReadAllText(Primary);
+        var copy = JsonNode.Parse(SettingsFileCompatibility.CompleteForTransfer(Primary, original))!.AsObject();
+        Assert.Equal(!explicitOptionPresent, copy["searchOpenOnSingleClick"]!.GetValue<bool>());
+        Assert.False(copy["desktopAutoOrganizePublicShortcuts"]!.GetValue<bool>());
+        Assert.Equal(original, File.ReadAllText(Primary));
+        var current = new SettingsService(Data);
+        await current.LoadAsync();
+        Assert.True(current.Settings.SearchPopupAutoHide);
+        Assert.False(current.Settings.DesktopAutoOrganizePublicShortcuts);
+        Assert.Equal(200, current.Settings.SearchMaxResults);
+        Assert.Equal(!explicitOptionPresent, current.Settings.SearchOpenOnSingleClick);
+        Assert.Equal(!explicitOptionPresent, current.Settings.SearchPopupFollowPointer);
+        Assert.Equal(!explicitOptionPresent, current.Settings.SearchSolidFollowOpacity);
+        Assert.Equal(explicitOptionPresent ? "standard" : "large", current.Settings.SearchResultDensity);
+        Assert.Equal(explicitOptionPresent ? 0d : 65d, current.Settings.WidgetBackgroundImageTransparency);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EarlierV24CanReplaceItsOwnExtensionWithoutLosingPresentation(bool native)
+    {
+        await SeedAsync();
+        var old = Read();
+        foreach (var key in new[] { "searchOpenOnSingleClick", "searchPopupFollowPointer", "searchResultDensity",
+            "searchSolidFollowOpacity", "widgetBackgroundImageTransparency" }) old.Remove(key);
+        if (native)
+        {
+            old.Remove("settingsWriterSchema");
+            old["schemaVersion"] = 24;
+        }
+        old["searchPopupAutoHide"] = true;
+        old["musicPinnedSourceAppId"] = "updated";
+        old["clipboardRecordingEnabled"] = false;
+        File.WriteAllText(Primary + ".next", old.ToJsonString());
+        File.Replace(Primary + ".next", Primary, Primary + ".bak", true);
+        File.Delete(Extension);
+        var original = File.ReadAllText(Primary);
+        var copy = JsonNode.Parse(SettingsFileCompatibility.CompleteForTransfer(Primary, original))!.AsObject();
+        Assert.Equal("large", copy["searchResultDensity"]!.GetValue<string>());
+        Assert.Equal("updated", copy["musicPinnedSourceAppId"]!.GetValue<string>());
+        Assert.Equal(native, !copy.ContainsKey("settingsWriterSchema"));
+        Assert.Equal(original, File.ReadAllText(Primary));
+
+        var reopened = new SettingsService(Data);
+        await reopened.LoadAsync();
+        Assert.Equal("large", reopened.Settings.SearchResultDensity);
+        Assert.True(reopened.Settings.SearchOpenOnSingleClick);
+        Assert.True(reopened.Settings.SearchPopupFollowPointer);
+        Assert.True(reopened.Settings.SearchSolidFollowOpacity);
+        Assert.Equal(65d, reopened.Settings.WidgetBackgroundImageTransparency);
+        Assert.True(reopened.Settings.SearchPopupAutoHide);
+        Assert.Equal("updated", reopened.Settings.MusicPinnedSourceAppId);
+    }
+
+    [Fact]
+    public async Task RestoringDefaultsRetiresOldPresentationBeforeAnotherLegacyWrite()
+    {
+        var settings = await SeedAsync();
+        Assert.True(File.Exists(Path.Combine(Data, SettingsFileCompatibility.PresentationCompanion)));
+        SettingsService.ApplyDefaultPreferences(settings.Settings);
+        Assert.True(await settings.SaveCheckedAsync());
+        OldWriter(100);
+        OldWriter(200);
+        var reopened = new SettingsService(Data);
+        await reopened.LoadAsync();
+        Assert.False(reopened.Settings.SearchOpenOnSingleClick);
+        Assert.False(reopened.Settings.SearchPopupFollowPointer);
+        Assert.False(reopened.Settings.SearchSolidFollowOpacity);
+        Assert.Equal("standard", reopened.Settings.SearchResultDensity);
+        Assert.Equal(0d, reopened.Settings.WidgetBackgroundImageTransparency);
+        Assert.Equal(200, reopened.Settings.SearchMaxResults);
+    }
+
+    [Fact]
+    public async Task OlderSettingsHostPreviewAndCommitKeepResidentPresentation()
+    {
+        var main = await SeedAsync();
+        var old = JsonNode.Parse(main.SerializeCurrentSettings())!.AsObject();
+        foreach (var key in new[] { "searchOpenOnSingleClick", "searchPopupFollowPointer", "searchResultDensity",
+            "searchSolidFollowOpacity", "widgetBackgroundImageTransparency" }) Assert.True(old.Remove(key), key);
+        old["searchMaxResults"] = 200;
+        old["searchPopupAutoHide"] = true;
+        string snapshot = old.ToJsonString();
+        Assert.True(main.ApplyExternalAppearancePreview(snapshot));
+        Assert.True(main.Settings.SearchOpenOnSingleClick);
+        Assert.Equal(65d, main.Settings.WidgetBackgroundImageTransparency);
+        Assert.True(await main.ApplyExternalSnapshotAsync(snapshot));
+        var reloaded = new SettingsService(Data);
+        await reloaded.LoadAsync();
+        Assert.Equal(200, reloaded.Settings.SearchMaxResults);
+        Assert.True(reloaded.Settings.SearchPopupAutoHide);
+        Assert.True(reloaded.Settings.SearchOpenOnSingleClick);
+        Assert.True(reloaded.Settings.SearchPopupFollowPointer);
+        Assert.True(reloaded.Settings.SearchSolidFollowOpacity);
+        Assert.Equal("large", reloaded.Settings.SearchResultDensity);
+        Assert.Equal(65d, reloaded.Settings.WidgetBackgroundImageTransparency);
+    }
+
+    [Fact]
+    public async Task LockedPresentationMirrorCannotReportAnUncommittedResetAsSaved()
+    {
+        var main = await SeedAsync();
+        string file = Path.Combine(Data, SettingsFileCompatibility.PresentationCompanion);
+        var previous = File.ReadAllBytes(Primary);
+        using (File.Open(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            main.Settings.SearchOpenOnSingleClick = false;
+            main.Settings.WidgetBackgroundImageTransparency = 0;
+            Assert.False(await main.SaveCheckedAsync());
+            Assert.Equal(previous, File.ReadAllBytes(Primary));
+        }
+        Assert.True(await main.SaveCheckedAsync());
+        OldWriter(100);
+        OldWriter(200);
+        var current = new SettingsService(Data);
+        await current.LoadAsync();
+        Assert.False(current.Settings.SearchOpenOnSingleClick);
+        Assert.Equal(0d, current.Settings.WidgetBackgroundImageTransparency);
+        Assert.True(current.Settings.SearchSolidFollowOpacity);
+        Assert.Equal(200, current.Settings.SearchMaxResults);
     }
 
     [Fact]
@@ -383,6 +543,7 @@ public sealed class SettingsRoundTripTests : IDisposable
         var file = Assert.IsType<string>(await backups.CreateAutomaticSnapshotNowAsync());
         using var archive = ZipFile.OpenRead(file);
         Assert.Null(archive.GetEntry("data/" + SettingsFileCompatibility.Companion));
+        Assert.Null(archive.GetEntry("data/" + SettingsFileCompatibility.PresentationCompanion));
         using var stream = archive.GetEntry("data/settings.json")!.Open();
         using var doc = await JsonDocument.ParseAsync(stream);
         Assert.False(doc.RootElement.GetProperty("searchPopupAutoHide").GetBoolean());
@@ -406,6 +567,7 @@ public sealed class SettingsRoundTripTests : IDisposable
         using (var archive = ZipFile.Open(path, ZipArchiveMode.Update))
         {
             Assert.Null(archive.GetEntry("data/" + SettingsFileCompatibility.Companion));
+            Assert.Null(archive.GetEntry("data/" + SettingsFileCompatibility.PresentationCompanion));
             var entry = archive.GetEntry("manifest.json")!;
             JsonObject obj;
             using (var stream = entry.Open()) obj = JsonNode.Parse(stream)!.AsObject();

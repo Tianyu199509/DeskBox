@@ -15,13 +15,14 @@ public sealed partial class SearchHistoryService
 
     internal readonly record struct PendingChoice(string Keyword, string Identity, long Generation);
 
-    private static string? KeywordFor(string? query)
+    private static string? KeywordFor(string? query, bool files = false)
     {
         if (string.IsNullOrWhiteSpace(query) || query.Length > 96 || !SearchSessionMemory.CanRememberQuery(query))
             return null;
         var parsed = SearchQuerySyntaxParser.Parse(query);
         string text = parsed.EffectiveQuery.Trim();
-        if (parsed.Scope is not (SearchInlineScope.None or SearchInlineScope.Apps) ||
+        if (parsed.IsLiteral || (parsed.Scope != SearchInlineScope.None &&
+            parsed.Scope != (files ? SearchInlineScope.Files : SearchInlineScope.Apps)) ||
             text.Length is 0 or > 64 || !text.Any(char.IsLetter) ||
             !text.All(c => char.IsLetterOrDigit(c) || c is ' ' or '-' or '_' or '.' or '+'))
             return null;
@@ -37,6 +38,23 @@ public sealed partial class SearchHistoryService
             Session.MatchesDraft(query) || KeywordFor(query) is not { } keyword) return null;
 
         lock (_gate) return new(keyword, SearchResultRanker.GetIdentityKey(item), _choiceGeneration);
+    }
+
+    // Keep the existing bounded, decaying choice store. Unlike launcher lookup,
+    // a document only needs to be compared with hits returned by the active index.
+    private static string FileChoiceIdentity(string id) => "doc:" + SearchResultPins.Fingerprint(id);
+
+    internal PendingChoice? PrepareResultChoice(string? query, SearchResultItem item)
+    {
+        if (item.IsFallback) return null;
+        if (item.IsApplication) return PrepareApplicationChoice(query, item);
+        if (item.Kind != SearchResultKind.File || !SearchResultPins.CanPin(item) ||
+            SearchResultRanker.IsNoisyPath(item.DetailPath) ||
+            SearchSessionMemory.IsPrivate(item.DetailPath) || SearchSessionMemory.IsPrivate(item.Title) ||
+            Session.MatchesDraft(query) || KeywordFor(query, files: true) is not { } keyword) return null;
+
+        string identity = FileChoiceIdentity(SearchResultRanker.GetIdentityKey(item));
+        lock (_gate) return new(keyword, identity, _choiceGeneration);
     }
 
     private static double WeightAt(ApplicationChoice choice, long nowTicks) =>
@@ -65,9 +83,13 @@ public sealed partial class SearchHistoryService
         Save();
     }
 
-    internal string? PreferredApplication(string? query, DateTimeOffset? now = null)
+    internal string? PreferredApplication(string? query, DateTimeOffset? now = null) =>
+        PreferredChoice(query, files: false, now);
+
+    private string? PreferredChoice(string? query, bool files, DateTimeOffset? now = null)
     {
-        if (!HasApplicationChoices || KeywordFor(query) is not { } keyword) return null;
+        if (!HasApplicationChoices || Session.MatchesDraft(query) ||
+            KeywordFor(query, files) is not { } keyword) return null;
         long ticks = (now ?? DateTimeOffset.UtcNow).UtcTicks;
         lock (_gate)
         {
@@ -76,7 +98,8 @@ public sealed partial class SearchHistoryService
             string? preferred = null;
             foreach (var entry in _data.ApplicationChoices)
             {
-                if (entry.Keyword != keyword) continue;
+                if (entry.Keyword != keyword || entry.Identity.StartsWith("doc:", StringComparison.Ordinal) != files)
+                    continue;
                 double weight = WeightAt(entry, ticks);
                 if (weight <= best) continue;
                 best = weight;
@@ -84,6 +107,47 @@ public sealed partial class SearchHistoryService
             }
             return preferred;
         }
+    }
+
+    // Applied after provider paging and category filtering. A pin or learned hit
+    // never manufactures a result, changes its score or overrides manual sorting.
+    internal IReadOnlyList<SearchResultItem> OrderResults(
+        IReadOnlyList<SearchResultItem> items, string query, bool learn)
+    {
+        if (items.Count < 2) return items;
+        if (learn && PreferredChoice(query, files: true) is { } choice)
+        {
+            string keyword = SearchQuerySyntaxParser.Parse(query).EffectiveQuery.Trim();
+            int afterExact = 0;
+            int afterCommands = 0;
+            for (int i = 0; i < items.Count; i++)
+            {
+                var item = items[i];
+                bool exact = item.Title.Equals(keyword, StringComparison.OrdinalIgnoreCase) ||
+                    item.AppDisplayName.Equals(keyword, StringComparison.OrdinalIgnoreCase);
+                if (item.Kind == SearchResultKind.File && !item.IsApplication && !item.IsFallback &&
+                    item.Title.StartsWith(keyword, StringComparison.OrdinalIgnoreCase) &&
+                    FileChoiceIdentity(SearchResultRanker.GetIdentityKey(item)) == choice)
+                {
+                    int target = exact ? afterCommands : Math.Max(afterExact, afterCommands);
+                    if (i > target)
+                    {
+                        var copy = items.ToList();
+                        copy.RemoveAt(i);
+                        copy.Insert(target, item);
+                        items = copy;
+                    }
+                    break;
+                }
+                if (exact) afterExact = i + 1;
+                if (item.RelevanceScore >= 10000 || item.Kind == SearchResultKind.Action && !item.IsFallback)
+                    afterCommands = i + 1;
+            }
+        }
+        if (!ResultPins.HasPins) return items;
+        return items.OrderByDescending(item => item.RelevanceScore >= 10000
+                ? 2 : ResultPins.IsPinned(item) ? 1 : 0)
+            .ToArray();
     }
 
     internal bool HasApplicationChoices { get { lock (_gate) return _data.ApplicationChoices.Count != 0; } }

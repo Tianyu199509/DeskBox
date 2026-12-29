@@ -56,6 +56,7 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             // 2: the wipe-recovery offer marker (read deserialize, atomic save serialize).
             ["src/DeskBox/Services/RecoveryOfferStore.cs"] = 2,
             ["src/DeskBox/Services/SearchHistoryService.cs"] = 2,
+            ["src/DeskBox/Services/Search/SearchResultPins.cs"] = 2,
             ["src/DeskBox/Services/SearchRecommendationLayoutService.cs"] = 2,
             // Settings-host IPC pipe (batch 3b): envelope encode/decode on
             // the client and server. The remote sink itself serializes via
@@ -112,10 +113,13 @@ public sealed class JsonSerializationBaselineContractTests : IDisposable
             Assert.Equal(expectedCount, actual[path]);
         }
 
-        Assert.Equal(55, actual.Count);
-        Assert.Equal(164, actual.Values.Sum());
-        Assert.Equal(3, Regex.Matches(ReadSource("src/DeskBox/Services/Storage/SettingsFileCompatibility.cs"),
-            @"SettingsJsonContext\.Default\.SettingsCompatibilityFields\b").Count);
+        Assert.Equal(56, actual.Count);
+        Assert.Equal(166, actual.Values.Sum());
+        Assert.Equal(2, Regex.Matches(ReadSource("src/DeskBox/Services/Search/SearchResultPins.cs"),
+            @"SearchHistoryService\.PinFingerprints\b").Count);
+        string compatibility = ReadSource("src/DeskBox/Services/Storage/SettingsFileCompatibility.cs");
+        Assert.Single(Regex.Matches(compatibility, @"SettingsJsonContext\.Default\.SettingsCompatibilityFields\b"));
+        Assert.Single(Regex.Matches(compatibility, @"SettingsJsonContext\.Default\.SettingsPresentationFields\b"));
         Assert.Equal(2, Regex.Matches(ReadSource("src/DeskBox/Services/Storage/TodoWidgetStore.NoteOrigins.cs"),
             @"TodoJsonContext\.Default\.NoteOrigins\b").Count);
         string companion = ReadSource("src/DeskBox/Services/Display/WidgetLayoutStore.LayeredPlacements.cs");

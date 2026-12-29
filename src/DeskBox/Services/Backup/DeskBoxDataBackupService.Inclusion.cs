@@ -30,6 +30,7 @@ public sealed partial class DeskBoxDataBackupService
         string backupKind = "automatic")
     {
         if (relativePath.Equals(SettingsFileCompatibility.Companion, StringComparison.OrdinalIgnoreCase) ||
+            relativePath.Equals(SettingsFileCompatibility.PresentationCompanion, StringComparison.OrdinalIgnoreCase) ||
             relativePath.StartsWith("local-cache/inactive-receipts/", StringComparison.OrdinalIgnoreCase) ||
             relativePath.StartsWith("local-cache/merged-todo/", StringComparison.OrdinalIgnoreCase) ||
             relativePath.Equals("desktop-public-review.json", StringComparison.OrdinalIgnoreCase) ||

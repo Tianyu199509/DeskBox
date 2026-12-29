@@ -375,6 +375,7 @@
                     VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled" />
 
                     <Grid
+                        x:Name="SearchInputRow"
                         Grid.Row="0"
                         Padding="10,2,5,2"
                         ColumnSpacing="6">
@@ -477,6 +478,7 @@
 
                         <!-- Right Cluster: Calc Result, Hover Micro Actions (L2), Hotkey, Clear, Submit -->
                         <StackPanel
+                            x:Name="SearchInputActions"
                             Grid.Column="2"
                             Orientation="Horizontal"
                             Spacing="4"
@@ -539,6 +541,12 @@
                                     FontSize="10.5"
                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </Border>
+
+                            <Button x:Name="LiteralSearchButton" Visibility="Collapsed"
+                                    Click="LiteralSearchButton_Click"
+                                    Style="{StaticResource SearchSubtleIconButtonStyle}">
+                                <FontIcon FontSize="13" Glyph="&#xE721;" />
+                            </Button>
 
                             <Button x:Name="CompactScheduleButton" Visibility="Collapsed"
                                     Click="CompactScheduleButton_Click"
@@ -813,12 +821,26 @@
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
 
-                        <TextBlock
-                            x:Name="RecentOpenedHeaderText"
-                            Grid.Row="0"
-                            FontSize="11.5"
-                            FontWeight="Normal"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <Grid Grid.Row="0" ColumnSpacing="4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock
+                                x:Name="RecentOpenedHeaderText"
+                                VerticalAlignment="Center"
+                                FontSize="11.5"
+                                TextTrimming="CharacterEllipsis"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <Button
+                                x:Name="ClearRecentOpenedButton"
+                                Grid.Column="1"
+                                Visibility="Collapsed"
+                                Style="{StaticResource SearchSubtleIconButtonStyle}"
+                                Click="ClearRecentOpenedButton_Click">
+                                <FontIcon FontSize="12" Glyph="&#xE894;" />
+                            </Button>
+                        </Grid>
 
                         <ScrollViewer
                             Grid.Row="1"
@@ -857,7 +879,7 @@
                         <Style TargetType="ListViewItem">
                             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
                             <Setter Property="Padding" Value="10,0" />
-                            <Setter Property="MinHeight" Value="32" />
+                            <Setter Property="MinHeight" Value="0" />
                             <Setter Property="Margin" Value="0" />
                         </Style>
                     </ListView.ItemContainerStyle>

@@ -122,7 +122,8 @@ public sealed partial class TodoWidgetViewModel
     }
 
     private readonly SemaphoreSlim _saveGate = new(1, 1);
-    private readonly record struct SnapshotWrite(Task Receipt, IReadOnlyList<TodoItem> Pending, bool Append);
+    private readonly record struct SnapshotWrite(
+        Task Receipt, IReadOnlyList<TodoItem> Pending, bool Append, Action<TodoWidgetData>? Project);
     private SnapshotWrite? _writing;
     private int _queuedEditorSaves;
     private Action? _collectFinalEdit;
@@ -161,6 +162,7 @@ public sealed partial class TodoWidgetViewModel
             // An add/import publishes its rows to Items after its store write.
             // Carry those rows across the UI handoff, in the same order.
             var snapshot = CreateOwnedSnapshot(previous?.Pending ?? [], previous?.Append ?? false);
+            previous?.Project?.Invoke(snapshot);
             var write = SaveFinalAsync(previous?.Receipt ?? Task.CompletedTask, snapshot);
             if (_beforeNoteImportCommit is not null) _beforeNoteImportCommit = write;
             return write;
@@ -199,10 +201,13 @@ public sealed partial class TodoWidgetViewModel
     private Task PersistAsync(TodoItem? pending = null, bool append = false) =>
         PersistBatchAsync(pending is null ? [] : [pending], append);
 
-    private async Task PersistBatchAsync(IReadOnlyList<TodoItem> pending, bool append)
+    private async Task PersistBatchAsync(IReadOnlyList<TodoItem> pending, bool append,
+        Action<TodoWidgetData>? project = null)
     {
-        var write = _store.SaveOwnedSnapshotAsync(CreateOwnedSnapshot(pending, append));
-        _writing = new(write, pending, append);
+        var snapshot = CreateOwnedSnapshot(pending, append);
+        project?.Invoke(snapshot);
+        var write = _store.SaveOwnedSnapshotAsync(snapshot);
+        _writing = new(write, pending, append, project);
         try { await write; }
         finally { _writing = null; }
     }

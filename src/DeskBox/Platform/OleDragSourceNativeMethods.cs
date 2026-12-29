@@ -30,6 +30,21 @@ internal static partial class OleDragSourceNativeMethods
     internal const int SS_NOTIFY = 0x0100;
     internal const int RGN_OR = 2;
 
+    [LibraryImport("user32.dll", EntryPoint = "LoadCursorW")]
+    private static partial nint LoadCursor(nint instance, nint name);
+
+    [LibraryImport("user32.dll")]
+    private static partial nint SetCursor(nint cursor);
+
+    internal static bool TryShowOpenCursor()
+    {
+        // IDC_HAND is a shared system cursor. Its lifetime belongs to Windows.
+        nint hand = LoadCursor(0, 32649);
+        if (hand == 0) return false;
+        SetCursor(hand);
+        return true;
+    }
+
     [LibraryImport("shell32.dll")]
     internal static partial int SHDoDragDrop(nint owner, nint data, nint source, uint allowed, out uint result);
 

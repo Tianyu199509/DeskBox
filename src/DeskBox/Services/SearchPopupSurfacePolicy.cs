@@ -29,7 +29,8 @@ internal readonly record struct SearchPopupLayoutState(
     bool ShowFooter,
     bool ShowDetailsPane = false,
     int PopupWidthLogical = SearchPopupSurfacePolicy.DefaultPopupWidthLogical,
-    bool ShowTodoSchedule = false);
+    bool ShowTodoSchedule = false,
+    int ResultStride = SearchPopupSurfacePolicy.ResultRowStrideLogical);
 
 internal readonly record struct SearchPopupHeightSpringStep(
     double Height,
@@ -62,6 +63,23 @@ internal readonly record struct SearchPopupHorizontalEnvelope(
 /// </summary>
 internal static class SearchPopupSurfacePolicy
 {
+    internal static (PointInt32? Display, PointInt32? Origin) ResolveAnchor(
+        PointInt32? pointerAtOpen, PointInt32? movedTo, int? savedX, int? savedY)
+    {
+        if (pointerAtOpen.HasValue) return (movedTo ?? pointerAtOpen, movedTo);
+        PointInt32? saved = savedX is int x && savedY is int y ? new PointInt32(x, y) : null;
+        return (saved, saved);
+    }
+
+    internal static Windows.UI.Color SolidPlate(
+        Windows.UI.Color color, double opacity, bool follow, bool highContrast)
+    {
+        if (!follow || highContrast || !double.IsFinite(opacity)) return color;
+        // Alpha 0 lets Windows click through blank parts of the drag surface.
+        color.A = (byte)Math.Max(1, Math.Round(Math.Clamp(opacity, 0d, 1d) * 255));
+        return color;
+    }
+
     // Key repeat goes through the same rule as a fresh press. A deletion
     // that still has text to edit must go to the TextBox, even at position zero.
     internal static bool ShouldExitQuickCreate(Windows.System.VirtualKey key, string? text) =>
@@ -280,7 +298,7 @@ internal static class SearchPopupSurfacePolicy
         {
             int leftColumnHeight = (state.ShowSortHeader ? SortHeaderHeightLogical : 0) +
                                    ResultsVerticalPaddingLogical +
-                                   (state.ResultCount * ResultRowStrideLogical);
+                                   (state.ResultCount * state.ResultStride);
             int bodyHeight = state.ShowDetailsPane
                 ? Math.Max(leftColumnHeight, DetailsPaneMinBodyHeightLogical)
                 : leftColumnHeight;

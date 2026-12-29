@@ -29,7 +29,8 @@ internal readonly record struct ParsedSearchQuery(
     string? QuickTodoText,
     string? QuickNoteText,
     bool IsQuickTodoIntent = false,
-    bool IsQuickNoteIntent = false)
+    bool IsQuickNoteIntent = false,
+    bool IsLiteral = false)
 {
     public bool HasScopeFilter => Scope != SearchInlineScope.None;
     public bool AllowsEmptyEffectiveQuery =>
@@ -112,7 +113,7 @@ internal static class SearchQuerySyntaxParser
 
     // The live editor must see the delimiter even when the body is still empty.
     // Colon prefixes stay in search scope. Never trim the end of a pasted draft.
-    internal static WidgetKind? SplitQuickCreateInput(string input, out string body)
+    internal static WidgetKind? SplitQuickCreateInput(string input, out string body, bool preferCalculator = true)
     {
         body = input;
         ReadOnlySpan<char> text = input.AsSpan().TrimStart();
@@ -121,7 +122,7 @@ internal static class SearchQuerySyntaxParser
         if (!text.IsEmpty && text[0] is '+' or '＋' or ';' or '；')
         {
             bool todo = text[0] is '+' or '＋';
-            if (todo && text.Length > 1 && SearchCalculatorEvaluator.TryEvaluate(input, out _))
+            if (todo && preferCalculator && text.Length > 1 && SearchCalculatorEvaluator.TryEvaluate(input, out _))
                 return null;
 
             body = text[1..].TrimStart().ToString();
@@ -162,6 +163,17 @@ internal static class SearchQuerySyntaxParser
         }
     }
 
+    // Only quotes around a quick-entry prefix escape the command. Preserve
+    // Everything's existing quote handling for ordinary phrases and paths.
+    internal static bool IsQuotedQuickInput(string input)
+    {
+        var text = input.AsSpan().Trim();
+        if (text.Length < 3 || text[0] != '"' || text[^1] != '"') return false;
+        var inner = text[1..^1].TrimStart();
+        return !inner.IsEmpty && (inner[0] is '+' or '＋' or ';' or '；' ||
+            SplitQuickCreateInput(inner.ToString(), out _).HasValue);
+    }
+
     public static ParsedSearchQuery Parse(string? rawQuery)
     {
         if (string.IsNullOrWhiteSpace(rawQuery))
@@ -176,6 +188,11 @@ internal static class SearchQuerySyntaxParser
         }
 
         string trimmed = rawQuery.Trim();
+        if (IsQuotedQuickInput(trimmed))
+        {
+            return new(rawQuery, trimmed[1..^1].Trim(), SearchInlineScope.None,
+                null, null, null, IsLiteral: true);
+        }
         string? quickTodo = TryParseQuickTodoInternal(trimmed, out bool isTodoIntent);
         bool isNoteIntent = false;
         string? quickNote = isTodoIntent ? null : TryParseQuickNoteInternal(trimmed, out isNoteIntent);

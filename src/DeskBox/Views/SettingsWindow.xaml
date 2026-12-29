@@ -367,6 +367,21 @@
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
             </NavigationView.MenuItems>
+            <NavigationView.PaneFooter>
+                <Button
+                    x:Name="CreateWidgetButton"
+                    Margin="8,4,8,12"
+                    HorizontalAlignment="Stretch"
+                    Click="CreateWidgetButton_Click"
+                    svc:Localized.AutomationNameKey="Common.NewWidget"
+                    svc:Localized.ToolTipKey="Common.NewWidget">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <FontIcon FontSize="14" Glyph="&#xE710;" />
+                        <TextBlock svc:Localized.Key="Common.NewWidget" />
+                        <FontIcon FontSize="10" Glyph="&#xE70D;" />
+                    </StackPanel>
+                </Button>
+            </NavigationView.PaneFooter>
 
             <Grid x:Name="SettingsContentRoot">
                 <Grid.RowDefinitions>

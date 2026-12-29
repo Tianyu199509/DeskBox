@@ -47,6 +47,24 @@ public sealed class SearchApplicationCatalogTests : IDisposable
     }
 
     [Fact]
+    public async Task ExplicitLiteralSearchFindsTheParametrizedShortcutInsteadOfCreatingANote()
+    {
+        string target = Path.Combine(_root.FullName, "browser.exe");
+        File.WriteAllText(target, string.Empty);
+        foreach (var name in new[] { "Edge", ";edge", ";edge beta" })
+        {
+            var result = ShortcutNativeBackend.WriteShortcut(Path.Combine(_root.FullName, name + ".lnk"),
+                new ShortcutInfo(target, "--profile=" + name, string.Empty, _root.FullName, string.Empty, 0));
+            Assert.True(result.Success, result.Detail);
+        }
+        using var engine = CreateEngine(new SearchApplicationCatalog([_root.FullName], [], () => []));
+        var matches = (await engine.SearchAsync("\";edge\"")).RankedItems;
+        Assert.Equal(";edge.lnk", matches[0].Title);
+        Assert.DoesNotContain(matches, item => item.Kind == SearchResultKind.Action || item.IsFallback);
+        Assert.Empty((await engine.SearchAsync("\";non-existent\"")).RankedItems);
+    }
+
+    [Fact]
     public async Task PackagedResult_HasNativeIdentityLaunchTargetAndHistoryWithoutFakeFile()
     {
         using var engine = CreateEngine(new SearchApplicationCatalog([], [],

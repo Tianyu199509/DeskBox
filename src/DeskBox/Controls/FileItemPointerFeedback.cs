@@ -7,6 +7,10 @@ namespace DeskBox.Controls;
 /// </summary>
 internal struct FileItemPointerFeedback
 {
+    internal static bool ShowsOpenCursor(
+        bool singleClick, bool isFileHit, bool selecting, bool inContact) =>
+        singleClick && isFileHit && !selecting && !inContact;
+
     private bool _suppressReleaseHover;
     private (double X, double Y)? _lastPointerPosition;
 

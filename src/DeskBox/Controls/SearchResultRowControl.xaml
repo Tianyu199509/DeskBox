@@ -56,9 +56,13 @@
                        Foreground="{ThemeResource TextFillColorPrimaryBrush}"
                        VerticalAlignment="Center"
                        TextTrimming="CharacterEllipsis" MaxLines="1"/>
-            <TextBlock x:Name="UsedRecentlyText" Grid.Column="1" Visibility="Collapsed"
-                       FontSize="11" Margin="8,0,0,0" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
-                       VerticalAlignment="Center"/>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <FontIcon x:Name="PinnedIndicator" Glyph="&#xE718;" FontSize="12" Visibility="Collapsed"
+                          Margin="6,0,0,0" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
+                <TextBlock x:Name="UsedRecentlyText" Visibility="Collapsed"
+                           FontSize="11" Margin="8,0,0,0" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                           VerticalAlignment="Center"/>
+            </StackPanel>
             <TextBlock x:Name="SubtitleText" Grid.Column="2" Text="{x:Bind Item.Subtitle, Mode=OneTime}" FontSize="12"
                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                        Margin="8,0,0,0" VerticalAlignment="Center"

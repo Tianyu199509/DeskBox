@@ -533,57 +533,22 @@ public sealed partial class ContentWidgetWindow
 
     private void ShowWidgetCreateFlyout()
     {
-        var localization = App.Current.LocalizationService;
-        var flyout = new MenuFlyout();
-
-        var createWidgetItem = new MenuFlyoutItem
+        var flyout = WidgetCreationMenu.Create(App.Current.LocalizationService, async choice =>
         {
-            Text = localization.T("Common.NewWidget"),
-            Icon = new SymbolIcon(Symbol.Add)
-        };
-        createWidgetItem.Click += async (_, _) =>
-        {
-            if (App.Current.WidgetManager is { } widgetManager)
+            if (IsClosing || App.IsShuttingDown) return;
+            switch (choice)
             {
-                await widgetManager.CreateWidgetOfKindAsync(WidgetKind.File);
+                case WidgetCreationChoice.File when App.Current.WidgetManager is { } widgetManager:
+                    await widgetManager.CreateWidgetOfKindAsync(WidgetKind.File);
+                    break;
+                case WidgetCreationChoice.MappedFolder:
+                    await App.Current.CreateFolderWidgetFromPickerAsync(HWnd);
+                    break;
+                case WidgetCreationChoice.Feature:
+                    App.Current.ShowSettings("FeatureWidgets");
+                    break;
             }
-        };
-        flyout.Items.Add(createWidgetItem);
-
-        bool mapFolderWhenClosed = false;
-        var mapFolderItem = new MenuFlyoutItem
-        {
-            Text = localization.T("Common.NewFolderMapping"),
-            Icon = new SymbolIcon(Symbol.OpenFile)
-        };
-        mapFolderItem.Click += (_, _) =>
-        {
-            mapFolderWhenClosed = true;
-        };
-        flyout.Items.Add(mapFolderItem);
-
-        var addFeatureWidgetItem = new MenuFlyoutItem
-        {
-            Text = localization.T("Common.AddFeatureWidget"),
-            Icon = new FontIcon { Glyph = "\uE710" }
-        };
-        addFeatureWidgetItem.Click += (_, _) =>
-            App.Current.ShowSettings("FeatureWidgets");
-        flyout.Items.Add(addFeatureWidgetItem);
-
-        flyout.Closed += (_, _) =>
-        {
-            if (!mapFolderWhenClosed)
-            {
-                return;
-            }
-
-            mapFolderWhenClosed = false;
-            IntPtr preferredOwner = HWnd;
-            _ = DispatcherQueue.TryEnqueue(async () =>
-                await App.Current.CreateFolderWidgetFromPickerAsync(preferredOwner));
-        };
-
+        });
         ShowFlyoutWithInteraction(
             flyout,
             ContentWidgetShell.TitleActionAnchor(ContentWidgetShell.AddActionButton));
@@ -779,6 +744,7 @@ public sealed partial class ContentWidgetWindow
             AddOverflow(ContentWidgetShell.AddActionButton, ShowWidgetCreateFlyout);
             AddOverflow(ContentWidgetShell.QuickSettingsActionButton,
                 () => QuickSettingsButton_Click(this, new RoutedEventArgs()));
+            AddOverflow(ContentWidgetShell.TemporaryPinActionButton, ToggleTemporaryExpansionPin);
             AddOverflow(ContentWidgetShell.CollapseActionButton, ContentWidgetShell.CollapseFromNarrowMenu);
             if (flyout.Items.Count > 0) flyout.Items.Add(new MenuFlyoutSeparator());
         }

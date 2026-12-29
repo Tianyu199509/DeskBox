@@ -44,6 +44,9 @@ public interface ISettingsAppActions
 
     void ShowDesktopOrganizationWindow(nint ownerWindowHandle = 0);
 
+    /// <summary>True when the main process accepted the request, before any picker completes.</summary>
+    Task<bool> RequestWidgetCreationAsync(bool mapFolder);
+
     void OpenReleaseNotesWindow(
         AppUpdateManifest? manifest,
         string version,

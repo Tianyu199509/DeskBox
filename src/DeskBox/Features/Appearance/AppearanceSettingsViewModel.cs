@@ -181,6 +181,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
     private string _widgetBackgroundMode = WidgetBackgroundModeKinds.Material;
     private string _widgetBackgroundUnifiedFit = WidgetBackgroundKinds.FitFill;
     private double _widgetBackgroundDimPercent = WidgetBackgroundKinds.DefaultDimPercent;
+    private double _imageTransparency;
     private string? _unifiedImageFileName;
     private string? _panoramaImageFileName;
     private int _perWidgetOverrideCount;
@@ -831,6 +832,22 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             return options;
         }
     }
+
+    public double ImageTransparency
+    {
+        get => _imageTransparency;
+        set
+        {
+            double percent = double.IsFinite(value) ? Math.Clamp(value, 0, 100) : 0;
+            if (!SetProperty(ref _imageTransparency, percent)) return;
+            OnPropertyChanged(nameof(ImageTransparencyText));
+            if (_isSyncingPresentation) return;
+            _settings.SetWidgetBackgroundImageTransparency(percent);
+            AppearanceValueCommitted?.Invoke();
+        }
+    }
+
+    public string ImageTransparencyText => $"{(int)Math.Round(ImageTransparency)}%";
 
     /// <summary>Scrim strength over image backgrounds, 0-100.</summary>
     public double WidgetBackgroundDimPercent
@@ -2127,6 +2144,7 @@ public sealed partial class AppearanceSettingsViewModel : ObservableObject
             WidgetBackgroundMode = widgetBackground.Mode;
             WidgetBackgroundUnifiedFit = widgetBackground.UnifiedFit;
             WidgetBackgroundDimPercent = widgetBackground.DimPercent;
+            ImageTransparency = widgetBackground.ImageTransparency;
             WidgetTextShadowEnabled = _settings.ReadWidgetTextShadowEnabled();
             OnPropertyChanged(nameof(CurrentBackgroundImageFileName));
             OnPropertyChanged(nameof(HasCurrentBackgroundImage));

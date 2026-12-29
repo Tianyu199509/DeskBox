@@ -64,6 +64,14 @@ public sealed class SearchSessionMemoryTests : IDisposable
     [InlineData("验证码 123456")]
     [InlineData("password: 123")]
     [InlineData("123456")]
+    [InlineData("\";123456\"")]
+    [InlineData("\"；  １２３４５６\"")]
+    [InlineData("\"+1234\"")]
+    [InlineData("\"＋ 12345678\"")]
+    [InlineData("\"  NOte  123456  \"")]
+    [InlineData("\"待办　123456\"")]
+    [InlineData("\";password: example\"")]
+    [InlineData("\"＋验证码 123456\"")]
     [InlineData("https://example.org/a?token=abc")]
     [InlineData("sk-test-123456789012345678901234567890")]
     public void PrivateAndCommandInputsDoNotEnterSearchOrLearning(string input)
@@ -74,6 +82,17 @@ public sealed class SearchSessionMemoryTests : IDisposable
         Assert.Null(history.Session.Position);
         Assert.Empty(history.RecentQueries);
         Assert.Null(history.PrepareApplicationChoice(input, Launcher("Bash")));
+    }
+
+    [Fact]
+    public void LiteralShortcutSearchCanStillBeRememberedAndReopened()
+    {
+        var history = new SearchHistoryService(Store);
+        const string query = "\";edge\"";
+        history.RecordQuery(query);
+        history.Session.RememberPosition(Position(query));
+        Assert.Equal(Position(query), history.Session.Position);
+        Assert.Equal(query, Assert.Single(new SearchHistoryService(Store).RecentQueries));
     }
 
     [Fact]
@@ -338,6 +357,76 @@ public sealed class SearchSessionMemoryTests : IDisposable
         await vm.ResumeSearchAsync(history.Session.Position!);
         Assert.Equal(SearchSettingsSlice.CategoryAll, vm.SelectedTab!.Id);
         Assert.Equal("Git Bash.lnk", Assert.Single(vm.CurrentResults).Title);
+    }
+
+    [Fact]
+    public async Task PointerActivationRequiresCurrentTextAndThePublishedResult()
+    {
+        var settings = new SettingsService(Path.Combine(_root.FullName, "settings"));
+        var history = new SearchHistoryService(Store);
+        using var engine = Engine(settings, history);
+        using var meta = new FileMetaService();
+        using var vm = Popup(engine, settings, history, meta);
+        Assert.True(await vm.EnsureQueryResultsAsync("git"));
+        var selected = Assert.IsType<SearchResultItem>(vm.SelectedItem);
+        Assert.True(vm.CanActivateDisplayedResult("git", selected));
+        Assert.False(vm.CanActivateDisplayedResult("changed", selected));
+        vm.Query = "app:bash";
+        Assert.False(vm.CanActivateDisplayedResult("app:bash", selected));
+        Assert.False(vm.CanActivateDisplayedResult("git", selected));
+        Assert.True(await vm.EnsureQueryResultsAsync("app:bash"));
+        Assert.True(vm.CanActivateDisplayedResult("app:bash", vm.SelectedItem!));
+        vm.OnPopupHidden();
+        Assert.False(vm.CanActivateDisplayedResult("app:bash", selected));
+    }
+
+    [Fact]
+    public async Task PinningAnApplicationReordersPopupWithoutRetargetingSelectionOrOverridingExplicitSort()
+    {
+        var settings = new SettingsService(Path.Combine(_root.FullName, "settings"));
+        var history = new SearchHistoryService(Store);
+        Launcher("Git GUI");
+        using var engine = Engine(settings, history);
+        using var meta = new FileMetaService();
+        using var vm = Popup(engine, settings, history, meta);
+        Assert.True(await vm.EnsureQueryResultsAsync("git"));
+        Assert.Equal("Git Bash.lnk", vm.SelectedItem!.Title);
+        var previous = vm.SelectedItem;
+        var gui = vm.CurrentResults.Single(r => r.Title == "Git GUI.lnk");
+        Assert.True(vm.CanChangePin(gui));
+        await SetPinAndWaitForRefreshAsync(true, gui);
+        Assert.Same(gui, vm.CurrentResults[0]);
+        Assert.Same(previous, vm.SelectedItem);
+        vm.SelectedTab = vm.Tabs.Single(t => t.Id == SearchSettingsSlice.CategoryFile);
+        vm.SortColumn = ResultSortColumn.Name;
+        vm.SortAscending = true;
+        Assert.Equal("Git Bash.lnk", vm.CurrentResults[0].Title);
+        vm.SortColumn = ResultSortColumn.Relevance;
+        Assert.Equal("Git GUI.lnk", vm.CurrentResults[0].Title);
+        await SetPinAndWaitForRefreshAsync(false, previous);
+        Assert.Equal("Git Bash.lnk", vm.CurrentResults[0].Title);
+        vm.OnPopupHidden();
+        Assert.False(vm.CanChangePin(gui));
+
+        async Task SetPinAndWaitForRefreshAsync(bool pin, SearchResultItem expected)
+        {
+            // Persistence completes before a posted UI callback on another context.
+            var refreshed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Changed(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+            {
+                if (args.PropertyName == nameof(vm.HasCurrentResults) && !vm.IsBatchUpdatingResults &&
+                    vm.CurrentResults.FirstOrDefault() == expected)
+                    refreshed.TrySetResult();
+            }
+            vm.PropertyChanged += Changed;
+            try
+            {
+                Assert.True(await history.ResultPins.SetAsync(gui, pin));
+                Assert.Equal(pin, history.ResultPins.IsPinned(gui));
+                await refreshed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            finally { vm.PropertyChanged -= Changed; }
+        }
     }
 
     private SearchPopupViewModel Popup(SearchEngineService engine, SettingsService settings,

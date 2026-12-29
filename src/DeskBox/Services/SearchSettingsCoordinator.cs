@@ -102,7 +102,11 @@ public sealed class SearchSettingsCoordinator : ISearchSettings, IDisposable
             search.SearchDesktopPrivacyMask,
             SearchSettingsSlice.NormalizeFileIndexProvider(search.SearchFileIndexProvider),
             ShowResumeBubble: search.SearchShowResumeBubble,
-            PopupAutoHide: search.SearchPopupAutoHide);
+            PopupAutoHide: search.SearchPopupAutoHide,
+            OpenOnSingleClick: search.SearchOpenOnSingleClick,
+            PopupFollowPointer: search.SearchPopupFollowPointer,
+            ResultDensity: SearchSettingsSlice.NormalizeResultDensity(search.SearchResultDensity),
+            SolidFollowOpacity: search.SearchSolidFollowOpacity);
     }
 
     private async Task DrainRequestsAsync(bool forShutdown = false)
@@ -138,6 +142,10 @@ public sealed class SearchSettingsCoordinator : ISearchSettings, IDisposable
         if (change.ShowRecommendations is { } recommendations) search.SearchShowRecommendations = recommendations;
         if (change.ShowResumeBubble is { } resumeBubble) search.SearchShowResumeBubble = resumeBubble;
         if (change.PopupAutoHide is { } autoHide) search.SearchPopupAutoHide = autoHide;
+        if (change.OpenOnSingleClick is { } openOnSingleClick) search.SearchOpenOnSingleClick = openOnSingleClick;
+        if (change.PopupFollowPointer is { } popupFollowPointer) search.SearchPopupFollowPointer = popupFollowPointer;
+        if (change.ResultDensity is { } resultDensity) search.SearchResultDensity = SearchSettingsSlice.NormalizeResultDensity(resultDensity);
+        if (change.SolidFollowOpacity is { } solidFollowOpacity) search.SearchSolidFollowOpacity = solidFollowOpacity;
         if (change.DefaultTab is { } tab)
         {
             search.SearchDefaultTab = SearchSettingsSlice.NormalizeDefaultTabId(tab);

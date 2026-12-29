@@ -2,7 +2,8 @@ using DeskBox.Models;
 
 namespace DeskBox.Services;
 
-internal sealed record SearchDraft(WidgetKind Kind, string Body, int Caret, Helpers.TodoScheduleDraft? Schedule = null);
+internal sealed record SearchDraft(WidgetKind Kind, string Body, int Caret,
+    Helpers.TodoScheduleDraft? Schedule = null, string? Prefix = null);
 
 internal sealed record SearchPosition(
     string Query, string TabId, ResultSortColumn Sort, bool Ascending, SearchResultFilter Filter,
@@ -61,6 +62,13 @@ internal sealed class SearchSessionMemory(TimeProvider? clock = null)
     {
         if (IsPrivate(query) || query!.Length > 512) return false;
         var parsed = SearchQuerySyntaxParser.Parse(query);
+        if (parsed.IsLiteral)
+        {
+            // Quotes and the entry prefix can disguise a private draft, e.g.
+            // a digits-only code. A leading plus here is not calculator input.
+            SearchQuerySyntaxParser.SplitQuickCreateInput(parsed.EffectiveQuery, out var body, preferCalculator: false);
+            if (IsPrivate(body)) return false;
+        }
         return parsed.Scope != SearchInlineScope.Clipboard &&
                !parsed.IsQuickNoteIntent && !parsed.IsQuickTodoIntent &&
                !IsPrivate(parsed.EffectiveQuery);
@@ -69,12 +77,13 @@ internal sealed class SearchSessionMemory(TimeProvider? clock = null)
     internal bool MatchesDraft(string? text) =>
         Draft is { } draft && string.Equals(draft.Body.Trim(), text?.Trim(), StringComparison.Ordinal);
 
-    internal void RememberDraft(WidgetKind kind, string body, int caret, Helpers.TodoScheduleDraft? schedule = null)
+    internal void RememberDraft(WidgetKind kind, string body, int caret,
+        Helpers.TodoScheduleDraft? schedule = null, string? prefix = null)
     {
         if (kind is not (WidgetKind.Todo or WidgetKind.QuickCapture) || IsPrivate(body)) return;
         lock (_gate)
         {
-            _draft = new(kind, body, Math.Clamp(caret, 0, body.Length), schedule?.Snapshot());
+            _draft = new(kind, body, Math.Clamp(caret, 0, body.Length), schedule?.Snapshot(), prefix);
             _draftUntil = Until(DraftLifetime);
             Schedule();
         }

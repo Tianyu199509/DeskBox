@@ -176,6 +176,7 @@ public static class SettingsIpcMethods
     public const string AppRelaunchAsExplorerUser = "app.relaunch-as-explorer-user";
     public const string AppShowOnboarding = "app.show-onboarding";
     public const string AppShowDesktopOrgWindow = "app.show-desktop-org-window";
+    public const string AppRequestWidgetCreation = "app.request-widget-creation";
     public const string AppOpenReleaseNotes = "app.open-release-notes";
     public const string AppUpdateTrayIcon = "app.update-tray-icon";
     public const string AppSetSnapEnabled = "app.set-snap-enabled";

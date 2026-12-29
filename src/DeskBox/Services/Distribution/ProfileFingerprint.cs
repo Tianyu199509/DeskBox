@@ -30,7 +30,7 @@ internal static class ProfileFingerprint
                 string name = Path.GetFileName(entry);
                 bool top = folder == data;
                 if (top && name.ToLowerInvariant() is "cache" or "local-cache" or "sync" or "device.id" or
-                    SettingsFileCompatibility.Companion or
+                    SettingsFileCompatibility.Companion or SettingsFileCompatibility.PresentationCompanion or
                     "desktop-public-review.json" or "desktop-organization-suppressions.json" or "shortcut-update-backups")
                     continue;
                 ManagedPath.RejectLink(entry);

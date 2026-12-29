@@ -121,6 +121,59 @@ public sealed class WidgetCompactInteractionPolicyTests
             synchronized));
     }
 
+    [Theory]
+    [InlineData(true, false, true, true)]
+    [InlineData(false, false, false, true)]
+    [InlineData(true, true, false, false)]
+    [InlineData(false, true, false, false)]
+    public void PassiveIdentityHover_LockedUsesBodyDelayAndMovableWaitsForDwell(
+        bool locked, bool pressed, bool normal, bool delayed)
+    {
+        var handle = CollapsedSnapshot() with
+        {
+            IsPointerInside = true, IsPointerOverMoveHandle = true, IsExpansionZoneActive = true
+        };
+        var intent = WidgetCompactInteractionPolicy.ForHover(handle, locked, pressed);
+        Assert.Equal(normal, WidgetCompactInteractionPolicy.CanHoverExpand(WidgetCollapseBehavior.Smart, intent));
+        Assert.Equal(delayed, WidgetCompactInteractionPolicy.CanHoverExpand(WidgetCollapseBehavior.Smart, intent, true));
+        Assert.False(WidgetCompactInteractionPolicy.CanHoverExpand(WidgetCollapseBehavior.Click, intent, true));
+        Assert.False(WidgetCompactInteractionPolicy.CanHoverExpand(WidgetCollapseBehavior.Expanded, intent, true));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void IdentityHover_CannotUndoMenuDragOrManualSuppression(bool locked)
+    {
+        var handle = CollapsedSnapshot() with { IsPointerInside = true, IsPointerOverMoveHandle = true };
+        foreach (var blocked in new[]
+        {
+            handle with { HasBlockingSurface = true }, handle with { IsDropInside = true },
+            handle with { IsBoundsInteractionActive = true }, handle with { InteractionDepth = 1 },
+            handle with { IsDragging = true }, handle with { IsResizing = true },
+            handle with { SuppressHoverExpansion = true }, handle with { IsPointerInside = false }
+        })
+        {
+            Assert.False(WidgetCompactInteractionPolicy.CanHoverExpand(WidgetCollapseBehavior.Smart,
+                WidgetCompactInteractionPolicy.ForHover(blocked, locked, false), true));
+        }
+    }
+
+    [Fact]
+    public void TemporaryPin_BlocksLeavingAndProbesUntilReleased()
+    {
+        var pinned = CollapsedSnapshot() with { IsCollapsed = false, IsPinned = true };
+        const WidgetCollapseBehavior smart = WidgetCollapseBehavior.Smart;
+        Assert.Equal(WidgetCompactViewState.Pinned, WidgetCompactInteractionPolicy.ResolveViewState(smart, pinned));
+        Assert.False(WidgetCompactInteractionPolicy.CanAutoCollapse(smart, pinned));
+        Assert.False(WidgetCompactInteractionPolicy.ShouldRetryAutoCollapse(smart, pinned));
+        var released = pinned with { IsPinned = false };
+        Assert.False(WidgetCompactInteractionPolicy.CanAutoCollapse(smart, released with { IsPointerInside = true }));
+        Assert.False(WidgetCompactInteractionPolicy.CanAutoCollapse(smart, released with { HasBlockingSurface = true }));
+        Assert.True(WidgetCompactInteractionPolicy.ShouldRetryAutoCollapse(smart, released));
+        Assert.True(WidgetCompactInteractionPolicy.CanAutoCollapse(smart, released));
+    }
+
     [Fact]
     public void CanHoverExpand_OnlyAllowsUnblockedSmartContentHover()
     {

@@ -330,22 +330,24 @@ public partial class App
 
     private async Task SaveSearchTodoAsync(Helpers.TodoSchedule schedule, bool openAfterSave)
     {
+        var history = SettingsService.Settings.Search.SearchSaveHistory ? EnsureSearchHistoryService() : null;
+        var generation = history?.ResultGeneration;
         var result = await CreateTodoItemWithResultFromTextAsync(schedule.Title, schedule);
         if (!result.Succeeded)
         {
             return;
         }
 
-        if (SettingsService.Settings.Search.SearchSaveHistory)
+        if (history is not null && SettingsService.Settings.Search.SearchSaveHistory)
         {
-            EnsureSearchHistoryService()?.RecordResult(new Models.SearchResultItem
+            history.RecordResult(new Models.SearchResultItem
             {
                 Kind = Models.SearchResultKind.Todo,
                 Title = result.NormalizedText,
                 Subtitle = LocalizationService.T("Search.Tab.Todo"),
                 TodoWidgetId = result.WidgetId,
                 TodoItemId = result.ItemId
-            });
+            }, generation);
         }
 
         if (openAfterSave)
@@ -379,6 +381,8 @@ public partial class App
             StringComparison.Ordinal)
             ? TextContentFormat.PlainText
             : TextContentFormat.Markdown;
+        var history = SettingsService.Settings.Search.SearchSaveHistory ? EnsureSearchHistoryService() : null;
+        var generation = history?.ResultGeneration;
         var writeResult = await QuickCaptureService.AddDetailedItemWithResultAsync(
             null,
             body,
@@ -391,18 +395,18 @@ public partial class App
         }
 
         string createdItemId = writeResult.Item.Id;
-        if (SettingsService.Settings.Search.SearchSaveHistory)
+        if (history is not null && SettingsService.Settings.Search.SearchSaveHistory)
         {
             string noteTitle = body.Replace("\r\n", "\n", StringComparison.Ordinal)
                 .Split('\n', StringSplitOptions.RemoveEmptyEntries)
                 .FirstOrDefault()?.Trim() ?? body.Trim();
-            EnsureSearchHistoryService()?.RecordResult(new Models.SearchResultItem
+            history.RecordResult(new Models.SearchResultItem
             {
                 Kind = Models.SearchResultKind.QuickCapture,
                 Title = noteTitle,
                 Subtitle = LocalizationService.T("Search.Tab.Note"),
                 QuickCaptureItemId = createdItemId
-            });
+            }, generation);
         }
 
         if (openAfterSave)

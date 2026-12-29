@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.Services;
 using DeskBox.ViewModels;
@@ -65,6 +66,7 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
     private TextBlock? _pathToolTipText;
     private readonly PointerEventHandler _surfaceBorderPointerMovedHandler;
     private bool _isPointerMovedHandlerAttached;
+    private bool _usingOpenCursor;
 
     public FileItemSurface()
     {
@@ -545,6 +547,7 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
         // item without raising Loaded again. Reset pointer state and ask the
         // host to reapply all item-dependent styling, especially cut opacity.
         _pointerFeedback.ResetForReuse();
+        SetOpenCursor(false);
         _visualState = FileItemSurfaceVisualState.Normal;
         SetOpeningState(false, string.Empty);
         SetTransferState(FileTransferPathState.None, string.Empty);
@@ -614,6 +617,7 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
         SyncSurfaceToolTip(materializeIfNeeded: true);
         ObservePointerPosition(e);
         SetVisualState(_pointerFeedback.OnPointerEntered());
+        UpdateOpenCursor(e);
     }
 
     private void SurfaceBorder_PointerExited(object sender, PointerRoutedEventArgs e)
@@ -636,6 +640,31 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
             point.IsInContact,
             point.Position.X,
             point.Position.Y));
+        UpdateOpenCursor(e);
+    }
+
+    private void UpdateOpenCursor(PointerRoutedEventArgs e)
+    {
+        if (LayoutContext?.OpensFilesWithSingleClick != true || _visualState != FileItemSurfaceVisualState.Hover ||
+            DataContext is not WidgetItem or WidgetStackItem || IsActivityActive)
+        {
+            SetOpenCursor(false);
+            return;
+        }
+        var point = e.GetCurrentPoint(this);
+        const Windows.System.VirtualKeyModifiers select =
+            Windows.System.VirtualKeyModifiers.Control | Windows.System.VirtualKeyModifiers.Shift;
+        SetOpenCursor(FileItemPointerFeedback.ShowsOpenCursor(true,
+            !IsListMode || IsPointWithinListPrimaryContent(point.Position),
+            (e.KeyModifiers & select) != 0, point.IsInContact));
+    }
+
+    private void SetOpenCursor(bool enabled)
+    {
+        if (enabled == _usingOpenCursor) return;
+        UiElementCursorHelper.SetCursor(SurfaceBorder, enabled
+            ? Microsoft.UI.Input.InputSystemCursorShape.Hand : Microsoft.UI.Input.InputSystemCursorShape.Arrow);
+        _usingOpenCursor = enabled;
     }
 
     private void SurfaceBorder_PointerPressed(object sender, PointerRoutedEventArgs e)
@@ -653,6 +682,7 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
             point.X <= SurfaceBorder.ActualWidth &&
             point.Y <= SurfaceBorder.ActualHeight;
         SetVisualState(_pointerFeedback.OnPointerReleased(inside));
+        UpdateOpenCursor(e);
     }
 
     private void SurfaceBorder_PointerCaptureLost(object sender, PointerRoutedEventArgs e)
@@ -669,6 +699,7 @@ public sealed partial class FileItemSurface : UserControl, INotifyPropertyChange
 
     private void SetVisualState(FileItemSurfaceVisualState state)
     {
+        if (state != FileItemSurfaceVisualState.Hover) SetOpenCursor(false);
         if (_visualState == state)
         {
             return;

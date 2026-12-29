@@ -326,6 +326,8 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         }
 
         _resumeBubble.BeginOpening(initialQuery);
+        BeginPopupPlacement();
+        _measuredResultRowHeight = null;
         var showStopwatch = Stopwatch.StartNew();
 
         // Cancel any in-flight exit animation (and its pending window hide) so a fast
@@ -578,6 +580,8 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         _fileRequests.Invalidate();
         App.Log("[Search] Popup hidden");
         CancelUnfocusedAutoHideTimer();
+        _resultClick = null;
+        _lastActivationKey = null;
         DisarmDragOutCandidate();
         StopExternalDragFadeTimer(restoreOpacity: false);
         StopHeightMorphTimer();
@@ -968,6 +972,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
             if (IsPopupVisible)
             {
                 ApplyMaterialFromSettings();
+                _measuredResultRowHeight = null;
                 if (_viewModel.QuickCreateKind is { } kind && !_viewModel.CanBeginQuickCreate(kind))
                     ExitLatchedScope();
                 UpdatePanelVisibility();
@@ -1029,6 +1034,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
     {
         bool isActive = args.WindowActivationState != WindowActivationState.Deactivated;
         _isPopupInputActive = isActive;
+        if (!isActive) _resultClick = null;
         if (_backdropConfiguration is not null)
         {
             // Keep the backdrop active even when the popup is deactivated so
@@ -1227,7 +1233,9 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
                 var opaqueBase = hc
                     ? WindowsCompatibilityService.ResolveHighContrastBackgroundColor(isDark)
                     : BuildOpaquePopupSurfaceColor(isDark, accentColor, materialIntensity);
-                PopupSurfacePlate.Background = new SolidColorBrush(opaqueBase);
+                PopupSurfacePlate.Background = new SolidColorBrush(
+                    SearchPopupSurfacePolicy.SolidPlate(opaqueBase, surfaceOpacity,
+                        _settingsService.Settings.Search.SearchSolidFollowOpacity, hc));
             }
             else
             {
@@ -1640,7 +1648,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
         ToolTipService.SetToolTip(
             HiddenAppsEntryButton,
-            _localizationService.T("Search.Recommend.HiddenTitle"));
+            _localizationService.T("Search.Recommend.HiddenHint"));
         ToolTipService.SetToolTip(
             EverythingDismissButton,
             _localizationService.T("Search.EverythingBanner.DontRemind"));
@@ -2322,21 +2330,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
         }
 
         var searchSlice = _settingsService.Settings.Search;
-        int? customX = searchSlice.SearchPopupCustomX;
-        int? customY = searchSlice.SearchPopupCustomY;
-
-        double scale = customX is int targetX && customY is int targetY
-            ? Win32Helper.GetDpiScaleForPoint(targetX, targetY)
-            : Win32Helper.GetDpiScaleForWindow(_hwnd, Content?.XamlRoot);
-        if (!double.IsFinite(scale) || scale <= 0)
-        {
-            scale = 1.0;
-        }
-
-        DisplayArea displayArea = customX is int savedX && customY is int savedY
-            ? DisplayArea.GetFromPoint(new PointInt32(savedX, savedY), DisplayAreaFallback.Nearest)
-            : DisplayArea.GetFromWindowId(_appWindow.Id, DisplayAreaFallback.Primary);
-        RectInt32 workAreaPhysical = displayArea.WorkArea;
+        var (workAreaPhysical, scale, customX, customY) = ResolvePopupPlacement();
         int workAreaLogicalWidth = Math.Max(320, (int)Math.Round(workAreaPhysical.Width / scale));
         int workAreaLogicalHeight = Math.Max(320, (int)Math.Round(workAreaPhysical.Height / scale));
         int desiredLogicalWidth = SearchPopupSurfacePolicy.ResolveEffectiveLogicalWidth(
@@ -2379,7 +2373,8 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
             ShowFooter: FooterBar.Visibility == Visibility.Visible,
             ShowDetailsPane: showDetailsPane,
             PopupWidthLogical: desiredLogicalWidth,
-            ShowTodoSchedule: TodoScheduleHost.Visibility == Visibility.Visible);
+            ShowTodoSchedule: TodoScheduleHost.Visibility == Visibility.Visible,
+            ResultStride: ResultMetrics.Stride);
 
         int maxLogicalHeight = SearchPopupSurfacePolicy.ComputeMaxLogicalHeight(workAreaLogicalHeight);
         int desiredLogicalHeight = SearchPopupSurfacePolicy.ComputeDesiredLogicalHeight(
@@ -2781,6 +2776,7 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
 
     private void SearchTextBox_TextChanged(object sender, TextChangedEventArgs e)
     {
+        _resultClick = null;
         if (_suppressScopeLatchTextChange)
         {
             return;
@@ -3174,7 +3170,8 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
                 ? "Search.Recommend.EditDone"
                 : "Search.Recommend.Edit");
         EditRecommendationsLabel.Text = label;
-        ToolTipService.SetToolTip(EditRecommendationsButton, label);
+        ToolTipService.SetToolTip(EditRecommendationsButton,
+            isEditMode ? label : _localizationService.T("Search.Recommend.EditHint"));
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(EditRecommendationsButton, label);
         EditRecommendationsButton.Background = SearchRecommendationLayoutEngine.ResolveThemeBrush(
             RootGrid,
@@ -3191,29 +3188,29 @@ public sealed partial class SearchPopupWindow : Window, ISearchRecommendationGri
     private void UpdateRecommendationEditStatusHint()
     {
         int selectedCount = RecommendedAppsGrid.MultiSelectedCount;
-        bool showHint = string.IsNullOrWhiteSpace(SearchTextBox.Text) &&
-                        RecommendedAppsGrid.IsAppsPanelVisible &&
-                        RecommendedAppsGrid.IsEditMode &&
-                        selectedCount > 0;
-        if (showHint)
+        bool showHint = !IsQuickCreating && string.IsNullOrWhiteSpace(SearchTextBox.Text) &&
+                        RecommendedAppsGrid.IsAppsPanelVisible && _viewModel.HasRecommendedEntries;
+        bool batch = showHint && RecommendedAppsGrid.IsEditMode && selectedCount > 0;
+        BatchHideSelectedButton.Visibility = batch ? Visibility.Visible : Visibility.Collapsed;
+        StatusBar.Visibility = showHint ? Visibility.Visible : Visibility.Collapsed;
+        if (!showHint) return;
+        if (batch)
         {
             string batchHideLabel = string.Format(
                 _localizationService.T("Search.Recommend.BatchHideFormat"),
                 selectedCount);
             BatchHideSelectedLabel.Text = batchHideLabel;
             ToolTipService.SetToolTip(BatchHideSelectedButton, batchHideLabel);
-            BatchHideSelectedButton.Visibility = Visibility.Visible;
-
             StatusTextBlock.Text = string.Format(
                 _localizationService.T("Search.Recommend.EditSelectionHint"),
                 selectedCount);
-            StatusBar.Visibility = Visibility.Visible;
         }
         else
         {
-            BatchHideSelectedButton.Visibility = Visibility.Collapsed;
-            StatusBar.Visibility = Visibility.Collapsed;
+            StatusTextBlock.Text = _localizationService.T(
+                RecommendedAppsGrid.IsEditMode ? "Search.Recommend.EditHint" : "Search.Recommend.ManageHint");
         }
+        ToolTipService.SetToolTip(StatusTextBlock, StatusTextBlock.Text);
     }
 
     private void BatchHideSelectedButton_Click(object sender, RoutedEventArgs e)

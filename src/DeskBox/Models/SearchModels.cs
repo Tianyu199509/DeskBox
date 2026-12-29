@@ -218,6 +218,7 @@ public sealed class SearchResultItem
         : Path.GetFileNameWithoutExtension(Title);
 
     internal bool IsIndexedAppNameMatch { get; init; }
+    internal SearchRecommendationItem? RecentOrigin { get; init; }
     internal double? CalculationValue { get; init; }
     internal string? LaunchTarget => Kind == SearchResultKind.PackagedApp
         ? Platform.AppsFolderInterop.GetLaunchTarget(AppUserModelId)

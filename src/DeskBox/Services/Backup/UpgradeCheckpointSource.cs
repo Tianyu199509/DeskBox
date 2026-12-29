@@ -93,7 +93,7 @@ internal sealed class UpgradeCheckpointSource
     }
 
     private readonly string _data;
-    private Item? _settingsExtension;
+    private readonly List<Item> _settingsExtensions = [];
     private readonly Dictionary<string, Item> _items = new(StringComparer.OrdinalIgnoreCase);
     internal long Bytes { get; private set; }
     internal bool NeedsRaw { get; private set; }
@@ -117,36 +117,54 @@ internal sealed class UpgradeCheckpointSource
     internal void CompleteSettings(CancellationToken cancellation)
     {
         if (!_items.TryGetValue("settings.json", out var primary)) return;
-        string path = Path.Combine(_data, SettingsFileCompatibility.Companion);
-        var companion = new FileInfo(path);
-        if (!companion.Exists) return;
-
+        if (!File.Exists(Path.Combine(_data, SettingsFileCompatibility.Companion)) &&
+            !File.Exists(Path.Combine(_data, SettingsFileCompatibility.PresentationCompanion))) return;
         using var source = UpgradeCheckpointFileOps.OpenSource(primary.Path);
         using var reader = new StreamReader(source, Encoding.UTF8, true, leaveOpen: true);
         string json = reader.ReadToEnd();
         using var document = JsonDocument.Parse(json);
         var root = document.RootElement;
-        if (root.ValueKind != JsonValueKind.Object || root.TryGetProperty(SettingsFileCompatibility.WriterKey, out _) ||
+        if (root.ValueKind != JsonValueKind.Object) return;
+        bool earlier = SettingsFileCompatibility.IsEarlierPresentation(root);
+        if (!earlier && (root.TryGetProperty(SettingsFileCompatibility.WriterKey, out _) ||
             !root.TryGetProperty("schemaVersion", out var schema) || schema.ValueKind != JsonValueKind.Number ||
-            !schema.TryGetInt32(out int version) || version != SettingsFileCompatibility.ReaderSchema) return;
+            !schema.TryGetInt32(out int version) || version != SettingsFileCompatibility.ReaderSchema)) return;
 
-        // The credential is not a ZIP entry. Pin both files while deriving
-        // the payload, and recheck both again just before publication.
-        using var lease = UpgradeCheckpointFileOps.OpenSource(path);
-        var extension = new Item(SettingsFileCompatibility.Companion, path, companion.Length);
-        extension.Capture(cancellation);
+        // Hold the matching local mirrors while deriving the portable JSON.
+        // Only the selected display fields accompany an earlier v24 file.
+        using var extension = earlier ? null : PinMirror(SettingsFileCompatibility.Companion, cancellation);
+        using var presentation = PinMirror(SettingsFileCompatibility.PresentationCompanion, cancellation);
+        if (extension is null && presentation is null) return;
         string complete = SettingsFileCompatibility.CompleteForTransfer(primary.Path, json);
-        extension.Seal(lease, SHA256.HashData(lease));
-        _settingsExtension = extension;
         if (complete == json) return;
         primary.ProjectSettings(source, complete, cancellation);
         Bytes = checked(Bytes - primary.Length + primary.ArchiveLength);
     }
 
+    private FileStream? PinMirror(string name, CancellationToken cancellation)
+    {
+        var file = new FileInfo(Path.Combine(_data, name));
+        if (!file.Exists) return null;
+        var lease = UpgradeCheckpointFileOps.OpenSource(file.FullName);
+        try
+        {
+            var item = new Item(name, file.FullName, file.Length);
+            item.Capture(cancellation);
+            item.Seal(lease, SHA256.HashData(lease));
+            _settingsExtensions.Add(item);
+            return lease;
+        }
+        catch
+        {
+            lease.Dispose();
+            throw;
+        }
+    }
+
     internal void Verify(Func<string, bool> include, CancellationToken cancellation)
     {
         CheckFiles(x => x.Verify(cancellation), cancellation);
-        _settingsExtension?.Verify(cancellation);
+        foreach (var extension in _settingsExtensions) extension.Verify(cancellation);
         // Re-enumerate last so additions/removals during the verification
         // pass cannot be hidden by a previously captured list.
         int count = 0;

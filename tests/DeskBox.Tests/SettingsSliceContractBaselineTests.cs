@@ -253,6 +253,11 @@ public sealed class SettingsSliceContractBaselineTests
         Assert.True(s.SearchShowRecommendations);
         Assert.True(s.SearchShowResumeBubble);
         Assert.True(s.SearchPopupAutoHide);
+        Assert.False(s.SearchOpenOnSingleClick);
+        Assert.False(s.SearchPopupFollowPointer);
+        Assert.Equal("standard", s.SearchResultDensity);
+        Assert.False(s.SearchSolidFollowOpacity);
+        Assert.Equal(0d, s.WidgetBackgroundImageTransparency);
         Assert.True(s.SearchSaveHistory);
         Assert.Equal(100, s.SearchMaxResults);
         Assert.Equal("all", s.SearchDefaultTab);
@@ -470,6 +475,7 @@ public sealed class SettingsSliceContractBaselineTests
         "widgetForegroundColor",
         "widgetBorderColorMode",
         "widgetBorderStyle",
+        "widgetBackgroundImageTransparency",
         "widgetTextShadowEnabled",
         "widgetCornerPreference",
         "widgetAnimationEffect",
@@ -617,6 +623,10 @@ public sealed class SettingsSliceContractBaselineTests
         "searchShowRecommendations",
         "searchShowResumeBubble",
         "searchPopupAutoHide",
+        "searchOpenOnSingleClick",
+        "searchPopupFollowPointer",
+        "searchResultDensity",
+        "searchSolidFollowOpacity",
         "searchSaveHistory",
         "searchMaxResults",
         "searchDefaultTab",

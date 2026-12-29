@@ -768,6 +768,7 @@ public abstract partial class WidgetWindowBase
 
         _collapseInitialized = true;
         WidgetShellControl.CollapseRequested += WidgetShellControl_CollapseRequested;
+        WidgetShellControl.TemporaryPinActionButton.Click += TemporaryPinButton_Click;
         WidgetShellControl.ExpandRequested += WidgetShellControl_ExpandRequested;
         WidgetShellControl.OverlayDragCueArmRequested += WidgetShellControl_OverlayDragCueArmRequested;
         WidgetShellControl.CompactBodyExpandRequested += WidgetShellControl_CompactBodyExpandRequested;
@@ -838,6 +839,7 @@ public abstract partial class WidgetWindowBase
         WidgetShellControl.HideCompactHint();
 
         WidgetShellControl.CollapseRequested -= WidgetShellControl_CollapseRequested;
+        WidgetShellControl.TemporaryPinActionButton.Click -= TemporaryPinButton_Click;
         WidgetShellControl.ExpandRequested -= WidgetShellControl_ExpandRequested;
         WidgetShellControl.OverlayDragCueArmRequested -= WidgetShellControl_OverlayDragCueArmRequested;
         ReleaseOverlayDragCuePollTimer();
@@ -2353,10 +2355,7 @@ public abstract partial class WidgetWindowBase
                 UpdateCompactViewState();
             }
 
-            // The trailing action strip may use the longer anti-accidental
-            // dwell, but the left identity strip remains drag-only.
-            TryScheduleCompactHoverExpansion(
-                allowInteractionRegionDwell: !pointerInsideMoveHandle);
+            TryScheduleCompactHoverExpansion(allowInteractionRegionDwell: true);
             return;
         }
 
@@ -2468,6 +2467,7 @@ public abstract partial class WidgetWindowBase
     private void ApplyCompactTooltips()
     {
         var localization = App.Current.LocalizationService;
+        UpdateTemporaryPinAction();
         bool usesCapsuleBar = SettingsService.NormalizeWidgetCapsuleArrangementMode(
                 SettingsService.Settings.WidgetCapsuleArrangementMode) ==
             SettingsService.WidgetCapsuleArrangementBar;
@@ -2698,8 +2698,8 @@ public abstract partial class WidgetWindowBase
         bool usesCapsuleBar = SettingsService.NormalizeWidgetCapsuleArrangementMode(
                 SettingsService.Settings.WidgetCapsuleArrangementMode) ==
             SettingsService.WidgetCapsuleArrangementBar;
-        WidgetShellControl.SetCollapseActionAvailable(canCollapse);
         WidgetShellControl.SetCompactInteractionMode(behavior == WidgetCollapseBehavior.Smart);
+        WidgetShellControl.SetCollapseActionAvailable(canCollapse);
         WidgetShellControl.SetCompactReorderEnabled(usesCapsuleBar && canCollapse);
         OnCollapseBehaviorChanged(behavior);
     }
@@ -2709,6 +2709,32 @@ public abstract partial class WidgetWindowBase
         CancelTimer(ref _collapseHoverTimer);
         CancelTimer(ref _collapseLeaveTimer);
         CollapseWidgetFromHost();
+    }
+
+    private void UpdateTemporaryPinAction()
+    {
+        var button = WidgetShellControl.TemporaryPinActionButton;
+        string label = App.Current.LocalizationService.T(
+            _isSmartPinnedOpen ? "Widget.Compact.UnpinOpen" : "Widget.Compact.PinOpen");
+        ToolTipService.SetToolTip(button, label);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, label);
+        if (button.Content is FontIcon icon)
+            icon.Glyph = _isSmartPinnedOpen ? "\uE77A" : "\uE718";
+    }
+
+    private void TemporaryPinButton_Click(object sender, RoutedEventArgs e) => ToggleTemporaryExpansionPin();
+
+    // The shared host owns Smart expansion across group tabs. Pinning changes
+    // only its existing transient state, never placement, preferences or z-order.
+    protected void ToggleTemporaryExpansionPin()
+    {
+        if (IsClosing || !_collapseInitialized || _targetCollapsed || !UsesSmartCollapseBehavior() ||
+            IsCompactTransitionActive || _isBoundsInteractionActive) return;
+        CancelTimer(ref _collapseLeaveTimer);
+        _isSmartPinnedOpen = !_isSmartPinnedOpen;
+        _compactState = _isSmartPinnedOpen ? WidgetCompactState.ExpandedPinned : WidgetCompactState.ExpandedTransient;
+        UpdateCompactViewState();
+        if (!_isSmartPinnedOpen) ScheduleSmartCollapse();
     }
 
     private void WidgetShellControl_ExpandRequested(object? sender, RoutedEventArgs e)
@@ -2859,7 +2885,7 @@ public abstract partial class WidgetWindowBase
         {
             _isPointerOverCompactMoveHandle = true;
             _isPointerOverCompactExpansionZone = false;
-            CancelTimer(ref _collapseHoverTimer);
+            TryScheduleCompactHoverExpansion();
             UpdateCompactViewState();
             return;
         }
@@ -2960,8 +2986,10 @@ public abstract partial class WidgetWindowBase
     private void WidgetShellControl_CompactMoveHandlePointerEntered(object? sender, EventArgs e)
     {
         MarkCompactRoutedPointerActivity();
+        _isPointerOverWidget = true;
+        _isPointerOverCompactExpansionZone = false;
         _isPointerOverCompactMoveHandle = true;
-        CancelTimer(ref _collapseHoverTimer);
+        CancelTimer(ref _collapseLeaveTimer);
         if (_targetCollapsed)
         {
             _compactState = WidgetCompactState.Collapsed;
@@ -2969,31 +2997,31 @@ public abstract partial class WidgetWindowBase
             QueueCompactExpansionWarmup(urgent: true);
         }
         UpdateCompactViewState();
-        // The identity strip is drag-only. Hover expansion begins only after
-        // the pointer crosses into the middle body region.
+        TryScheduleCompactHoverExpansion();
     }
 
     private void WidgetShellControl_CompactMoveHandlePointerExited(object? sender, EventArgs e)
     {
         _isPointerOverCompactMoveHandle = false;
+        CancelTimer(ref _collapseHoverTimer);
         UpdateCompactViewState();
+    }
+
+    private WidgetCompactInteractionSnapshot CaptureCompactHoverSnapshot()
+    {
+        var snapshot = CaptureCompactInteractionSnapshot();
+        if (!snapshot.IsPointerOverMoveHandle && IsNativePointerOverCompactMoveHandle())
+            snapshot = snapshot with { IsPointerOverMoveHandle = true };
+        return WidgetCompactInteractionPolicy.ForHover(snapshot, IsPositionLocked,
+            WidgetShellControl.HasCompactPress || (snapshot.IsPointerOverMoveHandle && Win32Helper.IsAnyMouseButtonDown()));
     }
 
     private void TryScheduleCompactHoverExpansion(
         bool allowInteractionRegionDwell = false)
     {
-        // The routed child events can briefly disagree while the compact layer
-        // is being re-laid out. The native cursor position is authoritative for
-        // the left drag strip: it must never start an expansion timer.
-        if (IsNativePointerOverCompactMoveHandle())
-        {
-            _isPointerOverCompactMoveHandle = true;
-            CancelTimer(ref _collapseHoverTimer);
-            return;
-        }
-
-        WidgetCompactInteractionSnapshot snapshot =
-            CaptureCompactInteractionSnapshot();
+        WidgetCompactInteractionSnapshot snapshot = CaptureCompactHoverSnapshot();
+        if (snapshot.IsPointerOverActions) allowInteractionRegionDwell = true;
+        else if (snapshot.IsExpansionZoneActive) allowInteractionRegionDwell = false;
         if (!WidgetCompactInteractionPolicy.CanHoverExpand(
                 EffectiveCollapseBehavior,
                 snapshot,
@@ -3004,10 +3032,8 @@ public abstract partial class WidgetWindowBase
 
         if (_collapseHoverTimer is not null)
         {
-            // Moving from an interaction region into the body upgrades the
-            // conservative dwell to the user's normal hover response delay.
-            if (_collapseHoverTimerAllowsInteractionRegionDwell &&
-                !allowInteractionRegionDwell)
+            // Crossing a grip boundary changes the delay in either direction.
+            if (_collapseHoverTimerAllowsInteractionRegionDwell != allowInteractionRegionDwell)
             {
                 CancelTimer(ref _collapseHoverTimer);
             }
@@ -3040,14 +3066,9 @@ public abstract partial class WidgetWindowBase
             {
                 _collapseHoverTimer = null;
                 _collapseHoverTimerAllowsInteractionRegionDwell = false;
-                if (IsNativePointerOverCompactMoveHandle())
-                {
-                    _isPointerOverCompactMoveHandle = true;
-                    return;
-                }
                 if (WidgetCompactInteractionPolicy.CanHoverExpand(
                         EffectiveCollapseBehavior,
-                        CaptureCompactInteractionSnapshot(),
+                        CaptureCompactHoverSnapshot(),
                         scheduledForInteractionRegion) &&
                     IsPointerRoutedToThisWindow())
                 {
@@ -3497,6 +3518,7 @@ public abstract partial class WidgetWindowBase
         CancelDeferredExpandedContentHydration();
         StopCollapseAnimation();
         WidgetShellControl.CancelResponsiveLayoutTransition();
+        if (collapsed) _isSmartPinnedOpen = false;
         _targetCollapsed = collapsed;
         IsWidgetCollapsedBoundsActive = collapsed;
         _compactState = collapsed ? WidgetCompactState.Collapsed : WidgetCompactState.Expanded;
@@ -3672,6 +3694,7 @@ public abstract partial class WidgetWindowBase
 
         if (collapsed)
         {
+            _isSmartPinnedOpen = false;
             CancelDeferredExpandedContentHydration();
             CancelPendingCompactExpansion();
             if (!wasTargetCollapsed &&
@@ -4068,7 +4091,7 @@ public abstract partial class WidgetWindowBase
         if (request.RequireHoverEligibility &&
             (!WidgetCompactInteractionPolicy.CanHoverExpand(
                 EffectiveCollapseBehavior,
-                CaptureCompactInteractionSnapshot(),
+                CaptureCompactHoverSnapshot(),
                 request.AllowInteractionRegionDwell) ||
              !IsPointerRoutedToThisWindow()))
         {
@@ -5594,6 +5617,8 @@ public abstract partial class WidgetWindowBase
 
         App.LogVerbose(
             $"[Compact] View state {Config.Name}#{Config.Id}: {_compactViewState} -> {next}");
+        if (_compactViewState == WidgetCompactViewState.Pinned || next == WidgetCompactViewState.Pinned)
+            UpdateTemporaryPinAction();
         _compactViewState = next;
     }
 

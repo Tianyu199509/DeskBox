@@ -814,11 +814,28 @@ public sealed partial class TodoWidgetContent
 
     private async void UndoButton_Click(object sender, RoutedEventArgs e)
     {
-        if (ViewModel is not null)
+        if (ViewModel is { } vm) await UndoFromViewAsync(vm);
+    }
+
+    private async Task UndoFromViewAsync(TodoWidgetViewModel vm)
+    {
+        if (_isDisposed || vm.IsDisposed || vm != ViewModel || !vm.CanUndoLastAction) return;
+        try
         {
-            await ViewModel.UndoLastActionAsync();
-            ShowUndoToast(App.Current.LocalizationService.T("Common.Undone"));
+            bool undone = await vm.UndoLastActionAsync();
+            if (_isDisposed || ViewModel != vm) return;
+            if (undone) ShowTodoStatus("Common.Undone");
+            else ReportTodoWriteFailure(resource: "Todo.Undo.StepChanged");
         }
+        catch (Exception ex) { ReportTodoWriteFailure(ex); }
+    }
+
+    private void ReportTodoWriteFailure(Exception? error = null, string resource = "Common.OperationFailedRetry")
+    {
+        if (error is not null) App.Log($"[Todo] Step or undo write failed hr=0x{error.HResult:X8}");
+        if (_isDisposed || ViewModel is not { } vm) return;
+        FeedbackRequested?.Invoke(this, new WidgetFeedbackRequestedEventArgs(
+            new WidgetFeedbackRequest(vm.Localization.T(resource), WidgetFeedbackSeverity.Error, "todo-save-failed")));
     }
 
     private void ShowUndoToast(
@@ -832,9 +849,9 @@ public sealed partial class TodoWidgetContent
             ? null
             : async () =>
             {
-                if (vm is not null && !vm.IsDisposed)
+                if (vm is not null && generation == _undoToastGeneration)
                 {
-                    await vm.UndoLastActionAsync();
+                    await UndoFromViewAsync(vm);
                 }
             };
         var request = new WidgetFeedbackRequest(

@@ -12,6 +12,7 @@ public sealed partial class SearchWidgetContent
 {
     private bool _composing;
     private IReadOnlyList<SearchResultItem>? _renderedResults;
+    private SearchResultMetrics _renderedMetrics;
 
     private void EndCompositionIfNeeded()
     {
@@ -39,10 +40,11 @@ public sealed partial class SearchWidgetContent
         InlineCount.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
         bool masked = _viewModel.EffectivePrivacyMaskActive && SearchInputBox.FocusState == FocusState.Unfocused;
         var items = active && !masked ? _viewModel.InlineResults : null;
-        if (!ReferenceEquals(items, _renderedResults))
+        if (!ReferenceEquals(items, _renderedResults) || _renderedMetrics != _viewModel.ResultMetrics)
         {
             InlineList.Items.Clear();
             _renderedResults = items;
+            _renderedMetrics = _viewModel.ResultMetrics;
             if (items is not null)
             {
                 foreach (var result in items) InlineList.Items.Add(CreateInlineResult(result));
@@ -89,11 +91,11 @@ public sealed partial class SearchWidgetContent
 
     private Grid CreateInlineResult(SearchResultItem item)
     {
-        var row = new Grid { Tag = item, ColumnSpacing = 9, Height = 30 };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(22) });
+        var row = new Grid { Tag = item, ColumnSpacing = 9, Height = _renderedMetrics.InlineHeight, Margin = new Thickness(0, 1, 0, 1) };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(_renderedMetrics.InlineIcon) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var icon = new ContentControl { Width = 22, Height = 22, IsTabStop = false, IsHitTestVisible = false };
+        var icon = new ContentControl { Width = _renderedMetrics.InlineIcon, Height = _renderedMetrics.InlineIcon, IsTabStop = false, IsHitTestVisible = false };
         SetInlineIcon(icon, item);
         row.Children.Add(icon);
         string title = SearchResultRowControl.GetCleanDisplayTitle(item);
@@ -101,7 +103,7 @@ public sealed partial class SearchWidgetContent
         {
             Text = title,
             VerticalAlignment = VerticalAlignment.Center,
-            FontSize = 14,
+            FontSize = _renderedMetrics.Title,
             TextTrimming = TextTrimming.CharacterEllipsis
         };
         Grid.SetColumn(label, 1);
@@ -118,7 +120,7 @@ public sealed partial class SearchWidgetContent
             {
                 Text = subtitle,
                 MaxWidth = 110,
-                FontSize = 12,
+                FontSize = _renderedMetrics.Detail,
                 Style = (Style)Resources["InlineResultDetailStyle"],
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis
@@ -128,6 +130,29 @@ public sealed partial class SearchWidgetContent
         }
         AutomationProperties.SetName(row, title);
         ToolTipService.SetToolTip(row, item.DetailPath ?? item.Subtitle ?? title);
+        if (_viewModel.ResultPins is { } pins && Services.SearchResultPins.CanPin(item))
+        {
+            if (pins.IsPinned(item))
+            {
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var indicator = new FontIcon { Glyph = "\uE718", FontSize = 12, IsHitTestVisible = false };
+                Grid.SetColumn(indicator, 3);
+                row.Children.Add(indicator);
+                AutomationProperties.SetName(row, title + " · " + _localization.T("Search.Result.Pinned"));
+            }
+            var flyout = new MenuFlyout();
+            var pin = new MenuFlyoutItem();
+            bool pinned = false;
+            flyout.Opening += (_, _) =>
+            {
+                pinned = pins.IsPinned(item);
+                pin.Text = _localization.T(pinned ? "Search.Result.Unpin" : "Search.Result.Pin");
+                pin.Icon = new FontIcon { Glyph = pinned ? "\uE77A" : "\uE718" };
+            };
+            pin.Click += async (_, _) => await _viewModel.SetInlinePinAsync(item, !pinned);
+            flyout.Items.Add(pin);
+            row.ContextFlyout = flyout;
+        }
         return row;
     }
 
@@ -148,7 +173,7 @@ public sealed partial class SearchWidgetContent
         {
             if (host.Content is not Image image)
             {
-                image = new Image { Width = 22, Height = 22, Stretch = Stretch.Uniform };
+                image = new Image { Width = host.Width, Height = host.Height, Stretch = Stretch.Uniform };
                 image.ImageFailed += FileIconArtwork.OnImageFailed;
                 host.Content = image;
             }
@@ -156,7 +181,7 @@ public sealed partial class SearchWidgetContent
         }
         else if (host.Content is not FontIcon)
         {
-            host.Content = new FontIcon { Glyph = item.DisplayGlyph, FontFamily = ResolveSymbolFontFamily(), FontSize = 17 };
+            host.Content = new FontIcon { Glyph = item.DisplayGlyph, FontFamily = ResolveSymbolFontFamily(), FontSize = host.Width - 5 };
         }
     }
 

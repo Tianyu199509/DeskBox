@@ -74,6 +74,8 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         _settingsService = settingsService;
         _localizationService = localizationService;
         _historyService = historyService;
+        _historyService.ResultPins.Changed += OnResultPinsChanged;
+        _historyService.RecentResultsForgotten += OnRecentResultsForgotten;
         _searchEngine.History = historyService;
         _fileMetaService = fileMetaService;
         _recommendationLayoutService = recommendationLayoutService
@@ -266,6 +268,14 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         _userQueryTask = SearchAsync(value, SearchRefreshKind.UserQuery, restore);
     }
 
+    // Pointer input must never be replayed on a different query when the
+    // pending search completes. The previous frame may still be on screen.
+    internal bool CanActivateDisplayedResult(string input, SearchResultItem item) =>
+        !_isDisposed && !IsBatchUpdatingResults && IsQueryActive &&
+        string.Equals(input, Query, StringComparison.Ordinal) &&
+        string.Equals(input, _appliedQuery, StringComparison.Ordinal) &&
+        CurrentResults.Contains(item);
+
     // The previous rows stay visible while typing. Enter must await the query
     // in the text box and never execute a row left over from an older query.
     internal async Task<bool> EnsureQueryResultsAsync(string query)
@@ -399,7 +409,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
                 var engineItems = await _searchEngine.GetRecommendationsAsync(token);
                 // History entries may still need .lnk reads. Only touch the live icons on the UI thread.
                 loadedItems = await Task.Run(() => BuildRecommendationItems(
-                    engineItems.Concat(_historyService.RecentResults), token), token);
+                    engineItems, _historyService.RecentResults, token), token);
                 token.ThrowIfCancellationRequested();
                 // The old list remains visible until this refresh finishes. Path and
                 // AUMID identify a row, not a version of its artwork. Revalidate via
@@ -485,11 +495,12 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
     }
 
     private static List<SearchResultItem> BuildRecommendationItems(
-        IEnumerable<SearchRecommendationItem> candidates, CancellationToken token)
+        IEnumerable<SearchRecommendationItem> candidates, IReadOnlyList<SearchRecommendationItem> recent,
+        CancellationToken token)
     {
         var result = new List<SearchResultItem>();
         var deduplicator = new Helpers.AppRecommendationDeduplicator();
-        foreach (var candidate in candidates)
+        foreach (var candidate in candidates.Concat(recent))
         {
             token.ThrowIfCancellationRequested();
             if (!candidate.IsApplication || Services.SearchApplication.IsUninstaller(candidate.Title)) continue;
@@ -498,7 +509,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
                 candidate.DetailPath, candidate.Title, candidate.AppUserModelId);
             if (!deduplicator.TryAccept(candidate.DetailPath, candidate.Title, keys, out string canonicalKey)) continue;
 
-            var item = ToResultItem(candidate);
+            var item = ToResultItem(candidate, recent.Contains(candidate));
             item.RecommendationKey = canonicalKey;
             result.Add(item);
         }
@@ -1164,8 +1175,9 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         IsEverythingPromptVisible = false;
     }
 
-    private static SearchResultItem ToResultItem(SearchRecommendationItem rec) => new()
+    private static SearchResultItem ToResultItem(SearchRecommendationItem rec, bool fromHistory) => new()
     {
+        RecentOrigin = fromHistory ? rec : null,
         Kind = rec.Kind,
         Title = rec.Title,
         Subtitle = rec.Subtitle,
@@ -1972,7 +1984,10 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         // applies to file-style tabs.
         if (!tab.SupportsFileSort || SortColumn == ResultSortColumn.Relevance)
         {
-            return items.ToList();
+            var visible = items.ToList();
+            if (!IsQueryActive) return visible;
+            var ordered = _historyService.OrderResults(visible, Query, _settingsService.Settings.Search.SearchSaveHistory);
+            return ReferenceEquals(ordered, visible) ? visible : ordered.ToList();
         }
 
         return SortColumn switch
@@ -2153,14 +2168,15 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
                     // Shell/COM work runs on the bounded STA pool off the UI
                     // thread, and pass IntPtr.Zero because HidePopupCallback
                     // immediately hides the popup window.
-                    var choice = _settingsService.Settings.Search.SearchSaveHistory && IsQueryActive &&
+                    var choice = CanRememberExecution && IsQueryActive && _appliedQuery == Query &&
                         CurrentResults.Contains(item) && !batch
-                        ? _historyService.PrepareApplicationChoice(Query, item) : null;
+                        ? _historyService.PrepareResultChoice(Query, item) : null;
+                    long? generation = CanRememberExecution ? _historyService.ResultGeneration : null;
                     DeskBox.Platform.UiDispatch.PostAfterCallback(() =>
                     {
-                        _ = OpenSearchFileItemAsync(filePath, choice);
+                        _ = OpenSearchFileItemAsync(filePath, item, generation, choice);
                     });
-                    CommitExecution(item);
+                    CommitExecution(item, recordResult: false);
                     HidePopupCallback?.Invoke();
                     return true;
                 }
@@ -2173,11 +2189,12 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
                 if (!string.IsNullOrWhiteSpace(item.DetailPath))
                 {
                     string folderPath = item.DetailPath;
+                    long? generation = CanRememberExecution ? _historyService.ResultGeneration : null;
                     DeskBox.Platform.UiDispatch.PostAfterCallback(() =>
                     {
-                        _ = OpenSearchFileItemAsync(folderPath);
+                        _ = OpenSearchFileItemAsync(folderPath, item, generation);
                     });
-                    CommitExecution(item);
+                    CommitExecution(item, recordResult: false);
                     HidePopupCallback?.Invoke();
                     return true;
                 }
@@ -2282,6 +2299,9 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         }
     }
 
+    private bool CanRememberExecution => _settingsService.Settings.SearchSaveHistory &&
+        (string.IsNullOrEmpty(Query) || Services.SearchSessionMemory.CanRememberQuery(Query) && !Session.MatchesDraft(Query));
+
     private void CommitExecution(SearchResultItem item, bool recordResult = true)
     {
         _completedAction = item.IsApplication || item.Kind is not (SearchResultKind.File or SearchResultKind.Folder);
@@ -2290,8 +2310,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
             _historyService.Session.AcceptCalculation(Query, value);
             return;
         }
-        if (_settingsService.Settings.SearchSaveHistory &&
-            (string.IsNullOrEmpty(Query) || Services.SearchSessionMemory.CanRememberQuery(Query)))
+        if (CanRememberExecution)
         {
             _historyService.RecordQuery(Query);
             if (recordResult)
@@ -2304,6 +2323,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
     // Drafts are editor state, not queries. Keep them out of Everything,
     // provider refreshes, result selection and the search history.
     internal WidgetKind? QuickCreateKind { get; private set; }
+    internal string? QuickCreatePrefix { get; private set; }
 
     internal Func<Helpers.TodoSchedule, bool, Task>? SaveScheduledTodo { get; init; }
     internal Helpers.TodoScheduleDraft ScheduleDraft { get; private set; } = new();
@@ -2319,6 +2339,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         _completedAction = false;
         ScheduleDraft = entry.Schedule;
         QuickCreateKind = entry.Kind;
+        QuickCreatePrefix = entry.Prefix;
         body = entry.Body;
         ClearSearch();
         return true;
@@ -2327,6 +2348,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
     internal void EndQuickCreate()
     {
         QuickCreateKind = null;
+        QuickCreatePrefix = null;
         ScheduleDraft = new();
         SuppressNaturalTodo = false;
     }
@@ -2643,7 +2665,7 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         }
     }
 
-    private async Task OpenSearchFileItemAsync(string filePath,
+    private async Task OpenSearchFileItemAsync(string filePath, SearchResultItem item, long? generation,
         Services.SearchHistoryService.PendingChoice? choice = null)
     {
         try
@@ -2653,8 +2675,11 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
                     filePath,
                     IntPtr.Zero).ConfigureAwait(false);
             if (result == DeskBox.Services.FileService.OpenItemResult.OpenedOrHandled &&
-                choice is { } confirmed && _settingsService.Settings.Search.SearchSaveHistory)
-                _historyService.ConfirmApplicationChoice(confirmed);
+                generation.HasValue && _settingsService.Settings.Search.SearchSaveHistory)
+            {
+                if (choice is { } confirmed) _historyService.ConfirmApplicationChoice(confirmed);
+                _historyService.RecordResult(item, generation);
+            }
             if (result != DeskBox.Services.FileService.OpenItemResult.OpenedOrHandled &&
                 result != DeskBox.Services.FileService.OpenItemResult.ShortcutDeleted)
             {
@@ -2713,6 +2738,8 @@ public sealed partial class SearchPopupViewModel : ObservableObject, IDisposable
         }
 
         _isDisposed = true;
+        _historyService.ResultPins.Changed -= OnResultPinsChanged;
+        _historyService.RecentResultsForgotten -= OnRecentResultsForgotten;
         _searchEngine.ResultsChanged -= OnResultsChanged;
         _searchEngine.EverythingProvider.ConnectionChanged -= OnEverythingConnectionChanged;
         _settingsService.SettingsChanged -= OnSettingsChanged;

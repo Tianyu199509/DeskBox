@@ -3,10 +3,37 @@ using DeskBox.Models;
 
 namespace DeskBox.Services;
 
+// Both early v24 builds and released v22 builds can rewrite a profile. A
+// separate typed projection carries only the presentation fields unknown to
+// both, never permissions, source folders, or desktop organization state.
+internal record SettingsPresentationFields
+{
+    // Optional so recovery data from the earlier v24 writer can still be read.
+    public bool SearchOpenOnSingleClick { get; init; }
+    public bool SearchPopupFollowPointer { get; init; }
+    public string SearchResultDensity { get; init; } = "standard";
+    public bool SearchSolidFollowOpacity { get; init; }
+    public double WidgetBackgroundImageTransparency { get; init; }
+
+    internal static readonly SettingsPresentationFields Defaults = new();
+    internal SettingsPresentationFields PresentationOnly() => new(this);
+
+    // An earlier v24 build still knows every consent, desktop and music
+    // option. It may only recover the display preferences it could not write.
+    internal void RestorePresentation(AppSettings legacy)
+    {
+        legacy.Search.SearchOpenOnSingleClick = SearchOpenOnSingleClick;
+        legacy.Search.SearchPopupFollowPointer = SearchPopupFollowPointer;
+        legacy.Search.SearchResultDensity = SearchResultDensity;
+        legacy.Search.SearchSolidFollowOpacity = SearchSolidFollowOpacity;
+        legacy.WidgetShell.WidgetBackgroundImageTransparency = WidgetBackgroundImageTransparency;
+    }
+}
+
 // Only the fields lost when a 1.6.5 writer serializes AppSettings, plus two
 // values needed to recognize edits to the shared desktop and lyric settings.
 // In particular, omitted clipboard permissions must stay off.
-internal sealed record SettingsCompatibilityFields
+internal sealed record SettingsCompatibilityFields : SettingsPresentationFields
 {
     public required bool SearchPopupAutoHide { get; init; }
     public required bool DesktopAutoOrganizationMasterEnabled { get; init; }
@@ -55,6 +82,11 @@ internal sealed record SettingsCompatibilityFields
         return new()
         {
             SearchPopupAutoHide = current.Search.SearchPopupAutoHide,
+            SearchOpenOnSingleClick = current.Search.SearchOpenOnSingleClick,
+            SearchPopupFollowPointer = current.Search.SearchPopupFollowPointer,
+            SearchResultDensity = current.Search.SearchResultDensity,
+            SearchSolidFollowOpacity = current.Search.SearchSolidFollowOpacity,
+            WidgetBackgroundImageTransparency = current.WidgetShell.WidgetBackgroundImageTransparency,
             DesktopAutoOrganizationMasterEnabled = desktop.DesktopAutoOrganizationEnabled,
             DesktopAutoOrganizePersonal = desktop.DesktopAutoOrganizePersonal,
             DesktopAutoOrganizePublicShortcuts = desktop.DesktopAutoOrganizePublicShortcuts,
@@ -75,6 +107,7 @@ internal sealed record SettingsCompatibilityFields
     internal void MergeInto(AppSettings legacy, DateTimeOffset resumedAtUtc)
     {
         legacy.Search.SearchPopupAutoHide = SearchPopupAutoHide;
+        RestorePresentation(legacy);
         MergeDesktop(legacy.DesktopOrganization, resumedAtUtc);
 
         var music = legacy.Music;

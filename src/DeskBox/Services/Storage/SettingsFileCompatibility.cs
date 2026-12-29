@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization.Metadata;
 using DeskBox.Models;
 using DeskBox.Platform;
 
@@ -16,6 +17,9 @@ internal static class SettingsFileCompatibility
     internal const int WriterSchema = 24;
     internal const string WriterKey = "settingsWriterSchema";
     internal const string Companion = "settings-extensions.v1";
+    internal const string PresentationCompanion = "settings-presentation.v1";
+    private static JsonTypeInfo<SettingsCompatibilityFields> FullType => SettingsJsonContext.Default.SettingsCompatibilityFields;
+    private static JsonTypeInfo<SettingsPresentationFields> PresentationType => SettingsJsonContext.Default.SettingsPresentationFields;
     private const int MaximumBytes = 1024 * 1024;
 
     // The previous test build has the same executable and in-memory schema
@@ -24,7 +28,10 @@ internal static class SettingsFileCompatibility
         $"{build}/{SettingsMigrationPipeline.CurrentSchemaVersion}/compat1";
 
     internal readonly record struct Document(bool Projected = false, bool NeedsProjection = false,
-        bool LegacyRewrite = false);
+        bool LegacyRewrite = false, bool EarlierPresentation = false)
+    {
+        internal bool NeedsRecovery => LegacyRewrite || EarlierPresentation;
+    }
 
     // Do not extend the compatibility promise to a future migration without
     // reviewing its fields and the semantics of the older reader.
@@ -40,12 +47,13 @@ internal static class SettingsFileCompatibility
             // Unknown writers are subject to the normal forward write guard.
             settings.SchemaVersion = Math.Max(settings.SchemaVersion, ReadWriterVersion(marker));
             if (CanProject(settings)) SettingsCompatibilityFields.RestoreProjectedBaseline(settings);
-            return new(Projected: CanProject(settings));
+            bool previous = CanProject(settings) && IsEarlierPresentation(root);
+            return new(Projected: CanProject(settings), NeedsProjection: previous, EarlierPresentation: previous);
         }
         if (CanProject(settings))
         {
             SettingsCompatibilityFields.RestoreProjectedBaseline(settings);
-            return new(NeedsProjection: true);
+            return new(NeedsProjection: true, EarlierPresentation: IsEarlierPresentation(root));
         }
 
         // Only a complete legacy serialization, not a partial import with
@@ -81,35 +89,51 @@ internal static class SettingsFileCompatibility
         "desktopAutoOrganizationMasterEnabled" or "desktopAutoOrganizePersonal" or
         "desktopAutoOrganizePublicShortcuts" or "desktopPublicShortcutsBaselineUtc" or
         "musicSourceMode" or "musicSpectrumIntensity" or "musicPinnedSourceAppId" or
-        "musicAutoLyricsFolders" or "musicIgnoredLyricsFolders" or "searchPopupAutoHide";
+        "musicAutoLyricsFolders" or "musicIgnoredLyricsFolders" or "searchPopupAutoHide" ||
+        IsPresentationKey(name);
+
+    private static bool IsPresentationKey(string name) => name is
+        "searchOpenOnSingleClick" or "searchPopupFollowPointer" or "searchResultDensity" or
+        "searchSolidFollowOpacity" or "widgetBackgroundImageTransparency";
+
+    // Only a complete projected disk file with none of the five new fields
+    // qualifies. An explicit value (including false or zero) always wins.
+    internal static bool IsEarlierPresentation(JsonElement root) =>
+        root.TryGetProperty("schemaVersion", out var schema) && schema.ValueKind == JsonValueKind.Number &&
+        schema.TryGetInt32(out var version) &&
+        (root.TryGetProperty(WriterKey, out var writer)
+            ? version == ReaderSchema && ReadWriterVersion(writer) == WriterSchema
+            : version == WriterSchema) &&
+        root.TryGetProperty("searchPopupAutoHide", out _) &&
+        root.TryGetProperty("desktopAutoOrganizationMasterEnabled", out _) &&
+        root.TryGetProperty("musicSourceMode", out _) &&
+        root.TryGetProperty("clipboardRecordingEnabled", out _) &&
+        !root.EnumerateObject().Any(p => IsPresentationKey(p.Name));
 
     // Atomic replacement by released writers preserves creation time,
     // not the file ID. Bind the extension to the physical *directory* ID,
     // file birth time and this Windows user. A channel copy or a restored
     // data directory must not reactivate an old public-desktop permission.
-    private static (string File, string Prefix) Identify(string path)
+    private static (string File, string Prefix) Identify(string path, string name)
     {
         string primary = StoreMigrationPaths.Physical(path);
         ManagedPath.CheckTree(primary);
         string directory = Path.GetDirectoryName(primary)!;
-        string file = Path.Combine(directory, Companion);
+        string file = Path.Combine(directory, name);
         ManagedPath.RejectLink(file);
         using var handle = ManagedPath.OpenDirectory(directory, follow: false);
         var id = ManagedPath.Identity(handle);
         long birth = File.GetCreationTimeUtc(primary).ToFileTimeUtc();
         if (birth <= 0) throw new IOException("Unknown settings file identity.");
-        return (file, $"DeskBox.Settings.v1|{Environment.MachineName}|{id.Volume:X}:{id.High:X}:{id.Low:X}|{birth:X}\n");
+        string scope = name == Companion ? "DeskBox.Settings.v1" : "DeskBox.Presentation.v1";
+        return (file, $"{scope}|{Environment.MachineName}|{id.Volume:X}:{id.High:X}:{id.Low:X}|{birth:X}\n");
     }
 
-    internal static Task<bool> TryRecoverAsync(string path, AppSettings settings) => Task.Run(() =>
+    internal static Task<bool> TryRecoverAsync(string path, AppSettings settings, bool presentationOnly = false) => Task.Run(() =>
     {
         try
         {
-            string companion = Path.Combine(Path.GetDirectoryName(path)!, Companion);
-            if (ManagedPath.Attributes(companion) is null) return true;
-            var (file, prefix) = Identify(path);
-            var fields = Read(file, prefix);
-            fields?.MergeInto(settings);
+            RestoreMissing(path, settings, presentationOnly);
             return true;
         }
         catch (Exception ex) when (Unavailable(ex))
@@ -119,13 +143,24 @@ internal static class SettingsFileCompatibility
         }
     });
 
+    private static bool RestoreMissing(string path, AppSettings settings, bool presentationOnly)
+    {
+        // A v24 writer owns the old extension too. It can replace that file
+        // after editing auto-hide, even though it has never seen the new fields.
+        var fields = presentationOnly ? null : Read(path, Companion, FullType);
+        var presentation = Read(path, PresentationCompanion, PresentationType);
+        fields?.MergeInto(settings);
+        presentation?.RestorePresentation(settings);
+        return fields is not null || presentation is not null;
+    }
+
     // During a handoff the source may have last been written by v22. Only
     // the source directory can authenticate its extension. Fold the missing
     // fields into the private staging copy before changing any paths, keeping
     // unrelated keys and the source itself byte-for-byte untouched.
     internal static void CompleteStagedCopy(string from, string stage)
     {
-        if (!File.Exists(Path.Combine(from, Companion))) return;
+        if (!File.Exists(Path.Combine(from, Companion)) && !File.Exists(Path.Combine(from, PresentationCompanion))) return;
         string source = Path.Combine(from, "settings.json");
         string target = Path.Combine(stage, "settings.json");
         if (!File.Exists(source) || !File.Exists(target)) return;
@@ -138,50 +173,60 @@ internal static class SettingsFileCompatibility
 
     internal static string CompleteForTransfer(string source, string json)
     {
-        if (!ResilientJsonStore.TryReadSchemaVersion(json, out int schema) || schema != ReaderSchema)
+        if (!ResilientJsonStore.TryReadSchemaVersion(json, out int schema) ||
+            schema is not (ReaderSchema or WriterSchema)) return json;
+        using var parsed = JsonDocument.Parse(json);
+        bool presentationOnly = IsEarlierPresentation(parsed.RootElement);
+        if (!presentationOnly && (schema != ReaderSchema || parsed.RootElement.TryGetProperty(WriterKey, out _)))
             return json;
         var document = JsonNode.Parse(json)!.AsObject();
-        if (document.ContainsKey(WriterKey)) return json;
         var settings = document.Deserialize(SettingsJsonContext.Default.AppSettings);
-        if (settings is null || !Inspect(json, settings).LegacyRewrite) return json;
-        var (file, prefix) = Identify(source);
-        if (Read(file, prefix) is not { } fields || File.ReadAllText(source) != json) return json;
-        fields.MergeInto(settings);
-        var values = JsonSerializer.SerializeToNode(SettingsCompatibilityFields.Capture(settings),
-            SettingsJsonContext.Default.SettingsCompatibilityFields)!.AsObject();
+        if (settings is null || !Inspect(json, settings).NeedsRecovery ||
+            !RestoreMissing(source, settings, presentationOnly) || File.ReadAllText(source) != json) return json;
+        var values = JsonSerializer.SerializeToNode(SettingsCompatibilityFields.Capture(settings), FullType)!.AsObject();
         foreach (var (name, value) in values)
-            if (IsExtensionKey(name)) document[name] = value?.DeepClone();
-        document["desktopAutoOrganizationEnabled"] = settings.LegacyPersonalDesktopEnabled;
-        document[WriterKey] = WriterSchema;
+            if (presentationOnly ? IsPresentationKey(name) : IsExtensionKey(name))
+                document[name] = value?.DeepClone();
+        if (!presentationOnly)
+        {
+            document["desktopAutoOrganizationEnabled"] = settings.LegacyPersonalDesktopEnabled;
+            document[WriterKey] = WriterSchema;
+        }
         return document.ToJsonString();
     }
 
     // Retire an obsolete extension BEFORE publishing a different consent.
     // An interrupted write must never leave a live, previously enabled
     // public-desktop switch beside a settings file that revoked it.
-    internal sealed class Pending(string? retired = null, bool unchanged = false,
-        bool canProject = true) : IDisposable
+    internal sealed class Pending(bool canProject = true) : IDisposable
     {
+        private readonly List<(string Retired, string Name)> _retired = [];
         private bool _committed;
         internal bool CanProject => canProject;
+        internal bool Unchanged { get; set; }
+
+        internal void Retire(string path, string name) =>
+            _retired.Add((LocalStateFileOps.SetAside(Identify(path, name).File), name));
 
         internal async Task CompleteAsync(string path, SettingsCompatibilityFields? fields)
         {
             _committed = true;
-            if (!unchanged && fields is not null)
+            if (!Unchanged && fields is not null)
                 await MirrorAsync(path, fields).ConfigureAwait(false);
         }
 
         public void Dispose()
         {
-            if (retired is null) return;
-            if (_committed) LocalStateFileOps.TryDelete(retired);
-            else
+            foreach (var (retired, name) in _retired)
             {
-                try { LocalStateFileOps.RestoreAside(retired, Companion); }
-                catch (Exception ex) when (Unavailable(ex))
+                if (_committed) LocalStateFileOps.TryDelete(retired);
+                else
                 {
-                    App.Log($"[Settings] Extension rollback failed hr=0x{ex.HResult:X8}");
+                    try { LocalStateFileOps.RestoreAside(retired, name); }
+                    catch (Exception ex) when (Unavailable(ex))
+                    {
+                        App.Log($"[Settings] Extension rollback failed hr=0x{ex.HResult:X8}");
+                    }
                 }
             }
         }
@@ -189,28 +234,41 @@ internal static class SettingsFileCompatibility
 
     internal static Task<Pending> PrepareAsync(string path, SettingsCompatibilityFields? fields) => Task.Run(async () =>
     {
-        if (fields is null) return new Pending();
+        var pending = new Pending();
+        // A fresh primary has no file identity. Old local mirrors are never
+        // consulted for that profile, and are replaced after the first save.
+        if (fields is null || ManagedPath.Attributes(path) is null) return pending;
+        // Native v24 protects against v22 writers, but another v24 build
+        // could replay a stale presentation mirror. A locked copy must leave
+        // the edit uncommitted and retryable instead of claiming success.
+        var view = Read(path, PresentationCompanion, PresentationType);
+        bool changeView = (view ?? SettingsPresentationFields.Defaults) != fields.PresentationOnly();
         try
         {
-            string file = Path.Combine(Path.GetDirectoryName(path)!, Companion);
-            if (ManagedPath.Attributes(file) == null) return new Pending();
-            var identity = Identify(path);
-            var previous = Read(identity.File, identity.Prefix);
-            if (previous == fields) return new Pending(unchanged: true);
-            if (previous is not null)
+            var full = Read(path, Companion, FullType);
+            bool changeFull = full != fields;
+            if (!changeFull && !changeView)
             {
-                // After two saves by v22 the companion can be the only copy
-                // of the new fields. Commit the *prior* state first, so even
-                // process termination during retirement preserves every edit.
+                pending.Unchanged = true;
+                return pending;
+            }
+            if ((changeFull && full is not null) || (changeView && view is not null))
+            {
+                // After multiple legacy saves either mirror may hold the only
+                // copy. Fold the prior values in before retiring their mirror.
                 string json = await File.ReadAllTextAsync(path).ConfigureAwait(false);
                 string prior = CompleteForTransfer(path, json);
                 if (prior != json)
                     await ResilientJsonStore.SaveAsync(path, prior).ConfigureAwait(false);
             }
-            return new Pending(LocalStateFileOps.SetAside(identity.File));
+            if (changeFull && Exists(path, Companion)) pending.Retire(path, Companion);
+            if (changeView && Exists(path, PresentationCompanion)) pending.Retire(path, PresentationCompanion);
+            return pending;
         }
         catch (Exception ex) when (Unavailable(ex))
         {
+            pending.Dispose();
+            if (changeView && view is not null) throw;
             App.Log($"[Settings] Retaining native settings schema hr=0x{ex.HResult:X8}");
             return new Pending(canProject: false);
         }
@@ -218,26 +276,37 @@ internal static class SettingsFileCompatibility
 
     internal static Task MirrorAsync(string path, SettingsCompatibilityFields fields) => Task.Run(() =>
     {
+        Mirror(path, Companion, fields, FullType);
+        var presentation = fields.PresentationOnly();
+        if (presentation != SettingsPresentationFields.Defaults || File.Exists(Path.Combine(Path.GetDirectoryName(path)!, PresentationCompanion)))
+            Mirror(path, PresentationCompanion, presentation, PresentationType);
+    });
+
+    private static void Mirror<T>(string path, string name, T fields, JsonTypeInfo<T> type) where T : class
+    {
         try
         {
-            var (file, prefix) = Identify(path);
-            if (Read(file, prefix) == fields) return;
-            var json = JsonSerializer.Serialize(fields, SettingsJsonContext.Default.SettingsCompatibilityFields);
+            if (fields.Equals(Read(path, name, type))) return;
+            var (file, prefix) = Identify(path, name);
+            var json = JsonSerializer.Serialize(fields, type);
             var protectedText = DpapiSecretProtector.ProtectUtf8ToBase64(prefix + json);
             if (protectedText.Length is 0 or > MaximumBytes) throw new InvalidDataException();
             LocalStateFileOps.WriteBytesAtomically(file, Encoding.ASCII.GetBytes(protectedText));
         }
         catch (Exception ex) when (Unavailable(ex))
         {
-            // The primary has already committed; an optional mirror cannot
-            // roll back a durable layout or quarantine the user's settings.
+            // The primary has already committed. The mirror is optional.
             App.Log($"[Settings] Extension unavailable hr=0x{ex.HResult:X8}");
         }
-    });
+    }
 
-    private static SettingsCompatibilityFields? Read(string file, string prefix)
+    private static bool Exists(string path, string name) =>
+        ManagedPath.Attributes(Path.Combine(Path.GetDirectoryName(path)!, name)) is not null;
+
+    private static T? Read<T>(string path, string name, JsonTypeInfo<T> type) where T : class
     {
-        if (!File.Exists(file)) return null;
+        if (!Exists(path, name)) return null;
+        var (file, prefix) = Identify(path, name);
         using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         if (stream.Length is 0 or > MaximumBytes) return null;
         using var reader = new StreamReader(stream, Encoding.ASCII);
@@ -245,8 +314,7 @@ internal static class SettingsFileCompatibility
         {
             var decoded = DpapiSecretProtector.UnprotectBase64ToUtf8(reader.ReadToEnd());
             return decoded.StartsWith(prefix, StringComparison.Ordinal)
-                ? JsonSerializer.Deserialize(decoded.AsSpan(prefix.Length),
-                    SettingsJsonContext.Default.SettingsCompatibilityFields) : null;
+                ? JsonSerializer.Deserialize(decoded.AsSpan(prefix.Length), type) : null;
         }
         catch (Exception ex) when (ex is JsonException or CryptographicException or FormatException)
         {
