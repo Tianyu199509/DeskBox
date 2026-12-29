@@ -200,6 +200,7 @@
   "Common.Properties": "속성",
   "Common.Refresh": "새로 고침",
   "Common.Paste": "붙여넣기",
+  "Common.PasteShortcut": "바로 가기 붙여넣기",
   "Common.Configure": "구성",
   "Common.More": "더 보기",
   "Widget.Settings.FileWidget": "파일 위젯 설정",

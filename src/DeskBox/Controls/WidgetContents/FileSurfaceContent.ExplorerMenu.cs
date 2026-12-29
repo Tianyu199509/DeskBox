@@ -115,7 +115,11 @@ public sealed partial class FileSurfaceContent
 
         menu.Items.Add(new MenuFlyoutSeparator());
         if (hasPath && CanPasteFromClipboard())
+        {
             menu.Items.Add(Command("Common.Paste", "\uE77F", () => _ = RunAsync(PasteFromClipboardAsync), "Ctrl+V"));
+            menu.Items.Add(Command("Common.PasteShortcut", "\uE8E5",
+                () => _ = RunAsync(() => PasteDataPackageAsync(TryGetClipboardContent(), true, asShortcut: true))));
+        }
         AddHistoryCommands(menu);
         menu.Items.Add(CreateNewSubMenu(hasPath));
         if (hasPath) menu.Items.Add(Command("Common.Properties", "\uE90F", () => ShowDirectoryProperties(directory), "Alt+Enter"));

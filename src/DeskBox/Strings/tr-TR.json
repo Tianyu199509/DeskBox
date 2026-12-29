@@ -200,6 +200,7 @@
   "Common.Properties": "Özellikler",
   "Common.Refresh": "Yenile",
   "Common.Paste": "Yapıştır",
+  "Common.PasteShortcut": "Kısayol yapıştır",
   "Common.Configure": "Yapılandır",
   "Common.More": "Diğer",
   "Widget.Settings.FileWidget": "Dosya paneli ayarları",

@@ -200,6 +200,7 @@
   "Common.Properties": "プロパティ",
   "Common.Refresh": "更新",
   "Common.Paste": "貼り付け",
+  "Common.PasteShortcut": "ショートカットの貼り付け",
   "Common.Configure": "構成",
   "Common.More": "その他",
   "Widget.Settings.FileWidget": "ファイルウィジェットの設定",

@@ -200,6 +200,7 @@
   "Common.Properties": "Propriedades",
   "Common.Refresh": "Atualizar",
   "Common.Paste": "Colar",
+  "Common.PasteShortcut": "Colar atalho",
   "Common.Configure": "Configurar",
   "Common.More": "Mais",
   "Widget.Settings.FileWidget": "Configurações do widget de arquivo",

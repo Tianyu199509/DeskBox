@@ -200,6 +200,7 @@
   "Common.Properties": "Propiedades",
   "Common.Refresh": "Actualizar",
   "Common.Paste": "Pegar",
+  "Common.PasteShortcut": "Pegar acceso directo",
   "Common.Configure": "Configurar",
   "Common.More": "Más",
   "Widget.Settings.FileWidget": "Configuración de widgets de archivos",

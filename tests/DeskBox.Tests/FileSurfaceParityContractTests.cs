@@ -1683,6 +1683,7 @@ public sealed class FileSurfaceParityContractTests
             "menu.Items.Add(sort)",
             "menu.Items.Add(groups)",
             "Command(\"Common.Paste\"",
+            "Command(\"Common.PasteShortcut\"",
             "AddHistoryCommands(menu)",
             "menu.Items.Add(CreateNewSubMenu(hasPath))",
             "Command(\"Common.Properties\"",

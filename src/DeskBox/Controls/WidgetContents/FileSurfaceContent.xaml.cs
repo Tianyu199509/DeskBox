@@ -7461,7 +7461,8 @@ public sealed partial class FileSurfaceContent :
     private async Task PasteDataPackageAsync(
         DataPackageView? clipboard,
         bool includeShellFileDropFallback,
-        WidgetItem? targetFolder = null)
+        WidgetItem? targetFolder = null,
+        bool asShortcut = false)
     {
         if (_isDisposed ||
             _isImportBusy ||
@@ -7553,13 +7554,13 @@ public sealed partial class FileSurfaceContent :
 
         string? sourceWidgetId = clipboard is null ? null :
             TryGetString(clipboard.Properties, "DeskBoxSourceWidgetId");
-        await ImportPathsWithTrackedProgressAsync(sourcePaths, target, move, pasteSequence,
-            sourceWidgetId, createdNamespaceShortcuts);
+        await ImportPathsWithTrackedProgressAsync(sourcePaths, target, move && !asShortcut, pasteSequence,
+            sourceWidgetId, createdNamespaceShortcuts, asShortcut);
     }
 
     private async Task PastePreparedFilesAsync(
         ImportSourceSelection selection, FileImportTarget target, bool move, uint sequence,
-        string? sourceWidgetId, int namespaceCount, CancellationToken token)
+        string? sourceWidgetId, int namespaceCount, bool asShortcut, CancellationToken token)
     {
         string[] paths = selection.Files.Select(file => file.Path).ToArray();
         if (HasTransferConflict(paths, target.Folder))
@@ -7569,13 +7570,13 @@ public sealed partial class FileSurfaceContent :
                     ? sourceState : _fileService.TransferSessions.GetState(target.Folder));
             return;
         }
-        if (await AreAllSourcesAlreadyInDestinationResolvedAsync(paths, target.Folder).WaitAsync(token))
+        if (!asShortcut && await AreAllSourcesAlreadyInDestinationResolvedAsync(paths, target.Folder).WaitAsync(token))
         {
             ShowSameDirectoryDropFeedback();
             return;
         }
         if (TryBlockStoreVirtualizedDestination(target.Folder)) return;
-        if (await Task.Run(() => FileService.IsUnsafeDirectoryTransfer(paths, target.Folder), token).WaitAsync(token))
+        if (!asShortcut && await Task.Run(() => FileService.IsUnsafeDirectoryTransfer(paths, target.Folder), token).WaitAsync(token))
         {
             ShowUnsafeDirectoryDropFeedback();
             return;
@@ -7588,8 +7589,9 @@ public sealed partial class FileSurfaceContent :
             move = ResolveSafePasteMoveFlag(move, internalCut, origin);
         }
 
-        var (aliases, regular) = await Task.Run(
-            () => FileImportPolicy.SplitAliases(selection.Files, token), token).WaitAsync(token);
+        var (aliases, regular) = asShortcut
+            ? (Array.Empty<DroppedFilePath>(), selection.Files)
+            : await Task.Run(() => FileImportPolicy.SplitAliases(selection.Files, token), token).WaitAsync(token);
         token.ThrowIfCancellationRequested();
         if (_isImportCancellationPending || !IsCurrentImportTarget(target, sequence)) return;
 
@@ -7613,7 +7615,8 @@ public sealed partial class FileSurfaceContent :
         {
             // Completing the alias leg releases its progress card and linked token.
             if (aliases.Length > 0 && (_isImportBusy || !IsCurrentImportTarget(target, sequence))) return;
-            moved = await ImportDroppedFilesAsync(regular, move);
+            moved = await ImportDroppedFilesAsync(regular, move,
+                intentOverride: asShortcut ? FileDropIntent.Shortcut : null);
             count += _lastImportCompletedItemCount;
             warned |= _lastImportShowedDedicatedWarning || _lastImportSkippedUndisplayableCount > 0;
             added?.UnionWith(_lastImportDestinationPaths);
@@ -7630,7 +7633,7 @@ public sealed partial class FileSurfaceContent :
         if (allMoved && clipboardCurrent && sequence != 0)
             _ = ShellClipboardHelper.TryClearClipboard(sequence);
         if (_isDisposed || !target.Matches(WidgetId, ViewModel.CurrentFolderPath, ViewModel.MappedFolderPath)) return;
-        if (clipboardCurrent && (!move || allMoved || moved.Count > 0))
+        if (!asShortcut && clipboardCurrent && (!move || allMoved || moved.Count > 0))
         {
             _cutClipboardPaths = move && !allMoved
                 ? _cutClipboardPaths.Except(moved, StringComparer.OrdinalIgnoreCase).ToArray()
@@ -7839,7 +7842,7 @@ public sealed partial class FileSurfaceContent :
 
     private async Task ImportPathsWithTrackedProgressAsync(
         IReadOnlyList<string> paths, FileImportTarget target, bool move = false, uint? pasteSequence = null,
-        string? sourceWidgetId = null, int namespaceCount = 0)
+        string? sourceWidgetId = null, int namespaceCount = 0, bool asShortcut = false)
     {
         if (_isImportBusy || !IsCurrentImportTarget(target, pasteSequence)) return;
 
@@ -7864,7 +7867,7 @@ public sealed partial class FileSurfaceContent :
             if (pasteSequence.HasValue)
             {
                 await PastePreparedFilesAsync(selection, target, move, pasteSequence.Value,
-                    sourceWidgetId, namespaceCount, token);
+                    sourceWidgetId, namespaceCount, asShortcut, token);
                 return;
             }
             await ImportDroppedFilesAsync(selection.Files, moveWhenMapped: null);

@@ -200,6 +200,7 @@
   "Common.Properties": "Свойства",
   "Common.Refresh": "Обновить",
   "Common.Paste": "Вставить",
+  "Common.PasteShortcut": "Вставить ярлык",
   "Common.Configure": "Настроить",
   "Common.More": "Ещё",
   "Widget.Settings.FileWidget": "Настройки виджета файлов",

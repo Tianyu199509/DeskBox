@@ -200,6 +200,7 @@
   "Common.Properties": "属性",
   "Common.Refresh": "刷新",
   "Common.Paste": "粘贴",
+  "Common.PasteShortcut": "粘贴快捷方式",
   "Common.Configure": "配置",
   "Common.More": "更多",
   "Widget.Settings.FileWidget": "文件格子设置",
