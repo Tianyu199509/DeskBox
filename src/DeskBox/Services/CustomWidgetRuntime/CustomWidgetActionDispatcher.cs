@@ -1050,17 +1050,9 @@ internal sealed class CustomWidgetActionDispatcher
                 }
 
                 case "text.transform":
-                    // This operation has no text result. In particular it must never enter
-                    // transformOutput, the trace, the clipboard snapshot or a script context.
                     if (string.Equals(action.Format, "securePassword", StringComparison.OrdinalIgnoreCase))
                     {
-                        bool copied = !_vm.IsUntrustedStagePreview && !_vm.IsStudioGalleryThumbnailPreview &&
-                            string.Equals(action.Mode, "copy", StringComparison.OrdinalIgnoreCase) &&
-                            Platform.ClipboardAccess.TryWritePrivateText(WidgetPasswordGenerator.Create());
-                        _vm.RaiseFeedback(
-                            _vm.LocalizationServiceInternal.T(copied ? "CustomWidget.Toast.Copied" : "Widget.Error.ClipboardWrite"),
-                            copied ? WidgetFeedbackSeverity.Info : WidgetFeedbackSeverity.Warning);
-                        skipThen = !copied;
+                        skipThen = !TryCopySecurePassword(action);
                         break;
                     }
                     skipThen = !ApplyTextTransform(action, ref evalContext);
@@ -1253,18 +1245,7 @@ internal sealed class CustomWidgetActionDispatcher
 
                 case "pomodoro.extend":
                 {
-                    string rawVal = CustomWidgetExpressionEvaluator.Interpolate(action.Value ?? "300", evalContext).Trim();
-                    int extraSeconds = 300;
-                    if (rawVal.EndsWith("m", StringComparison.OrdinalIgnoreCase) &&
-                        int.TryParse(rawVal[..^1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int mins))
-                    {
-                        extraSeconds = Math.Clamp(mins, 1, 120) * 60;
-                    }
-                    else if (int.TryParse(rawVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out int secs))
-                    {
-                        extraSeconds = Math.Clamp(secs, 10, 7200);
-                    }
-
+                    int extraSeconds = ResolvePomodoroSeconds(action.Value, evalContext, defaultSeconds: 300);
                     CustomWidgetPomodoroEngine.ExtendSeconds(_vm.StateInternal, _vm.SettingsInternal, extraSeconds, _vm.PreviewRuntime?.Now ?? DateTimeOffset.Now);
                     if (_vm.PreviewRuntime is null) _vm.UpdatePomodoroTimerSubscription();
                     needsSave = true;
@@ -1311,18 +1292,7 @@ internal sealed class CustomWidgetActionDispatcher
 
                 case "pomodoro.sedentarysnooze":
                 {
-                    string rawSnooze = CustomWidgetExpressionEvaluator.Interpolate(action.Value ?? "15m", evalContext).Trim();
-                    int snoozeSeconds = 900;
-                    if (rawSnooze.EndsWith("m", StringComparison.OrdinalIgnoreCase) &&
-                        int.TryParse(rawSnooze[..^1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int snoozeMin))
-                    {
-                        snoozeSeconds = Math.Clamp(snoozeMin, 1, 120) * 60;
-                    }
-                    else if (int.TryParse(rawSnooze, NumberStyles.Integer, CultureInfo.InvariantCulture, out int snoozeSec))
-                    {
-                        snoozeSeconds = Math.Clamp(snoozeSec, 10, 7200);
-                    }
-
+                    int snoozeSeconds = ResolvePomodoroSeconds(action.Value, evalContext, defaultSeconds: 900);
                     CustomWidgetPomodoroEngine.SnoozeSedentaryReminder(_vm.StateInternal, _vm.SettingsInternal, snoozeSeconds, _vm.PreviewRuntime?.Now ?? DateTimeOffset.Now);
                     if (_vm.PreviewRuntime is null) _vm.UpdatePomodoroTimerSubscription();
                     needsSave = true;
@@ -1994,6 +1964,33 @@ internal sealed class CustomWidgetActionDispatcher
         {
             _ = _vm.RefreshWeatherNowAsync(forceRefresh: false, isManualUserAction: false);
         }
+    }
+
+    private static int ResolvePomodoroSeconds(string? value, CustomWidgetEvaluationContext context, int defaultSeconds)
+    {
+        string raw = CustomWidgetExpressionEvaluator.Interpolate(value, context).Trim();
+        if (raw.EndsWith("m", StringComparison.OrdinalIgnoreCase) &&
+            int.TryParse(raw[..^1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int minutes))
+        {
+            return Math.Clamp(minutes, 1, 120) * 60;
+        }
+
+        return int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int seconds)
+            ? Math.Clamp(seconds, 10, 7200)
+            : defaultSeconds;
+    }
+
+    // Return only the copy status. The generated value must never enter transformOutput,
+    // the trace, the clipboard snapshot or a script context.
+    private bool TryCopySecurePassword(CustomWidgetActionSpec action)
+    {
+        bool copied = !_vm.IsUntrustedStagePreview && !_vm.IsStudioGalleryThumbnailPreview &&
+            string.Equals(action.Mode, "copy", StringComparison.OrdinalIgnoreCase) &&
+            Platform.ClipboardAccess.TryWritePrivateText(WidgetPasswordGenerator.Create());
+        _vm.RaiseFeedback(
+            _vm.LocalizationServiceInternal.T(copied ? "CustomWidget.Toast.Copied" : "Widget.Error.ClipboardWrite"),
+            copied ? WidgetFeedbackSeverity.Info : WidgetFeedbackSeverity.Warning);
+        return copied;
     }
 
     private bool ApplyTextTransform(

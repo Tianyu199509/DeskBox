@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 using DeskBox.Models;
 using DeskBox.Services;
@@ -176,6 +177,53 @@ public sealed class CustomWidgetTemplateV2RuntimeTests
             Assert.False(new WidgetPreviewRuntime().Check(op), op);
     }
 
+    [Theory]
+    [InlineData(null, 300, 900)]
+    [InlineData("invalid", 300, 900)]
+    [InlineData(" 2M ", 120, 120)]
+    [InlineData("0m", 60, 60)]
+    [InlineData("1", 10, 10)]
+    [InlineData("121m", 7200, 7200)]
+    [InlineData("8000", 7200, 7200)]
+    public async Task TimerActionsShareDurationBoundsButKeepDistinctDefaults(
+        string? value, int extension, int snooze)
+    {
+        using var fixture = new LocalPreview();
+        var clock = new WidgetPreviewRuntime { Now = DateTimeOffset.UnixEpoch.AddDays(20000) };
+        using var vm = fixture.Create(clock);
+        vm.ApplyPreviewBundle("""
+            {"schemaVersion":1,"id":"custom.test-duration","name":"Timer","root":"clock",
+             "elements":{"clock":{"type":"Text","text":"Timer"}}}
+            """, null);
+        vm.StateInternal[CustomWidgetPomodoroEngine.KeyRemainingSec] = "30";
+        vm.StateInternal[CustomWidgetPomodoroEngine.KeySedentaryDue] = "1";
+
+        await vm.ExecuteActionsAsync([new("pomodoro.extend", Value: value), new("pomodoro.sedentarySnooze", Value: value)]);
+
+        Assert.Equal((30 + extension).ToString(CultureInfo.InvariantCulture),
+            vm.State[CustomWidgetPomodoroEngine.KeyRemainingSec]);
+        Assert.Equal(clock.Now.AddSeconds(snooze).UtcTicks.ToString(CultureInfo.InvariantCulture),
+            vm.State[CustomWidgetPomodoroEngine.KeySedentaryEndUtcTicks]);
+    }
+
+    [Fact]
+    public async Task RejectedPasswordActionCannotPopulateTransformOutputOrRunItsSuccessChain()
+    {
+        using var fixture = new LocalPreview();
+        using var vm = fixture.Create();
+        vm.ApplyPreviewBundle("""
+            {"schemaVersion":1,"id":"custom.test-password","name":"Tool","root":"tool",
+             "elements":{"tool":{"type":"Text","text":"Tool"}}}
+            """, null);
+        vm.StateInternal["transformOutput"] = "previous";
+
+        await vm.ExecuteActionsAsync([new("text.transform", Format: "securePassword", Mode: "display",
+            Then: [new("state.set", Key: "copied", Value: "true")])]);
+
+        Assert.Equal("previous", vm.State["transformOutput"]);
+        Assert.DoesNotContain("copied", vm.State.Keys);
+    }
+
     [Fact]
     public async Task HiddenSoundscapeKeepsItsDeadlineButStopsTickingWhenSilentOrSuspended()
     {
@@ -256,13 +304,13 @@ public sealed class CustomWidgetTemplateV2RuntimeTests
     private sealed class LocalPreview : IDisposable
     {
         private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory("DeskBoxTemplateV2");
-        public CustomWidgetViewModel Create()
+        public CustomWidgetViewModel Create(WidgetPreviewRuntime? runtime = null)
         {
             var settings = new SettingsService(Path.Combine(_dir.FullName, "settings.json"));
             return new CustomWidgetViewModel(
                 new WidgetConfig { Id = "preview", Name = "Preview", WidgetKind = WidgetKind.Custom },
                 new LocalizationService(settings), new CustomWidgetDataStore("preview", _dir.FullName),
-                isPreviewOnly: true, settingsService: settings);
+                isPreviewOnly: true, settingsService: settings) { PreviewRuntime = runtime };
         }
         public void Dispose() => _dir.Delete(true);
     }
