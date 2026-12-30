@@ -140,8 +140,7 @@ public sealed class ManagedOutputDirectoryTests : IDisposable
             Assert.Equal(bytes, File.ReadAllBytes(link));
             main.Settings.SyncMappedWidgetShortcuts = false;
             Assert.True(await main.SaveCheckedAsync());
-            for (int n = 0; n < 150 && File.Exists(copy); n++) await Task.Delay(20);
-            Assert.False(File.Exists(copy));
+            await AssertShortcutRemovedAsync(copy);
             Assert.Equal(bytes, File.ReadAllBytes(link));
         }
         finally { manager.CloseAll(); }
@@ -150,7 +149,16 @@ public sealed class ManagedOutputDirectoryTests : IDisposable
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task ExternalRenameRebindsOnlyTheKnownFolderShortcutAndKeepsTheAlias(bool alias)
+    public Task ExternalRenameRebindsOnlyTheKnownFolderShortcutAndKeepsTheAlias(bool alias) =>
+        VerifyReboundShortcutAsync(alias, restart: false);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task StartupRemovesReboundShortcutWhenSyncWasDisabledWhileClosed(bool alias) =>
+        VerifyReboundShortcutAsync(alias, restart: true);
+
+    private async Task VerifyReboundShortcutAsync(bool alias, bool restart)
     {
         string root = Directory.CreateDirectory(Path.Combine(_root, "storage")).FullName;
         string mapped = Directory.CreateDirectory(Path.Combine(_root, alias ? "original" : "test")).FullName;
@@ -173,13 +181,39 @@ public sealed class ManagedOutputDirectoryTests : IDisposable
             var metadata = Assert.IsType<ShortcutInfo>(ShortcutHelper.ReadStoredMetadata(rebound));
             Assert.Equal(renamed, metadata.TargetPath);
             Assert.Equal(renamed, metadata.WorkingDirectory);
+            if (restart) manager.CloseAll();
             main.Settings.SyncMappedWidgetShortcuts = false;
             Assert.True(await main.SaveCheckedAsync());
+            if (restart)
+            {
+                var cold = new SettingsService(Path.Combine(_root, "data"));
+                await cold.LoadAsync();
+                Assert.False(cold.CommittedMappedShortcutSync);
+                manager = CreateWidgetManager(cold);
+                Assert.Equal(rebound, Assert.Single(Directory.GetFiles(root, "*.lnk")));
+            }
+            else
+            {
+                // PersistenceSucceeded already queued cleanup on the STA. Verify
+                // it before a second pass can contend for the same Shell link.
+                await AssertShortcutRemovedAsync(rebound);
+                Assert.Empty(Directory.GetFiles(root, "*.lnk"));
+            }
             Assert.True(manager.SyncStorageFolderEntries());
             Assert.Empty(Directory.GetFiles(root, "*.lnk"));
             Assert.True(Directory.Exists(renamed));
         }
         finally { manager.CloseAll(); }
+    }
+
+    private static async Task AssertShortcutRemovedAsync(string path)
+    {
+        // File.Exists can return false while deletion is pending. Check the
+        // directory entry, as the storage overview does, until it disappears.
+        var root = Path.GetDirectoryName(path)!;
+        bool Present() => Directory.EnumerateFiles(root, "*.lnk").Contains(path, StringComparer.OrdinalIgnoreCase);
+        for (int n = 0; n < 150 && Present(); n++) await Task.Delay(20);
+        Assert.DoesNotContain(path, Directory.GetFiles(root, "*.lnk"), StringComparer.OrdinalIgnoreCase);
     }
 
     [Theory]
